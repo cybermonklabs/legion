@@ -18,19 +18,10 @@ import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// A result is compared with the head of the pull request Dispatch holds for the check's
-// issue. The browser harness runs with NATS disabled, so no `pull_request` envelope can reach
-// the server to teach it that head; the record route's own read-through does it instead
-// (`readThroughPullRequests`), asking the fake GitHub which pull requests name the result's
-// commit and storing that pull request's head. Re-seeding the fake with a later head and
-// recording another result moves the head exactly as a push does, which is how a row below
-// leaves a result behind at a commit the head has moved past.
 const repository = "acme/widgets";
 const firstHead = "1".repeat(40);
 const secondHead = "2".repeat(40);
 
-/** The spec the checks serve. A `serves` pointer is refused unless it names a block that
- *  exists, so the requirements are written with the issue, before any check points at one. */
 const spec = `:::requirement{#r1}
 Every check of the Verification document is listed.
 :::
@@ -40,15 +31,9 @@ A check says whether a pass of it stands.
 :::
 `;
 
-/** The session of each role a result below is recorded as, one session for each role. Dispatch
- *  stores the role the recording session holds on the issue, as the project's Legion daemon
- *  published it, so `seedIssue` gives each session its role before any result is recorded. */
 const tester = { actor: { id: "e2e-tester", kind: "session" as const }, as: "agent" as const };
 const reviewer = { actor: { id: "e2e-reviewer", kind: "session" as const }, as: "agent" as const };
 
-/** Seeds the project and its default repository, the issue and its spec, the sessions that hold
- *  its tester and reviewer roles, and the pull request the results are measured against, whose
- *  head is `head` and whose title attributes it to the issue. */
 async function seedIssue(title: string, head: string) {
   await createProject({ key: "VER", name: "Verification" });
   await putProjectDefaultRepository("VER", repository);
@@ -70,9 +55,6 @@ async function seedIssue(title: string, head: string) {
 }
 
 // SLOW(>=2s): 2.3 s - a project, its default repository, a pull request in the fake GitHub, a
-// Verification document of three checks and two recorded results, each result's record route
-// reading through to that fake for the pull request's head, before one load of the tab, which
-// opens the document's live room and draws all three checks with every field of both results.
 test("the Verification tab lists every check of the document, each with the results recorded against it", async ({
   browser,
 }, testInfo) => {
@@ -130,7 +112,6 @@ A check nobody has run yet reads no result.
     await page.goto(`/issues/${issue.key}/verification`);
     await expect(page.getByTestId("verification-tab")).toBeVisible();
 
-    // Every check of the document, in document order, whatever anyone has recorded against it.
     const checks = page.getByTestId("verification-check");
     await expect(checks).toHaveCount(3);
     await expect(checks.getByTestId("verification-check-pass-stands")).toHaveText([
@@ -139,8 +120,6 @@ A check nobody has run yet reads no result.
       "No pass stands",
     ]);
 
-    // The result recorded through the API sits under its own check, and a pass of that check
-    // stands, from the role that recorded it.
     const passed = checks.filter({ hasText: "The tab lists every check of the document." });
     await expect(passed).toHaveAttribute("data-pass-stands", "yes");
     await expect(passed.getByTestId("verification-check-roles")).toHaveText("from tester");
@@ -149,8 +128,6 @@ A check nobody has run yet reads no result.
     const result = passed.getByTestId("verification-result");
     await expect(result).toHaveCount(1);
     await expect(result.getByTestId("verification-result-verdict")).toHaveText("Pass");
-    // The commit the result ran at is the pull request's head, which is what the check
-    // compared with, and the page prints that commit whole.
     await expect(result.getByTestId("verification-result-commit-stands")).toContainText(
       `At the head of pull request 7 ${secondHead}`
     );
@@ -166,14 +143,11 @@ A check nobody has run yet reads no result.
     );
     await expect(result.getByTestId("verification-result-failed")).toHaveText("0");
 
-    // A check that holds one fail answers that no pass of it stands, and counts what that run
-    // counted.
     const failed = checks.filter({ hasText: "A check whose one result failed holds no pass" });
     await expect(failed).toHaveAttribute("data-pass-stands", "no");
     await expect(failed.getByTestId("verification-result-verdict")).toHaveText("Fail");
     await expect(failed.getByTestId("verification-result-failed")).toHaveText("2");
 
-    // A check nobody has run says so instead of showing an empty list.
     const none = checks.filter({ hasText: "A check nobody has run yet reads no result." });
     await expect(none).toHaveAttribute("data-pass-stands", "no");
     await expect(none.getByTestId("verification-check-no-results")).toHaveText(
@@ -187,21 +161,9 @@ A check nobody has run yet reads no result.
 });
 
 // SLOW(>=2s): 8.3 s, 6.2 s and 5.0 s over three one-worker runs on this pod. The 8.3 s run,
-// measured step by step, spends 7.9 s in the row's body. Seeding through the API is 1.5 s, of
-// which the issue's create is 0.77 s (0.76 s of it the server's handler, by its log) and no other
-// step is over 0.3 s; the two records are 0.37 s, the first asking the fake GitHub about the
-// issue's own repository, the linked pull request and the linked repository's commit before
-// reading through to it. Then the browser: a fresh context (0.18 s), its first page (0.67 s), the
-// load of the tab (1.29 s), the first assertion's wait while the dashboard makes its boot reads
-// and reads the document, its results and the linked head's check runs before the check draws
-// (2.98 s), the assertion on the other result's commit (0.37 s), the two other assertions
-// (0.18 s) and closing the context (0.32 s). The server's log shows every request answered once,
-// with no retry, sleep or timeout behind any step.
 test("a result at a linked pull request's head stands at it, and one at another commit of that repository names it", async ({
   browser,
 }) => {
-  // A second repository the issue does not resolve to, which the issue links a pull request in,
-  // and two commits of it: that pull request's head, and one no pull request heads.
   const linkedRepository = "acme/widget-tools";
   const linkedHead = "3".repeat(40);
   const linkedOther = "4".repeat(40);
@@ -239,10 +201,6 @@ A result at another commit of the linked repository names that repository.
 `,
     name: "verification.md",
   });
-  // Neither commit is the issue's own repository's, so each is taken as the linked repository's,
-  // whose open pull request the issue links, and the first record's read-through teaches the
-  // server that pull request's head. Each pass states its negative control (400
-  // NEGATIVE_CONTROL_REQUIRED without one).
   await recordCheckResult(
     issue.key,
     {
@@ -274,8 +232,6 @@ A result at another commit of the linked repository names that repository.
     await page.goto(`/issues/${issue.key}/verification`);
     const checks = page.getByTestId("verification-check");
 
-    // The head of a pull request in another repository reads by GitHub's own name for it, so it
-    // reads apart from pull request 9 of the issue's own repository.
     const head = checks.filter({ hasText: "A result at the linked pull request's head" });
     await expect(head.getByTestId("verification-check-compared-with")).toContainText(
       `the head of ${linkedRepository}#9 ${linkedHead}`
@@ -284,8 +240,6 @@ A result at another commit of the linked repository names that repository.
       `At the head of ${linkedRepository}#9 ${linkedHead}`
     );
 
-    // A commit of that repository no compared head is, is another commit of that repository,
-    // which the page names rather than leaving a reader to take it for the issue's own.
     const other = checks.filter({ hasText: "A result at another commit of the linked repository" });
     await expect(other.getByTestId("verification-result-commit-stands")).toHaveText(
       `At another commit of ${linkedRepository}`
@@ -297,14 +251,6 @@ A result at another commit of the linked repository names that repository.
 });
 
 // SLOW(>=2s): 1.9 s here, over the bar on the four-worker report this rule is read against, and
-// this pod puts it over in a third of runs. Two results recorded against the document's two
-// checks, each one's record route reading through to the fake GitHub for the pull request's
-// head, with the fake re-seeded between them so the first result is left behind; then one
-// load of the Verification tab. Most of it is the floor every row of these files pays,
-// measured on this row: a fresh Chromium context (0.25 s), the cold parse of the dashboard
-// bundle a fresh context cannot cache (0.40 s) and the dashboard's own fifteen boot reads
-// before the first check draws (0.80 s). The row's own seven assertions are 0.26 s of it.
-// INFRA-1109 holds that floor; nothing in the row is removable.
 test("a result the pull request has moved past stands at no commit the check compared with", async ({
   browser,
 }) => {
@@ -322,8 +268,6 @@ A result at the head is a pass that stands.
 `,
     name: "verification.md",
   });
-  // Recorded at the head as it stands, so the read-through stores that head and the result is
-  // at what the check compares with the moment it is written.
   await recordCheckResult(
     issue.key,
     {
@@ -337,8 +281,6 @@ A result at the head is a pass that stands.
     tester
   );
 
-  // The work moves on: the pull request's head is now a later commit, and the next result's
-  // read-through teaches the server that head.
   await seedFakeGithub({
     [repository]: {
       commit_pulls: { [secondHead]: [7] },
@@ -370,8 +312,6 @@ A result at the head is a pass that stands.
     const past = checks.filter({ hasText: "A result the head has moved past" });
     await expect(past).toHaveAttribute("data-pass-stands", "no");
     await expect(past.getByTestId("verification-check-pass-stands")).toHaveText("No pass stands");
-    // The result itself still says it passed; what the page says is that its commit is not one
-    // of the commits the check compared with, and the whole commit is there to read.
     await expect(past.getByTestId("verification-result-verdict")).toHaveText("Pass");
     await expect(past.getByTestId("verification-result-commit-stands")).toHaveText(
       "At another commit"
@@ -392,9 +332,6 @@ A result at the head is a pass that stands.
 });
 
 // SLOW(>=2s): 2.1 s - a project, its default repository, a pull request in the fake GitHub, a
-// Verification document of two checks, three recorded results and one retraction, each record
-// route reading through to that fake for the pull request's head, before one load of the tab.
-// The floor the row above measures is most of it.
 test("a conflict at a required head stays visible until retraction leaves its pass", async ({
   browser,
 }) => {
@@ -412,9 +349,6 @@ A retracted pass stands for nothing.
 `,
     name: "verification.md",
   });
-  // Both observations stay visible, but their conflicting verdicts leave the required head
-  // unknown. Retracting the fail below restores the original positive pass control. A result is
-  // retracted by the session that recorded it.
   await recordCheckResult(
     issue.key,
     {
@@ -463,7 +397,6 @@ A retracted pass stands for nothing.
     await page.goto(`/issues/${issue.key}/verification`);
     const checks = page.getByTestId("verification-check");
 
-    // The newer fail does not hide the earlier pass, and neither verdict erases the other.
     const both = checks.filter({ hasText: "A pass and a fail at one required head" });
     await expect(both.getByTestId("verification-result")).toHaveCount(2);
     await expect(both.getByTestId("verification-result-verdict")).toHaveText(["Fail", "Pass"]);
@@ -490,8 +423,6 @@ A retracted pass stands for nothing.
     await expect(both.getByTestId("verification-check-roles")).toHaveText("from tester");
     await expect(both.getByTestId("verification-result-retracted")).toHaveText("Retracted");
 
-    // The one pass of the other check is retracted, so no pass of it stands. The result is
-    // neither changed nor hidden: it shows as retracted, with the reason it is wrong.
     const gone = checks.filter({ hasText: "A retracted pass stands for nothing." });
     await expect(gone).toHaveAttribute("data-pass-stands", "no");
     await expect(gone.getByTestId("verification-check-pass-stands")).toHaveText("No pass stands");
@@ -506,16 +437,8 @@ A retracted pass stands for nothing.
   }
 });
 
-/** The CI run a `ci_check` check below names: a job of its own, since a check naming ci-ok, the
- *  verdict over every job, is refused, and a ci-ok run from 2026-12-19T02:00:00Z proves nothing. */
 const ciRun = "go-checks";
 
-/** Seeds an issue whose Verification document holds one check CI proves, `c-ci`, which names
- *  the CI run `ciRun`, and the issue's open pull request 7 at `secondHead`, whose head carries
- *  the one check run `run` in the fake GitHub. The harness runs with NATS disabled and the
- *  results read only reads the heads Dispatch holds, so the head is staged as the
- *  `pull_request` envelope would have stored it: one `pull_request_heads` row, attributed to the
- *  issue by its title. */
 async function seedCICheck(
   title: string,
   run: { conclusion: string; output: { title: string; summary: string } }
@@ -562,9 +485,6 @@ Every check of the document is listed.
 }
 
 // SLOW(>=2s): 2.6 s - a project, its default repository, a Verification document, a staged pull
-// request head and a seeded fake GitHub, before one load of the tab, whose results read mints a
-// token and reads the head's check runs from that fake. The floor the first row of this file
-// pays is most of it.
 test("a check with ci_check shows the pass its CI run concluded at the issue's open head", async ({
   browser,
 }) => {
@@ -586,12 +506,10 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
     const check = page.getByTestId("verification-check");
     await expect(check).toHaveCount(1);
 
-    // The check names the run that proves it, and a pass of it stands, from ci.
     await expect(check.getByTestId("verification-check-ci")).toHaveText(ciRun);
     await expect(check).toHaveAttribute("data-pass-stands", "yes");
     await expect(check.getByTestId("verification-check-roles")).toHaveText("from ci");
 
-    // Its one result is the one derived from that run, drawn as a recorded one is.
     const result = check.getByTestId("verification-result");
     await expect(result).toHaveCount(1);
     await expect(result.getByTestId("verification-result-role")).toHaveText("ci");
@@ -605,7 +523,6 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
       `At the head of pull request 7 ${secondHead}`
     );
 
-    // Each answer of the results route read the head's check runs once, one page of one run.
     await expect
       .poll(
         async () => (await fakeGithubCheckRunReads())[repository]?.[secondHead] === answers.length
@@ -618,7 +535,6 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
 });
 
 // SLOW(>=2s): 2.6 s - the same seeding and the same one load of the tab as the row above, with
-// the fake's run skipped rather than passed.
 test("a check with ci_check whose CI run was skipped says its run proved nothing", async ({
   browser,
 }) => {
@@ -644,9 +560,6 @@ test("a check with ci_check whose CI run was skipped says its run proved nothing
   }
 });
 
-/** The four check blocks a person can paste that each break one rule of a check CI proves, by
- *  block id, with the rule's own words. `c-old` reuses the id of a check that held a recorded
- *  result, which was deleted from the document before the paste. */
 const brokenCIChecks = [
   {
     block: `:::check{#c-run ci_check="${ciRun}" run="bun test web/src" negative_control="Break it and the run fails."}\nA check CI proves that names a run.\n:::\n`,
@@ -671,13 +584,6 @@ const brokenCIChecks = [
 ] as const;
 
 // SLOW(>=2s): 4.6 s - a project, its default repository, a pull request in the fake GitHub, a
-// Verification document, a recorded result reading through to that fake and a block deletion,
-// then a load of the document that opens its live room, the paste, the room's settlement and its
-// repair reaching the editor, and a second load, of the Activity tab.
-// The live editor writes through the document socket, which refuses no update, so the four rules
-// reach a browser's write at the room's settlement: it deletes the `ci_check` of each block that
-// breaks one and posts one block.invalid naming the block and the rule, which the issue's
-// Activity reads as the refusal. A valid check pasted on a fresh id keeps its `ci_check`.
 test("a pasted check block whose ci_check breaks a rule loses it, and the Activity names the rule", async ({
   browser,
 }) => {
@@ -720,8 +626,6 @@ End.
       text: [...brokenCIChecks.map(({ block }) => block), valid].join("\n"),
     });
 
-    // Once the room has settled, the stored document holds all five blocks, and only the valid
-    // one carries a ci_check.
     await expect
       .poll(async () => {
         const { markdown } = await getArtifactText(artifactId);
@@ -736,7 +640,6 @@ End.
         "c-when": false,
       });
 
-    // The editor shows the same: no broken block draws a ci_check, and the valid one does.
     const editor = documentEditor(page);
     const ciCheckOf = (id: string) =>
       editor.locator(`[data-block-id="${id}"] [data-proof-block-attribute="ci_check"]`);
@@ -746,7 +649,6 @@ End.
     }
     await expect(ciCheckOf("c-fresh")).toHaveText(ciRun);
 
-    // The Activity names each refusal, by block and rule, and none for the valid block.
     await page.goto(`/issues/${issue.key}/activity`);
     const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
     for (const { id, rule } of brokenCIChecks) {
@@ -759,8 +661,6 @@ End.
 });
 
 // SLOW(>=2s): seeds a project, its default repository, an issue with one check, a merged pull
-// request and an open pull request in the fake GitHub, and two recorded results whose record routes
-// read through to that fake, before one load of the Verification tab.
 test("a merged pull request's head reads as the final head of a merged pull request on the Verification tab", async ({
   browser,
 }) => {

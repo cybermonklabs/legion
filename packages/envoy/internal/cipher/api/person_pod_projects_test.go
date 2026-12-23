@@ -1,9 +1,3 @@
-// person_pod_projects_test.go drives POST /v1/enrollments for a person's pod that names
-// projects, on the real handlers api_test.go mounts. BROKER_POD_OPERATORS maps the pod's account
-// to bob, a full member. The pod logs in with its own token and names its projects as bob's own
-// session does, and the broker takes them. A restricted member's pod enrolls nothing at all
-// (enroll/restricted_member_test.go); the refusals of a pod's list are
-// enroll.Service.Create's, which enroll/person_pod_test.go drives for a person's pod.
 package api_test
 
 import (

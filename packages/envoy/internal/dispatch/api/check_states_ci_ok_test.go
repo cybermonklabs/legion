@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The check states settler decides ci-ok as the results route does, by the one selection
-// (cichecks.Select), from the listener's record: a run's start where the record holds one, and
-// else the time of its last observation (recordedStart), its completion for a completed run, never
-// before its start. So from the end of ci-ok's evidence (contracts.CIOKEvidenceEnd) on, a ci-ok run
-// that began, or with no start was observed, at the end or after it is absent, whatever its
-// conclusion, and so is one whose time does not read. A ci-ok run from before the end is read as
-// before, one that began before the end and completed after it included, as is another job's run
-// after the end.
-// Where the head holds a run from before the end and a later one, the record keeps both and the
-// earlier decides, in whichever order the two arrive, while the later one runs, and across two
-// pull requests at one commit where each holds one of them. Each run is GitHub Actions', alone in
-// a suite of its own whose facts the record holds: a pull_request run whose attempt started before
-// the run, so the selection counts it at the open pull request's current head.
 func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 	t.Parallel()
 	r := newCIRecordRig(t)
@@ -38,9 +25,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 		number                   int
 		job, conclusion, observe string
 		id                       uint64
-		// started is the run's started_at where the observation names one, as a webhook and the
-		// CI reconcile name it; "" leaves the record no start, as a writer of an earlier release.
-		started string
+		started                  string
 	}
 	for index, row := range []struct {
 		name string

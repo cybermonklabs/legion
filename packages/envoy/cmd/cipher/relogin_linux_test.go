@@ -1,11 +1,5 @@
 //go:build linux
 
-// The weekly re-login runs while the helper still holds the credential the last login issued. A
-// re-login the operator denies, or lets expire, leaves that credential in place, and the helper
-// keeps enrolling sessions with it, so login-status reports the credential the helper holds
-// rather than the outcome of the most recent login. These tests drive the real CLI against a real
-// helper and a real broker (ciphertest.NewRig), as internal/cipher/helper's contract test does.
-// Linux-only for the real helper's pidfd pinning.
 package main
 
 import (

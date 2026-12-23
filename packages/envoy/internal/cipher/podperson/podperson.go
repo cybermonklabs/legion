@@ -1,15 +1,3 @@
-// Package podperson decides whom a person's pod acts for. A person's pods run in a role namespace
-// of one cluster (BROKER_PERSON_POD_ISSUER), as an account the role's pods share, and the launcher
-// writes the person's name on each pod as its owner label (OwnerLabel). The broker takes the
-// person from that label, read from the cluster's API server for the pod the pod's own token is
-// bound to, and admits them only while the roster group of the pod's namespace lists them
-// (BROKER_PERSON_ROSTER_GROUPS). So no setting names any person or any person's account.
-//
-// The cluster is asked twice for each decision: a TokenReview of the pod's token, so a token whose
-// pod is gone stops working at once, as the API server stops accepting it, and a read of the pod
-// the review names, whose UID must be the token's, for its label. Within a role every member may
-// run a pod there with any owner label; the role's members trust each other as they do on the
-// role's shared boxes, and the roster check keeps a person of another role out.
 package podperson
 
 import (

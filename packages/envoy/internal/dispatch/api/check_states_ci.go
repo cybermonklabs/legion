@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
 package api
 
 import (
@@ -22,16 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// check_states_ci.go is the check states settler's one read of CI evidence (checkStatesCIAt): the
-// listener's record of each head in its CI bucket, read through delivery.CIRecords, a
-// cistore.Reader opened WithSettlerLookup, and never GitHub. It is the one file of the settler
-// that names cistore's types, so the read can move to another copy of the record by a change of
 // this file alone. The results read reads the same record through it too (readCIRecordedHead).
 
-// checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
-// `owner/name`), the checks to read there, each with the results recorded against it (validCICheck
-// reads them), and each pull request of that repository whose head the commit is or was
-// (pullRequests). The settler chooses the checks: a check whose `ci_repo` names another repository
 // is no check of this subject's CI (R3). ciMap is the version of the CI checks map that the head
 // row of repo names (cichecks.ReadHeads), and mapFailed the error of that read, nil where it
 // answered.
@@ -43,11 +36,6 @@ type checkStateHead struct {
 	mapFailed    error
 }
 
-// checkStatePullRequest is one pull request at a subject's commit. Its branch is the
-// current head's applicability branch, even for a former head. Its rowRepo is where
-// the pull request is stored: the parent's repository for a pull request learned
-// through its fork, otherwise the subject's repository. isFormer is per pull request
-// because a commit can be the former head of one and the current head of another.
 // wholeRead is the commit its row's request for a whole read names
 // (pull_request_heads.ci_read_whole_sha, delivery.AttributedHead.CIReadWholeSHA), "" where none
 // stands or the commit is a former head.
@@ -59,7 +47,6 @@ type checkStatePullRequest struct {
 	wholeRead string
 }
 
-// checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the
 // results route writes one (ciAnswerOfSelection, ciUnconcluded), and result, the result its runs
 // derived, nil unless they passed or failed there. The derived result counts at the subject's
 // commit as the results route's does (deriveCIResults), and its role is ciResultRole, so a pass
@@ -69,7 +56,6 @@ type checkStateCI struct {
 	result *displaymodel.CheckResult
 }
 
-// ciExpiry keeps a deadline for each stored row, even when two rows share one CI record.
 type ciExpiry struct {
 	byPR map[checkStatePRRow]prExpiry
 }
@@ -79,10 +65,6 @@ type checkStatePRRow struct {
 	number int
 }
 
-// prExpiry is when one pull request's records at a subject's commit leave the bucket: earliest,
-// when the first of its keys does, and latest, when the last does, both zero where the bucket has
-// no MaxAge (cistore.State.ExpiresAt and LastExpiresAt, or the same of a cistore.OverflowError);
-// multiKey says whether it holds more than one key; isFormer is specific to the stored row.
 type prExpiry struct {
 	earliest, latest   time.Time
 	multiKey, isFormer bool
@@ -96,30 +78,18 @@ type ciWholeReads struct {
 	ask, clear []checkStatePRRow
 }
 
-// checkStatesCIAt reads the CI of head's checks CI proves from the listener's record of head, and
 // answers each one's read by block id, the bucket's expiry of the records it read (ciExpiry), what
 // it asks of the CI reconcile (ciWholeReads) and the read's error. A check CI proves is one
 // validCICheck takes (it carries `ci_check`, keeps the rules of such a check and holds no recorded
 // result); every other check is an ordinary one, whatever its `ci_check` says, and has no entry.
 // Its name is the one its `ci_check` names, trimmed (docs.CheckAttributesOfBlock); the record's
 // runs are matched to it by the key the listener writes that name under (ciSelectRecorded).
-//
-// Within the head's repository and commit, it reads the record once per pull request number
 // (delivery.CIRecords.Head) and writes nothing. The records of every pull request at the commit
 // are folded into one (ciRecordedHeadOf), which answers the same in any order they are read in.
 // A head with no such check reads nothing. The answers are these:
-//
 //   - A read of the CI checks maps that failed (mapFailed) makes each check unread for the case
 //     read_failed, and the error is that read's: the settle tries again (ciReadSettles).
-//   - A read that failed (the bus did not answer, a record does not decode, or names another head)
-//     makes each check unread for the case read_failed, and the error is the read's: the settle
 //     tries again.
-//   - A record that overflowed (*cistore.OverflowError) makes each check unread for read_failed,
-//     and the error is that overflow, which no read mends: the settle settles (ciReadSettles), and
-//     ciExpiry carries the overflow's expiry, after which the keys beside it answer alone.
-//   - No record of any pull request makes each check unread for read_failed, at a current head
-//     and at a former head alike, with no error. So does a nil records, a process that runs with
-//     no CI bucket (NATS off).
 //   - Otherwise the selection decides each check (cichecks.Select) from the record's runs of the
 //     names it reads (cichecks.Map.RunNames) and its suites' facts, as the results read decides
 //     one from GitHub's runs (ciAnswerOfSelection). A check whose needed suite the record lacks,
@@ -153,9 +123,6 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	if len(proved) == 0 {
 		return nil, ciExpiry{}, ciWholeReads{}, nil
 	}
-	// The settler publishes no pull-request body line, so the `ci` lines are written with no
-	// words kept (lineWords{} keeps no word that holds punctuation), and the database is not read
-	// for them.
 	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
@@ -247,8 +214,6 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		needsRead = needsRead || len(answer.Missing) > 0
 		ci, result := ciAnswerOfSelection(p.check, p.name, at, answer, byID, words, ciCaseReadFailed)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
-			// A conclusion the event's cases do not list fails, as the results route reads it,
-			// and the event, whose cases are a closed list, names it failure.
 			ci.Case = ciCaseFailure
 		}
 		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
@@ -435,20 +400,12 @@ func ciRecordedRun(key string, check cistore.Check) cichecks.Run {
 	return run
 }
 
-// ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list,
-// one cicase.Ended does not take: GitHub's own failure.
 const ciCaseFailure = string(cievidence.ConclusionFailure)
 
-// ciReadSettles reports whether a settle whose read of CI answered err (checkStatesCIAt) settles
-// the marks it read: where the read answered, and where a record overflowed, which no read mends
-// (cistore.ErrRecordOverflowed). Any other failure is a read a later settle may mend, so the
-// settle marks the issue again for a retry.
 func ciReadSettles(err error) bool {
 	return err == nil || errors.Is(err, cistore.ErrRecordOverflowed)
 }
 
-// recordedStart is a run's start as the CI record holds it: started, its StartedAt, where that
-// reads, and else observed, the time the record observed the run, which is never before its start.
 func recordedStart(started string, observed time.Time) time.Time {
 	if at, err := time.Parse(time.RFC3339, started); err == nil {
 		return at

@@ -119,5 +119,4 @@ var _ = declareRoute(routeDecl{
 	},
 })
 
-// resultLinePunctuation is plainPunctuation as the description lists it, one rune at a time.
 var resultLinePunctuation = strings.Join(strings.Split(plainPunctuation, ""), " ")

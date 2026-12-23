@@ -28,8 +28,7 @@ type GateReader struct {
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
-	// faults lets a test fail the stored-heads read.
-	faults map[string]error
+	faults     map[string]error
 }
 
 type gateContentsToken struct {
@@ -86,7 +85,6 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	return results, nil
 }
 
-// resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
 // CIHeads; gate is that read's, whose pull request's open heads (ciGate.heads) place the checks and
 // whose absent answers (ciGate.ciOKAbsent) it reads. ResultsAt answers each error of it with CIHeads
 // alone, whatever the error return here answered beside it, so no return here has to carry the
@@ -123,8 +121,6 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	return results, nil
 }
 
-// storedGateHead is the asked pull request's stored head among the issue's attributed heads, with
-// the open heads of repo taken from the issue's explicit claims (gateOpenHeads.heads).
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
 	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
 	if err == nil {
@@ -232,13 +228,6 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-// gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
-// answered them at the pull request's head: the block id of each before_merge check that applies
-// to the pull request (applicable, checkapply.ChecksForPR) and whose pass does not stand there.
-// known says whether the head is the pull request's stored open head; at any other head every
-// applicable check fails.
-//
-// While no check of the issue names branches, NoBranchNoResult names each failing check whose
 // answer at head is no result (no, no_result) and that has no CI side there (no `ci`), or whose
 // `ci` case is absent for a ci-ok run that proves no check alone (ciOKAbsent,
 // cichecks.Answer.CIOKProvesNothing): the owner's interim keeps no pull request out for such a
@@ -250,10 +239,6 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // that failed, a record that cannot decide it (record_undecided), an ambiguous answer, a run that
 // has not finished (not_completed) and a head the gate read no run at (not_derived_at, no_head) are
 // no part of it either. A head that is not the pull request's stored open head fails every applicable check
-// and marks none: a stale head is no missing result. A check whose `ci_repo` Dispatch cannot read
-// is no part of it either, since the one applicability rule holds it failed at every pull request
-// until it is fixed: UnreadableCIRepo names it with that value.
-//
 // Where the answer at head is a read that failed (read_failed), the results are not read (Read
 // false), and Failing names the check too; unread holds each such check for the gate's line. Where
 // the answer at head is that the listener's CI record cannot decide the check (record_undecided),
@@ -331,7 +316,6 @@ func gateUnreadCause(check displaymodel.CheckBlock) string {
 	return strings.Join(causes, "; ")
 }
 
-// namesBranches is whether check names branches (INFRA-6538's R3, `branches`).
 func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
 }

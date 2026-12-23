@@ -32,12 +32,9 @@ type search struct {
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
 	if !s.java {
-		// No Java means the exhaustive check reports a build job, not a local run.
 		return "", nil
 	}
 	if s.apalache == "" {
-		// After the limit expires, the fault planner still names unfinished checks using
-		// the version that runModelChecks resolved before starting its timer.
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}

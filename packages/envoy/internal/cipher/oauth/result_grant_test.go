@@ -1,6 +1,3 @@
-// result_grant_test.go drives a result entry's run through the token exchange: the run asks for
-// a proxy placeholder and is answered one, beside a result grant the broker keeps in its
-// database, and never an access token. The fixture is exchange_test.go's.
 package oauth_test
 
 import (

@@ -1,14 +1,5 @@
 //go:build linux
 
-// A durable session record holds a private key and an enrollment that carries a person's
-// grants. These tests check that it goes only to the process that owns the session identity:
-//
-//  1. Recover must not match an unrelated process by pid and start ticks after a reboot, since
-//     both repeat across boots.
-//  2. Name ownership and the transition from live to dormant must be atomic, so two roots
-//     cannot take one name and a returning process cannot miss its old identity.
-//  3. A failed registration must preserve the dormant record, and a successful one must retain
-//     its enrollment id.
 package helper
 
 import (

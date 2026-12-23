@@ -552,11 +552,6 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	}
 }
 
-// TestAFailedDiscoveryLeavesABranchCheckNotKnown reads a check that names a branch none of the
-// issue's stored pull requests is on (pull request 41 is open at headCommit on legion/work) and
-// that holds a pass at a commit no head names. Where the discovery of that commit's pull requests
-// fails, the pull request it missed may be on the check's branch, so the check compares with
-// nothing for read_failed and its pass is not known, never no_pull_request_on_branches.
 func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)

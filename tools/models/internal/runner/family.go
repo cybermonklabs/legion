@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// NeedsRunNumber reports whether the selected run checks any generated families.
 func NeedsRunNumber(models []selection.Model, depth string) bool {
 	return slices.ContainsFunc(models, func(m selection.Model) bool {
 		return m.RunsFamilies(depth)

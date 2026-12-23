@@ -1,12 +1,3 @@
-// Package policyrev holds the committed policy revision's types: the head and its identity, the
-// candidate a complete load commits, the five audited fields of each served name, and the
-// refusals of a commit. internal/cipher/store reads and commits them on Postgres, and
-// internal/cipher/policy builds and adopts them through the narrow interface it declares
-// (policy.Revisions).
-//
-// It is a leaf on purpose: the standard library and nothing else. The agent-secrets client
-// (cmd/cipher) links internal/cipher/policy, and a database import here would carry the
-// broker's store, pgx and OAuth packages into a binary that has no reason to hold them.
 package policyrev
 
 import (

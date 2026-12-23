@@ -1,22 +1,3 @@
-// Package exchange holds the rules the RFC 8693 token exchange decides a trade with.
-//
-// The principal is the caller's standing identity, never the instance asking: the listed account
-// for a pod, the listed workflow for a run, the listed Google account for a machine, the person
-// for a sign-in, for a dev box and for a person's pod. A session name belongs to one principal, so
-// a pod's replacement and a workflow's next run keep writing under the name their predecessor
-// held, and a caller of any other principal is refused it unless its account is paired with the
-// holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), it is a registered pod
-// whose session, holder, account and registrar match a declared handover
-// (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession), or it is a person's sign-in
-// whose actor token proves a machine of the account that holds the name, admitted under it at a
-// trade where that machine's own trade under the name would be granted, for a token of at most
-// five minutes (the oauth provider's actingMachine). None of these exceptions reaches a fixed or
-// reserved name. A machine's personless trade proved with the key of the holder's own live
-// session enrollment of the name writes under it and leaves it the holder's
-// (oauthstore.ExchangeClaim.Key).
-// Instance is the second rule beside it, and the only thing that separates two callers of one
-// principal: the pod uid a registration has to name for a pod of a free-session entry to write
-// under a session name.
 package exchange
 
 import (

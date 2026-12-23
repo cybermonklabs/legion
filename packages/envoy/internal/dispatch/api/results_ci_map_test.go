@@ -412,15 +412,19 @@ func countGitHubRequests(t *testing.T, options *testServerOptions) *gitHubReques
 // ciMapReads is how many statements counter recorded since mark that read the CI checks maps:
 // each statement that names ci_check_map_heads or ci_check_maps.
 func ciMapReads(counter *statementCounter, since int) int {
+	return statementsHolding(counter, since, "ci_check_map")
+}
+
+func statementsHolding(counter *statementCounter, since int, text string) int {
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
-	reads := 0
+	held := 0
 	for _, statement := range counter.sent[since:] {
-		if strings.Contains(statement.sql, "ci_check_map") {
-			reads++
+		if strings.Contains(statement.sql, text) {
+			held++
 		}
 	}
-	return reads
+	return held
 }
 
 // requestStatements is a statementCounter that records only the statements sent on a request's
@@ -494,7 +498,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 		return answer, readCost{
 			mapReads:   ciMapReads(counter, since),
 			asks:       ciWholeReadAsks(counter, since),
-			statements: counter.mark() - since - counter.holding(since, "github_rate_limits"),
+			statements: counter.mark() - since - statementsHolding(counter, since, "github_rate_limits"),
 			requests:   requests.count() - before,
 		}
 	}

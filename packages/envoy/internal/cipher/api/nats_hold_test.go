@@ -1,8 +1,3 @@
-// nats_hold_test.go drives the NATS writer hold's routes (/v1/nats-hold and the three under it)
-// over HTTP on a test Postgres, with the operator's real token verifier: the auth service's
-// platform-token verifier (natscallout.PlatformTokens) over a local issuer standing in for the
-// cluster's, and the operator entry BROKER_NATS_SERVICES lists beside one entry of every other
-// kind. Every write is signed with the test's own Ed25519 key, the one the routes are given.
 package api_test
 
 import (

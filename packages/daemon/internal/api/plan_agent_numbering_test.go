@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A plan whose steps share a key is taken through register_plan, and a later version in which a
-// fresh step would take a name a key holds is taken too: the key keeps its name, and the fresh step
-// gets a name of its own, the role with the first free number from 2 (record.NameAgents). Version 1
-// names key a implementer; version 2 gives the role implementer to a fresh step 1 beside key a, so
-// key a keeps implementer at its step and the fresh step takes implementer-2.
 func TestARegisteredVersionThatWouldRenameAKeyTakesItAndNumbersTheOtherAgent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
