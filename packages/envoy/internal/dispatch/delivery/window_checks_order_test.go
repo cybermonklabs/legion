@@ -345,6 +345,14 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 				t.Errorf("folded CI store cleared the same-generation failure")
 			}
 		}
+		other := record("r", "success", "2026-11-22T00:30:00Z", 1, 33)
+		for _, states := range [][3]cistore.State{
+			{failed, passed, other}, {failed, other, passed},
+			{passed, failed, other}, {passed, other, failed},
+			{other, failed, passed}, {other, passed, failed},
+		} {
+			check(t, "failure", "o/R", states[:]...)
+		}
 	})
 	t.Run("earlier_spelling", func(t *testing.T) {
 		losingFailure := record("R", "failure", "2026-11-22T00:10:00Z", 2, 12)
