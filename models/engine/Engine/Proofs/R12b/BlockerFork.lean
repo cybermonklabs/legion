@@ -75,10 +75,10 @@ private def eligible : RuleRunner.EligibilityVerdict := {
 private def edit : RuleRunner.EligibilityVerdict := {
   issue := 0, eligibility := ⟨todo.row.basis, false⟩, source := .blockerEdit 1, ordinal := 2, edit := some .add }
 
-private def publish (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict) : TimedFleet.State :=
+def publish (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict) : TimedFleet.State :=
   { s.fleet with fleet := { s.fleet.fleet with eligibility := put s.fleet.fleet.eligibility v.issue (some v.eligibility) } }
 
-private theorem publishMove {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+theorem publishMove {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
     (authorization : v.authorized s) : TimedFleet.Step s.fleet .dispatch v.event (publish s v) := by
   obtain ⟨_, _, row, found, basis, _⟩ := authorization
   have samePayload : (⟨row.row.basis, v.eligibility.blockersHold⟩ : Admission.Eligibility) = v.eligibility := by
@@ -91,7 +91,7 @@ private theorem publishMove {s : RuleRunner.State} {v : RuleRunner.EligibilityVe
   exact .base s.fleet .dispatch (.admission (.eligibility v.issue)) _
     (.admission _ _ _ _ (.eligibility _ v.issue row v.eligibility.blockersHold found) trivial trivial) trivial trivial
 
-private def after (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
+def after (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
     (next : TimedFleet.State) : RuleRunner.State :=
   { s with
     fleet := next
@@ -100,7 +100,7 @@ private def after (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
       blockers := fun i => if i = v.issue then v.nextBlockers s else s.native.blockers i
       lastVerdict := put s.native.lastVerdict v.issue (some v.ordinal) } }
 
-private theorem permitVerdict (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
+theorem permitVerdict (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
     (rules : Rules) (next : TimedFleet.State)
     (frame : (world s).dispatch.issues = (NativeDrain.world next).dispatch.issues) :
     rules.permitsDrainFleet s v.event next := by
@@ -112,8 +112,11 @@ private theorem permitVerdict (s : RuleRunner.State) (v : RuleRunner.Eligibility
       cases kind <;> cases impossible
     · rintro i ⟨kind, id⟩ impossible
       cases kind <;> cases impossible
+#print axioms publishMove
+#print axioms permitVerdict
 
-private theorem eligibilityStep {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+
+theorem eligibilityStep {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
     (unbound : s.modeIssue = none) (authorization : v.authorized s) (rules : Rules)
     (lost : ¬ rules.losesVerdict v) :
     RuleRunner.Step rules s .dispatch (.eligibility v) (after s v (publish s v)) :=
@@ -301,7 +304,7 @@ theorem staleBlockerViewReserves :
 
 #print axioms staleBlockerViewReserves
 
-private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue} {actor : StopActor}
+theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue} {actor : StopActor}
     (root : w.dispatch.issues issue = some x) (found : w.dispatch.issues j = some y) :
     ∃ row, (w.stopFamily (x.key issue) x actor).dispatch.issues j = some row ∧
       row.modeEpoch = y.modeEpoch ∧ row.stepless = y.stepless := by
@@ -320,7 +323,7 @@ private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue
 
 def stopLabel (i : IssueId) : TimedFleet.Event := .base (.admission (.stopWaiting i))
 
-private def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
+def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
   let w := (world s).stopFamily (row.key i) row actor
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
@@ -372,7 +375,7 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
 
 def refusalEdge (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
 
-private def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
+def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
     RuleRunner.State :=
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with grantReplies := put (fleet s).grantReplies res.id (some (.refused reason)) } }
@@ -435,7 +438,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
 
 #print axioms answerStoppedReservation
 
-private def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
+def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
   let e : TimedFleet.Event := .base (.admission (.release res.id))
   let w := { (world s) with daemon := { (world s).daemon with
     slots := (world s).daemon.slots.filter (· != res.key.issue) } }
@@ -749,6 +752,19 @@ def blockerPrefix (faulty : Bool) : FairContinuation.Prefix (rules faulty) 11 wh
         · exact ⟨rfl, ⟨rfl, arriveBad⟩, Or.inr (Or.inl trivial)⟩
         · exact ⟨rfl, ⟨rfl, receiveBad⟩, Or.inr (Or.inl trivial)⟩
 
+/-- The protected-delivery control preserves creation and the blocker edit. -/
+theorem protectedVerdictBootStep (faulty : Bool) (n : Nat) (early : n < 4) :
+    RuleRunner.Step (if faulty then { admission := .missesProtectedVerdict } else Original)
+      (sample false n) (owner false n) (event false n) (sample false (n + 1)) := by
+  rcases n with _ | _ | _ | _ | later
+  · exact birthStep _ 0 rfl rfl rfl rfl rfl
+  · exact birthStep _ 1 rfl rfl rfl rfl rfl
+  · exact eligibilityStep rfl initialVerdict _ (by cases faulty <;> intro lost <;> cases lost)
+  · exact eligibilityStep rfl openBlocker _ (by cases faulty <;> intro lost <;> cases lost)
+  · omega
+
+#print axioms protectedVerdictBootStep
+
 theorem sharedBeforeBlockerEdit (n : Nat) (before : n ≤ 3) :
     sample false n = sample true n ∧ sender false n = sender true n := by
   rcases n with _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega
@@ -829,9 +845,13 @@ theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11
     ready := ?_, noReleaseActor := ?_, ended := ?_,
     noCandidate := settledNoCandidate faulty, noAdmitted := Settled.noAdmittedOfEmpty (settledEmpty faulty),
     noAge := ?_, noRetry := ?_,
-    noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
+    noWake := (fun _ _ waiting => by cases faulty <;> cases waiting),
+    askCommitted := (fun _ _ intent => by cases faulty <;> cases intent),
+    noReport := ?_, noDecision := ?_, noWork := ?_,
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := (fun _ _ impossible => by cases faulty <;> cases impossible),
+    recordPublished := (fun _ _ impossible => by cases faulty <;> cases impossible),
     ledgerActive := fun i => (settledLedger faulty i).1, ledgerRunning := fun i => (settledLedger faulty i).2,
     grantAnswered := settledGrantAnswered faulty,
     terminalAnswered := ?_, mailReceived := settledMailReceived faulty, notOffered := ?_, notExpired := ?_ }
