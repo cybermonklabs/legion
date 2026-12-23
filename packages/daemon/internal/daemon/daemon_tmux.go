@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -325,16 +326,15 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
-		opts.RuntimeTokenFile, opts.PromptComposer, opts.ListedModels = cfg.DispatchRuntimeTokenFile, p.prompts, cfg.ListedModels()
+		opts.SessionWork = handle.NewSessionWork(opts.DispatchURL, cfg.DispatchRuntimeTokenFile, p.prompts, cfg.ListedModels())
 		if tokens != nil {
-			opts.OverlayGit, opts.OverlayOrigin = reads.tools["git"], cfg.GitOrigin
-			opts.OverlayReadToken = func(ctx context.Context, repo ghrepo.Repository) (string, error) {
-				if !served(repo) {
-					return "", fmt.Errorf("the project does not serve overlay repository %s", repo)
-				}
-				lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
-				return lease.Token, err
+			opts.ReviewGit = reads.tools["git"]
+			var host paneuser.Switch
+			if reads.pane != nil {
+				host = reads.pane.Switch()
 			}
+			readToken := sessionRepositoryReadToken(tokens, served)
+			opts.SessionWork.ReadRole = handle.NewRoleReader(opts.ReviewGit, cfg.GitOrigin, host, readToken)
 			locks := &provisionLocks{}
 			opts.ProvisionSession = func(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
 				located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)
@@ -345,7 +345,7 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 				defer release()
 				req.CredentialHelper, req.Origin = workspace.GitHubCredentialHelper, cfg.GitOrigin
 				req.StoreLock, req.CheckoutSlot = lock, locks.slot
-				token := func(ctx context.Context) (string, error) { return opts.OverlayReadToken(ctx, req.Repo) }
+				token := func(ctx context.Context) (string, error) { return readToken(ctx, req.Repo) }
 				return p.paneActs.ProvisionSession(ctx, req, target, token, paneuser.Lines{Log: log})
 			}
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
@@ -373,6 +373,19 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 			log.Info("tmux runtime: removed variables the pane environment does not carry", "removed", removed)
 		}
 		return rt, nil
+	}
+}
+
+func sessionRepositoryReadToken(tokens appauth.Source, served func(ghrepo.Repository) bool) func(context.Context, ghrepo.Repository) (string, error) {
+	if tokens == nil {
+		return nil
+	}
+	return func(ctx context.Context, repo ghrepo.Repository) (string, error) {
+		if !served(repo) {
+			return "", fmt.Errorf("the project does not serve overlay repository %s", repo)
+		}
+		lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
+		return lease.Token, err
 	}
 }
 

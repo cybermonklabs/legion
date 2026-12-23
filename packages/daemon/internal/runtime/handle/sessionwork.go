@@ -23,6 +23,10 @@ type SessionWork struct {
 	ReadRole RoleReader
 }
 
+func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer, models []string) SessionWork {
+	return SessionWork{Resolver: New(dispatchURL, tokenFile), Prompts: composer, Models: models}
+}
+
 func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
 	if spec.Session.RuntimeHandle == "" {
 		return Work{}, nil

@@ -291,6 +291,7 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 type launch struct {
 	spec     runtime.SpawnSpec
 	checkout workspace.Checkout
+	podKey   string
 	name     string
 	kind     podKind
 	// Nil for a gVisor pod; ignored when starting a role in a kept pod.
@@ -658,10 +659,10 @@ func (l launch) slot() claim.Agent {
 // the git cache at its virtual block's base URL (Virtual.GitCache, gitCacheRepository) and no
 // repository cache.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
-	return r.prepareCheckout(spec, workspace.Checkout{})
+	return r.prepareCheckout(spec, workspace.Checkout{}, "")
 }
 
-func (r *Runtime) prepareCheckout(spec runtime.SpawnSpec, checkout workspace.Checkout) (launch, error) {
+func (r *Runtime) prepareCheckout(spec runtime.SpawnSpec, checkout workspace.Checkout, podKey string) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
@@ -675,10 +676,14 @@ func (r *Runtime) prepareCheckout(spec runtime.SpawnSpec, checkout workspace.Che
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, checkout: checkout, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, checkout: checkout, podKey: podKey, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
+		keptDisk := where == SandboxMicroVM && r.sandboxConfig.MicroVM != nil && r.sandboxConfig.MicroVM.KeepVolume
+		if podKey != "" && !keptDisk && !r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+			l.name = keyedPodName(spec.Claim, podKey)
+		}
 		if checkout.Ref == "" && r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
 			l.virtual = r.sandboxConfig.Virtual
 		}

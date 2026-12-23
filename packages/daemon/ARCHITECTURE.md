@@ -191,7 +191,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 
-- Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
+- Under Kubernetes, an issue normally shares one pod, with its roles in one container under one memory limit.
+  Sessions with the same pod key share a separate pod unless the issue needs a kept volume or a virtual workspace.
+  A launch that uses the shared pod instead records the requested key and the placement.
+  Near the memory limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   The pod's launcher runs watchman as jj's file monitor for the issue's workspace, for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 

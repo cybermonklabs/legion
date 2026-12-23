@@ -1,0 +1,106 @@
+package sandbox
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+func TestPodKeyPlacesOnePod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	place := func(spec runtime.SpawnSpec, key string) *sandbox {
+		t.Helper()
+		l, err := g.r.prepareCheckout(spec, workspace.Checkout{}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := g.r.ensureSandbox(g.ctx, l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	plain := place(rootSpec(t), "")
+	first := place(rootSpec(t), "review")
+	second := place(workerSpec(t), "review")
+	other := place(workerSpec(t), "test")
+	if first.Name == plain.Name || first.Name == other.Name {
+		t.Fatalf("pod placement collapsed separate keys: default %q, review %q, test %q", plain.Name, first.Name, other.Name)
+	}
+	if first.Name != second.Name || first.UID != second.UID {
+		t.Fatalf("same pod key used different Sandboxes: %q (%s) and %q (%s)", first.Name, first.UID, second.Name, second.UID)
+	}
+	for _, pod := range []*sandbox{first, other} {
+		if got := pod.Labels[labelIssue]; got != plain.Labels[labelIssue] {
+			t.Fatalf("keyed Sandbox %s left the issue's ownership: %s", pod.Name, got)
+		}
+	}
+}
+
+func TestKeyedPodLaunchersKeepBothConnections(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	connect := func(uid string) *launcherSession {
+		return g.r.launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: uid})
+	}
+	first, second := connect("isolated-a"), connect("isolated-b")
+	defer first.close()
+	defer second.close()
+	if !g.r.launchers.current(first) || !g.r.launchers.current(second) {
+		t.Fatal("connecting a role in another pod displaced the first pod's launcher")
+	}
+	replacement := connect("isolated-b")
+	defer replacement.close()
+	if !g.r.launchers.current(first) || g.r.launchers.current(second) || !g.r.launchers.current(replacement) {
+		t.Fatal("reconnecting a launcher did not replace just that pod's connection")
+	}
+}
+
+func TestKeyedPodCredentialRefreshUsesRecordedSlot(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Role = claim.RoleImplementer
+	l, err := g.r.prepareCheckout(spec, workspace.Checkout{}, "write")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := g.r.locatorForPod(l, "keyed-uid")
+	g.store.mu.Lock()
+	g.store.claims = []supervise.Claim{{
+		Project: spec.Project, Issue: spec.Issue, Token: spec.Claim, Role: spec.Role, Generation: spec.Generation, Locator: &loc,
+	}}
+	g.store.mu.Unlock()
+	holders, err := g.r.slotHolders(g.ctx, []string{spec.Issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(holders) != 1 {
+		t.Fatalf("expected exactly one recorded holder in the issue, got %v", holders)
+	}
+	if got := g.r.slotAppRole(holders, SandboxName(spec.Claim), l.slot(), ""); got != claim.RoleTester {
+		t.Fatalf("shared pod inherited key pod's credential role: %s", got)
+	}
+	if got := g.r.slotAppRole(holders, l.name, l.slot(), ""); got != claim.RoleImplementer {
+		t.Fatalf("keyed pod lost its recorded credential role: %s", got)
+	}
+}
+
+func TestPodKeyFallsBackForKeptIssueVolume(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
+	spec := workerSpec(t)
+	l, err := g.r.prepareCheckout(spec, workspace.Checkout{}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.name != SandboxName(spec.Claim) || l.podKey != "test" {
+		t.Fatalf("kept issue volume did not fall back to the issue pod and retain the requested key: %q, %q", l.name, l.podKey)
+	}
+}

@@ -2023,9 +2023,10 @@ func (g *rig) launcher(token claim.Token) {
 
 // launcherSessionOf is the session the runtime holds for token's launcher, or nil.
 func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
-	g.r.launchers.mu.Lock()
-	defer g.r.launchers.mu.Unlock()
-	return g.r.launchers.sessions[token]
+	if pod := g.pod(SandboxName(token)); pod != nil {
+		return g.r.launchers.lookup(token, string(pod.UID))
+	}
+	return nil
 }
 
 // launcherFirstState is the first state a fake launcher reports: its child at generation running,

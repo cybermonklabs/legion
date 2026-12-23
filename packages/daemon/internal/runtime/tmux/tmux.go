@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -69,12 +68,8 @@ type Options struct {
 	// StateDir is the daemon's state directory: the secrets, the claims' gh bundles and the
 	// workspaces live under it.
 	StateDir         string
-	RuntimeTokenFile string
-	PromptComposer   *prompts.Composer
-	ListedModels     []string
-	OverlayGit       string
-	OverlayOrigin    workspace.GitOrigin
-	OverlayReadToken func(context.Context, ghrepo.Repository) (string, error)
+	SessionWork      handle.SessionWork
+	ReviewGit        string
 	ProvisionSession func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
@@ -466,20 +461,12 @@ func New(opts Options) (*Runtime, error) {
 		}
 	}
 	markers, agents := agentMarkers(opts.Launchers)
-	var overlayHost paneuser.Switch
-	if opts.PaneUser != nil {
-		overlayHost = opts.PaneUser.Switch()
-	}
 	r := &Runtime{
-		socket:   "legion-" + opts.Project,
-		stateDir: opts.StateDir,
-		sessionWork: handle.SessionWork{
-			Resolver: handle.New(opts.DispatchURL, opts.RuntimeTokenFile),
-			Prompts:  opts.PromptComposer, Models: opts.ListedModels,
-			ReadRole: handle.NewRoleReader(opts.OverlayGit, opts.OverlayOrigin, overlayHost, opts.OverlayReadToken),
-		},
+		socket:                  "legion-" + opts.Project,
+		stateDir:                opts.StateDir,
+		sessionWork:             opts.SessionWork,
 		provisionSession:        opts.ProvisionSession,
-		reviewGit:               opts.OverlayGit,
+		reviewGit:               opts.ReviewGit,
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,

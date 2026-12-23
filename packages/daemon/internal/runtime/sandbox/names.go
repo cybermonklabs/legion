@@ -512,20 +512,39 @@ const (
 // asked for, its Service's.
 const maxNameLength = 63
 
-// SandboxName is the Sandbox and pod name for an issue, or for the project controller. Every claim
-// of an issue shares it, and its one container; their generations live in each process locator
-// instead. Every claim token of an issue starts with the issue's part, and cutting it
-// (claim.Token.Cut) gives that part whole, whatever the agent's name, a name with a "-" included,
-// and even where an issue name has hyphens. A token Cut does not split names its Sandbox whole:
-// the controller's (claim.ControllerToken), which names no issue, names
-// `legion-<project>-controller`, which no issue's can be: an issue's part always ends in
-// `-<digits>`, and one past dnsName's length in a dash and eight hex digits.
+// SandboxName is the shared Sandbox and pod name for an issue, or for the project controller.
+// Keyed session pods use keyedPodName. Process generations live in each locator.
+// The claim's issue part ends in digits, so it cannot name the project controller's pod.
 func SandboxName(t claim.Token) string {
 	pod := string(t)
 	if issue, _, ok := t.Cut(); ok {
 		pod = issue
 	}
 	return dnsName(pod, maxNameLength)
+}
+
+const keyedPodHashLength = 24
+
+func keyedPodPrefix(t claim.Token) string {
+	return dnsName(SandboxName(t), maxNameLength-len("-pod-")-keyedPodHashLength) + "-pod-"
+}
+
+func keyedPodName(t claim.Token, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return keyedPodPrefix(t) + hex.EncodeToString(sum[:keyedPodHashLength/2])
+}
+
+func sandboxNameForClaim(t claim.Token, name string) bool {
+	if name == SandboxName(t) {
+		return true
+	}
+	if _, _, issue := t.Cut(); !issue {
+		return false
+	}
+	suffix, ok := strings.CutPrefix(name, keyedPodPrefix(t))
+	return ok && len(suffix) == keyedPodHashLength && strings.IndexFunc(suffix, func(c rune) bool {
+		return (c < '0' || c > '9') && (c < 'a' || c > 'f')
+	}) < 0
 }
 
 // launcherRoles is every role a launcher of the runtime can run: every role of its issue pods

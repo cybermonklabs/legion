@@ -43,7 +43,6 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/procgroup",
-        "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/handle",
         "//packages/daemon/internal/runtime/shellprefix",

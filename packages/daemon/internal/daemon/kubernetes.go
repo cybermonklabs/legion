@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -237,12 +238,21 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.PauseStopKept = p.launchRounds.kept
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
+	opts.SessionWork = handle.NewSessionWork(cfg.DispatchURL, cfg.DispatchRuntimeTokenFile, p.prompts, cfg.ListedModels())
 	// A test's own edit of them (overrides.editSandboxOptions), none in production.
 	if o.editSandboxOptions != nil {
 		o.editSandboxOptions(&opts)
 	}
-	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
-		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
+	env := environLookup(o.environment())
+	searchPath, _ := env("PATH")
+	preferredGit, _ := env(toolEnv("git"))
+	git := resolveReviewGit(preferredGit, searchPath)
+	served := p.repositories.servesRepository
+	roleReader := func(apps appauth.Source) handle.RoleReader {
+		return handle.NewRoleReader(git, cfg.GitOrigin, nil, sessionRepositoryReadToken(apps, served))
+	}
+	p.newRuntime = sandboxRuntime(reads.client, opts, served, p.repositories.serving, cfg.RepositoryRenames,
+		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, roleReader, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
@@ -718,11 +728,14 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames,
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
-	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
+	reports *volumeTrimReports, roleReader func(appauth.Source) handle.RoleReader, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		if roleReader != nil {
+			opts.SessionWork.ReadRole = roleReader(apps)
+		}
 		// The project release's mark, which the runtime reads at every act that would make a pod
 		// of the project, so no path that skips the launch check makes one while it holds.
 		opts.ProjectReleaseHolds = held

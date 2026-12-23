@@ -318,6 +318,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
 	ctx = launching(ctx)
 	var checkout workspace.Checkout
+	var podKey string
 	if spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != "" {
 		work, err := r.sessionWork.Resolve(ctx, &spec)
 		if err != nil {
@@ -327,8 +328,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
 		}
 		checkout = handle.Checkout(work)
+		if work.Checkout != nil && work.Checkout.PodKey != nil {
+			podKey = *work.Checkout.PodKey
+		}
 	}
-	l, err := r.prepareCheckout(spec, checkout)
+	l, err := r.prepareCheckout(spec, checkout, podKey)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -591,7 +595,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 					spec.Claim, pod.UID, spec.Issue, spec.Role)
 			}
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
-				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks.Names(slot, spec.Role)))
+				runtime.AwaitsPodUpdate(r.locatorForPod(l, pod.UID), spec.Issue, lacks.Names(slot, spec.Role)))
 		}
 		// The pod is kept, so this role is started as that pod was built rather than as the
 		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an
@@ -627,7 +631,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if !replace && covered {
 		if _, moved := r.movedSessionStore(pod); moved {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Pod:    r.locatorForPod(l, pod.UID),
 				Reason: fmt.Sprintf("pod %s uses a different session store; its update round replaces it", pod.Name),
 			})
 		}
@@ -853,7 +857,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("bind its role launchers to the new pod", err)
 		}
 	}
-	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
+	loc := r.locatorForPod(l, pod.UID)
 	// The start bound and whether the disk is a kept volume are read from the Sandbox the launch
 	// ends on: after a replacement of another disk shape (replaceSupersededSandbox), the new Sandbox
 	// whose volume the pod mounts.
@@ -958,6 +962,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
+	}
+	if l.podKey != "" {
+		r.log.Info("sandbox runtime: session pod placement",
+			"claim", spec.Claim, "generation", spec.Generation, "requestedPodKey", l.podKey,
+			"sandbox", l.name, "sharedPod", l.name == SandboxName(spec.Claim))
 	}
 	// A launch that keeps a pod lacking an entry a launch building the pod now would tell its role
 	// says so once its start is sent, in one line naming every entry it left out, whatever its
@@ -1217,7 +1226,7 @@ func (r *Runtime) pauseStopRecheck(ctx context.Context, l launch, pod *corev1.Po
 func (r *Runtime) pauseStopKeptNow(l launch, pod *corev1.Pod, act, why string, read launchRead) *runtime.AwaitingPodRound {
 	r.log.Debug(pauseStopKeptNowLine, append(l.stopAttrs(pod, act, read), "reason", why)...)
 	return &runtime.AwaitingPodRound{
-		Pod: r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Pod: r.locatorForPod(l, pod.UID),
 		Reason: fmt.Sprintf("the daemon keeps pod %s for a stop of a project's pause: %s, so the launch does not %s and makes no read of every head of its disk; the pod waits for its update round, which replaces it only over a clean read of every head",
 			pod.Name, why, act),
 	}
@@ -1254,7 +1263,7 @@ func (l launch) stopAttrs(pod *corev1.Pod, act string, read launchRead) []any {
 // head too.
 func (r *Runtime) pauseStopKeep(l launch, pod *corev1.Pod, why, act string) *runtime.AwaitingPodRound {
 	return &runtime.AwaitingPodRound{
-		Pod: r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Pod: r.locatorForPod(l, pod.UID),
 		Reason: fmt.Sprintf("a project's pause stopped a role in pod %s, and %s, so the launch does not %s; the pod waits for its update round, which replaces it only over a clean read of every head",
 			pod.Name, why, act),
 	}
@@ -1557,7 +1566,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		return nil
 	}
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Pod:    r.locatorForPod(l, pod.UID),
 		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
 	})
 }
@@ -1621,7 +1630,7 @@ func (r *Runtime) listenerCredential(l *launch, pod *corev1.Pod) error {
 // missed (missing) (dispatchCredential, listenerCredential).
 func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) error {
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Pod:    r.locatorForPod(*l, pod.UID),
 		Reason: fmt.Sprintf("pod %s carries no exchange identity and %s; its update round replaces it", l.name, missing),
 	})
 }

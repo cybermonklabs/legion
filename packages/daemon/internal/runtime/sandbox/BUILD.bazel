@@ -236,6 +236,7 @@ go_test(
         "roleconfig_test.go",
         "schema_test.go",
         "session_fault_test.go",
+        "session_pod_test.go",
         "session_store_test.go",
         "session_writer_test.go",
         "shared_pod_test.go",
