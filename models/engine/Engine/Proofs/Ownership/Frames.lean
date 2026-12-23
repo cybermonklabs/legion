@@ -37,7 +37,7 @@ private theorem replaceMerge {s t : RuleRunner.State} {p e}
   case workerDueSource => exact .workerDueSource _ (by assumption) (by assumption)
   case replaceSilent =>
     exact .replaceSilent { s with merge := other } _ _ _ _ _ (by assumption) (by assumption) (by assumption)
-      (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
   case drain => exact .drain _ (by assumption) (by assumption) (by assumption)
   case dutyInput => exact .dutyInput _ (by assumption) (by assumption)
   case trainInput => exact .trainInput _ (by assumption) (by assumption)

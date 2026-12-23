@@ -67,8 +67,9 @@ private theorem modeFleetFrame (s : RuleRunner.State) (i : IssueId) {t p e}
       funext j
       by_cases h : j = i
       · subst j
-        simp only [ite_eq_left (rfl : i = i), rowAt, Option.map_some, epoch, ← stamp,
+        simp only [rowAt, Option.map_some, epoch, ← stamp,
           show RuleRunner.modeIsA2 t = RuleRunner.modeIsA2 s.mode by unfold RuleRunner.modeIsA2; rw [phase], ← mode]
+        rfl
       · exact ite_eq_right h
 
 private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t)
@@ -92,12 +93,11 @@ private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner
   case acceptReady =>
     cases fact
     case core f =>
+      have owned := everyWriteUsesFactOwner (‹Move _ _ _ _›) f other
       unfold TimedFleet.State.read NativeTiming.acceptReady
       split
-      · cases f <;> first
-        | exact (other rfl).elim
-        | exact everyWriteUsesFactOwner (by assumption) _ other
-      · exact everyWriteUsesFactOwner (by assumption) f other
+      · cases f <;> first | exact (other rfl).elim | exact owned
+      · exact owned
     all_goals first | rfl | exact (other rfl).elim
   case applyStop =>
     cases fact <;> first | rfl | exact (other rfl).elim | next f =>
@@ -189,6 +189,15 @@ private theorem laneFrames {s t p e} (move : RuleRunner.Step Original s p e t) :
   case drain =>
     expose_names
     cases marked : s.gap <;> simp [LaneFrames, marked] <;> grind
+  case expireQueue =>
+    refine ⟨fun _ => ⟨rfl, rfl, rfl, rfl⟩, fun _ _ h notSame => (notSame h).elim,
+      fun _ _ _ changed => (changed rfl).elim, fun _ => ⟨rfl, rfl, rfl⟩, fun _ => rfl,
+      ?_, fun changed => (changed rfl).elim, fun changed => (changed rfl).elim, ?_, rfl, rfl⟩
+    · intro a b actual next changed
+      have same := Option.some.inj (actual.symm.trans next)
+      exact (changed (congrArg RequestTransport.Cursor.wire same)).elim
+    · intro event impossible
+      cases impossible
   all_goals simp [LaneFrames] <;> grind
 
 theorem singleOwner (r : Runner Original) : singleOwnership r := by
