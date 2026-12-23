@@ -139,8 +139,7 @@ func (a *agents) send(conns runtime.Conns, place int) error {
 	if !ok {
 		a.t.Fatalf("no connection for %s", token)
 	}
-	_, err := conn.Prompt(context.Background(), c.Pending.ID, c.Pending.Task)
-	return err
+	return conn.Prompt(context.Background(), runtime.NewSend(c.Pending.ID), c.Pending.Task)
 }
 
 // prompted is the delivery ids the agent at place received with their task's own text, in order.

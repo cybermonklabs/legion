@@ -29,11 +29,11 @@ type Hook struct {
 const HookEventWorkBack = "work_back"
 
 type Config struct {
-	Project string
-	Pods Pods
+	Project    string
+	Pods       Pods
 	IssueLocks *issuelock.Locks
-	Steps  []record.DesignStep
-	Linger time.Duration
+	Steps      []record.DesignStep
+	Linger     time.Duration
 	// how long the backstop of a released pod waits for its owner (ownerBackstopFired).
 	// Zero, as in an engine built without it, imposes no additional delay.
 	WorkerSilence time.Duration
@@ -42,8 +42,8 @@ type Config struct {
 	// the contract entry that adds the Legion plugin's ask for its agent's task, since the daemon
 	// sends no task again because an agent is silent and only a plugin that asks recovers a task
 	// its agent missed. Zero, as in an engine a test builds without it, marks no task.
-	TaskPluginFloor int
-	LaunchFailureLimit int
+	TaskPluginFloor      int
+	LaunchFailureLimit   int
 	ProductionCheckBound time.Duration
 	ProductionCheckRole  claim.Role
 	DefaultSteps         []plan.Step

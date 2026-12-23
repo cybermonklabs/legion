@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-//   - the controller tick can list a worker holding only a news task as silent (SilentPhaseWorker);
+// - the controller tick can list a worker holding only a news task as silent (SilentPhaseWorker);
 func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 	t.Parallel()
 	silent := aSilentImplementer()

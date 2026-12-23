@@ -356,13 +356,13 @@ type RequestDeliver struct {
 	MinPluginContract int
 	// OwnerStep is the run of the acceptance whose owner step the task carries
 	// (Delivery.OwnerStep), nil for every other task.
-	OwnerStep *OwnerStepRun
-	ID        string
-	Branch    string
-	Phase     phase.Phase
-	Generation uint64
-	Entry int64
-	Role claim.Role
+	OwnerStep            *OwnerStepRun
+	ID                   string
+	Branch               string
+	Phase                phase.Phase
+	Generation           uint64
+	Entry                int64
+	Role                 claim.Role
 	PhaseAssignment      bool
 	PhaseAssignmentEntry int64
 	ResendEntry          bool

@@ -15,7 +15,7 @@ func TestMigrationDropsTheSilenceSweepsNotices(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
-	migrateThrough(t, store, 20261222161319)
+	migrateThrough(t, store, 20261223023410)
 	if _, err := store.Pool().Exec(ctx, `insert into issues
 		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'todo', 'A', 1)`); err != nil {

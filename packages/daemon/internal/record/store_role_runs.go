@@ -153,7 +153,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var pending bool
 		var task supervise.Delivery
 		var queued, confirmed, lookOpened *time.Time
-		// owner_step is nullable (migration 20261223015237_delivery_plugin_contract_floor): only the
+		// owner_step is nullable (migration 20261223101324_delivery_plugin_contract_floor): only the
 		// boot's start of an owner step for an architect on an older plugin writes it, under its
 		// delivery's id (supervise.OwnerStepOf).
 		var ownerStep []byte

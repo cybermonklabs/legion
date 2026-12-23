@@ -148,8 +148,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 	return owner, err
 }
 
-//     that entry's task itself (a queued delivery or the owed-entry repair), so the claim
-//     stands level once a turn confirms that task. The entry read is
+// that entry's task itself (a queued delivery or the owed-entry repair), so the claim
+// stands level once a turn confirms that task. The entry read is
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
 	answer, _ := owedOf(c, position, owner)
 	return answer

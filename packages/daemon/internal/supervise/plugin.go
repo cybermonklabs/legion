@@ -188,7 +188,7 @@ type OwnerStepRun struct {
 }
 
 // storedOwnerStep is pending_task_deliveries.owner_step
-// (20261223015237_delivery_plugin_contract_floor): the run of the acceptance whose owner step the
+// (20261223101324_delivery_plugin_contract_floor): the run of the acceptance whose owner step the
 // delivery carries (Delivery.OwnerStep), under that delivery's id. An earlier daemon can replace
 // the row without writing this column, and a run read under another delivery's id is that
 // leftover and says nothing. The store writes and reads the column, and record's role-run read
@@ -228,17 +228,15 @@ func OwnerStepOf(column []byte, id string) (*OwnerStepRun, error) {
 
 // floorHoldReason says why no relaunch of this daemon can bring the claim's session onto a plugin
 // that meets floor, and "" where one can: this daemon can relaunch onto a plugin at all, its own
-// plugin meets the floor, and the claim's launch installs one (InstallsPlugin, read under ctx). A
-// read of the claim's install that fails is the error.
-func (m *Machine) floorHoldReason(ctx context.Context, floor int) (string, error) {
+// plugin meets the floor, and the claim's launch installs one (InstallsPlugin).
+func (m *Machine) floorHoldReason(floor int) string {
 	if !m.deps.PluginRelaunchable || m.deps.PluginContract < floor {
-		return fmt.Sprintf("this daemon installs no Legion plugin of contract %d or later (its configured plugin pair is older, or it installs none), so a relaunch cannot replace the session's plugin; the task waits until the daemon's plugin pair moves to contract %d or later", floor, floor), nil
+		return fmt.Sprintf("this daemon installs no Legion plugin of contract %d or later (its configured plugin pair is older, or it installs none), so a relaunch cannot replace the session's plugin; the task waits until the daemon's plugin pair moves to contract %d or later", floor, floor)
 	}
-	installs, err := InstallsPlugin(ctx, m.claim, m.deps.NoPluginInstall)
-	if err != nil || installs {
-		return "", err
+	if InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
+		return ""
 	}
-	return fmt.Sprintf("the claim's launch installs no Legion plugin (a Claude Code worker under Kubernetes runs its worker image's own), so a relaunch brings back the same plugin; the task waits until the deployment's runtime.kubernetes.image moves to a worker image whose plugin has contract %d or later", floor), nil
+	return fmt.Sprintf("the claim's launch installs no Legion plugin (a Claude Code worker under Kubernetes runs its worker image's own), so a relaunch brings back the same plugin; the task waits until the deployment's runtime.kubernetes.image moves to a worker image whose plugin has contract %d or later", floor)
 }
 
 // gatePluginTask is whether the pending delivery p waits because the claim's session registered
@@ -249,16 +247,14 @@ func (m *Machine) floorHoldReason(ctx context.Context, floor int) (string, error
 // (staleRegistration). Where this daemon can relaunch the claim onto its own plugin, the
 // stale-plugin lane does, since a contract below the floor is not this daemon's (internal/daemon's
 // refreshStalePlugins, refreshPlugin), and the task goes at the ready of the process that relaunch
-// starts (finishReady). Where no relaunch can move the claim's plugin (floorHoldReason), or the
-// read of its install fails, the task stays owed, and one line says why. A claim in an update
-// round is judged after the round, since the round's replacement brings the new process.
+// starts (finishReady). Where no relaunch can move the claim's plugin (floorHoldReason), the task
+// stays owed, and one line says why. A claim in an update round is judged after the round, since
+// the round's replacement brings the new process.
 //
 // sendPending asks this before the stale-plugin check (staleRefusesClaim): the floor holds the
-// task whatever that check would read, so a floored task pays for no read of the claim's install
-// there. The install is read at most once per delivery, within the decision's bound (bounded):
-// floorHeld names the delivery already judged, and each later send of it holds the task and reads
-// nothing.
-func (m *Machine) gatePluginTask(ctx context.Context, p Delivery) bool {
+// task whatever that check would read. Each delivery is judged once: floorHeld names the delivery
+// already judged, and each later send of it holds the task and reads nothing.
+func (m *Machine) gatePluginTask(p Delivery) bool {
 	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
 		return false
 	}
@@ -266,16 +262,7 @@ func (m *Machine) gatePluginTask(ctx context.Context, p Delivery) bool {
 		return true
 	}
 	m.floorHeld = p.ID
-	reading, cancel := m.bounded(ctx)
-	why, err := m.floorHoldReason(reading, p.MinPluginContract)
-	cancel()
-	switch {
-	case err != nil:
-		if ctx.Err() == nil {
-			m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and the read of whether this claim's launch installs a plugin failed, so the task stays owed and is not sent",
-				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "error", err)
-		}
-	case why != "":
+	if why := m.floorHoldReason(p.MinPluginContract); why != "" {
 		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
 			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
 	}

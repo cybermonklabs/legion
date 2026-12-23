@@ -14,9 +14,9 @@ import (
 type SuperviseOp string
 
 type SuperviseRequest struct {
-	Op   SuperviseOp `json:"op"`
-	Tree string      `json:"tree"`
-	Role claim.Role  `json:"role"`
+	Op    SuperviseOp `json:"op"`
+	Tree  string      `json:"tree"`
+	Role  claim.Role  `json:"role"`
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// MinPluginContract is the numbered daemon API contract the start's task needs its session's
@@ -30,48 +30,48 @@ type SuperviseRequest struct {
 	// notice, so a start queued for one acceptance never reaches the architect after that
 	// acceptance ended and a later one of the same generation opened. Only an architect's start
 	// with a task carries one (workflow's olderPluginOwnerStep, the boot's step for an older plugin).
-	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
-	WaitID string `json:"waitId,omitempty"`
-	PlanTask string `json:"planTask,omitempty"`
-	Branch string `json:"branch,omitempty"`
-	Kept *KeptDecisions `json:"kept,omitempty"`
-	Awaiting *Awaiting `json:"awaiting,omitempty"`
-	Generation uint64 `json:"generation"`
-	Phase phase.Phase `json:"phase,omitempty"`
-	Entry int64 `json:"entry,omitempty"`
-	OwedEffect int64 `json:"owedEffect,omitempty"`
-	Obligation *ObligationRef `json:"obligation,omitempty"`
-	ObligationGeneration uint64 `json:"obligationGeneration,omitempty"`
-	News bool `json:"news,omitempty"`
-	ResendEntry bool `json:"resendEntry,omitempty"`
-	ResumeTask bool `json:"resumeTask,omitempty"`
-	RoundNamed bool `json:"roundNamed,omitempty"`
-	RuleResume bool `json:"ruleResume,omitempty"`
-	ReleaseResume bool `json:"releaseResume,omitempty"`
-	NeedsSlot bool `json:"needsSlot,omitempty"`
-	Relaunch bool `json:"relaunch,omitempty"`
-	Assignment string `json:"assignment,omitempty"`
-	FreshSession bool `json:"freshSession,omitempty"`
-	Readmission *Readmission `json:"readmission,omitempty"`
-	Agent plan.AgentID `json:"agent,omitempty"`
-	Linger uint64 `json:"linger,omitempty"`
-	Reason string `json:"reason,omitempty"`
-	TurnStart *time.Time `json:"turnStart,omitempty"`
-	CheckLook int `json:"checkLook,omitempty"`
-	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
-	LookID string `json:"lookId,omitempty"`
-	LookReissue bool `json:"lookReissue,omitempty"`
-	Reported bool `json:"reported,omitempty"`
-	RetroRun uint64 `json:"retroRun,omitempty"`
-	RetroWake bool `json:"retroWake,omitempty"`
-	Pause int64 `json:"pause,omitempty"`
-	Issue string `json:"issue,omitempty"`
-	WakeKind string `json:"wakeKind,omitempty"`
-	StartAt *StartAt `json:"startAt,omitempty"`
-	WakeDetail string `json:"wakeDetail,omitempty"`
-	ExitWake bool `json:"exitWake,omitempty"`
-	AfterSignOff bool `json:"afterSignOff,omitempty"`
-	FirstMessage bool `json:"firstMessage,omitempty"`
+	OwnerStep            *NoticeStep    `json:"ownerStep,omitempty"`
+	WaitID               string         `json:"waitId,omitempty"`
+	PlanTask             string         `json:"planTask,omitempty"`
+	Branch               string         `json:"branch,omitempty"`
+	Kept                 *KeptDecisions `json:"kept,omitempty"`
+	Awaiting             *Awaiting      `json:"awaiting,omitempty"`
+	Generation           uint64         `json:"generation"`
+	Phase                phase.Phase    `json:"phase,omitempty"`
+	Entry                int64          `json:"entry,omitempty"`
+	OwedEffect           int64          `json:"owedEffect,omitempty"`
+	Obligation           *ObligationRef `json:"obligation,omitempty"`
+	ObligationGeneration uint64         `json:"obligationGeneration,omitempty"`
+	News                 bool           `json:"news,omitempty"`
+	ResendEntry          bool           `json:"resendEntry,omitempty"`
+	ResumeTask           bool           `json:"resumeTask,omitempty"`
+	RoundNamed           bool           `json:"roundNamed,omitempty"`
+	RuleResume           bool           `json:"ruleResume,omitempty"`
+	ReleaseResume        bool           `json:"releaseResume,omitempty"`
+	NeedsSlot            bool           `json:"needsSlot,omitempty"`
+	Relaunch             bool           `json:"relaunch,omitempty"`
+	Assignment           string         `json:"assignment,omitempty"`
+	FreshSession         bool           `json:"freshSession,omitempty"`
+	Readmission          *Readmission   `json:"readmission,omitempty"`
+	Agent                plan.AgentID   `json:"agent,omitempty"`
+	Linger               uint64         `json:"linger,omitempty"`
+	Reason               string         `json:"reason,omitempty"`
+	TurnStart            *time.Time     `json:"turnStart,omitempty"`
+	CheckLook            int            `json:"checkLook,omitempty"`
+	CheckOpenedAt        time.Time      `json:"checkOpenedAt,omitzero"`
+	LookID               string         `json:"lookId,omitempty"`
+	LookReissue          bool           `json:"lookReissue,omitempty"`
+	Reported             bool           `json:"reported,omitempty"`
+	RetroRun             uint64         `json:"retroRun,omitempty"`
+	RetroWake            bool           `json:"retroWake,omitempty"`
+	Pause                int64          `json:"pause,omitempty"`
+	Issue                string         `json:"issue,omitempty"`
+	WakeKind             string         `json:"wakeKind,omitempty"`
+	StartAt              *StartAt       `json:"startAt,omitempty"`
+	WakeDetail           string         `json:"wakeDetail,omitempty"`
+	ExitWake             bool           `json:"exitWake,omitempty"`
+	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
+	FirstMessage         bool           `json:"firstMessage,omitempty"`
 }
 
 func (r SuperviseRequest) validateObligation() error {

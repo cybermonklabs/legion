@@ -95,14 +95,14 @@ type Delivery struct {
 	// that run no longer stands open (Deps.StepStands, internal/daemon's stepStands), and the
 	// workflow's owner-step rule passes over an owner holding it only for that run (workflow's
 	// ownerHoldsAcceptanceTask), so a later acceptance of the same generation is still told.
-	OwnerStep *OwnerStepRun
-	Branch string
-	WaitID string
-	Generation uint64
-	Entry int64
-	Role claim.Role
-	PhaseAssignment      bool
-	PhaseAssignmentEntry int64
+	OwnerStep               *OwnerStepRun
+	Branch                  string
+	WaitID                  string
+	Generation              uint64
+	Entry                   int64
+	Role                    claim.Role
+	PhaseAssignment         bool
+	PhaseAssignmentEntry    int64
 	PhaseAssignmentRevision WorkRevision
 	CheckLook               CheckLook
 	LookID                  string

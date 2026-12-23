@@ -1,4 +1,4 @@
--- 20261223015235_drop_worker_silent_notices.up.sql — remove queued notices of silent workers.
+-- 20261223101322_drop_worker_silent_notices.up.sql — remove queued notices of silent workers.
 --
 -- The daemon no longer sends a task or notifies an architect when a phase worker goes silent,
 -- and no longer tells an architect of a worker's long background work: the silence sweep that
@@ -11,7 +11,7 @@
 -- daemons first.
 --
 -- begin;
--- delete from schema_version where version=20261223015235;
+-- delete from schema_version where version=20261223101322;
 -- commit;
 delete from outbox where kind in ('notice', 'controller_notice')
   and payload->>'kind' in ('worker-silent', 'worker-background-stalled');

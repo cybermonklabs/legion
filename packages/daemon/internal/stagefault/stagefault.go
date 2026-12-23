@@ -302,14 +302,14 @@ type droppingConn struct {
 // the transport's loss (supervise's sendOutcome) and charges it nothing.
 var ErrLost = errors.New("stagefault: the send of this task was lost on its way to the session")
 
-func (c droppingConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	switch c.seam.drops(c.token, deliveryID, c.claims) {
+func (c droppingConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	switch c.seam.drops(c.token, send.Delivery, c.claims) {
 	case withhold:
 		message = WithheldPrompt
 	case lose:
-		return "", ErrLost
+		return ErrLost
 	}
-	return c.Conn.Prompt(ctx, deliveryID, message)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 // fault is what the seam does to one send.

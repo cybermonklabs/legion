@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -58,7 +57,7 @@ func TestAMarkedTaskIsNeverSentToAnOlderPluginNoRelaunchCanMove(t *testing.T) {
 	for name, unmovable := range map[string]func(*harness){
 		"its launch installs no plugin": func(h *harness) {
 			h.m.deps.PluginRelaunchable = true
-			h.m.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) { return true, nil }
+			h.m.deps.NoPluginInstall = func(Claim) bool { return true }
 		},
 		"the daemon knows no plugin to relaunch onto": func(h *harness) {
 			h.m.deps.PluginRelaunchable = false
@@ -103,9 +102,9 @@ func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
 	h := floorHarness(t)
 	var reads atomic.Int32
 	h.m.deps.PluginRelaunchable = true
-	h.m.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) {
+	h.m.deps.NoPluginInstall = func(Claim) bool {
 		reads.Add(1)
-		return true, nil
+		return true
 	}
 
 	h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract, ID: "outbox:1"})
@@ -166,11 +165,11 @@ func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) 
 func TestARegistrationBelowAHeldTasksFloorIsAcceptedAndTheTaskStaysHeld(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, floorContract)
-	h.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) { return true, nil }
+	h.deps.NoPluginInstall = func(Claim) bool { return true }
 	h.m.deps.NoPluginInstall = h.deps.NoPluginInstall
 	h.m.deps.PluginRelaunchable = true
 	task := RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract, Row: 7}
-	if err := h.m.StartedBy(h.ctx, task.Row, &task); err != nil {
+	if err := h.m.StartedBy(h.ctx, task.Row, &task, nil); err != nil {
 		t.Fatal(err)
 	}
 	h.must(RequestSpawn{Claim: h.token})

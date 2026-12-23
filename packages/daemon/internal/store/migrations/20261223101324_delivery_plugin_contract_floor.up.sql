@@ -16,7 +16,7 @@
 -- alter table pending_task_deliveries drop column if exists owner_step;
 -- update outbox set payload = payload - array['minPluginContract', 'ownerStep']
 -- where kind = 'supervise' and payload ?| array['minPluginContract', 'ownerStep'];
--- delete from schema_version where version=20261223015237;
+-- delete from schema_version where version=20261223101324;
 -- commit;
 alter table pending_task_deliveries add column plugin_contract_floor jsonb;
 alter table pending_task_deliveries add column owner_step jsonb;

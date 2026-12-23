@@ -65,7 +65,7 @@ func (s *supervision) raisePluginFloors(claims []supervise.Claim, bound time.Dur
 			if !supervised || p.Phase == "" || p.NewsOnly {
 				continue
 			}
-			call, done := context.WithTimeout(pass, bootCallBound())
+			call, done := context.WithTimeout(pass, bootCallBound(pass))
 			err := m.RaisePluginFloor(call, floor, p.ID)
 			done()
 			if err != nil && pass.Err() == nil {
@@ -102,7 +102,7 @@ func (w *workflowRuntime) olderPluginTasks(ctx context.Context, claims []supervi
 			return
 		}
 		fact := intake.OlderPluginTask{Issue: c.Issue, Role: c.Role, Claim: c.Token, Run: c.ServingRun()}
-		call, done := context.WithTimeout(ctx, bootCallBound())
+		call, done := context.WithTimeout(ctx, bootCallBound(ctx))
 		_, err := intake.ApplyFact(call, w.pool, terminalSource, olderPluginTaskEventID(c, floor), fact, w.handlers...)
 		done()
 		if err != nil && ctx.Err() == nil {
