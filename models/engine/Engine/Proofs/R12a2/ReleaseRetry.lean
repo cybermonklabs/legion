@@ -359,7 +359,7 @@ theorem transmissionLeavesOtherDrain {s : RuleRunner.State} {key : EscalationKey
     cases kind <;> try rfl
     change (if decide (id = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
         (f.starts j).any (fun clock => decide (clock.key = key)) then
-      ((world s).dispatch.issues i).map (fun x => ⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+      ((world s).dispatch.issues i).map (fun x => (⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect))
       else none) = none
     simp [Ne.symm other]
   have noCommit : NativeDrain.captureCommit s.fleet f (.start key id) i a = false := by
