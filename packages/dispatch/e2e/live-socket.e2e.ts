@@ -885,12 +885,12 @@ test.describe("page names its build", () => {
   });
 });
 
-// SLOW(>=2s): provisions (when uncached) and serves the pinned historical web bundle, primes a real
+// SLOW(>=2s): unpacks and serves the pinned historical web bundle, primes a real
+// question-map read, advances through the 120 s refusal window, and verifies unsent work and zero
+// automatic reloads or post-refusal question-map reads.
 test("old bundle keeps unsent work when its upgrade is refused", async ({
   context: alice,
 }, testInfo) => {
-  test.setTimeout(300_000);
-
   const provisioning = new AbortController();
   const cancelProvisioning = () =>
     provisioning.abort(new Error("The browser row ended during legacy web provisioning"));
@@ -898,6 +898,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
   const legacy = await ensureLegacyPre6421WebDist(provisioning.signal).finally(() =>
     alice.off("close", cancelProvisioning)
   );
+  alice.once("close", legacy.release);
   const currentEntry = entryChunkOf(webDistOf("a"));
   expect(legacy.dist.entry).not.toBe(currentEntry);
   const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);

@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
@@ -112,6 +113,34 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_single_node_project_key",
+    size = "small",
+    srcs = ["e2e/single-node-project-key.test.ts"],
+    bun_args = ["scripts/e2e/single-node-project-key.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_toolchain_homes",
+    size = "small",
+    srcs = ["e2e/single-node-toolchain-homes.test.ts"],
+    bun_args = ["scripts/e2e/single-node-toolchain-homes.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -212,6 +241,11 @@ exports_files(
 )
 
 exports_files(
+    ["e2e/daemon-go-job.yaml"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
@@ -280,6 +314,8 @@ exports_files(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
 
 # keep
 exports_files(

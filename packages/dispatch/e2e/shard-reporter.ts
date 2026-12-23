@@ -122,6 +122,8 @@ function placementUnits(
 export default class ShardReporter implements Reporter {
   private lists?: { readonly dir: string; readonly leg: string; readonly setups: Set<string> };
 
+  constructor(private readonly options: { readonly weightsFile?: string } = {}) {}
+
   printsToStdio(): boolean {
     return false;
   }
@@ -148,7 +150,9 @@ export default class ShardReporter implements Reporter {
       this.writeList("selection", suite);
     }
     if (shard.total === 1) return;
-    const weights = JSON.parse(readFileSync(weightsFile, "utf8")) as ShardWeights;
+    const table = this.options.weightsFile ?? "shard-weights.json";
+    const input = this.options.weightsFile ? new URL(table, import.meta.url) : weightsFile;
+    const weights = JSON.parse(readFileSync(input, "utf8")) as ShardWeights;
     const { loads, placed } = placeUnits(placementUnits(suite, setups), weights, shard.total);
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
@@ -175,10 +179,12 @@ export default class ShardReporter implements Reporter {
       `shard ${shard.current} of ${shard.total}, placed by measured row time: ${rows} rows in ` +
         `${mine.length} units, ${Math.round(loads[shard.current - 1] ?? 0)} s of row time ` +
         `expected of the run's ${Math.round(total)} s; ${estimated} of these rows are in files ` +
-        "e2e/shard-weights.json has no entry for, placed by their project's median row\n"
+        `e2e/${table} has no entry for, placed by their project's median row\n`
     );
-    for (const warning of tableWarnings(weights.source.read, new Date(), rows, estimated)) {
-      process.stderr.write(`::warning title=shard ${shard.current} row-time table::${warning}\n`);
+    if (!this.options.weightsFile) {
+      for (const warning of tableWarnings(weights.source.read, new Date(), rows, estimated)) {
+        process.stderr.write(`::warning title=shard ${shard.current} row-time table::${warning}\n`);
+      }
     }
   }
 

@@ -54,9 +54,6 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 			"kind": graphstore.TuplePreventedBy, "action": "append", "to": rig.otherIssueCheck,
 		}, "alice")
 	}()
-	// The append's own backend, not a settlement or another session queued behind the retirement,
-	// is the one whose queue entry shows the append was held by the retirement's transaction.
-	// WaitForQueuedBehind counts any lock that transaction holds, so it does not name which one.
 	appended, early := storetest.WaitForQueuedBehind(t, tx, appendPID, answered)
 	if early {
 		t.Errorf("the append to %s answered %d %s while the retirement of its check's document was still open, want it held behind the retirement until its commit",

@@ -68,17 +68,6 @@ B=$W/e2e-bin
 mkdir -p "$B"
 if [ "$BS_STACK" = real ]; then
   t=$(date +%s)
-  legacy=$(sed -n '/name = "legacy_web_dist"/,/)/s/.*commit = "\([0-9a-f]\{40\}\)".*/\1/p' "$tree/packages/dispatch/BUILD.bazel" | head -n 1)
-  [[ $legacy =~ ^[0-9a-f]{40}$ ]] || fail_setup "BUILD.bazel names no legacy_web_dist commit"
-  git init -q --bare "$W/legacy-repo" && git -C "$W/legacy-repo" fetch -q --depth=1 "$repo" "$legacy" || fail_setup "fetch legacy $legacy"
-  mkdir -p "$W/legacy-bin" "$W/legacy-home" "$W/legacy-tmp"
-  for name in bun bunx node; do ln -sfn "$W/bin/bun" "$W/legacy-bin/$name"; done
-  PATH="$W/legacy-bin:/usr/bin:/bin" HOME="$W/legacy-home" TMPDIR="$W/legacy-tmp" BUN_INSTALL_CACHE_DIR="$W/legacy-bun-cache" DO_NOT_TRACK=1 NO_COLOR=1 \
-    "$tree/packages/envoy/scripts/build-dispatch-build.sh" --commit "$legacy" --web-only --repo "$W/legacy-repo" --out "$W/legacy" > "$W/legacy.log" 2>&1 \
-    || { tail -n 40 "$W/legacy.log"; fail_setup "legacy web build of $legacy"; }
-  say "legacy web dist of ${legacy:0:12} built in $(( $(date +%s) - t )) s"
-
-  t=$(date +%s)
   cp "$W/plants/cover_control.go" "$tree/packages/envoy/cmd/dispatch/zz_browserselect_cover.go" || fail_setup "plant the Go socket"
   cd "$tree/packages/envoy" || fail_setup "cd packages/envoy"
   dispatch_tags=(-tags testhooks)
@@ -132,7 +121,7 @@ for spec in "${specs[@]}"; do spec_args+=("(^|/)$(printf '%s' "$spec" | sed 's/[
 export TMPDIR=$W/tmp
 if [ "$BS_STACK" = real ]; then
   export DISPATCH_E2E_WEB_DIST=$dist DISPATCH_E2E_SERVER_BIN=$B/dispatch DISPATCH_E2E_ISSUER_BIN=$B/dev-oidc-issuer \
-    DISPATCH_E2E_BROKER_BIN_DIR=$B DISPATCH_E2E_LEGACY_WEB_DIST=$W/legacy/web
+    DISPATCH_E2E_BROKER_BIN_DIR=$B
   DISPATCH_E2E_PG_CONNECTIONS=$("$B/connections") || fail_setup "connections"
   export DISPATCH_E2E_PG_CONNECTIONS
 fi
@@ -211,10 +200,10 @@ fi
 export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt
 mkdir -p "$W/gocover" "$W/rt"
 if [ "$BS_STACK" = real ]; then
-  suite=(--target $((900 + BS_SHARD)) full real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((900 + BS_SHARD)) real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 else
   export TEST_SRCDIR=/
-  suite=(--target $((800 + BS_SHARD)) full stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((800 + BS_SHARD)) stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 fi
 t=$(date +%s)
 say "suite starts"

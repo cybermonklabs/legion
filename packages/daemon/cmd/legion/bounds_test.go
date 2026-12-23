@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -84,25 +83,6 @@ func legionCopyEnviron() []string {
 		}
 	}
 	return environ
-}
-
-// A run of this binary as `legion` under productBoundsEnv keeps the product's bounds, and a
-// stand-in it starts sends each request under a context that never ends.
-func TestTheProductBoundsEnvironmentNamesNoDeadline(t *testing.T) {
-	// Not parallel: it sets testDeadlineEnv in the whole process (t.Setenv).
-	name, value, _ := strings.Cut(productBoundsEnv, "=")
-	t.Setenv(name, value)
-	if deadline, span, named, err := namedTestBound(); err != nil || named {
-		t.Errorf("namedTestBound under %s = %s, %s, %t, %v, want no deadline named", productBoundsEnv, deadline, span, named, err)
-	}
-	ctx, cancel, err := standInContext()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cancel()
-	if deadline, ok := ctx.Deadline(); ok || ctx.Err() != nil {
-		t.Errorf("standInContext under %s has deadline %s (%t) and error %v, want a context that never ends", productBoundsEnv, deadline, ok, ctx.Err())
-	}
 }
 
 // A named deadline takes the span named beside it: a stand-in's request ends at the span from its

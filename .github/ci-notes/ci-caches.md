@@ -886,6 +886,34 @@ A job that runs no setup-bazel keeps setup-go, because it would otherwise start 
 `targets` restores the shared Bazel repository cache and starts the remote cache, as the test legs do: its selection runs `ci-executed` and the graph checks through `bazel run`, and without the cache it built them and the Go builder from nothing on every run, 43 s of a 145 s job in run 49183301731, while every leg waited on it.
 `.github/scripts/ci-targets/impacted.sh` runs bazel-diff between base and head on the pull_request route and stores no diff result between runs; the other routes select every test.
 
+## The Linux Bazel runner image
+
+Linux Bazel actions use the compiler, linker, and glibc headers and libraries
+from the Zig toolchain pinned in `MODULE.bazel`. Bazel does not configure a
+host C/C++ compiler on Linux. Cache entries are still specific to the target
+architecture.
+
+The row built from `.github/runner-image/runner.Dockerfile` in [the CI image manifest](../ci-images.yaml)
+pins the published `linux/amd64` and `linux/arm64` image. It contains Bazelisk,
+the verified Bazel binary, Git, Go, Bun, and the Zig archive for that architecture.
+No CI job uses this image yet.
+
+From a checkout readable by UID 1001, run:
+
+```sh
+registry=$(yq -r '.registry' .github/ci-images.yaml)
+digest=$(yq -r '.images[] | select(.built == ".github/runner-image/runner.Dockerfile") | .digest' .github/ci-images.yaml)
+docker run --rm -v "$PWD:/src:ro" -w /src "$registry@$digest" \
+  bazel build --config=ci --spawn_strategy=processwrapper-sandbox \
+  //packages/envoy/internal/dispatch/boardrank:boardrank_test
+```
+
+To rebuild it, dispatch the **Build CI Image** workflow for
+`.github/runner-image/runner.Dockerfile` with `.github/runner-image` as its
+context. Record its published digest in the manifest. When changing a
+Bazel, Bazelisk, or Zig pin, update the image's version and download digest
+alongside the Bazel configuration.
+
 ## The Bazel caches
 
 Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and restores it from the Actions cache.

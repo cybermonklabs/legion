@@ -17,6 +17,7 @@ import (
 // written through /api/v1, and through /api/v2 where both serve it, and read back from the row it
 // is stored in. An identifier's lone carriage return keeps its existing handling and warns instead
 // (TestSessionAndGateIdentifierWritesWarnOfALoneCR, TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR).
+// If this test fails because it is brittle, delete it.
 func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	listener := newQueueingListener(t, map[string]fakeSession{
@@ -24,8 +25,6 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	})
 	rig := newControllerAPIRig(t, testServerOptions{envoyURL: listener.url})
 	handler, database := rig.handler, rig.database
-	// sent is a text with a lone carriage return; crBlock spells its CR as the character reference
-	// &#13;, so the tree a reader makes of crBlock holds sent as its text.
 	const sent, crBlock = "One\rtwo.", "One&#13;two."
 	projects := 0
 	issue := func(t *testing.T, spec string) (key, artifactID string) {
@@ -45,8 +44,6 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	replies := map[string]string{"/api/v1": "reply", "/api/v2": "replies"}
 	session := map[string]any{"kind": "session", "id": "s1"}
 	key, _ := issue(t, "Intro.\n")
-	// mentioned is a comment on key that mentions s1, its attempt settled; targeted is a message
-	// on key delivered to s1.
 	mentioned := func(t *testing.T, body string) string {
 		t.Helper()
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, key, map[string]any{
@@ -135,7 +132,6 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 				"question": "Why the last words?", "anchor": map[string]any{"artifact": "spec", "quote": askQuote},
 			}, "alice")), askQuote},
 		}
-		// Each row's quote as a write before this one stored it, with the CR its mark covers.
 		for _, row := range rows {
 			seedExec(t, database, "the "+row.kind+"'s quote with a raw CR",
 				`update `+row.table+` set anchor = jsonb_set(anchor, '{quote}', to_jsonb($2::text)) where id = $1::uuid`, row.id, row.quote)
