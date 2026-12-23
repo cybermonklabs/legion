@@ -316,12 +316,10 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 // reportNoRecordWake reports the wake of sessionID for a message nothing read: a session with no
 // record whose message no Legion daemon took (decideNoRecordAgentMessage), or a copy this
 // listener held for the session's own consumer that the consumer did not take, or could not hold
-// (decideConsumerCopy), which makes no hand-off and passes no entry read. It makes one attempt the
-// stream must store on the
-// shared wake subject and, where the session's registry entry names a project, on that project's
-// (storeAgentWake), and settles the message on its answer. The project is the one the entry read
-// names (read, the hand-off's read of it), or, where the hand-off made no read, the one a read
-// made here names, bounded by legionRegistryReadBound on cfg's clock, which can add that bound to
+// (decideConsumerCopy), which makes no hand-off and passes no entry read. On a non-host listener
+// it attempts the shared copy and any required project copy (storeAgentWake). A host counts and
+// drops the report, then acknowledges the original. The project comes from the hand-off's read,
+// or from one read here, bounded by legionRegistryReadBound on cfg's clock, which can add that bound to
 // one delivery of a message no session and no daemon answers (agentWakeProject); a wake of no
 // known project is counted (wakesWithoutProjectMetric). The report is keyed on item's dedupe key,
 // the stored message's (agentWakeID), as the send route's report of the same message is
@@ -330,8 +328,8 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 // decide it, and a copy it already held under that key counts as stored. A stored
 // report is logged and counted delivery_status="wake_reported", and the message is acknowledged;
 // its attempt entry stays, so a redelivery an acknowledgement lost on the wire brings is an
-// attempt-dedupe skip and reports no second wake. A report the stream did not store both copies
-// of sends the message back for the agent wait, so its next delivery reads the record again and
+// attempt-dedupe skip and reports no second wake. A report missing a required copy sends the
+// message back for the agent wait, so its next delivery reads the record again and
 // tries the report again; it takes a free slot when there is one, and is sent back whether or not
 // it got one. At the stream's last delivery (consumerMaxDeliver), or with nothing that redelivers
 // or bounds the message - a core delivery, or metadata that does not parse - a report not stored
@@ -355,9 +353,21 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
+	if cfg.wakeStore.countHostDrop(wakeKindAgent) {
+		const status = "wake_dropped_by_host"
+		applyDeliveryOutcome(cfg, item, deliveryOutcome{
+			sessionID:    sessionID,
+			metricStatus: status,
+			log: func(logger *logging.Logger) {
+				logger.DeliveryLog(slog.LevelInfo, "host listener dropped the agent wake", sessionID, item.Topic, item.EventID, status)
+			},
+		})
+		message.finalize(false)
+		return
+	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
-	err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
+	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

@@ -1057,29 +1057,29 @@ listener or a listener of an earlier release reports none. The listener also pub
 `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
-The listener stores each wake of a known project a second time, on that project's own wake
-subject, `notifications.legion.<project>.wake`, so that a daemon can read its own project's wakes
+A non-host listener stores a known project's wake a second time, on the project's own subject,
+`notifications.legion.<project>.wake`, so a daemon can read that project's wakes
 there. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
 The shared copy's stream message id is the report's key, and the project copy's is that key, a
 colon and the project's subject.
-A report counts as stored only when both copies are stored.
+If the report requires both copies, it counts as stored only after the stream stores both.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
-entry. One message to a gone session stores one `agent_message` wake on each
-subject, whichever listeners judge it. A wake of no project the listener knows, of a role that is
-not a Legion role or of a session whose entry is missing or could not be read, goes on
-`notifications.legion.wake` alone, and the listener counts it on
+entry. Non-host listeners use one key for an `agent_message` report on each eligible subject,
+whichever listener raises it. A non-host listener stores a wake whose project it does not know on
+`notifications.legion.wake` alone. A role with no Legion project or a session whose entry is
+missing or unreadable can raise such a wake. The listener counts it on
 `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
 `no_entry` or `unread`); the five possible series read 0 from the listener's start.
 `unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
 not decode.
-Each listener counts each no-project wake it decides, whether or not the publish succeeds.
-`listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
-start and every five minutes.
-So a daemon that reads only
-`notifications.legion.wake`, as every daemon does today, still gets every wake and every
-`listener_ready`. The listener's publish route refuses every wake subject, the shared one and each
+A host listener (`ENVOY_LISTENER_ROLE=host`) counts and drops all project wake reports, even if the
+project is public or unknown. It acknowledges the original message. In both modes `listener_ready`
+names no project and goes only on `notifications.legion.wake`, at startup and every five minutes.
+A host's readiness report does not mean it stores project wakes.
+
+The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
@@ -1206,7 +1206,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
 | `ENVOY_SENDER_MESSAGE_BURST` | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no rate, or with a rate of `0`, it refuses startup, and so does any other value. |
 | `ENVOY_CONSUMER_NAMES` | How the listener names its session consumers and its own durable: `fixed`, the default and the value when unset, keeps `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call until that bucket, its sentinel and the cutover's marker exist. `/healthz` reports it as `consumer_names`. Any other value refuses startup. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): run `fresh` before that and its start's durable check is refused and it exits; and run the session consumers' convert before that, and its refused read of the marker counts as no marker, so it creates its converted `listener-<machine id>` again. |
-| `ENVOY_LISTENER_ROLE` | `host` for a host's listener, which connects as the NATS user that host's sessions share; unset otherwise. Such a listener runs fixed names for good and reads no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. That user may not create or change a stream, so such a listener reads `ENVOY_NOTIFICATIONS` at its start and ends naming it when the server holds none; a listener of a user of its own makes it. It also refuses `ENVOY_SESSION_MAX_AGE` and adopts the age the session bucket carries. Any other value refuses startup. |
+| `ENVOY_LISTENER_ROLE` | `host` selects host mode, independent of the NATS user; unset otherwise. Host mode uses fixed consumer names and reads no cutover marker. Setting `ENVOY_CONSUMER_NAMES=fresh` or `ENVOY_SESSION_MAX_AGE` alongside it refuses startup and names both settings. The listener adopts the session bucket's age. A listener with a user of its own must first create `ENVOY_NOTIFICATIONS` and the required buckets. A host listener does not create or change the stream and refuses startup if the notification stream is absent. It drops project wakes and writes only `listener_ready` on the shared wake subject. Any other role value refuses startup and names `ENVOY_LISTENER_ROLE`. |
 | `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
 | `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe, a deregistration and an edge listener's registration release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: a horizon only the listener carries has Dispatch count an event sent to a holder the listener still calls `unresponsive`, with nothing sent ([Live, unresponsive, gone](#live-unresponsive-gone)). |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |

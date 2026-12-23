@@ -2302,7 +2302,14 @@ func main() {
 	// topic (natsgrant.Edge), so its send routes report no wake, and its agent path leaves the
 	// wake to the shared listeners (reportNoRecordWake).
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
+	var wakeStorage wakeStore
+	if cfg.HostListener {
+		wakeStorage.hostDropped = met.NewCounter("envoy_listener_host_wakes_dropped_total",
+			"Project wake reports dropped in host mode")
+		for _, kind := range []string{wakeKindRole, wakeKindAgent, wakeKindFollowed} {
+			wakeStorage.hostDropped.Declare([2]string{"kind", kind})
+		}
+	}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)

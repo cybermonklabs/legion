@@ -56,8 +56,8 @@ type Service struct {
 	ConsumerNames consumernames.Mode
 	// HostListener is ENVOY_LISTENER_ROLE=host (bus.ParseListenerRole): the listener of a host,
 	// connecting as the NATS user its sessions share, which runs fixed names for good, reads no
-	// cutover marker and owns no stream. The fresh naming mode and ENVOY_SESSION_MAX_AGE are
-	// refused beside it.
+	// cutover marker and owns no stream. Its only wake report is listener_ready.
+	// The fresh naming mode and ENVOY_SESSION_MAX_AGE are refused beside it.
 	HostListener bool
 	// EdgeProjects is ENVOY_EDGE_PROJECTS (parseEdgeProjects): the project keys an edge listener
 	// serves, sorted, each once. Non-empty is edge mode, in which the listener runs under the edge

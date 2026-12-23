@@ -382,7 +382,8 @@ GROUPS = [
         "TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound",
         "TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete",
         "TestHealthz_Starting_Returns200WithJSON",
-        "TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny",
+        "TestHostWakeStartupSuppressesProjectReports",
+        "TestHostWakeSweepAndFollowedReportsSettleWithoutStoring",
         "TestIdempotencyKey_BackwardsCompat",
         "TestIdempotencyKey_Send",
         "TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane",
@@ -610,6 +611,7 @@ GROUPS = [
         "TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment",
         "TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx",
         "TestVersionAtLeastComparesEachPartAsANumber",
+        "TestWakeReportsRespectAProjectPublishDeny",
         "TestWithEveryWebhookProviderEnabledGhostWisprAnswers404",
     ],
     [

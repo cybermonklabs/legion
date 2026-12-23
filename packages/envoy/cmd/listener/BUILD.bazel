@@ -845,6 +845,7 @@ go_test(
         "unsubscribe_filter_loss_test.go",
         "wake_copies_test.go",
         "wake_dual_publication_test.go",
+        "wake_host_mode_test.go",
         "wake_key_test.go",
         "wake_test.go",
         "wake_without_project_test.go",

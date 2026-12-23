@@ -1,14 +1,14 @@
 kind: Changed
 body: |-
-  The listener stores each wake report of a known Legion project twice: on
+  A non-host listener stores each wake report of a known Legion project twice: on
   `notifications.legion.wake`, as before, and on that project's own wake subject,
   `notifications.legion.<project>.wake`, so the stream holds a second copy of each such wake. The
   two copies are one envelope with one event id, but for its topic, which names the subject that
   holds the copy. A role wake's project comes from its role's name, and an agent or followed-topic
-  wake's from the session's entry in the Legion agent registry. A wake of no project the listener
-  knows, and `listener_ready`, stay on `notifications.legion.wake` alone, so a daemon that reads
-  only that subject, as every daemon does today, still gets every wake and needs no change. The
-  listener counts each wake of no known project on the new counter
+  wake's from the session's entry in the Legion agent registry. A non-host listener stores a
+  wake of no known project on `notifications.legion.wake` alone. Both listener modes store
+  `listener_ready` on that subject, but a host listener stores no project wakes. A non-host
+  listener counts each wake of no known project on
   `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
   `no_entry` or `unread`), and each of its five series reads 0 from the listener's start. Each
   listener counts its own decisions, whether or not the publish succeeds. An agent wake is keyed

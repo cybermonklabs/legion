@@ -73,10 +73,9 @@ type ListenerConfig struct {
 	AgentSecretsURL      string
 	AgentSecretsAudience string
 	PublicURL            string
-	// HostListener renders ENVOY_LISTENER_ROLE=host (bus.ListenerRoleEnvVar): the listener of a
-	// host, connecting as the NATS user that host's sessions share (HostPermissions), which runs
-	// fixed consumer names for good and reads no cutover marker its user may not read. host:Listener
-	// sets it only under its hostUser input; every other listener leaves it false and renders no role.
+	// HostListener selects host mode (bus.ListenerRoleEnvVar), regardless of credential:
+	// fixed names, no cutover-marker read, and only readiness on the wake subject.
+	// host:Listener sets this under its hostUser input.
 	HostListener bool
 	// ConsumerNames is how the listener names the JetStream consumers it creates,
 	// EnvConsumerNames: "fixed" or "fresh". "" leaves the variable unset, and the listener then

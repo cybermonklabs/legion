@@ -263,13 +263,11 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
-// LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
-// on: a message published to a role topic with no live holder, a message sent to the agent
-// subject of a session that is gone, a message published on a topic a gone session follows, and
-// the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
-// under notifications.legion.>, which the stream already carries, so it is retained with no stream
-// change and no new grant. Only the listener sees these, and it does not know which daemon owns a
+// LegionWakeTopic is the shared topic for listener_ready in both modes and for wakes from
+// non-host listeners: role messages with no live holder, messages to a gone agent session,
+// and messages on topics a gone session follows. A non-host listener also stores a known
+// project's wake on notifications.legion.<token>.wake (contracts.LegionWakeSubject).
+// Both forms are retained under notifications.legion.>. The listener does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
 // released claim of its own project. The listener's publish route refuses each wake subject to its
 // callers (IsLegionWakeSubject).

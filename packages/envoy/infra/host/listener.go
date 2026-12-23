@@ -50,7 +50,8 @@ type ListenerArgs struct {
 	// default false; true only for a listener whose NATS user is a host-kind entry, the user its
 	// host's sessions share (core.HostPermissions, natsgrant.Host): it renders
 	// ENVOY_LISTENER_ROLE=host, and that listener runs fixed consumer names for good and reads no
-	// cutover marker its user may not read. Unset, the listener renders no role and reads the
+	// cutover marker its user may not read. Host mode reports readiness and drops project wake
+	// reports, independent of the credential. Unset, the listener renders no role and reads the
 	// marker, and a read its grant refuses is no marker.
 	HostUser *bool `pulumi:"hostUser,optional"`
 }

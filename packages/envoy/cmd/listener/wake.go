@@ -243,10 +243,9 @@ const (
 	wakeCauseUnread = "unread"
 )
 
-// wakesWithoutProjectMetric counts wake decisions for which this listener knew no project, by kind
-// and cause (wakeProject). These reports go on the shared wake subject alone. Each listener counts
-// each wake it decides, whether its publish succeeds or not, so one message the send route and two
-// durables judge can count three times.
+// wakesWithoutProjectMetric counts unresolved non-host wake decisions by kind and cause.
+// On a non-host listener, the shared subject carries those reports. The counter counts
+// each decision, even when two listeners decide the same wake or a publish fails.
 const wakesWithoutProjectMetric = "envoy_listener_wakes_without_project_total"
 
 // wakesWithoutProjectSeries are the series of wakesWithoutProjectMetric: each kind of wake a
@@ -270,38 +269,44 @@ var wakesWithoutProjectSeries = []struct{ kind, cause string }{
 // appearing at its first wake (metrics.Counter.Declare).
 func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(wakesWithoutProjectMetric,
-		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode); reports go on notifications.legion.wake alone")
+		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode)")
 	for _, series := range wakesWithoutProjectSeries {
 		counter.Declare([2]string{"kind", series.kind}, [2]string{"cause", series.cause})
 	}
 	return counter
 }
 
-// wakeProject is the project a wake report is stored for beside the shared wake subject: token,
-// the Legion project token whose wake subject (contracts.LegionWakeSubject) takes the report's
-// project copy, or, where the listener knows no project for the report, cause, the reason it knows
-// none (wakeCauseNotALegionRole, wakeCauseNoEntry, wakeCauseUnread), under which the report is
-// counted (count). The zero wakeProject is listener_ready's, which names no project: stored on
-// the shared subject alone and counted under no cause. The listener puts each project's copy, a
-// private project's included, on the lane of contracts.LegionWakeSubject.
+// wakeProject names the project copy of a non-host wake, or why the project could not be resolved.
+// listener_ready has neither a project nor an unresolved-project reason.
 type wakeProject struct {
 	token string
 	cause string
 }
 
+// wakeStore shares the startup wake policy across the listener's report producers.
 type wakeStore struct {
-	sharedOnly bool
+	// Only host mode has a drop counter. All of its producers use the same counter.
+	hostDropped *metrics.Counter
 }
 
-func (s wakeStore) projectSubject(project wakeProject) string {
-	if project.token == "" || s.sharedOnly {
+// countHostDrop records a report suppressed by host mode before any project lookup.
+func (s wakeStore) countHostDrop(kind string) bool {
+	if s.hostDropped == nil {
+		return false
+	}
+	s.hostDropped.Inc([2]string{"kind", kind})
+	return true
+}
+
+func (p wakeProject) subject() string {
+	if p.token == "" {
 		return ""
 	}
-	return contracts.LegionWakeSubject(project.token)
+	return contracts.LegionWakeSubject(p.token)
 }
 
-func (s wakeStore) subjects(project wakeProject) []string {
-	if subject := s.projectSubject(project); subject != "" {
+func (p wakeProject) subjects() []string {
+	if subject := p.subject(); subject != "" {
 		return []string{bus.LegionWakeTopic, subject}
 	}
 	return []string{bus.LegionWakeTopic}
@@ -418,12 +423,12 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 // A report is stored once all its required copies are. A duplicate answer counts as stored, so
 // a retry stores no second copy. held says whether the stream already held the last required
 // copy, shared or project (logStoredWake).
-func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
+func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
 	shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 	if err != nil {
 		return false, fmt.Errorf("store the copy on %s: %w", bus.LegionWakeTopic, err)
 	}
-	subject := s.projectSubject(project)
+	subject := project.subject()
 	if subject == "" {
 		return shared.Duplicate, nil
 	}
@@ -458,7 +463,7 @@ func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client 
 // stored first, the durable's agent wake of that message (agentWakeID). Either is logged as already
 // stored (logStoredWake). A wake the daemon has taken already is taken no second time: its mark's
 // key is the report's event id, which both copies carry.
-func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
+func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
 	if client == nil {
 		return
 	}
@@ -470,8 +475,8 @@ func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, 
 	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudgetBound())
 	defer cancel()
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
-		if held, err := s.storeWakeCopies(ctx, clk, client, item, project); err == nil {
-			s.logStoredWake(logger, report, key, project, attempt, held)
+		if held, err := storeWakeCopies(ctx, clk, client, item, project); err == nil {
+			logStoredWake(logger, report, key, project, attempt, held)
 			return
 		} else if ctx.Err() != nil || errors.Is(err, bus.ErrPublishDenied) {
 			logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
@@ -506,9 +511,9 @@ func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, 
 // released role and no second one (TakePodWake). A copy the stream already held under that key
 // counts as stored, as one it stores does (storeKeyedWake). A report wakeReportEnvelope cannot
 // build answers an error, as one the stream did not store does.
-func (s wakeStore) storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID, dedupeKey string, project wakeProject) error {
+func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID, dedupeKey string, project wakeProject) error {
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
-	return s.storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, dedupeKey), project)
+	return storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, dedupeKey), project)
 }
 
 // publishWithinBudget makes one stored publish of item on subject under msgID, bounded by
@@ -527,14 +532,14 @@ func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Cl
 // published line: an attempt that stores its last copy and loses that copy's acknowledgement
 // fails, the next attempt meets the copy as a duplicate (held) and logs the report as already
 // stored, and where no attempt follows, this function never logs the report.
-func (s wakeStore) logStoredWake(logger *logging.Logger, report wakeReport, key string, project wakeProject, attempt int, held bool) {
+func logStoredWake(logger *logging.Logger, report wakeReport, key string, project wakeProject, attempt int, held bool) {
 	msg := "legion wake report published"
 	if held {
 		msg = "legion wake report was already stored"
 	}
 	logger.Info(msg, slog.String("kind", report.Kind),
 		slog.String("role", report.Role), slog.String("session", report.Session), slog.String("topic", report.Topic),
-		slog.Int("attempts", attempt), slog.String("dedupe_key", key), slog.Any("subjects", s.subjects(project)))
+		slog.Int("attempts", attempt), slog.String("dedupe_key", key), slog.Any("subjects", project.subjects()))
 }
 
 // agentWakeID is the message id and the dedupe key of the agent wake report of sessionID for the
@@ -578,14 +583,14 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // subjects made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck),
 // is such a report.
 func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
-	if client == nil {
+	if client == nil || s.countHostDrop(wakeKindRole) {
 		return
 	}
 	key := sweptRoleWakeID(role, now)
 	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
 	project := roleWakeProject(role)
 	project.count(withoutProject, wakeKindRole)
-	if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
+	if err := storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 			slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
 			slog.Int("attempts", 1), slog.String("dedupe_key", key), slog.String("error", err.Error()))
@@ -598,16 +603,16 @@ var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 // wakeReportAttemptBound on clk and by lifetime. The key identifies the shared copy and its
 // envelope (keyedEventID). The two success lines
 // distinguish a new report from one JetStream already holds (logStoredWake).
-func (s wakeStore) storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
+func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}
-	held, err := s.storeWakeCopies(lifetime, clk, client, item, project)
+	held, err := storeWakeCopies(lifetime, clk, client, item, project)
 	if err != nil {
 		return err
 	}
-	s.logStoredWake(logger, report, key, project, 1, held)
+	logStoredWake(logger, report, key, project, 1, held)
 	return nil
 }
 
@@ -650,17 +655,14 @@ func (r *wakeReporter) clk() clock.Clock {
 	return r.clock
 }
 
-// report publishes one report under key off the caller's path (publishWakeReport), stored for the
-// project project answers, which it asks on the report's own goroutine, under the reporter's
-// lifetime and on its clock, so a registry read it makes delays no answer of its caller's: a
-// report of no known project is counted on withoutProject. The caller is writing a 404 the report
-// owes nothing, and every role send that no holder and no daemon took raises one — including the
-// common case where no daemon holds a released claim of that role at all — so publishing it
-// inline would put the report's retries in front of each of those 404s.
-func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) {
-	if r == nil || r.client == nil {
+// report counts and drops a host wake without a project lookup. In non-host mode it
+// looks up the project and publishes off the caller's path so neither a registry read
+// nor a publish retry delays the caller's answer.
+func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, reportKey func() string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) {
+	if r == nil || r.client == nil || r.store.countHostDrop(report.Kind) {
 		return
 	}
+	key := reportKey()
 	select {
 	case r.slots <- struct{}{}:
 	default:
@@ -674,7 +676,7 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 		defer func() { <-r.slots }()
 		decided := project(r.lifetime, r.clk())
 		decided.count(withoutProject, report.Kind)
-		r.store.publishWakeReport(r.lifetime, r.clk(), r.client, logger, report, key, decided)
+		publishWakeReport(r.lifetime, r.clk(), r.client, logger, report, key, decided)
 	}()
 }
 
@@ -689,9 +691,8 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 	if d == nil || role == "" {
 		return
 	}
-	project := roleWakeProject(role)
-	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
-		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
+	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID,
+		func(context.Context, clock.Clock) wakeProject { return roleWakeProject(role) }, d.wakesWithoutProject)
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent
@@ -707,26 +708,25 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID, dedupeK
 	if d == nil || sessionID == "" {
 		return
 	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, dedupeKey),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID},
+		func() string { return agentWakeID(sessionID, dedupeKey) },
 		func(ctx context.Context, clk clock.Clock) wakeProject {
 			return agentWakeProject(ctx, clk, d.handoff, sessionID, read)
 		},
 		d.wakesWithoutProject)
 }
 
-// startListenerReadyReports publishes this listener's liveness report at once and every
-// listenerReadyInterval until ctx ends, each report under a key of its own (freshWakeID), on the
-// shared wake subject alone: the report names no project, and every daemon reads it there. It is
-// the whole of the daemon's R7 gate: a daemon that has read no report within its window releases
-// nothing, so a listener that is down, partitioned from the stream, or denied the publish by its
-// own grant holds release off rather than letting pods be released into a silence nothing would
-// wake them out of. Its reports run on the real clock, as its interval does.
+// startListenerReadyReports publishes this listener's liveness report on the shared subject
+// at startup and periodically, on the real clock. The daemon does not release idle pods
+// without a recent report: a listener that is down, partitioned, or denied publication
+// must not cause the daemon to release pods into silence. Host mode still reports readiness;
+// that report does not mean the host stores project wakes.
 func startListenerReadyReports(ctx context.Context, client *bus.Client, logger *logging.Logger, interval time.Duration) {
 	if interval <= 0 {
 		interval = listenerReadyInterval
 	}
 	go func() {
-		wakeStore{}.publishWakeReport(ctx, clock.Real(), client, logger, wakeReport{Kind: wakeKindReady}, freshWakeID(), wakeProject{})
+		publishWakeReport(ctx, clock.Real(), client, logger, wakeReport{Kind: wakeKindReady}, freshWakeID(), wakeProject{})
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -734,7 +734,7 @@ func startListenerReadyReports(ctx context.Context, client *bus.Client, logger *
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				wakeStore{}.publishWakeReport(ctx, clock.Real(), client, logger, wakeReport{Kind: wakeKindReady}, freshWakeID(), wakeProject{})
+				publishWakeReport(ctx, clock.Real(), client, logger, wakeReport{Kind: wakeKindReady}, freshWakeID(), wakeProject{})
 			}
 		}
 	}()
