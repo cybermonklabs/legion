@@ -5,6 +5,7 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
+import { stackValue } from "./harness-ports";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
@@ -342,13 +343,22 @@ const slowStatementMs = 1000;
 const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
 
 async function resetDatabaseOnce(): Promise<void> {
-  await sql(
+  const trackWrites =
+    !process.env.PLAYWRIGHT_BASE_URL &&
+    stackValue(process.env, "DISPATCH_E2E_TRACK_WRITES") === "1";
+  const vacuum = await sql(
     `DO $$
       DECLARE
         targets regclass[];
         locked regclass[];
         target regclass;
         logging regclass[];
+        write_tracking constant boolean := ${trackWrites};
+        recorded regclass[];
+        touched regclass[];
+        partitions regclass[] := ${recordedTables(rowLocked)};
+        changed bigint;
+        vacuum_graph boolean := false;
         refilled boolean;
         emptied regclass[] := '{}';
         passes int := 0;
@@ -433,7 +443,7 @@ async function resetDatabaseOnce(): Promise<void> {
               EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT', target);
             END LOOP;
             lock_mode := 'ROW EXCLUSIVE';
-            FOREACH target IN ARRAY ${recordedTables(rowLocked)} LOOP
+            FOREACH target IN ARRAY partitions LOOP
               EXECUTE format('LOCK TABLE %s IN ROW EXCLUSIVE MODE NOWAIT', target);
             END LOOP;
             EXIT;
@@ -455,8 +465,42 @@ async function resetDatabaseOnce(): Promise<void> {
           RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
             coalesce(holders, 'a transaction that ended before this read');
         END LOOP;
-        -- The deletes below empty the tables of rowLocked as they empty the closure's.
-        targets := targets || ${recordedTables(rowLocked)};
+        IF write_tracking THEN
+          IF to_regclass('dispatch_e2e_reset.writes') IS NULL THEN
+            CREATE SCHEMA dispatch_e2e_reset;
+            CREATE UNLOGGED TABLE dispatch_e2e_reset.writes (
+              relation oid NOT NULL,
+              writer xid8 NOT NULL,
+              PRIMARY KEY (relation, writer)
+            );
+            CREATE FUNCTION dispatch_e2e_reset.note_write() RETURNS trigger
+              LANGUAGE plpgsql AS $trigger$
+              BEGIN
+                IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+                  INSERT INTO dispatch_e2e_reset.writes VALUES (TG_RELID, pg_current_xact_id())
+                  ON CONFLICT DO NOTHING;
+                END IF;
+                RETURN NULL;
+              END
+              $trigger$;
+          END IF;
+          SELECT COALESCE(array_agg(rel), '{}') INTO touched
+            FROM unnest(locked) AS rel
+            WHERE NOT EXISTS (
+              SELECT 1 FROM pg_trigger WHERE tgrelid = rel AND tgname = 'dispatch_e2e_note_write'
+            );
+          -- A table without a trigger can already hold rows.
+          FOREACH target IN ARRAY touched LOOP
+            EXECUTE format('CREATE TRIGGER dispatch_e2e_note_write AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ' ||
+              'ON %s FOR EACH STATEMENT EXECUTE FUNCTION dispatch_e2e_reset.note_write()', target);
+            EXECUTE format('ALTER TABLE %s ENABLE ALWAYS TRIGGER dispatch_e2e_note_write', target);
+          END LOOP;
+        ELSE
+          touched := locked;
+        END IF;
+        -- Also cover direct writes to dynamically attached partitions.
+        targets := targets || partitions;
+        recorded := touched || partitions;
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
@@ -471,15 +515,22 @@ async function resetDatabaseOnce(): Promise<void> {
         -- what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
-          WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
+          WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal
+            AND t.tgname <> 'dispatch_e2e_note_write' AND (t.tgtype & 8) <> 0;
         LOOP
-          -- Almost every row dirties a handful of the closure's tables, and emptying the ones that
-          -- hold no rows is most of what a TRUNCATE of all of them cost. Each table is probed
-          -- instead, and only the ones holding rows are emptied; on the first pass each of those
-          -- is counted as well, for the record.
+          -- Probe the relations changed by the row or by an earlier delete pass of this reset.
           deletes := '{}';
           refilled := false;
+          IF write_tracking THEN
+            WITH writes AS (DELETE FROM dispatch_e2e_reset.writes RETURNING relation)
+            SELECT COALESCE(array_agg(DISTINCT relation::regclass), '{}') INTO recorded
+              FROM writes;
+            IF passes = 0 THEN recorded := recorded || touched; END IF;
+            touched := touched || recorded;
+            recorded := recorded || partitions;
+          END IF;
           FOREACH target IN ARRAY targets LOOP
+            CONTINUE WHEN NOT target = ANY (recorded);
             EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
             IF holds_rows THEN
               IF passes = 0 THEN
@@ -492,12 +543,6 @@ async function resetDatabaseOnce(): Promise<void> {
             END IF;
           END LOOP;
           IF passes = 0 THEN
-${storeDeletes
-  .map(
-    (entry) =>
-      `            SELECT count(*) INTO held FROM ${entry.rows};\n            counts := counts || format('%s=%s', ${sqlLiteral(entry.table)}, held);`
-  )
-  .join("\n")}
             RAISE LOG 'reset: probe % ms; rows at the start: %', ${elapsedMs},
               coalesce(nullif(array_to_string(counts, ' '), ''), 'none');
             phase_start := clock_timestamp();
@@ -524,13 +569,23 @@ ${storeDeletes
 ${storeDeletes
   .map(
     (entry) =>
-      `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+      `        IF ${sqlLiteral(entry.table)}::regclass = ANY (touched) THEN
+          DELETE FROM ${entry.rows};
+          GET DIAGNOSTICS changed = ROW_COUNT;
+          vacuum_graph := vacuum_graph OR changed > 0;
+          RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};
+          phase_start := clock_timestamp();
+        END IF;`
   )
   .join("\n")}
 ${rewrites
   .map(
     (entry) =>
-      `        UPDATE ${entry.table} SET ${entry.set};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+      `        IF ${sqlLiteral(entry.table)}::regclass = ANY (touched) THEN
+          UPDATE ${entry.table} SET ${entry.set};
+          RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};
+          phase_start := clock_timestamp();
+        END IF;`
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
@@ -550,7 +605,9 @@ ${rewrites
         RAISE LOG 'reset: sequences % ms, % restarted', ${elapsedMs}, restarted;
         phase_start := clock_timestamp();
         -- The people the scenarios act as, as if each had signed in: the only assignable names.
-        INSERT INTO people (email) VALUES ${resetLogins.map((login) => `(${sqlLiteral(login)})`).join(", ")};
+        IF 'people'::regclass = ANY (touched) THEN
+          INSERT INTO people (email) VALUES ${resetLogins.map((login) => `(${sqlLiteral(login)})`).join(", ")};
+        END IF;
         -- And the session a sign-in of each would have created (PgSessionStore.EnsureSession
         -- inserts the row, whose generation column defaults to 0, and only RevokeSessions
         -- advances it), at that same generation 0. The delete above took every \`user_sessions\`
@@ -558,13 +615,20 @@ ${rewrites
         -- (identity.CookieIdentity.Login), so without this row a cookie minted before the reset
         -- would meet none and be refused; with it, the cookie e2e/api.ts kept for alice or bob
         -- authenticates again and this scenario pays no sign-in for them (forgetSessions).
-        INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
-          .map((login) => `(${sqlLiteral(login)}, 0)`)
-          .join(", ")};
+        IF 'user_sessions'::regclass = ANY (touched) THEN
+          INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
+            .map((login) => `(${sqlLiteral(login)}, 0)`)
+            .join(", ")};
+        END IF;
+        IF write_tracking THEN
+          DELETE FROM dispatch_e2e_reset.writes WHERE writer = pg_current_xact_id()
+            AND relation IN ('people'::regclass, 'user_sessions'::regclass);
+        END IF;
         -- The builds, as they were before a row retired one (retireTheServedBuild,
         -- retireTheStoppedBuild): this is what puts them back after a row that never reached its
         -- own finally.
         ${restoreRetiredBuildsBlock}
+        PERFORM set_config('dispatch_e2e.vacuum_graph', vacuum_graph::text, false);
         -- The reset's last line, one per reset that ended, which
         -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of
@@ -574,8 +638,11 @@ ${rewrites
           round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
       END
     $$`,
-    `VACUUM ${storeDeletes.map((entry) => entry.table).join(", ")}`
+    "SELECT current_setting('dispatch_e2e.vacuum_graph')"
   );
+  if (vacuum.split("\n").at(-1) === "true") {
+    await sql(`VACUUM ${storeDeletes.map((entry) => entry.table).join(", ")}`);
+  }
 }
 
 export async function resetDatabase(): Promise<void> {

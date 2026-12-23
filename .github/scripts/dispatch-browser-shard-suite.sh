@@ -313,10 +313,9 @@ trap 'on_signal 143' TERM
 mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs"
 setsid "$scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
-# This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
-# binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
-# container has no docker to run the image provider's digest with.
-export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+if [ "$stack" = real ]; then
+  export DISPATCH_E2E_PG_BIN="${PGBIN:?Bazel must supply the postgresql_server tool}"
+fi
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"

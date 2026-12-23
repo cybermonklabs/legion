@@ -409,10 +409,18 @@ filegroup(
     ],
 )
 
+cc_binary(
+    name = "e2e/chromium-netlink.so",
+    testonly = True,
+    srcs = ["e2e/chromium-netlink.c"],
+    linkshared = True,
+)
+
 filegroup(
     name = "e2e_data",
     testonly = True,
     srcs = [
+        ":e2e/chromium-netlink.so",
         ":e2e_group_inputs",
         "//:bun_install_inputs",
         "//packages/contracts:api_documents",
@@ -689,7 +697,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
         ],
-        tools = ["node"] + (["postgresql"] if group["mode"] == "real" else []),
+        tools = ["node"] + (["postgresql_server"] if group["mode"] == "real" else []),
     )
     for group in _BROWSER_GROUPS_RUN
 ]

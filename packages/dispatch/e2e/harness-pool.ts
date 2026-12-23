@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -26,6 +26,7 @@ import {
   type StartProcessOptions,
 } from "./process-control";
 import { armsStopListener } from "./signal-ignores";
+import { stackSocketVariable } from "./worker-stack";
 
 const named = "e2e/harness-pool.ts";
 
@@ -38,6 +39,7 @@ export interface StackPoolOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly bus?: boolean;
   readonly listeners?: readonly HarnessListener[];
+  readonly onWorkerStack?: (stack: Stack) => Promise<void>;
 }
 
 interface ControlServer {
@@ -57,9 +59,9 @@ const stacks: Running[] = [];
 let runDir = "";
 let stopped = false;
 
-const stopping = new AbortController();
-
-let starting: Promise<unknown> | undefined;
+let stopping = new AbortController();
+const starting = new Map<number, Promise<Stack>>();
+let stackServer: Server | undefined;
 
 let terminating = false;
 
@@ -73,7 +75,7 @@ type TerminatingSignal = (typeof terminatingSignals)[number];
 
 async function terminate(signal: TerminatingSignal): Promise<void> {
   stopping.abort();
-  if (starting !== undefined) await Promise.race([starting, sleep(terminateGraceMs)]);
+  await Promise.race([Promise.allSettled(starting.values()), sleep(terminateGraceMs)]);
   await stopStacks(true, false);
   process.kill(process.pid, signal);
 }
@@ -316,17 +318,8 @@ export async function startStacks(
   count: number,
   options: StackPoolOptions = {}
 ): Promise<readonly Stack[]> {
-  const start = startPool(count, options);
-  starting = start.catch(() => undefined);
-  try {
-    return await start;
-  } finally {
-    starting = undefined;
-  }
-}
-
-async function startPool(count: number, options: StackPoolOptions): Promise<readonly Stack[]> {
   const env = options.env ?? process.env;
+  stopping = new AbortController();
   watchSignals();
   try {
     const given = (env.DATABASE_URL ?? "").trim();
@@ -347,7 +340,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       options.bus === true && !(count === 1 && givenBus !== "")
         ? stackBus({ dir: runDir, env })
         : undefined;
-    const startStack = async (index: number): Promise<void> => {
+    const startStack = async (index: number): Promise<Stack> => {
       const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
       const processLogDir =
         harnessProcessCount === 2 ? join(runDir, `worker-${index}`, "processes") : undefined;
@@ -362,6 +355,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         own.DISPATCH_E2E_STACK_COUNT = String(count);
         const url = database?.url ?? given;
         if (url !== "") own.DATABASE_URL = url;
+        if (database !== undefined) own.DISPATCH_E2E_TRACK_WRITES = "1";
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
@@ -385,7 +379,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           own[controlPortVariable] = String(control.port);
         }
         if (processLogDir !== undefined) own[processLogVariable] = processLogDir;
-        stacks.push({
+        if (stopping.signal.aborted) throw new Interrupted();
+        const stack: Running = {
           bus: stackOwnBus,
           control,
           database,
@@ -393,7 +388,10 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           harness,
           index,
           logDir,
-        });
+        };
+        stacks.push(stack);
+        reportStack(stack);
+        return stack;
       } catch (error) {
         await control?.close();
         await harness?.stop();
@@ -402,37 +400,43 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         throw error;
       }
     };
-    const started = await Promise.allSettled(
-      Array.from({ length: count }, (_, index) => startStack(index))
-    );
-    stacks.sort((first, second) => first.index - second.index);
-    const failed = started.find((stack) => stack.status === "rejected");
-    if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
-    if (stopping.signal.aborted) throw new Interrupted();
+    const stackAt = (index: number): Promise<Stack> => {
+      let start = starting.get(index);
+      if (start === undefined) {
+        start = startStack(index).then(async (stack) => {
+          await options.onWorkerStack?.(stack);
+          return stack;
+        });
+        starting.set(index, start);
+      }
+      return start;
+    };
 
-    if (postgres !== undefined)
-      console.error(`${named}: each stack's Postgres is ${postgres.name}`);
-    if (bus !== undefined) console.error(`${named}: each stack's bus is ${bus.name}`);
-    for (const stack of stacks) {
-      const ports = Object.entries(stack.harness.env)
-        .map(([variable, port]) => `${variable}=${port}`)
-        .join(" ");
-      const controlPort =
-        stack.control === undefined ? "" : ` ${controlPortVariable}=${stack.control.port}`;
-      const postgresSocket =
-        stack.database === undefined ? "" : `POSTGRES_SOCKET=${stack.database.socketDirectory} `;
-      const busUrl = stack.bus === undefined ? "" : `DISPATCH_E2E_NATS_URLS=${stack.bus.url} `;
-      const output = stack.logDir ?? "its output is on this process's stderr";
-      console.error(
-        `${named}: stack ${stack.index}: ${postgresSocket}${busUrl}${ports}${controlPort} (${output})`
-      );
-    }
-    console.error(`${named}: ${stacks.length} stacks for ${count} workers`);
-
-    for (const stack of stacks) {
-      stack.harness.firstExit().catch((error: Error) => {
-        if (!stopped) console.error(`${named}: stack ${stack.index}: ${error.message}`);
+    if (options.onWorkerStack !== undefined) {
+      const socket = join(runDir, "stacks.sock");
+      stackServer = createServer((req, res) => {
+        const match = /^\/(0|[1-9][0-9]*)$/.exec(req.url ?? "");
+        const index = match ? Number(match[1]) : count;
+        if (req.method !== "GET" || index >= count || stopping.signal.aborted) {
+          sendControl(res, 400, "No such worker stack");
+          return;
+        }
+        void stackAt(index).then(
+          (stack) => sendControl(res, 200, JSON.stringify(stack.env)),
+          (error: unknown) => sendControl(res, 500, String(error))
+        );
       });
+      stackServer.listen(socket);
+      await once(stackServer, "listening");
+      process.env[stackSocketVariable] = socket;
+    } else {
+      const results = await Promise.allSettled(
+        Array.from({ length: count }, (_, index) => stackAt(index))
+      );
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
+      }
+      stacks.sort((first, second) => first.index - second.index);
     }
     unwatchInterrupt();
     return stacks;
@@ -440,6 +444,24 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     await stopStacks(true);
     throw error;
   }
+}
+
+function reportStack(stack: Running): void {
+  const ports = Object.entries(stack.harness.env)
+    .map(([variable, port]) => `${variable}=${port}`)
+    .join(" ");
+  const controlPort =
+    stack.control === undefined ? "" : ` ${controlPortVariable}=${stack.control.port}`;
+  const postgresSocket =
+    stack.database === undefined ? "" : `POSTGRES_SOCKET=${stack.database.socketDirectory} `;
+  const busUrl = stack.bus === undefined ? "" : `DISPATCH_E2E_NATS_URLS=${stack.bus.url} `;
+  const output = stack.logDir ?? "its output is on this process's stderr";
+  console.error(
+    `${named}: stack ${stack.index}: ${postgresSocket}${busUrl}${ports}${controlPort} (${output})`
+  );
+  stack.harness.firstExit().catch((error: Error) => {
+    if (!stopped) console.error(`${named}: stack ${stack.index}: ${error.message}`);
+  });
 }
 
 let stoppingStacks: Promise<void> | undefined;
@@ -456,6 +478,15 @@ export function stopStacks(
 
 async function stopEveryStack(keepLogs: boolean, printContainerLogs: boolean): Promise<void> {
   stopped = true;
+  stopping.abort();
+  if (stackServer !== undefined) {
+    stackServer.close();
+    stackServer.closeAllConnections();
+    stackServer = undefined;
+    delete process.env[stackSocketVariable];
+  }
+  if (!terminating) await Promise.allSettled(starting.values());
+  starting.clear();
   await Promise.allSettled(stacks.map((stack) => stack.control?.close()));
   await Promise.allSettled(stacks.map((stack) => stack.harness.stop()));
   await Promise.allSettled(stacks.map((stack) => stack.bus?.stop()));

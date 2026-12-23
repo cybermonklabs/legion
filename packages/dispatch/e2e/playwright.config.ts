@@ -2,7 +2,6 @@ import "./module-timing";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
-import { baseUrl } from "./api";
 import { heldFromHostNetwork } from "./chromium-network";
 import {
   busSpecPattern,
@@ -21,9 +20,16 @@ import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
-import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
+import { loadWorkerStack } from "./worker-stack";
+
+// The worker resolves its stack before its config and specs capture their origins.
+await loadWorkerStack();
+const [{ baseUrl }, { plainHttpHost, plainHttpOrigin }] = await Promise.all([
+  import("./api"),
+  import("./plain-http-origin"),
+]);
 
 const plainHttpSpecs = /\/plain-http-origin\.e2e\.ts$/;
 const phoneTagged = tagged("phone");
@@ -351,7 +357,7 @@ export default defineConfig({
   outputDir: "test-results",
   fullyParallel: true,
   workers: 1,
-  retries: process.env.CI ? 1 : 0,
+  retries: 0,
   reporter: [
     ["list"],
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],

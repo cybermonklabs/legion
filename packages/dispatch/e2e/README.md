@@ -163,6 +163,10 @@ scenario's rows from; the rows it writes back; and the tables it keeps, each wit
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included, and counts a partition of a table the reset empties as covered.
+For a database the harness starts, the first reset installs statement triggers that record changed
+tables in the same transaction as the write. Later resets probe and clear only those tables, plus
+the dynamically attached vector partitions. An externally supplied database gets no tracking
+triggers. Its reset checks every eligible table.
 The required root, `rowLocked` and kept lists also cover older server builds.
 A missing listed table is skipped only when one checked-out migration creates it and `public.schema_migrations` does not record that version.
 A later recorded version does not prove that an earlier one ran, since migrations can merge out of order.
@@ -1378,17 +1382,10 @@ no stack - is the hook's, and it reads the variable itself, by then knowing that
 "1" or nothing.
 
 `stub`:
-THE PORTS ARE UNSET WHEN THIS EVALUATES, AND THAT IS THE DESIGN. Playwright loads `e2e/playwright.config.ts`
-before it runs `globalSetup`, which is what starts the stacks (e2e/global-setup.ts), so in this
-process every harness port is unset and `harnessPorts()` answers 0 for each of them - no
-refusal, no listener addressed, nothing read from them here. Every worker process re-evaluates
-`e2e/playwright.config.ts` AFTER `globalSetup`, with the manifest that hook wrote in its environment, and it is
-that evaluation which decides the worker's `use.baseURL` and every import-time origin beside it
-(e2e/api.ts, e2e/plain-http-origin.ts). The four refusals `e2e/playwright.config.ts` used to make - the unset
-ports, the missing `DISPATCH_E2E_REUSE_SERVERS`, a `--workers` that disagreed with the number
-of harnesses the wrapper had started and a worker count it had started none for - were all
-about a harness that had to be up before Playwright started, which is no longer how a run
-works.
+The runner evaluates the configuration before any stack starts. A worker in a parallel run asks
+the runner for its stack by `TEST_PARALLEL_INDEX` before it reads the configuration's base URL or
+loads its specs. The runner starts and checks a stack on the first request for that index. A
+replacement worker uses the same stack.
 What this run wants of the stubbed layer, read once (e2e/stub/selection.ts): whether it is
 recording, whether it holds a stubbed row at all - which is what decides the static file
 server (`webServer` in `e2e/playwright.config.ts`) - and whether it is the stubbed layer alone, which is what tells `globalSetup` to
@@ -2163,19 +2160,11 @@ different stacks. A file whose rows must run in order says so itself, with
 `test.describe.configure({ mode: "serial" })` and the reason.
 
 `workers`:
-One worker by default, where Playwright's own default is half the machine's cores. A worker
-costs a whole stack - a Postgres, a Go server and three to six fake listeners
-(e2e/harness-pool.ts) - so a 16-core workstation would otherwise start eight of them before
-its first row. CI names its own `--workers`, which `globalSetup` reads as `config.workers`
-and starts that many stacks for.
+One worker by default. CI may set `--workers=4`. The runner starts a stack only when a worker
+assigned to the run requests one; unused slots start no database or Dispatch server.
 
 `retries`:
-One retry on CI, none locally. A row that fails once and passes on the retry is reported
-`flaky` rather than failed, which is what the merged report of the dispatch-browser lane
-publishes its flake rate from. Locally a retry would hide a failure the developer is looking
-at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
-`retries: 0`, each for a reason its own paragraph gives.
+Zero retries on CI and locally. A test that fails on its first attempt fails the run.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
@@ -2310,3 +2299,5 @@ itself after a script failed to download. The library refuses Chromium that one 
 Chromium reads no change of the host's network, which the suite, all on 127.0.0.1, has no use
 for. A spec that sets Chromium's `launchOptions` itself sets them through `chromiumLaunch`, since
 its own replace its project's. Firefox and WebKit take nothing of it.
+Bazel browser targets use the shared library built by `//packages/dispatch:e2e/chromium-netlink.so`.
+Only direct runs from a source checkout compile it with the local C compiler.
