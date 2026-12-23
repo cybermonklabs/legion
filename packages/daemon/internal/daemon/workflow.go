@@ -128,10 +128,13 @@ type workflowRuntime struct {
 	repositories                                                       *repositories
 	installs                                                           appauth.Installations
 	followMu                                                           sync.Mutex
+	flowReasonVersion                                                  atomic.Uint64
 	followRequested                                                    atomic.Uint64
 	followApplied                                                      atomic.Uint64
 	followEvery                                                        bool
 	followOwed                                                         map[string]bool
+	followReadingEvery                                                 bool
+	followReading                                                      map[string]bool
 	recoveringMu                                                       sync.Mutex
 	recovering                                                         map[string]bool
 	silenced                                                           map[string]map[string]bool
@@ -145,6 +148,7 @@ type workflowRuntime struct {
 	issueReconcileWake                                                 chan struct{}
 	issueReconcileMu                                                   sync.Mutex
 	issueReconcileOwed                                                 issueReconcileOwed
+	issueReconcileReading                                              issueReconcileOwed
 	issueRepairs                                                       atomic.Uint64
 	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                             sync.Mutex

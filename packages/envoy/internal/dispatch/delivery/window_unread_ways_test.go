@@ -439,15 +439,10 @@ func windowUnreadWays() []windowUnreadWay {
 
 func (w windowUnreadWay) start(t *testing.T) (*WindowReconcile, *windowTestGitHub, *windowTestCI, *logtest.Buffer) {
 	t.Helper()
-	var r *WindowReconcile
-	var fake *windowTestGitHub
-	var ci *windowTestCI
+	ci := &windowTestCI{present: true}
+	r, fake := newWindowTestReconcileWithoutRateLedger(t, ci)
 	if w.checkMode {
-		r, fake = newApprovalCheckReconcile(t)
-		ci = r.ci.(*windowTestCI)
-	} else {
-		ci = &windowTestCI{present: true}
-		r, fake = newWindowTestReconcile(t, ci)
+		configureWindowApprovalCheck(t, r, fake)
 	}
 	fake.mu.Lock()
 	w.prepare(t, r, fake, ci)

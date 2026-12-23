@@ -331,7 +331,6 @@ const (
 	PassStandsReasonNoDeploy                = "no_deploy"
 	PassStandsReasonDeployNotMerged         = "deploy_not_merged"
 	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
-	PassStandsReasonNotYetDue               = "not_yet_due"
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
