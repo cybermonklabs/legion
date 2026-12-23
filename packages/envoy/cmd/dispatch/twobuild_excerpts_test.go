@@ -121,7 +121,7 @@ func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	return database
 }
 
-func excerptEnv() map[string]string {
+func referenceIndexWakeEnv() map[string]string {
 	env := referenceEnv()
 	env[blockIndexWakeSetting] = "1"
 	return env
@@ -139,7 +139,7 @@ func (s *excerptSide) launch(t *testing.T) {
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
 		WebDist:    s.webDist,
-		Env:        excerptEnv(),
+		Env:        referenceIndexWakeEnv(),
 	}
 	s.process = s.binary.start(t, s.databaseURL, options)
 }
@@ -1765,8 +1765,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// for its migration. The shared pair and rollback twin run three processes at once.
 	dispatchSlots.reserve(t, 3)
 
-	prev := builds.startPrevious(t, excerptEnv())
-	curr := builds.startCurrent(t, excerptEnv())
+	prev := builds.startPrevious(t, referenceIndexWakeEnv())
+	curr := builds.startCurrent(t, referenceIndexWakeEnv())
 	twin.start(t)
 
 	targetProject := uniqueProjectKey(t, "RLT")
@@ -2353,7 +2353,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	}
 	writeBackoffOneHour(t, "shared database", builds.database, doc.ID, owedVersion)
 	releaseSharedExcerpts()
-	prev := builds.startPrevious(t, excerptEnv())
+	prev := builds.startPrevious(t, referenceIndexWakeEnv())
 	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),

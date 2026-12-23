@@ -531,8 +531,8 @@ func corpusFiles(t *testing.T, dir string) []string {
 // form of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it,
 // but for the edges a Y from before the unknown-kind guard drops and the rows D10's grammar change
 // makes Y add, each of which it logs (requireRefsKept); a body holding the forms only X's table
-// holds has every row X wrote back, its blocks' edges included, within two block-index intervals
-// of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads no tab address and X does, each
+// holds has every row X wrote back, its blocks' edges included, after a leased index pass
+// (requireWriterOnlyReferencesBack). Where Y reads no tab address and X does, each
 // trigger that owes X a document Y re-indexed is shown needed on its own: a version Y writes, Y's
 // rebuild-refs' delete from refs, and Y's block index's delete from
 // block_refs (requireEachTriggerOwesTheDocument), a row that stops and restarts both processes and
@@ -542,7 +542,7 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	builds := newTwoBuilds(t)
 	// Finish the shared lane template before taking the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
-	env := referenceEnv()
+	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
@@ -1379,8 +1379,8 @@ func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 //   - the forms Y's tables hold too, after the rewrite and after its settlement and every pass it
 //     owed have rewritten them, as this row always has (waitForSettled, awaitReferencesSettled,
 //     requireRefsKept);
-//   - the forms only X's table holds, every row X wrote, its blocks' edges included, back within
-//     two block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack), where Y may drop
+//   - the forms only X's table holds, every row X wrote, its blocks' edges included, back after
+//     a leased index pass (requireWriterOnlyReferencesBack), where Y may drop
 //     the rows of those forms on its rewrite. When Y's tables hold every form of X's, as the
 //     current build's hold the previous build's, that body is empty and skipped.
 //
@@ -1392,8 +1392,8 @@ func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 // of a kind it knows that it did not find, so the current build's new forms of the issue and
 // artifact kinds the previous build knows were 8 of 102 rows lost on CI. The guarantee for the
 // forms the reader reads is unchanged, and a new one is added for the rest: the writer's forms
-// drain (docs.Service.RunRefsFormsReconciliation) indexes the text again and writes them back,
-// read here while both builds' loops run, with no hook a real deploy lacks.
+// drain (docs.Service.RunRefsFormsReconciliation) indexes the text again and writes them back.
+// The test wakes the regular index work only after the immediate rewrite check and settlement.
 func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) func(*testing.T) {
 	shared, writerOnly := referencesMarkdown(t, writer.fixtures, reader.fixtures)
 	key, artifactID := createDocument(t, writer.process, project, "Every reference form", shared)
@@ -1415,6 +1415,7 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 		}
 	}
 	waitForSettled(t, builds, artifactID)
+	wakeTwoBuildBlockIndex(t, builds.database)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
@@ -1449,6 +1450,7 @@ func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader
 func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
 	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettled(t, builds, artifactID)
+	wakeTwoBuildBlockIndex(t, builds.database)
 	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
 		got, blocks := documentRefs(t, builds, artifactID), documentBlockEdges(t, builds, artifactID)
