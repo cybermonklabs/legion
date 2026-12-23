@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// runRow is one row of step_starts as these tests read it: its key, the role its step runs as, its
-// claim and mark, the entry its start raised, the plan document and version it names, its branch
-// and pull request, and the agent its kept start record names.
 type runRow struct {
 	issue      string
 	generation int64
@@ -46,10 +43,8 @@ type runRow struct {
 	agent      string
 }
 
-// runKey names a run of runs by its place and its count of starts.
 func (r runRow) runKey() string { return fmt.Sprintf("%s/%s/%d/%d", r.task, r.kind, r.place, r.starts) }
 
-// runRows is every run of key step_starts holds, by task, kind, place and count of starts.
 func runRows(t *testing.T, pool *pgxpool.Pool, key string) []runRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select issue, generation, task, kind, place, starts, role, claim, run, entry, entry_task, given_task,
@@ -70,7 +65,6 @@ func runRows(t *testing.T, pool *pgxpool.Pool, key string) []runRow {
 	return runs
 }
 
-// addedRuns is each run of after whose place and count no run of before has.
 func addedRuns(before, after []runRow) []runRow {
 	var added []runRow
 	for _, run := range after {
@@ -81,8 +75,6 @@ func addedRuns(before, after []runRow) []runRow {
 	return added
 }
 
-// runOfKey is the run of runs at the place and count of starts key names (runRow.runKey), and
-// whether runs hold one.
 func runOfKey(runs []runRow, key string) (runRow, bool) {
 	at := slices.IndexFunc(runs, func(run runRow) bool { return run.runKey() == key })
 	if at < 0 {
@@ -114,18 +106,13 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer", "tester", "reviewer", "acceptance:owner")
 	for i, start := range []struct {
-		why     string
-		trigger TriggerKind
-		// entered is the role whose entry the start raised on its run; "" for the owner's
-		// acceptance, which raises no entry.
-		entered claim.Role
-		// runs is the role its step runs as, whose own claim token runs it.
-		runs   claim.Role
-		kind   string
-		place  int
-		starts int64
-		// entry is the number the start raised, one above the entered role's last, from the phase
-		// the move left, and whether that move went back; 0, "" and false for no entry.
+		why       string
+		trigger   TriggerKind
+		entered   claim.Role
+		runs      claim.Role
+		kind      string
+		place     int
+		starts    int64
 		entry     int64
 		from      phase.Phase
 		movedBack bool
@@ -156,8 +143,6 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 			movedBack: start.movedBack, artifact: "plan-artifact", version: 2, branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion",
 			number: 42, agent: token}
 		if start.entered != "" {
-			// The text sent and the task composed are the run's alone: each stands on the run, and
-			// the run is compared whole below.
 			if added[0].entryTask == "" || added[0].given == "" {
 				t.Fatalf("%s raised the %s's run %+v, want its entry's text and its task on it", start.why, start.entered, added[0])
 			}
@@ -177,12 +162,6 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 	}
 }
 
-// storeBeforeTheStepRuns is a pool on a database of its own carrying every embedded migration below
-// the step runs (stepRunsMigration), as the release before them leaves the database, each applied
-// with its version row as store.apply applies it, the version column widened at the first
-// timestamped one (storeBeforeTheReviewedHead), and the store that migrates it on. It answers too
-// how many migrations the deploy's Migrate then applies: every embedded migration from the step
-// runs on, the step runs first, none of which the release before holds.
 func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 	t.Helper()
 	ctx := context.Background()
@@ -226,20 +205,11 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 	return st, pool, len(all) - from
 }
 
-// legacyTreeLifecycle opens key's tree lifecycle in project LEGION as the release before the step
-// runs opened a new one, in plain SQL: one row at epoch 1 under the workflow's authority, which
-// that release's treelifecycle.Open inserted under its fact lock. This release's Open takes the
-// project barrier first, and the barrier's functions come with the tree_locks migration
-// (20261212082621), after the step runs, so a database standing at the release before has none to
-// take, as the daemon's has none until its Migrate has run.
 func legacyTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	execSQL(t, pool, `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, key)
 }
 
-// runningAtRelease is one issue the release before left running, as these tests seed it: where its
-// task stands, the step it runs there and the role that runs it, whether that run was opened with
-// no agent, the completion that moves it on and the step that completion starts.
 type runningAtRelease struct {
 	key      string
 	at       phase.Phase
@@ -302,7 +272,6 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		{key: "LEGION-309", at: phase.Implementing, place: step(2), runs: claim.RoleImplementer, complete: TriggerImplementationReady,
 			next: "default/step/3/1", nextRole: claim.RoleTester},
 	}
-	// The places of today's line in its order, each a place of the task, and its role.
 	line := []struct {
 		place record.TaskPlace
 		role  claim.Role
@@ -318,28 +287,17 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		return defaultTask
 	}
 	for n, issue := range issues {
-		// The issue is written in the release before's columns, as that release writes it: its
-		// phase, and the phase its hold is from, which that release writes itself. This release's
-		// write of one names the issue's own state (record.Store.PutStanding writes issue_state), a
-		// column the step runs add.
 		stands, heldFrom := issue.at, any(nil)
 		if issue.held {
 			stands, heldFrom = phase.Held, string(issue.at)
 		}
 		legacyRoot(t, pool, issue.key, stands, heldFrom, PhaseStatus(issue.at))
-		// The pull request is written in the release before's columns: this release's write of one
-		// names the run's columns of step_starts (record.Store.PutPullRequest), which that release
-		// has not.
 		execSQL(t, pool, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled,
 			fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
 			required_workflows, required_workflows_head, mergeability, merge_state, base)
 			values ($1, 'sjawhar/legion', $2, $3, $4, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE',
 			'clean', 'main')`, issue.key, 300+n, claim.IssueBranch(issue.key), "head-"+issue.key)
 		if issue.planned {
-			// The owner's plan of today's steps, its task a standing at the issue's place, running,
-			// or held at it for the failed claim, written in the release before's columns as that
-			// release writes them: this release's reads and writes of a plan task name
-			// plan_tasks.hold_origin_unknown, which the step runs add.
 			state := record.TaskRunning
 			if issue.held {
 				state = record.TaskHeld
@@ -353,8 +311,6 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 					(2, 'implementer', 'implementation', ''), (3, 'tester', 'testing', ''), (4, 'reviewer', 'review', ''),
 					(5, 'acceptance', 'review', 'owner')) s (position, role, type, agent_key)`, issue.key)
 		}
-		// The release before's rows of step_starts: the run of each place of the line before the
-		// issue's ended, and the run of its own place open, each with the agent its start wrote.
 		var values []string
 		for _, at := range line {
 			run := "ended"
@@ -375,11 +331,6 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 				jsonb_build_object('task', task, 'kind', kind, 'step', place, 'agent', agent, 'generation', 1)
 			from (values `+strings.Join(values, ", ")+`) s (issue, task, kind, place, starts, agent, run)`)
 	}
-	// waitingKey, a released parent with no plan rows that the release before left waiting in
-	// awaiting_children on its open Dispatch child waitingChild, holding the start of testing, its
-	// implementer's run ended: the issue and its runs are written in plain SQL in the release
-	// before's columns (no writer of this release made them), the wait's task text, reason, moment
-	// and children among them.
 	const waitingKey, waitingChild = "LEGION-310", "LEGION-311"
 	execSQL(t, pool, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo,
 		default_branch, github_repo, children_wait_start, children_wait_task, children_wait_reason, children_wait_since,
@@ -398,8 +349,6 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		from (values (1, $2), (2, $3)) s (place, agent)`, waitingKey, treeRoleToken(t, waitingKey, claim.RolePlanner),
 		treeRoleToken(t, waitingKey, claim.RoleImplementer))
 	mirrorChild(t, pool, waitingChild, waitingKey, "todo", 1)
-	// The deploy's Migrate applies the step runs and every migration after them, the owner of a
-	// wait on open children (20261209072212_children_wait_owner) among them, and nothing else.
 	if applied, err := st.Migrate(ctx); err != nil || applied != pending {
 		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
@@ -453,9 +402,6 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 	}
 
-	// The waiting parent's conversion starts no work: its task default, of today's steps, stands
-	// at the start the wait holds, its owner, with no run of it, and the wait keeps its start, task
-	// text, reason and moment.
 	held := storedIssue(t, pool, waitingKey)
 	if wait := held.ChildrenWait; held.Phase != phase.AwaitingChildren || wait == nil || wait.Owner.String() != defaultTask ||
 		wait.Owner.Generation() != 1 || wait.Start != phase.Testing || wait.Task != "Test the widget." || wait.Reason != "a child is open" ||
@@ -467,8 +413,6 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	if _, ok := runOfKey(before, "default/step/3/1"); ok || len(before) != 2 {
 		t.Fatalf("the runs of %s after the migration = %+v, want the two the release before ended and none of the held tester's step", waitingKey, before)
 	}
-	// The child finishes, and the return releases the held start on the task's own place, role and
-	// claim, once.
 	mirrorChild(t, pool, waitingChild, waitingKey, "done", 2)
 	returnsFromChildren(t, pool, engine, waitingKey)
 	added := addedRuns(before, runRows(t, pool, waitingKey))

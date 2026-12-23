@@ -63,28 +63,31 @@ const DefaultSettle = 2 * time.Second
 // connection caps (cmd/dispatch's DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS); zero
 // is the default, 1,000 each.
 type Deps struct {
-	Store                 *store.Store
-	Persistence           VersionedStore
-	Events                *events.Broker
-	Identity              identity.Identity
-	Origins               text.Origins
-	Settle                time.Duration
-	MarkWait              time.Duration
-	UnrecordedMarkTTL     time.Duration
-	MaxLiveRooms          int
-	MaxDocConnections     int
-	DeferBlockIndexBlocks int
-	TestHooks             bool
-	EditNoticeQuiet       time.Duration
-	ShutdownDrainDeadline clock.Deadline
-	PeerWriteDeadline     clock.Deadline
-	CloseFrameDeadline    clock.Deadline
-	RoomQueryDeadline     clock.Deadline
-	Clock                 clock.Clock
-	BuildCommit           string
-	RoomIdleTimeout       time.Duration
-	CloseMargin           time.Duration
-	Logger                *slog.Logger
+	Store       *store.Store
+	Persistence VersionedStore
+	Events      *events.Broker
+	Identity    identity.Identity
+	Origins     text.Origins
+	Settle      time.Duration
+	// SettlementResumePeriod overrides the resumption cadence in tests only. Zero keeps
+	// SettlementResumeInterval. It does not change how old a pending settlement must be.
+	SettlementResumePeriod time.Duration
+	MarkWait               time.Duration
+	UnrecordedMarkTTL      time.Duration
+	MaxLiveRooms           int
+	MaxDocConnections      int
+	DeferBlockIndexBlocks  int
+	TestHooks              bool
+	EditNoticeQuiet        time.Duration
+	ShutdownDrainDeadline  clock.Deadline
+	PeerWriteDeadline      clock.Deadline
+	CloseFrameDeadline     clock.Deadline
+	RoomQueryDeadline      clock.Deadline
+	Clock                  clock.Clock
+	BuildCommit            string
+	RoomIdleTimeout        time.Duration
+	CloseMargin            time.Duration
+	Logger                 *slog.Logger
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
 }
@@ -147,6 +150,7 @@ type Service struct {
 	origins                     text.Origins
 	formGate                    atomic.Pointer[FormGate]
 	settle                      time.Duration
+	resumePeriod                time.Duration
 	markWait                    time.Duration
 	unrecordedMarkTTL           time.Duration
 	editNoticeQuiet             time.Duration
@@ -606,6 +610,7 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		settle:            settle,
+		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),

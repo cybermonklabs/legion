@@ -164,12 +164,13 @@
 // # Checking edits before merge
 //
 // The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
-// ./internal/pgmigrate/cmd/edited-migrations with --base <commit>. [CheckEdits] compares the base
-// and head files of each version in both stores. It refuses a removed version or a changed file
-// whose replaces lines do not begin with the base's lines in order followed by the base file's own
-// name and checksum. This includes a comment edit or its revert: a database may already have
-// applied the edited text. The built command exits 2 if it could not check; go run reports that
-// as exit 1.
+// ./internal/pgmigrate/cmd/edited-migrations with --base-state, the change-base repository that
+// holds each store's files at the base commit (bazel/change_base.bzl). [CheckEdits] compares the
+// base and head files of each version in each store. It refuses a removed version or a changed
+// file whose replaces lines do not begin with the base's lines in order followed by the base
+// file's own name and checksum. This includes a comment edit or its revert: a database may already
+// have applied the edited text. The built command exits 2 if it could not check; go run reports
+// that as exit 1.
 //
 // Dispatch's store is held to the statement rule there ([StatementRule]): a head file that
 // changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted
@@ -194,11 +195,11 @@
 // fails the check; on a dispatch of another branch that names none, the base is the branch's merge
 // base with main.
 //
-// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
-// not existing edits or .down.sql files. It selects the transaction mode from the
-// first-line marker and refuses control characters in added file names before invoking
-// Squawk. The repository's .squawk.toml owns the rules and disabled-rule reasons.
+// not existing edits or .down.sql files. The first line selects the transaction mode
+// or marks a baseline dump to skip. The script refuses control characters in added
+// file names before invoking Squawk. The repository's .squawk.toml owns the lint rules.
 //
 // # Limits of identity checking and the versions command
 //

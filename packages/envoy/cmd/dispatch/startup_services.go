@@ -272,6 +272,7 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 // service and the API read one list and a server URL ending in `//` alike.
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
+	built.SettlementResumePeriod = boot.SettlementResumePeriod
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline

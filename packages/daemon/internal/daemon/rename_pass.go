@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -295,7 +294,7 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 // candidates is each issue of the project, or of keys, whose rows name from
 // (record.RenameCandidates), read in a read-only transaction of its own bounded by bootTimeout.
 func (p renamePass) candidates(ctx context.Context, from string, keys []string) ([]record.RenameCandidate, error) {
-	read, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	read, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
 	var candidates []record.RenameCandidate
 	err := store.TransactWith(read, p.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -310,7 +309,7 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 // under the lock every fact applies under (store.TransactScoped), bounded by bootTimeout. The line
 // of each pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
-	attempt, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	attempt, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
 	var written record.RenameWrite
 	err := store.TransactScoped(attempt, p.pool, "rename "+issue+"'s repository", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {

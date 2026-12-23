@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// syncBuffer is a bytes.Buffer the launcher writes from its role goroutines while a test reads it.
 type syncBuffer = testlog.Buffer
 
 // An issue pod's one container runs `legion launcher --roles-dir <dir> --role <r>…`, the command
@@ -46,10 +45,6 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	// Each wait below for what the launcher does is under testwait.DefaultSpan: the accepts share
-	// one deadline set here (testwait.Remaining), the log is waited for with testwait.Remaining and
-	// the exit with testwait.Receive. So a launcher a loaded machine makes slow passes, and one
-	// that never dials, never logs its connection or never leaves fails by name.
 	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +120,6 @@ func TestTheLauncherCommandRefusesAMixOfItsTwoForms(t *testing.T) {
 		{"two roles without a roles directory", []string{"--token-file", token, "--role", "tester", "--role", "reviewer", "--private-dir", t.TempDir()}, "several roles need --roles-dir"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A launcher that took the mixture would dial the unreachable daemon until its
-			// context ends; the bound makes that a failure of this test, not a hung run.
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			var stdout, stderr bytes.Buffer
@@ -714,8 +707,6 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rolesDir, "tester", "launcher", "LAUNCHER_TOKEN"), []byte("token-tester\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	// The test database's script, first on PATH: it names a server that does not answer, by a DSN
-	// with a user name and a query, and fails.
 	const dsnLine = "the test database at postgresql://legion-reader@127.0.0.1:5433/legion_test?token=planted-query-token-5 does not answer"
 	bin := t.TempDir()
 	script := "#!/bin/sh\necho '" + dsnLine + "'\nexit 1\n"
@@ -726,13 +717,10 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 	const notAFrame = `hello acknowledgement: shimwire: line is not a JSON object: "` + farSide + `"`
 	const tokenFile = "https://legion-reader@d.example/token?token=planted-query-token-6"
 	for _, tc := range []struct {
-		name string
-		args []string
-		// until is what stderr holds once every line under test is written, after which the
-		// container is stopped; "" for a refusal, which ends the command by itself.
-		until string
-		code  int
-		// shown is each line as the log must show it; planted is each query's token.
+		name           string
+		args           []string
+		until          string
+		code           int
 		shown, planted []string
 	}{
 		{
@@ -768,9 +756,6 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 			go func() {
 				exited <- run(ctx, append([]string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s"}, tc.args...), &stdout, &stderr)
 			}()
-			// The log is waited for with testwait.Remaining and the exit with testwait.Receive, so
-			// a launcher a loaded machine makes slow passes and one that never gets there fails by
-			// name before the test binary's deadline.
 			if tc.until != "" {
 				if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
 					t.Fatalf("the launcher logged %q, want %q", stderr.String(), tc.until)
@@ -803,9 +788,6 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 //
 //nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
-	// The user name and the password go into the URL as the other tests of this package build one,
-	// so the pre-push leak check reads no credential in the source. The line's first 80 runes end
-	// inside the password, before the "@".
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"
 	connect := notADaemon(t, strings.Replace("moved to https://d.example/launch", "://", "://"+user+":"+pass+"@", 1))
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
@@ -820,9 +802,6 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 		exited <- run(ctx, []string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s",
 			"--connect", connect, "--token-file", token, "--role", "controller", "--private-dir", t.TempDir()}, &stdout, &stderr)
 	}()
-	// The log is waited for with testwait.Remaining and the exit with testwait.Receive, so a
-	// launcher a loaded machine makes slow passes and one that never gets there fails by name
-	// before the test binary's deadline.
 	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "launcher: daemon connection:")
 	}) {
@@ -838,18 +817,10 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 	}
 }
 
-// refusalContext is the context of a launcher run that must refuse what launcher.Run refuses. The
-// command writes that refusal only while its context is live: an error once the context has ended
-// is the container's stop, which exits 0 (newLauncherCommand). So the context's bound is
-// testwait.Remaining's, not a short span that a refusal a loaded machine makes slow would outlast,
-// and a launcher that dials the unreachable daemon instead of refusing still ends at it, and the
-// row fails naming the refusal it wanted.
 func refusalContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), testwait.Remaining(t))
 }
 
-// notADaemon is a far side at a launcher's --connect that is no daemon: it answers every hello
-// with answer, a line that is no frame, and hangs up. It answers the tcp:// address to dial.
 func notADaemon(t *testing.T, answer string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

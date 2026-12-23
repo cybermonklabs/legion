@@ -235,7 +235,6 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register the gate: %v", err)
 	}
-	// The gate's opening releases the root; the waiting line starts its first phase.
 	startUnblockedChildren(t, pool, engine)
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
