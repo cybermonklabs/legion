@@ -19,7 +19,11 @@ export function claimHolding(
   const state = registry.state(claim.actor.id);
   return claimHolds(claim, state === "unknown" ? undefined : registry.titles, {
     holder_state:
-      state === "unresponsive" ? "unresponsive" : state === "not-running" ? "gone" : null,
+      state === "unresponsive" || state === "suspended"
+        ? state
+        : state === "not-running"
+          ? "gone"
+          : null,
   });
 }
 

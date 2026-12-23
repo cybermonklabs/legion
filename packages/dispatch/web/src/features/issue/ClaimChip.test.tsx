@@ -28,6 +28,18 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+test("an untitled suspended session retains its claim on a registry-only read", () => {
+  const registered = Date.parse(claim.at);
+  const registry = {
+    state: () => "suspended" as const,
+    titles: new Map<string, string>(),
+    lastSeen: () => registered,
+  };
+  expect(claimIsTakeable(claim, registry, registered + ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 1)).toBe(
+    false
+  );
+});
+
 function header(
   issue: Issue,
   liveness: ClaimHolderLiveness = {}
