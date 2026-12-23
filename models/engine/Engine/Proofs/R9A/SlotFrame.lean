@@ -70,7 +70,7 @@ private theorem nativeSlots {s t : RuleRunner.State} {p e} (step : RuleRunner.St
     case finalized =>
       expose_names
       have stable := finalizationSlots recorded old
-      simpa only [Fleet.State.slotsAgree, NativeDuties.openOwed] using stable
+      exact stable
   case finalization => exact finalizationSlots (by assumption) old
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
