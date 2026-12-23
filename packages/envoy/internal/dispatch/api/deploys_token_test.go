@@ -114,6 +114,91 @@ func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) 
 	walkTheMountedServerWith(t, deploysLimitedToken())
 }
 
+func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
+	for _, value := range []string{
+		"workflow==acme/widgets=worker",
+		"workflow=session=widgets=worker",
+		"workflow=session=acme/widgets=*",
+		"one=session=Acme/Widgets=worker two=other=acme/widgets=worker",
+	} {
+		if _, err := ParseDeployRecorderRows(value); err == nil {
+			t.Errorf("accepted invalid deploy policy %q", value)
+		}
+	}
+	empty := mustDeployRecorderRows(t, "")
+	service := "workflow"
+	if empty.allows(model.Actor{Proven: true, Service: &service, ID: "session"}, "acme/widgets", "worker") {
+		t.Fatal("an unset policy admitted a recorder")
+	}
+}
+
+func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
+	const (
+		repo  = "theorem-labs/agent-infra"
+		envoy = repo + "/.github/workflows/envoy.yaml@refs/heads/main"
+		seed  = repo + "/.github/workflows/seed.yaml@refs/heads/main"
+	)
+	for _, planted := range []bool{true, false} {
+		name := "declared ownership"
+		if planted {
+			name = "planted wrong owner"
+		}
+		t.Run(name, func(t *testing.T) {
+			seedOwner, seedSession := seed, "seed-workflow-deploys"
+			if planted {
+				seedOwner, seedSession = envoy, "envoy-workflow-deploys"
+			}
+			policy := envoy + "=envoy-workflow-deploys=" + repo + "=dispatch-staging " +
+				seedOwner + "=" + seedSession + "=" + repo + "=aws-root"
+			rig := newBrokerTokenRigOn(t, testServerOptions{deployRecorderRows: mustDeployRecorderRows(t, policy)})
+			caller := newBrokerCaller(t)
+			for _, id := range []struct{ service, session string }{
+				{envoy, "envoy-workflow-deploys"}, {seed, "seed-workflow-deploys"}, {envoy, "wrong-session"},
+			} {
+				answer := deploysOnlyToken(caller.jkt)
+				answer.Service, answer.Session = id.service, id.session
+				rig.broker.Says(id.session, answer)
+			}
+			post := func(path, session, targetRepo, program string, want int) {
+				t.Helper()
+				body := deployBody(program, afterMergeC1)
+				body["repo"] = targetRepo
+				res := rig.serve(caller.presenting(t, http.MethodPost, path, session, body))
+				if res.Code != want || (want == http.StatusForbidden && gateRefusalOf(res).Code != apicode.DeploysOnlyToken.Name()) {
+					t.Fatalf("%s %s %s/%s: got %d %s; want %d", path, session, targetRepo, program, res.Code, res.Body.String(), want)
+				}
+			}
+			const v1, v2 = "/api/v1/deploys", "/api/v2/deploys"
+			if planted {
+				post(v2, "envoy-workflow-deploys", repo, "aws-root", http.StatusCreated)
+				return
+			}
+			post(v2, "envoy-workflow-deploys", repo, "aws-root", http.StatusForbidden)
+			post(v1, "seed-workflow-deploys", repo, "dispatch-staging", http.StatusForbidden)
+			post(v2, "envoy-workflow-deploys", repo, "unlisted", http.StatusForbidden)
+			post(v2, "envoy-workflow-deploys", "acme/widgets", "dispatch-staging", http.StatusForbidden)
+			post(v1, "wrong-session", repo, "dispatch-staging", http.StatusForbidden)
+			var rows int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from deploys`).Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("refused writes left %d rows: %v", rows, err)
+			}
+			post(v1, "envoy-workflow-deploys", repo, "dispatch-staging", http.StatusCreated)
+			post(v2, "seed-workflow-deploys", repo, "aws-root", http.StatusCreated)
+			// Even an exact replay cannot read out the other recorder's stored row.
+			post(v2, "envoy-workflow-deploys", repo, "aws-root", http.StatusForbidden)
+		})
+	}
+}
+
+func mustDeployRecorderRows(t *testing.T, value string) DeployRecorderRows {
+	t.Helper()
+	rows, err := ParseDeployRecorderRows(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
 // TestADeploysTokenRecordsADeployAndWritesNothingElse: the deploys token records a deploy on both
 // versions, 201, whose writer is its session for its service, and is refused 403
 // DEPLOYS_ONLY_TOKEN, writing nothing, on a comment of an issue of a public project and an ask on
@@ -122,7 +207,10 @@ func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) 
 // same workflow and session, the token the deploy entry replaces, which writes the same comment.
 func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
+	policy := deploysTokenService + "=" + deploysTokenSession + "=acme/widgets="
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		deployRecorderRows: mustDeployRecorderRows(t, policy+"worker "+policy+"scheduler"),
+	})
 	caller := newBrokerCaller(t)
 	const token, public = "the-deploy-records-token", "the-job-token-it-replaces"
 	rig.broker.Says(token, deploysOnlyToken(caller.jkt))
