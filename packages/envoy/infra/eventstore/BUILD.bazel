@@ -48,6 +48,8 @@ go_test(
 # keep
 go_tagged_test(
     name = "eventstore_clickhouselive_test",
+    size = "medium",
+    timeout = "moderate",
     of = "eventstore_test",
     data = glob(["testdata/**"]) + [
         "//bazel/clickhouse",
@@ -59,7 +61,5 @@ go_tagged_test(
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
-    size = "medium",
     tag = "clickhouselive",
-    timeout = "moderate",
 )

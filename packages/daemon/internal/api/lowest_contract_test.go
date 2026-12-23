@@ -44,6 +44,7 @@ func claimWithoutLocator(token claim.Token, state supervise.ClaimState, contract
 // nothing about any shape. The route reads the claims of its own snapshot, so this runs from the
 // claim to the body it is served in.
 func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.T) {
+	t.Parallel()
 	const (
 		otherPod = "4b8e1d60-3c92-4f7a-ae15-8d0c2b5f6a34"
 		lowest   = 48
@@ -83,6 +84,7 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 // something runs at contract 0. The claims here record contracts below every number this daemon
 // shapes for, so a report would be loud.
 func TestTheStateReportsNoLowestContractWhereNoClaimHoldsAProcess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		claims []supervise.Claim

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedAttribution is what a delivery row holds that the attribution reads: its six inputs, its
-// session trailers and its issue. A column that holds null reads as a nil slice, and an empty
-// array as an empty one.
 type storedAttribution struct {
 	titleKeys, citedIssues, branchKeys, commitKeys, bodyTrailerKeys, commitTrailerKeys, sessions []string
 	issue                                                                                        *string
@@ -33,8 +30,6 @@ func readStoredAttribution(t *testing.T, ctx context.Context, pool *store.Pool, 
 	return row
 }
 
-// sameStoredAttribution reports whether a and b hold the same arrays, null apart from empty, and
-// the same issue.
 func sameStoredAttribution(a, b storedAttribution) bool {
 	for _, pair := range [][2][]string{
 		{a.titleKeys, b.titleKeys}, {a.citedIssues, b.citedIssues}, {a.branchKeys, b.branchKeys},
@@ -54,20 +49,6 @@ func (row storedAttribution) String() string {
 		row.sessions, creditedTo(row.issue))
 }
 
-// TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
-// inputs are stored but unread — its trailer keys were never read (pull request 503), or an edit
-// after the merge asked for a fresh read (pull request 504). When GitHub answers that the pull
-// request is gone, neither row is marked unfetchable: each is complete, the timeline's metrics read
-// it, and nothing clears that mark. Nor does either lose the inputs it has. The read of 503 ends:
-// it keeps every input, its sessions and its issue exactly, its null trailer columns becoming
-// empty, and the backfill does not list it again. The inputs of 504 are the text from before the
-// edit, so it keeps them and its stale mark (StoreGoneAttributionInputs), and the walk judges
-// nothing of it until a read of GitHub answers; the gone answer backs it off
-// (attributionGoneBackOff), so the backfill does not list it again before its retry time either.
-//
-// The pull request names something in every input, so an input written over with an empty array,
-// or with another read's, differs from the one stored, and the check before the read fails the
-// test where the fixture would not show that.
 func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
