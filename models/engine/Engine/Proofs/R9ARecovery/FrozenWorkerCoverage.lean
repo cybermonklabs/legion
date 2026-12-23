@@ -106,7 +106,7 @@ theorem admittedFenceFrozenWorkersAreCovered (r : Runner Original) (input : Inpu
         by_cases old : atWrite < fence
         · have unchanged := R9BSilent.recordedWorkerCancellationPersists r (atWrite+1) id record saved fence (by omega)
           rw [uncancelled] at unchanged
-          exact Option.noConfusion unchanged
+          cases unchanged
         · by_cases exact : atWrite = fence
           · subst atWrite
             rcases fenced.1 with native | ⟨_, attached⟩
