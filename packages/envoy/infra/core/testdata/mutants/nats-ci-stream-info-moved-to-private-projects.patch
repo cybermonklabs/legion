@@ -3,8 +3,8 @@
 # must fail: TestTheBarrierDenyHoldsOnASnapshot
 --- a/packages/envoy/natsgrant/lanes.go
 +++ b/packages/envoy/natsgrant/lanes.go
-@@ -99,7 +99,7 @@
- // grant adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
+@@ -35,7 +35,7 @@
+ 
  func webhookListener(grant Permissions, table []topology.Store) Permissions {
  	grant = publishing(grant, githubLane, ciLane)
 -	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
@@ -14,7 +14,7 @@
  			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -779,6 +779,7 @@
+@@ -662,6 +662,7 @@
  		jsAPI+"CONSUMER.CREATE."+stream+".>",
  		jsAPI+"CONSUMER.DELETE."+stream+".>",
  		jsFlow+stream+".>",

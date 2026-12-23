@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// listenerDeny is the publish deny of every grant built on the listener grant: Dispatch's lane,
-// which Dispatch's user alone publishes, GitHub's lane and the CI lane, which the user of the
-// listener that receives GitHub's webhook publishes, and both stream barriers, which the held
-// operator alone publishes. Each of those grants takes its own lanes off, and Dispatch's grant
-// takes GitHub's lane and the CI lane off too.
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
-// publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
-// allow entry matches the subject, and no deny entry does.
 func publishes(grant natsgrant.Permissions, subject string) bool {
 	matches := func(patterns []string) bool {
 		return slices.ContainsFunc(patterns, func(pattern string) bool { return bus.SubjectContains(pattern, subject) })

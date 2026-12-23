@@ -21,9 +21,36 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
+type routeCheckGroup uint8
+
+const (
+	routeCheckPeers routeCheckGroup = iota
+	routeCheckLogs
+	routeCheckConnections
+)
+
 // If this test fails because it is brittle, delete it.
-func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
+func TestRouteCheckPeers(t *testing.T) {
+	testRouteCheck(t, routeCheckPeers)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRouteCheckLogs(t *testing.T) {
+	testRouteCheck(t, routeCheckLogs)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRouteCheckConnections(t *testing.T) {
+	testRouteCheck(t, routeCheckConnections)
+}
+
+func testRouteCheck(t *testing.T, group routeCheckGroup) {
 	t.Parallel()
+	run := func(want routeCheckGroup, name string, test func(*testing.T)) {
+		if group == want {
+			t.Run(name, test)
+		}
+	}
 	keys := newLiveHubKeys(t)
 	renders := map[string]*clusteredHubRender{}
 	for _, stage := range gcp.ClusteredHubRouteStages {
@@ -41,7 +68,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		return rec
 	}
 
-	t.Run("the hub servers alone", func(t *testing.T) {
+	run(routeCheckPeers, "the hub servers alone", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -96,7 +123,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.Len(t, report.Findings, 2, "the restart alone: its new container's record and its log with no window, and nothing else: %v", report.Findings)
 	})
 
-	t.Run("an impostor named as a hub server", func(t *testing.T) {
+	run(routeCheckPeers, "an impostor named as a hub server", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -132,7 +159,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.True(t, findingNames(report, routes.PasswordRead, "", "ip 127.0.0.2", `remote_id "`+impostor+`"`), "findings: %v", report.Findings)
 	})
 
-	t.Run("a peer that left before the check", func(t *testing.T) {
+	run(routeCheckPeers, "a peer that left before the check", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -214,7 +241,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a peer that left before authorization", func(t *testing.T) {
+	run(routeCheckPeers, "a peer that left before authorization", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -253,7 +280,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.Equal(t, routes.Clean, report.Verdict(), "findings: %v", report.Findings)
 	})
 
-	t.Run("a password the authorization reload refuses", func(t *testing.T) {
+	run(routeCheckPeers, "a password the authorization reload refuses", func(t *testing.T) {
 		t.Parallel()
 		digits := strings.Repeat("7", 24) + "1234"
 		h := newStagedHub(t, renders, natsServer, digits)
@@ -286,7 +313,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		return h, rec
 	}
 
-	t.Run("an impostor at a hub pod address", func(t *testing.T) {
+	run(routeCheckPeers, "an impostor at a hub pod address", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -330,7 +357,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a refused route login from another address", func(t *testing.T) {
+	run(routeCheckConnections, "a refused route login from another address", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		report := routes.Check(ctx, h, rec)
@@ -348,7 +375,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			"whose login the route credential refused"), "findings: %v", report.Findings)
 	})
 
-	t.Run("a bare connection held open while the log is read", func(t *testing.T) {
+	run(routeCheckConnections, "a bare connection held open while the log is read", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
@@ -378,7 +405,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			"1 whose close line names no server"), "the server closed it at the auth timeout, as the finding says: %v", report.Findings)
 	})
 
-	t.Run("lines a client writes", func(t *testing.T) {
+	run(routeCheckLogs, "lines a client writes", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[1]
@@ -408,7 +435,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			"control: the same cut at an ordinary client line; findings: %v", report.Findings)
 	})
 
-	t.Run("a rollback before authorization", func(t *testing.T) {
+	run(routeCheckLogs, "a rollback before authorization", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -434,14 +461,14 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a record taken after authorization", func(t *testing.T) {
+	run(routeCheckPeers, "a record taken after authorization", func(t *testing.T) {
 		t.Parallel()
 		h, _ := staged(t, password)
 		_, err := routes.Take(ctx, h, "envoy", h.release, time.Now())
 		require.ErrorContains(t, err, "authorization is already in force on "+h.servers[0].name+", "+h.servers[1].name+", "+h.servers[2].name)
 	})
 
-	t.Run("an empty password", func(t *testing.T) {
+	run(routeCheckConnections, "an empty password", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, "")
 		report := routes.Check(ctx, h, rec)
@@ -464,7 +491,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		})
 	})
 
-	t.Run("a restart during the check", func(t *testing.T) {
+	run(routeCheckLogs, "a restart during the check", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		last := h.servers[2]
@@ -487,7 +514,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		})
 	}
 
-	t.Run("lines a route peer writes through its server name before authorization", func(t *testing.T) {
+	run(routeCheckLogs, "lines a route peer writes through its server name before authorization", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
@@ -508,7 +535,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			"findings: %v", report.Findings)
 	})
 
-	t.Run("a reader name that forges the first line of a rotated log", func(t *testing.T) {
+	run(routeCheckLogs, "a reader name that forges the first line of a rotated log", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		forged := map[string]string{
@@ -536,7 +563,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("route connections from other addresses that named no server", func(t *testing.T) {
+	run(routeCheckConnections, "route connections from other addresses that named no server", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		report := routes.Check(ctx, h, rec)
@@ -572,7 +599,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a route peer with the password that names itself with an empty name", func(t *testing.T) {
+	run(routeCheckConnections, "a route peer with the password that names itself with an empty name", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
@@ -607,7 +634,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a client line that names a refused route login", func(t *testing.T) {
+	run(routeCheckLogs, "a client line that names a refused route login", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
@@ -642,7 +669,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	t.Run("a route peer name that ends with a route creation line", func(t *testing.T) {
+	run(routeCheckLogs, "a route peer name that ends with a route creation line", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
