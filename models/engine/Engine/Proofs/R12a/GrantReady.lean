@@ -194,6 +194,62 @@ theorem configuredResumeKeepsOldAttempt (merge : OpaqueMerge.State) :
     (Or.inl rfl) ⟨trivial, trivial⟩ drain, rfl, _, ?_, rfl⟩
   simp [t, resumedAfterStop, World.resume, put]
 
+/-- The configured boot prefix through the first resume, with no stop feed.
+The receipt at 6 follows the actual send at 5. -/
+noncomputable def stopResumeState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 6 then grantLaunchState merge n else
+    match n with
+    | 7 => architectBuffered merge
+    | 8 => architectRunning merge
+    | 9 => stopRequested merge
+    | 10 => firstCommittedStop merge
+    | _ => resumedAfterStop merge
+
+def stopResumeEvent (n : Nat) : RuleRunner.Event :=
+  if n < 6 then grantLaunchEvent n else
+    match n with
+    | 6 => .ingress (.ready 3)
+    | 7 => .acceptReady 3
+    | 8 => .fleet (.base (.terminal (.submit 2)))
+    | 9 => .fleet (.base (.terminal (.answer 2)))
+    | _ => .fleet resumeEdge
+
+def stopResumeOwner (n : Nat) : Part :=
+  if n < 6 then grantLaunchOwner n else
+    match n with
+    | 6 | 7 => .daemon
+    | 8 => .agent
+    | _ => .dispatch
+
+theorem stopResumePrefixStep (merge : OpaqueMerge.State) (n : Nat) (valid : n < 11) :
+    ComposedStep Original (stopResumeState merge n) {} (stopResumeOwner n) (stopResumeEvent n)
+      none (stopResumeState merge (n + 1)) {} := by
+  have edge : RuleRunner.Step Original (stopResumeState merge n) (stopResumeOwner n) (stopResumeEvent n)
+      (stopResumeState merge (n + 1)) := by
+    by_cases grant : n < 6
+    · have old : n ≤ 6 := by omega
+      have next : n + 1 ≤ 6 := by omega
+      simpa only [stopResumeState, stopResumeOwner, stopResumeEvent, grant, old, next, ite_true] using
+        grantLaunchStep merge n grant
+    · have cases : n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 := by omega
+      rcases cases with equal | equal | equal | equal | equal <;> subst n
+      · exact (architectReadyFromSent merge).1
+      · exact (architectReadyFromSent merge).2.1
+      · exact (configuredStopFromRunningArchitect merge).1
+      · exact (configuredStopFromRunningArchitect merge).2.1
+      · exact (configuredResumeKeepsOldAttempt merge).1
+  refine ⟨edge, rfl, ?_⟩
+  by_cases buffered : n = 7
+  · subst n
+    exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)
+  · refine Or.inr (Or.inl ?_)
+    have empty : (stopResumeState merge n).native.pendingInput = none := by
+      rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))))))) <;>
+        first | rfl | omega
+    simp [RuleRunner.Rules.allowsNormal, empty]
+
+#print axioms stopResumePrefixStep
+
 #print axioms configuredResumeKeepsOldAttempt
 
 #print axioms configuredStopFromRunningArchitect
