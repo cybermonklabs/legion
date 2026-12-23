@@ -12,9 +12,9 @@
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
 #   --junit               run one capped `bun test` command and retain its JUnit report
-#   --case-cap-checker CHECK COMMAND PRELOAD
-#                         declared runfiles for measuring cases, resolving the command, and
-#                         applying the target's native case timeouts
+#   --case-cap-checker CHECK SCRIPT PRELOAD
+#                         runfiles for the checker, resolved package script (or -), and the
+#                         native case cap preload
 #   --check PATH          once the command has passed, run PATH (a runfiles path, as the Bun's)
 #                         over that report, `PATH $XML_OUTPUT_FILE`, from the command's directory
 #                         with the command's environment; the test fails with the check's status
@@ -69,7 +69,7 @@ shift 3
 junit=false
 check=
 case_checker=
-case_command=
+case_script=
 case_preload=
 caps=
 tmpdir_left_empty=false
@@ -86,7 +86,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     --case-cap-checker)
       [ "$#" -gt 3 ] || { echo "runner.sh: --case-cap-checker needs three runfiles" >&2; exit 2; }
       case_checker=$TEST_SRCDIR/$2
-      case_command=$TEST_SRCDIR/$3
+      if [ "$3" != - ]; then case_script=$TEST_SRCDIR/$3; fi
       case_preload=$TEST_SRCDIR/$4
       shift 3
       ;;
@@ -139,7 +139,7 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
   exit 2
 fi
 if [ "$junit" = true ]; then
-  [[ -x "$case_checker" && -f "$case_command" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
+  [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
     { echo "runner.sh: Bun case-cap instrumentation runfiles or public label missing" >&2; exit 2; }
   case ${LEGION_CASE_CAPS:-} in
     default) caps=default ;;
@@ -174,7 +174,7 @@ else
   # it: a source file, which leaving it out would hide from the copy, is refused.
   excludes=()
   if [ "$junit" = true ]; then
-    for path in "$case_checker" "$case_command" "$case_preload" "$caps"; do
+    for path in "$case_checker" "$case_script" "$case_preload" "$caps"; do
       if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then
         excludes+=("--exclude=./${path#"$TEST_SRCDIR/_main/"}")
       fi
@@ -285,8 +285,7 @@ export HOME="$TEST_TMPDIR/home"
 # runner ends.
 mkdir -p "$HOME"
 TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
-report_dir=
-trap 'rm -rf -- "$TMPDIR"; if [ -n "$report_dir" ]; then rm -rf -- "$report_dir"; fi' EXIT
+trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
 # Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, whatever
 # TMPDIR says, and each write there first deletes its path's entries; the targets Bazel runs at
@@ -318,16 +317,75 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
 
+capped_command() {
+  local script literal_bun blackhole arg timeout=5000 explicit=false
+  local -a launch=("$bun") words script_lines
+  [ "$1" = bun ] || { echo "runner.sh: expected bun test" >&2; return 2; }
+  case "${2:-}" in
+    test)
+      shift 2 ;;
+    run)
+      if [ ! -f "$case_script" ] || ! mapfile -t script_lines < "$case_script" ||
+        [ "${#script_lines[@]}" -ne 2 ] || [ "${script_lines[0]}" != "${3:-}" ]; then
+        printf 'runner.sh: missing declared command for package script %s\n' "${3:-}" >&2
+        return 2
+      fi
+      script=${script_lines[1]}
+      blackhole='bash e2e/__tests__/with-blackhole-network.sh '
+      if [[ "$script" == "$blackhole"* ]]; then
+        launch=(bash e2e/__tests__/with-blackhole-network.sh "$bun")
+        script=${script#"$blackhole"}
+      fi
+      literal_bun="^[[:blank:]]*bun[[:blank:]]+test([[:blank:]]+[^[:space:];&|<>()\`\\$'\"\\\\]+)*[[:blank:]]*$"
+      [[ "$script" =~ $literal_bun ]] ||
+        { printf 'runner.sh: package script %s is not one literal bun test command\n' "$3" >&2; return 2; }
+      shift 3
+      IFS=$' \t' read -r -a words <<< "$script"
+      set -- "${words[@]:2}" "$@"
+      ;;
+    *) echo "runner.sh: expected bun test or bun run <test script>" >&2; return 2 ;;
+  esac
+  command=("${launch[@]}" test)
+  while [ "$#" -gt 0 ]; do
+    arg=$1
+    shift
+    case "${arg%%=*}" in
+      --retry|--rerun-each|--reporter|--reporter-outfile|--dots|--test-worker|--config|-c|--cwd|--)
+        printf 'runner.sh: %s is not allowed in a capped Bun run\n' "$arg" >&2
+        return 2 ;;
+      --timeout)
+        if [[ "$arg" == *=* ]]; then timeout=${arg#*=}
+        else timeout=${1:-}; if [ "$#" -gt 0 ]; then shift; fi
+        fi
+        [[ "$timeout" =~ ^[1-9][0-9]{0,9}$ ]] && ((timeout < 4294967296)) ||
+          { printf 'runner.sh: --timeout must be a positive integer literal, got %s\n' "$timeout" >&2; return 2; }
+        explicit=true ;;
+      -t|--test-name-pattern|--preload|--path-ignore-patterns|--timings|--shard|--seed|--max-concurrency|--parallel-delay)
+        command+=("$arg")
+        if [[ "$arg" != *=* ]]; then
+          [ "$#" -gt 0 ] || { printf 'runner.sh: %s requires a value\n' "$arg" >&2; return 2; }
+          command+=("$1")
+          shift
+        fi ;;
+      *) command+=("$arg") ;;
+    esac
+  done
+  if ((timeout > 60000)); then timeout=60000; fi
+  if [ "$explicit" = true ]; then command+=("--timeout=$timeout"); fi
+  printf -v default '%d.%03d' "$((timeout / 1000))" "$((timeout % 1000))"
+}
+
 cd "$ws/$directory"
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
 if [ "$junit" = true ]; then
-  report_dir=$(mktemp -d "$TEST_TMPDIR/bun-report.XXXXXX")
-  report=$report_dir/test.xml
-  "$bun" "$case_command" "$@" > "$report_dir/command" || exit 2
-  mapfile -d '' -t resolved < "$report_dir/command"
-  default=${resolved[0]}
-  command=("${resolved[@]:1}" --preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
+  report=$TEST_TMPDIR/bun-case-cap-report.xml
+  if [ -e "$report" ] || [ -L "$report" ]; then
+    echo "runner.sh: private Bun report path is not fresh" >&2
+    exit 2
+  fi
+  capped_command "$@" || exit $?
+  command+=(--preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
