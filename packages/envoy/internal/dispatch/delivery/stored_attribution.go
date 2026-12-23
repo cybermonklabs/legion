@@ -451,23 +451,6 @@ const writeStoredRows = `
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
-// storeCompletedPullRequest is the merge's completion's write of pull request pr.Repo#pr.Number's
-// complete delivery row (completePullRequest), with the inputs it read from GitHub
-// (pr.Attribution). It stores the issue of the head row the delivery row follows
-// (followedHeadJoin), whatever write left it, since a pull request's issue is its head row's; and
-// where no head row stands, its owner row's (ownerRowJoin), nobody where it has none yet. It
-// decides no issue from the inputs: the walk of the stored rows judges them at its next pass and
-// makes any move they call for, with its events (AttributePullRequests).
-//
-// The read of the head row and the write run in one transaction under the pull request's lock
-// (refs.PullRequestHeadLock), which a head write takes first and holds through its copy to the
-// delivery row (followHeadIssue). So a head write either committed before the read, and the
-// completion sees its issue, or waits for the completion's commit, and its copy then finds the row
-// and marks it. Where the head row holds another issue than the completion's own inputs credit
-// (attributedTo), one of the two read older text than the other, so the write marks the stored
-// inputs stale, and the backfill's read of GitHub, newer than both, settles it: without the mark,
-// a completion that fetched before an edit would store the older text as read inputs, and the walk
-// would move the head row back to the issue that text names.
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -480,8 +463,6 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
 		return false, err
 	}
-	// A delayed close can still receive a stale merged answer from GitHub. The head lock orders
-	// this write with the reopen that retracts an already-stored merge.
 	orderedAt := mergeEventAt
 	if orderedAt == nil {
 		orderedAt = pr.MergedAt

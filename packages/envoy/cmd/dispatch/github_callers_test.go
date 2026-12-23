@@ -87,11 +87,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.coreReset
 	})
-	// The counter excludes rate-limit reads, so requests counts those separately. workflowReads
-	// counts the reads of one workflow, which the delivery settings save makes.
 	var answered, requests, rollupQueries, workflowReads atomic.Int64
-	// paths counts the requests the fake was sent by path, for a row that asserts which of its
-	// calls reached GitHub beside the kinds they counted under.
 	var pathsMu sync.Mutex
 	paths := map[string]int{}
 	sentTo := func(path string) int {

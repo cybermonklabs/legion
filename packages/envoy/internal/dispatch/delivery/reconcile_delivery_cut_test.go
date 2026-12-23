@@ -450,8 +450,6 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 				reopenPR()
 			}
 			assertStored(false)
-			// A close updated after the reopen counts, even while the read returns the same
-			// merged_at. The order comes from the envelope's updated_at, not merged_at.
 			closePR("2024-01-01T04:00:00Z")
 			assertStored(true)
 		})
@@ -523,7 +521,6 @@ func TestAnExpiredOwedDeliveryLogsItsLastError(t *testing.T) {
 	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set owed_since = now() - interval '29 days' where delivery_guid = $1`, guid); err != nil {
 		t.Fatal(err)
 	}
-	// Dispatch's default logger is a text handler (cmd/dispatch/startup_preflight.go).
 	var logs logtest.Buffer
 	if err := expireOwedDeliveries(ctx, pool, time.Now().Add(-BackfillWindow), slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 		t.Fatal(err)
@@ -703,7 +700,6 @@ func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T
 	for i := range owedDeliveryBatch {
 		oweEnvelope(t, ctx, pool, fmt.Sprintf("%s-refused-%d", testID(t), i), deployRun900Subject, refused, "a refused read")
 	}
-	// A full batch saved a day ago fell due a minute ago; a newer delivery fell due before it.
 	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set owed_since = now() - interval '1 day', next_attempt_at = now() - interval '1 minute'`); err != nil {
 		t.Fatal(err)
 	}
@@ -743,7 +739,6 @@ func TestADeployRunWhosePayloadHoldsANulEscapeIsSavedAndReplayed(t *testing.T) {
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	// PostgreSQL's jsonb refuses the \u0000 escape, which a run's display title can carry.
 	publishGitHubEnvelope(t, natsClient, deployRun900Subject, strings.Replace(deployRun900Payload, `}`, `,"display_title":"a\u0000b"}`, 1))
 	waitFor(t, func() bool { return owedCount(t, ctx, pool) == 1 }, func() string {
 		return "the envelope whose payload holds a \\u0000 escape was not saved"
@@ -773,7 +768,6 @@ func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	// The owed table refuses an empty delivery GUID on every delivery.
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: testID(t), Source: "github", Topic: deployRun900Subject, Payload: deployRun900Payload,
 		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
@@ -992,8 +986,6 @@ func oweEnvelope(t *testing.T, ctx context.Context, pool *store.Pool, guid, subj
 	}
 }
 
-// answerDeployRun900 answers run 900 of acme/widgets as its first attempt, completed, and its
-// one production job.
 func answerDeployRun900(t *testing.T, fake *fakeGitHub) {
 	t.Helper()
 	run := shippedRun(900)
@@ -1006,8 +998,6 @@ func answerDeployRun900(t *testing.T, fake *fakeGitHub) {
 	})
 }
 
-// deployRun900 counts run 900's run and job rows under acme/widgets, the setting's spelling, and
-// its run rows under any other spelling.
 func deployRun900(t *testing.T, ctx context.Context, pool *store.Pool) (runs, jobs, elsewhere int) {
 	t.Helper()
 	if err := pool.QueryRow(ctx, `select
@@ -1054,8 +1044,6 @@ func TestAPRChecksSettingThatNamesTheDeployWorkflowListsNoRuns(t *testing.T) {
 	}
 }
 
-// countInstallationLookups is a client of fake that counts the installation lookups of
-// acme/widgets it makes.
 func countInstallationLookups(t *testing.T, fake *fakeGitHub, lookups *atomic.Int32) *githubapp.Client {
 	t.Helper()
 	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

@@ -33,11 +33,7 @@ const tables = [
   "pull_request_deploys",
   "deploys",
   "applied_deliveries",
-  // No foreign key reaches the saved envelopes. A row left here would replay into the next scenario.
   "delivery_owed_envelopes",
-  // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits and ci_merged_head_runs carry none, so they are
-  // named here.
   "branch_commits",
   "ci_merged_head_runs",
   "ci_check_runs",

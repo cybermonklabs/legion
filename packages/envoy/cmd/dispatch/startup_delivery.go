@@ -32,8 +32,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
-	// The reconcile also retries saved merges, using the same listener CI reader as the check
-	// states settler. A server without NATS leaves those merges for a server with a reader.
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
 		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))

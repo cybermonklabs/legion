@@ -40,33 +40,20 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
 // architecture.Importer and Intake.
 type Reconcile struct {
-	pool       *store.Pool
-	github     *githubapp.Client
-	events     *events.Broker
-	attributor *Attributor
-	// branches answers whether a deploy's commit holds a merge, from commit_holds or GitHub
-	// (reconcileDeployAttribution).
-	branches *Branches
-	prCloses PullRequestCloses
-	atStart  bool
-	interval time.Duration
-	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
-	// goes through it, and nil records nothing.
-	gitHubReads githubreads.Recorder
-	// The listener's reader supplies the final head's CI runs when a saved merge is replayed.
+	pool              *store.Pool
+	github            *githubapp.Client
+	events            *events.Broker
+	attributor        *Attributor
+	branches          *Branches
+	prCloses          PullRequestCloses
+	atStart           bool
+	interval          time.Duration
+	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
-	// clock is what a pass reads its moment from (runOnce, and Run's first pass at its start),
-	// the moment the pass stamps on its success (RecordReconcileSuccess) and on each head row it
-	// refreshes or marks checked, and every window it reads ends at, and what every GitHub page
-	// read of a pass waits on between its tries (readGitHubPage): clock.Real, which NewReconcile
-	// gives it, and a test's clocktest.Fake, set before the pass, which names the pass's moment and
-	// on which a page GitHub answered its own timeout is asked again only once the test moves the
-	// fake past the wait before it.
-	clock reconcileClock
-	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
-	parentReadEvery time.Duration
-	buildCommit     string
-	log             *slog.Logger
+	clock             reconcileClock
+	parentReadEvery   time.Duration
+	buildCommit       string
+	log               *slog.Logger
 }
 
 type reconcileClock interface {
@@ -103,7 +90,6 @@ func (r *Reconcile) ServesBuild(commit string) *Reconcile {
 	return r
 }
 
-// logger is r.log, or slog.Default where nil.
 func (r *Reconcile) logger() *slog.Logger {
 	if r.log != nil {
 		return r.log
@@ -219,11 +205,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
 	var replayErr error
-	// Before record exists, the head refresh, the parent pull requests step, the close step and the
-	// replay's first step cannot add their failures to last_error. If GetSettings fails, there is no
-	// readable delivery_settings row. If the deploy_repo split or permission check fails, r.fail
-	// records the failure that ended the pass. In either case, log those steps' failures and note
-	// them on the GitHub-read attempt, as recordRead does.
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -243,7 +224,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	settings, err := GetSettings(ctx, r.pool)
 	if err != nil {
 		if errors.Is(err, ErrNoSettings) {
-			// PR head writes and retractions do not require delivery settings.
 			_, replayErr = r.replayOwedDeliveries(ctx, nil, now, false, nil)
 		}
 		logEarlyFailures()
@@ -293,10 +273,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
-	// A historical backfill must not hold last_reconcile_at or set last_error.
 	r.backfillChecksRuns(ctx, owner, repo, settings, now)
-	// The attribution backfill runs last, within its own call budget: it is the one step whose
-	// work can wait a pass, so the timeline's own facts take the rate limit first.
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
 	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, r.events, AttributionResolveBatch); err != nil {
 		record("attribute stored pull requests", err)
@@ -305,7 +282,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, now, true, kept)
 	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
-	// Record deploy facts already stored by intake before attributing merges to production.
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
@@ -340,7 +316,6 @@ func (r *Reconcile) fail(ctx context.Context, cause error) {
 	}
 }
 
-// runsProgressScope names what a run listing's recorded progress was measured against.
 func runsProgressScope(repoFull, workflowPath string) string {
 	return repoFull + " " + workflowPath
 }
@@ -360,15 +335,6 @@ func (r *Reconcile) stepSince(ctx context.Context, step, scope string, now time.
 	return floor, nil
 }
 
-// boundedFanOut runs fn(ctx, item) for every item in items, up to concurrency goroutines at
-// once, via errgroup.WithContext(ctx) + SetLimit: the first goroutine to return a non-nil error
-// cancels the shared context, and the loop checks it before starting each further item, so
-// nothing new launches once that happens. An item already in flight when that happens is not
-// necessarily spared either: it shares the cancelled context, so its own in-flight HTTP request
-// (there is no cheap way to cancel one already sent otherwise) can itself be aborted before
-// GitHub ever answers it -- it does not reliably run to completion the way an item started
-// before the cancellation and already past its own HTTP call does. fn decides for itself which
-// errors are the batch's stop signal; the helper does not interpret them.
 func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn func(ctx context.Context, item T) error) error {
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(concurrency)
@@ -580,16 +546,6 @@ func completedRunIDs(runs []FetchedRun) []int64 {
 	return ids
 }
 
-// reconcileChecksWorkflow walks the checks runs created since this step's recorded progress,
-// in windows, and upserts each run plus (for a concluded run) its jobs. Each completed window
-// records the step's progress, but only while every window before it in this pass succeeded: a
-// run whose jobs this pass could not fetch must be reachable again on a later pass, so progress
-// stops at the window holding it while every later window is still imported.
-//
-// Returns a combined error naming each run that could not be stored, rather than only logging
-// it: a rate-limited or otherwise-failed per-run fetch (most often the jobs listing, since the
-// runs listing above it already succeeded) must not let this pass report itself healthy.
-// Reads which completed runs have a jobs-unfetchable mark in one query per window.
 func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo string, settings DeliverySettings, until time.Time) error {
 	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
 	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
@@ -650,8 +606,6 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 	return nil
 }
 
-// storeListedCheckRun stores a listed pull-request check run and its jobs once it concludes.
-// An earlier permanent 404 puts the run in jobsUnfetchable, so its jobs are not read again.
 func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, jobsUnfetchable map[int64]bool) error {
 	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)

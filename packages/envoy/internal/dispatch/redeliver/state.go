@@ -74,27 +74,6 @@ type openRecord struct {
 	revision uint64
 }
 
-// The due index can still find an open record when the listing no longer
-// reaches its failed attempts.
-// A record in flight is a sweeper's claim, which made no request yet: it comes back too, as
-// ClaimedElsewhere while the claim stands (claimDeadline) and asked for again after it. A record
-// that names no delivery is a claim undone before its request was sent; no request was made, and
-// the listing still brings that delivery back.
-//
-// A sweep given a window of its own reads this rather than the index, so `envoy-dispatch
-// redeliver-webhooks`, dry run or not, reports every open delivery of its hook, due or not,
-// whatever the index holds, and pays three days of records for it. The index's back-fill reads it
-// too (backfillIndex).
-//
-// This reads the records through kvwatch.ScanExistingKeys, which is whole only once it has handed
-// over every listed record the bucket still holds, and fails otherwise. A scan its idle timer ended
-// is an error here and not a bucket with nothing more in it, which would under-report the open
-// deliveries and say nothing.
-//
-// It returns only once the scan's Stop, the delete of the consumer nats.go made for the scan's
-// watch, has returned (kvwatch.ScanStops): `envoy-dispatch redeliver-webhooks` closes its NATS
-// client as soon as its one sweep has reported, and a delete still in flight would then lose to
-// that close. The scan's context never ends, so nats.go cannot unsubscribe the watch before it.
 func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	var open []openRecord
 	var stops kvwatch.ScanStops

@@ -37,15 +37,6 @@ func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
 	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
 }
 
-// keepMergedHeadCI keeps the runs the listener's record holds of pull request number of repo at
-// sha (RecordMergedHeadCI) where Dispatch holds the pull request merged there, and does nothing
-// otherwise: the head row is read first, so a head that is not a merged final head costs no read of
-// NATS. An intake with no CI record reader (a process with no NATS) and a head with no record keep
-// nothing. So does an answer that NATS holds no CI bucket, which is logged at WARN: a redelivery
-// would meet the same answer while only `envoy-infra buckets` can make the bucket, but a server
-// member that has not applied the bucket yet gives that answer too. An overflowed record keeps
-// nothing either, since it holds no whole run list, and is logged at WARN. Any other failure is
-// errMergedHeadCINotKept's.
 func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
 	if w.mergedHeadRecords == nil {
 		return nil

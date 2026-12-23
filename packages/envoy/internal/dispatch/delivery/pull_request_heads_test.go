@@ -30,11 +30,6 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	return in.pullRequestWriter().recordPullRequestHead(ctx, payload, number)
 }
 
-// seedHeadIssue records one issue the attribution can name, in the project that owns
-// acme/widgets (seedDeliveryProject): a head row is attributed only to an issue that resolves
-// to the pull request's own repository (headAttribution), so an issue of no repository is
-// attributed to nobody. The key is HEAD-<n>, which is what a failure names; the number is n in
-// this fixture's band of the shared project.
 func seedHeadIssue(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
 	t.Helper()
 	key := fmt.Sprintf("HEAD-%d", number)

@@ -233,8 +233,6 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newFakeGitHub(t)
-	// The regular step lists from 28 days ago in one window the fake answers empty; every one of
-	// the backfill's one-hour windows is refused.
 	github.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		since, until, err := parseCreatedWindow(r.URL.Query().Get("created"))
 		if err != nil {

@@ -381,7 +381,6 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			if !owed() {
 				t.Fatal("intake acknowledged without retaining the envelope")
 			}
-			// The merge's own row waits for neither write.
 			if tc.configured {
 				var stored bool
 				if err := rig.pool.QueryRow(rig.ctx, `select exists (select from delivery_pull_requests where repo = 'acme/tools' and number = $1)`, number).Scan(&stored); err != nil {
@@ -468,7 +467,6 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 	}
 }
 
-// answerToolsMerge answers acme/tools' pull request number as merged by octocat, with one commit.
 func answerToolsMerge(t *testing.T, fake *fakeGitHub, number int) {
 	t.Helper()
 	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {

@@ -102,10 +102,6 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		}
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {
-		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
-		// session that follows both topics takes the copy first, and its client writes one event id
-		// and dedupe key once, so the session is handed the run once, on the topic that names its
-		// event.
 		return []Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
@@ -130,8 +126,6 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	return append(mentions, item)
 }
 
-// An associated pull request is not proof of pull-request CI. GitHub can associate a pull
-// request with a run on the repository's default branch when their head commit or branch matches.
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {
 	headBranch := nestedString(body, "workflow_run", "head_branch")
 	headRepository := nestedString(body, "workflow_run", "head_repository", "full_name")
@@ -142,8 +136,6 @@ func githubDefaultBranchWorkflowEvent(body map[string]any) string {
 	return nestedString(body, "workflow_run", "event")
 }
 
-// An oversized copy is dropped: it goes first, and a failed publish would hold back the
-// workflow envelope on every redelivery.
 func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope, event string) (Envelope, bool) {
 	if event == "" {
 		return Envelope{}, false

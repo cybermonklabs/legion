@@ -13,13 +13,6 @@ const backfillWindow = time.Hour
 
 const checksBackfillStep = "backfill/runs/pr_checks"
 
-// backfillChecksRuns walks older check runs once to fill facts such as the branch and triggering
-// event on stored runs. Each hour's runs must be stored before progress moves to its end.
-// After a rate limit the next pass lists the unfinished window again.
-//
-// Every failure is logged and the pass resumes next time, never returned: runOnce's health state
-// (last_reconcile_at, last_error) describes the regular steps, which a backfill rate limit must
-// not make look failed.
 func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, settings DeliverySettings, now time.Time) {
 	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
 	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
@@ -40,7 +33,6 @@ func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, 
 			warn("start", err)
 			return
 		}
-		// Read back rather than assume: another reconcile may have begun the same backfill first.
 		if progress, err = readBackfillProgress(ctx, r.pool, checksBackfillStep, scope); err != nil || !progress.found {
 			warn("read progress after starting", err)
 			return
@@ -67,11 +59,6 @@ func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, 
 	}
 }
 
-// backfillCheckWindow lists every checks run created in [since, until) and only then stores them: a
-// listing that fails part way writes nothing, and a store that fails part way leaves the window's
-// progress unrecorded, so the next pass lists it again in full. GitHub's created qualifier is
-// inclusive on both ends, so the window is asked for as since..until-1s, and the next window
-// starts at until.
 func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFull, workflowPath string, production Production, since, until time.Time) error {
 	last := until.Add(-time.Second)
 	if last.Before(since) {

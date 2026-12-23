@@ -472,8 +472,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
-	// The last statement before the commit: the delivery row's change trigger takes the change
-	// log's lock, which a writer takes only in its last statement (lockChangesStatement).
 	if head.Reopened && head.EventAt != nil {
 		if _, err := tx.Exec(ctx, `
 			delete from delivery_pull_requests
@@ -2570,50 +2568,6 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 	return false
 }
 
-// recordPullRequestHead writes the head row one `pull_request` envelope reports, whatever its
-// action, author or repository, and answers the commit messages it read, nil when it read none.
-// It runs before the merge-only guard in handlePullRequestEnvelope, so an `opened`,
-// `synchronize`, `reopened` or `edited` event — which the delivery timeline ignores — still
-// moves the head a check result is measured against.
-//
-// The envelope carries the title, body, branch and head commit. Commit messages are read when
-// no rank above commit trailers names an issue, even when the title or body already mentions one
-// (attributeHead): commit trailers rank above those mentions. The read costs one GitHub call per
-// page of at most 100 commits, and a merge that follows reuses the messages rather than paging
-// the same commits again (completePullRequest). A read the App refuses makes the write incomplete,
-// which adds no issue, deletes no attribution the row already carries, records its incompleteness
-// for a later full read (attribution_complete, which the results read reads through HeadStoredAt)
-// and leaves the row unread (UpsertPullRequestHead), so the reconcile's own read decides it, a
-// merged row included (ListStalePullRequestHeads). A rate limit is such a refusal too. The
-// reconcile's refresh stops its batch on one; here the envelope is acknowledged rather than handed
-// back, since every redelivery would spend the limit over again, and its write is not dropped,
-// since a merged row would then keep the issue and the read time of the read before it, and no
-// pass would offer it again.
-//
-// The envelope also carries the head's own repository (`head_repo`), which the attribution
-// holds the head to. An envelope that does not name it — one a publisher older than this field
-// made — attributes nobody, since a head that cannot be shown to be this repository's is a
-// fork's as far as Dispatch knows. That write is incomplete too: it leaves any attribution an
-// earlier, fuller read stored intact, rather than clearing it based on a missing field.
-// A later read of GitHub names the head's repository, a deleted fork's none, so the full
-// attribution can decide the row (attributePayload).
-//
-// The envelope's own `repo` comes from outside — the topic a publisher built — and the row is
-// written under it as it is given. It is also what the head is held to (headInOwnRepository).
-//
-// A delivery that wrote the head before (effectClaimed, effectPullRequestHead) writes nothing
-// again and reads nothing for it: its write would claim nothing and so write nothing
-// (upsertPullRequestHead), and the attribution before it can page the pull request's commits
-// from GitHub, a read a redelivery would spend for nothing. A merge whose CI runs could not be
-// kept is handed back for redelivery after its head write landed (errMergedHeadCINotKept).
-//
-// The split, the claim's read, the attribution and the write can fail here, and each failure is
-// marked, or left bare, by what a redelivery of the envelope would do with it
-// (markHeadNotStored, ErrHeadNotStored). The claim's read and the attribution's read of Postgres
-// come before the head row is written, so their failure loses the head row exactly as a refused
-// insert does and is marked. The split this function makes for itself is the one failure it
-// returns bare: a name that is not `owner/repo` is malformed in the envelope, so the next delivery
-// of the same envelope carries the same name and would fail on it again.
 func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
@@ -2634,8 +2588,6 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	if payload["body_truncated"] == "true" {
 		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
 	} else {
-		// An edit can reuse a read from the same head and base. Replay only handles merges
-		// and reopens, so it does not need the intake's cache.
 		var commitReads *CommitMessageReads
 		if w.headCommits != nil {
 			commitReads = w.headCommits.commitReads(repoFull, number, payload)
@@ -2695,14 +2647,8 @@ func envelopeTime(value string) *time.Time {
 	return &at
 }
 
-// envelopeClockLead is how far an envelope's updated_at may run ahead of the moment the listener
-// received it and still be taken as GitHub's clock running ahead of the listener's.
 const envelopeClockLead = 5 * time.Minute
 
-// envelopeEventTime is envelopeTime for the time a pull request's event orders its writes by, read
-// as received where it is more than envelopeClockLead past received: a misdated reopen would
-// otherwise hold off every later merge of the pull request, and a misdated event every later head
-// write, until its date.
 func envelopeEventTime(value string, received time.Time) *time.Time {
 	at := envelopeTime(value)
 	if at != nil && at.After(received.Add(envelopeClockLead)) {
@@ -2713,8 +2659,6 @@ func envelopeEventTime(value string, received time.Time) *time.Time {
 
 type receivedAtKey struct{}
 
-// withReceivedAt is ctx carrying when the listener received the envelope (contracts.Envelope's
-// IssuedAt), which a retry and a replay keep, so a misdated event orders the same way each time.
 func withReceivedAt(ctx context.Context, at time.Time) context.Context {
 	if at.IsZero() {
 		return ctx
@@ -2722,7 +2666,6 @@ func withReceivedAt(ctx context.Context, at time.Time) context.Context {
 	return context.WithValue(ctx, receivedAtKey{}, at)
 }
 
-// receivedAt is the receipt time ctx carries, else now.
 func receivedAt(ctx context.Context) time.Time {
 	if at, ok := ctx.Value(receivedAtKey{}).(time.Time); ok {
 		return at

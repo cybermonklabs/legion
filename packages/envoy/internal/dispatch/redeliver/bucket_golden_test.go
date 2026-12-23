@@ -164,7 +164,6 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	got := make(map[string]any, len(held))
 	for key, value := range held {
 		if key == "backlog.listing" {
-			// Only the fake GitHub server's origin varies across runs.
 			value = bytes.ReplaceAll(value, []byte(h.webhook.URL()), []byte("https://api.github.com"))
 		}
 		got[key] = goldenValue(value)

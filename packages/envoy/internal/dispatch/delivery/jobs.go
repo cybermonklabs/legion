@@ -133,7 +133,6 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		j.tuning.log.Warn("dispatch delivery: job event with a malformed run_id", "run_id", job.RunID)
 		return
 	}
-	// Runs are stored under the setting's spelling (storeWorkflowDelivery).
 	repo := settings.DeployRepo
 	tracked, err := RunTracked(ctx, j.pool, repo, runID)
 	if err != nil {

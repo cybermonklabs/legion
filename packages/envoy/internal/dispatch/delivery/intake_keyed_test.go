@@ -992,7 +992,6 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 	var fetches atomic.Int64
 	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
-		// Count the fetch without triggering a retry of the delivery.
 		w.WriteHeader(http.StatusNotFound)
 	})
 	natsClient := intakeTestClient(t)

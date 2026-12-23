@@ -35,16 +35,12 @@ const (
 )
 
 type fakeGitHubApp struct {
-	installations map[string]string
-	tokenMints    int
-	repos         map[string]*fakeArchitectureRepo
-	workflows     map[string]string
-	// workflowStatus, when set, answers every workflow read with that status, as GitHub answers an
-	// App without Actions read 403 and an outage 5xx.
+	installations  map[string]string
+	tokenMints     int
+	repos          map[string]*fakeArchitectureRepo
+	workflows      map[string]string
 	workflowStatus int
-	// headReads lists every branch head lookup, as "owner/repo@branch", in order: the saves'
-	// exact branch reads and the syncs' commit reads, which sources each attempted.
-	headReads []string
+	headReads      []string
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}

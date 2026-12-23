@@ -172,7 +172,6 @@ interface FakeRepo {
   readonly check_suites?: Record<string, readonly FakeCheckSuite[]>;
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
   readonly workflows?: readonly string[];
-  /** Workflow runs keyed by head sha. */
   readonly workflow_runs?: Record<string, readonly FakeWorkflowRun[]>;
   readonly default_branch?: string;
   readonly commit_pulls?: Record<string, readonly CommitPull[]>;
@@ -1027,8 +1026,6 @@ const fake = {
         : Response.json({ path });
     }
 
-    // A commit's workflow runs (`actions/runs?head_sha=`), which the GitHub link joins to the
-    // check runs by check suite for each run's workflow name and event.
     const commitWorkflowRuns = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/runs$/);
     if (request.method === "GET" && commitWorkflowRuns !== null) {
       const repo = repos.get(`${commitWorkflowRuns[1]}/${commitWorkflowRuns[2]}`);

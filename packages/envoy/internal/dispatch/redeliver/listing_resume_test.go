@@ -37,9 +37,6 @@ func (h *harness) failSpread(failed ...int) []githubtest.Delivery {
 	return deliveries
 }
 
-// dueFromTheIndexAlone leaves a failed pull_request delivery that only the sweep's index still
-// finds: GitHub refuses its redelivery until its attempt is older than the listing, and its next
-// request is due now.
 func (h *harness) dueFromTheIndexAlone() githubtest.Delivery {
 	h.t.Helper()
 	retry := h.deliverAt("guid-retry", "pull_request", http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))

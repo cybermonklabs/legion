@@ -174,8 +174,6 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 			},
 		})
 	})
-	// The run listing succeeds, but its jobs listing fails: a run reconcile already knows about,
-	// upserted, yet never finished.
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"message":"Internal Server Error"}`))
@@ -808,17 +806,12 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		}
 	}
 	for _, row := range []struct {
-		name string
-		// arrange seeds the database and sets the stand-in's answers before the pass, and answers
-		// the routes it answers in place of GitHub having nothing new (answerGitHub).
-		arrange   func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc
-		succeeded bool
-		// causeHas is what the cause of a failed attempt must name, and causeStarts what it must
-		// begin with, for a row whose first failure is the client's own note.
+		name        string
+		arrange     func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc
+		succeeded   bool
 		causeHas    []string
 		causeStarts string
-		// after checks what the pass left behind.
-		after func(t *testing.T, ctx context.Context, pool *store.Pool)
+		after       func(t *testing.T, ctx context.Context, pool *store.Pool)
 	}{{
 		name: "a deploy repository the App is not installed on",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {

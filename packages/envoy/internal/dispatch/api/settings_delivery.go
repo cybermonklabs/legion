@@ -99,7 +99,6 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Webhooks carry GitHub's full path, not the spelling a caller uses to look up the workflow.
 	for _, workflow := range workflows {
 		path, err := client.WorkflowPath(ctx, token, repoOwner, repoName, *workflow.path)
 		if err != nil {
@@ -117,7 +116,6 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 				writeError(w, r, apicode.DeliverySettingsInput, fmt.Sprintf("%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName))
 				return
 			case ok && status.Status == http.StatusForbidden:
-				// GitHub refuses the read to an App without Actions read on the repository.
 				writeError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s: %s", repoOwner, repoName, gitHubReason(err)))
 				return
 			}

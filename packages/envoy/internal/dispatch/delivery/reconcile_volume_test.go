@@ -405,7 +405,6 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
-	// Exercise only the regular listing, not the historical backfill.
 	finished := time.Now().UTC()
 	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
 		t.Fatalf("finish the checks backfill: %v", err)

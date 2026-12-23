@@ -19,9 +19,7 @@ import (
 
 const (
 	owedDeliveryBatch = 100
-	// maxOwedBackoff bounds the wait between two replays of one saved delivery, so one GitHub keeps
-	// refusing, such as a merge in a repository the App cannot read, costs about a read an hour.
-	maxOwedBackoff = time.Hour
+	maxOwedBackoff    = time.Hour
 )
 
 type owedPayload struct {
@@ -41,9 +39,6 @@ func needsPullRequestReplay(raw string) bool {
 		(payload.Action == "reopened" || (payload.Action == "closed" && payload.Merged == "true"))
 }
 
-// saveOwedEnvelope saves an envelope for the replay, and reports whether this call saved it.
-// received is when the listener received it; a zero one saves the moment of the save, so every
-// replay of the envelope reads one receipt time.
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
 	fields, _ := readOwedPayload(payload)
 	var receivedAt *time.Time
@@ -57,8 +52,6 @@ func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payl
 	return tag.RowsAffected() != 0, err
 }
 
-// envelopeReceivedAt is when the listener received envelope (IssuedAt, contracts.NowMillis), zero
-// where it names no time.
 func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	if envelope.IssuedAt <= 0 {
 		return time.Time{}
@@ -66,9 +59,6 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
-// A failed GitHub delivery can come back through the sweep. Once the listener accepted it, only
-// Dispatch can retry it. Release the consumer's slot once PostgreSQL takes over that retry, or once
-// saving it has failed past its bound, when the delivery is lost.
 func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) bool {
 	if ctx.Err() != nil {
 		return true
@@ -87,14 +77,11 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 		handBack) {
 		return true
 	}
-	// The handler may have run out of time. The write gets its own bound but still ends on stop.
 	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
 	defer cancel()
 	shown := githubapp.ShownErr(cause)
 	saved, err := saveOwedEnvelope(writeCtx, in.pool, envelope.SourceEventID, msg.Subject, envelope.Payload, shown.Error(), envelopeReceivedAt(envelope))
 	if err != nil {
-		// A row PostgreSQL refuses is refused on every delivery, and a hand-back holds one of the
-		// intake's in-flight slots, so neither kind of failure is handed back without end.
 		delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 		state := store.ReadSQLState(err)
 		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
@@ -142,29 +129,11 @@ type owedDelivery struct {
 	ReceivedAt time.Time
 }
 
-// owedFailure is a saved delivery whose replay failed, with the error that failed it.
 type owedFailure struct {
 	delivery owedDelivery
 	err      error
 }
 
-// replayOwedDeliveries replays the saved deliveries that are due. A delivery that still fails is
-// logged and waits out its own backoff (owedBackoff) without failing the pass: one merge GitHub
-// refuses in a repository outside the deploy repository's installation would otherwise fail every
-// pass, and leave the Delivery page's freshness row red, until the row expires. The error it
-// answers is its own database's.
-//
-// A pass replays in two steps around the deploy repository's permission check, as the intake
-// writes a pull request's head and its final head's CI runs whatever the settings say: before it,
-// with timeline false, a saved pull request's head write and CI keep alone; after it, with
-// timeline true, every saved delivery whole. With no settings saved there is no timeline to
-// write, so the first step finishes a saved pull request. With settings, a pull request that fails
-// the first step is returned, not backed off, and the second step replays it whole (kept): its
-// timeline row does not wait on its head write or CI keep. A pass that ends before the second step
-// backs the kept rows off itself (oweAgain).
-//
-// Due rows are taken in the order they fell due, so rows that keep failing, each pushed out by its
-// backoff, leave room for newer ones.
 func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, timeline bool, kept []owedFailure) ([]owedFailure, error) {
 	keptGUIDs := make([]string, 0, len(kept))
 	for _, failure := range kept {
@@ -178,14 +147,12 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	if err != nil {
 		return nil, err
 	}
-	// Release the query connection before a replay tries to write through the pool.
 	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedDelivery])
 	if err != nil || len(owed) == 0 {
 		return nil, err
 	}
 	keepForTimeline := !timeline && settings != nil
 	var failed []owedFailure
-	// Do not start another row after the batch budget, but give each row its full read deadline.
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
 		if time.Now().After(deadline) {
@@ -196,7 +163,6 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		cancel()
 		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
 		if err == nil && keepForTimeline {
-			// The timeline step after the permission check finishes it.
 			continue
 		}
 		if err == nil || (!retry && timelineFinal(err)) {
@@ -216,7 +182,6 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		} else if writeErr := r.oweAgain(ctx, owedFailure{delivery: delivery, err: err}); writeErr != nil {
 			return failed, writeErr
 		}
-		// A rate limit is no failure of the delivery, and the pass starts no other row against it.
 		if limited {
 			break
 		}
@@ -224,8 +189,6 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	return failed, nil
 }
 
-// oweAgain records a failed replay on its saved row: its error and its next attempt. A rate limit
-// is no failure of the delivery: it waits two passes, uncounted.
 func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error {
 	for _, failure := range failures {
 		_, limited := githubapp.AsRateLimit(failure.err)
@@ -247,8 +210,6 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 	return nil
 }
 
-// owedBackoff is the wait after a saved delivery's attempts-th failed replay: two passes, doubling
-// with each failure up to maxOwedBackoff.
 func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
 	wait := 2 * r.tickInterval()
 	for i := int64(1); i < attempts && wait < maxOwedBackoff; i++ {
@@ -276,8 +237,6 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		if _, err := writer.apply(ctx, applied, payload); err != nil {
 			return err
 		}
-		// keepMergedHeadCI keeps nothing without the listener's reader, so the saved merge
-		// stays for a server that has one once its head and timeline rows are written.
 		if payload["action"] == "closed" && r.mergedHeadRecords == nil && (timeline || settings == nil) {
 			return fmt.Errorf("%w: this server has no reader of the listener's CI records", errMergedHeadCINotKept)
 		}

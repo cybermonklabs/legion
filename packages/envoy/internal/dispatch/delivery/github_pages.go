@@ -28,7 +28,6 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 	})
 }
 
-// askGitHubGraphQLPage retries sent requests only. A local slot deadline is not a GitHub timeout.
 func askGitHubGraphQLPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error)) ([]byte, int, http.Header, error) {
 	return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
 		body, status, header, times, err := ask(asked)

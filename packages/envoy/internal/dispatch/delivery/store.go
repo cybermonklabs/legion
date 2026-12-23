@@ -213,9 +213,6 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 	})
 }
 
-// upsertPullRequestRow is UpsertPullRequest's one statement, on q, and also marks the row's stored
-// inputs stale where stale is set (storeCompletedPullRequest). A write that carries inputs read
-// GitHub, so it ends any back-off a gone answer set (attributionGoneBackOff).
 func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
