@@ -38,6 +38,32 @@ test("a context id refuses each refused vector's owner or generation", () => {
   }
 });
 
+test("an authority whose members are getters gets its vector's context id", () => {
+  for (const row of fixture.vectors) {
+    const authority: EnvoyContextAuthority = new (class {
+      get scope() {
+        return row.scope;
+      }
+      get read_only() {
+        return row.read_only;
+      }
+      get projects() {
+        return row.projects;
+      }
+      get owner() {
+        return row.owner;
+      }
+      get binding_generation() {
+        return row.binding_generation;
+      }
+    })();
+    expect({ name: row.name, ctx: contextId(row.sid, authority) }).toEqual({
+      name: row.name,
+      ctx: row.ctx,
+    });
+  }
+});
+
 test("a context id refuses a generation that is no whole number, and text with no UTF-8 encoding", () => {
   const authority: EnvoyContextAuthority = {
     scope: "projects",

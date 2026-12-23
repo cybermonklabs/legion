@@ -317,7 +317,9 @@ func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid
 // (readProfile) and captures the pair the registration keeps, the mailbox stream's identity and
 // tail and the service's time read just before them (captureTail), before its commit. A manifest,
 // where manifest is not nil, carries the registration's topics and authority in what its part
-// requests stored, which register reads once the class lets the registration commit.
+// requests stored, which register reads once the class lets the registration go on and before it
+// answers one equal to the one in force, so a staged authority that does not hash to cid is refused
+// there too, as a single message's is.
 //
 // Each turn of its loop is an attempt on the pinned connection standing at the turn's start, the
 // first turn on the one the capture read. An attempt passes the session's transfer gate
@@ -441,14 +443,14 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 		}
-		if !replacing && activated == nil && slices.Equal(h.value.Registration.Accepted, accepted) {
-			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, c.class.Pair, h.value.Registration)
-		}
 		if !read {
 			if request, err = s.manifestRequest(ctx, conn, sid, cid, request, *manifest); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 			read = true
+		}
+		if !replacing && activated == nil && slices.Equal(h.value.Registration.Accepted, accepted) {
+			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, c.class.Pair, h.value.Registration)
 		}
 		topics := slices.Compact(slices.Sorted(slices.Values(request.Topics)))
 		if activated != nil {

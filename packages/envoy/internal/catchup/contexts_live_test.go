@@ -175,8 +175,11 @@ func requestAsync[Ans listenerwire.CatchupWireType](t *testing.T, conn *natsgo.C
 // registerRequest is a registration of the context accepting topics, a fresh change under a fresh
 // request id.
 func (c *contextClient) registerRequest(topics ...string) listenerwire.CatchupRegisterRequest {
+	c.t.Helper()
 	request := listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: append([]string{}, topics...)}
-	request.SetAuthority(c.authority)
+	if err := request.SetAuthority(c.authority); err != nil {
+		c.t.Fatal(err)
+	}
 	return request
 }
 
@@ -650,8 +653,8 @@ func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 					t.Errorf("record %d has no sourced revision: %+v", index, record)
 				}
 			}
-			if authority := storedAuthority(t, r, sid, c.ctx); authority.Scope() != c.authority.Scope() || authority.ReadOnly() || !slices.Equal(authority.Projects(), c.authority.Projects()) || authority.Owner() != "" || authority.BindingGeneration() != 0 {
-				t.Fatalf("authority = %q/%v/%v/%q/%d", authority.Scope(), authority.ReadOnly(), authority.Projects(), authority.Owner(), authority.BindingGeneration())
+			if authority := storedAuthority(t, r, sid, c.ctx); authority.Scope() != c.authority.Scope() || authority.ReadOnly() || !slices.Equal(authority.Projects(), c.authority.Projects()) {
+				t.Fatalf("authority = %q/%v/%v", authority.Scope(), authority.ReadOnly(), authority.Projects())
 			}
 			for _, published := range slices.Concat(a.subjects(t), a.pinnedSubjects(t)) {
 				if strings.HasPrefix(published, native.ContextPrefix) {
@@ -998,11 +1001,12 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 	retiredTail(t, r, narrower, "the narrower context's tail check", seq)
 }
 
-// The service recomputes the context id from the scope, read_only and projects a registration
-// supplies, with its owner and binding generation, and refuses each that does not hash to the
-// request subject's context authority_mismatch, with no write; the supplied scope that does hash to
-// it registers.
-func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
+// The service recomputes the context id from the scope, read_only, projects, owner and binding
+// generation a registration in one message supplies, and refuses each that does not hash to the
+// request subject's context authority_mismatch before any challenge, with no write: the head key
+// holds no value at all and no authority key exists. The supplied authority that does hash to it
+// registers.
+func TestASuppliedAuthorityThatDoesNotHashToCtxIsRefused(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextClient(1, rigSession, "person", catchuptest.CopyProject)
@@ -1015,68 +1019,6 @@ func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 		{"one project more", func(r *listenerwire.CatchupRegisterRequest) { r.Projects = []string{catchuptest.CopyProject, "OTHER"} }},
 		{"another project", func(r *listenerwire.CatchupRegisterRequest) { r.Projects = []string{"OTHER"} }},
 		{"no project", func(r *listenerwire.CatchupRegisterRequest) { r.Projects = []string{} }},
-	} {
-		request := c.registerRequest(alphaTopic)
-		row.change(&request)
-		if answer := c.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
-			t.Errorf("%s: the registration was answered %+v, want authority_mismatch", row.name, answer)
-		}
-	}
-	c.noRecords("the registrations whose scope does not hash to the context")
-	c.registered(alphaTopic)
-}
-
-// ownedAuthority is the authority of a session whose token answer names owner legion-infra and
-// binding generation 3, of the scope and project contextOf's first context names.
-func ownedAuthority() native.ContextAuthority {
-	return native.NewContextAuthority("person", false, []string{catchuptest.CopyProject}, "legion-infra", 3)
-}
-
-// A registration in one message of a session whose token answer names owner legion-infra and
-// binding generation 3 commits, and its authority parts, read by key at the leader as fan-out reads
-// them, decode against its context id to that owner and generation. Retired and registered again
-// under acknowledges over its retired head, its parts still decode to them.
-func TestARegistrationInOneMessageStoresItsOwnerAndGenerationInItsAuthorityParts(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
-	c := r.contextClientOf(1, rigSession, ownedAuthority())
-	c.registered(alphaTopic)
-	if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != "legion-infra" || got.BindingGeneration() != 3 {
-		t.Errorf("the registration's authority parts name owner %q and generation %d, want legion-infra and 3", got.Owner(), got.BindingGeneration())
-	}
-	c.retired()
-	c.registered(alphaTopic)
-	if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != "legion-infra" || got.BindingGeneration() != 3 {
-		t.Errorf("the registration over the retired head left authority parts of owner %q and generation %d, want legion-infra and 3", got.Owner(), got.BindingGeneration())
-	}
-}
-
-// A registration of a session whose token answer names no owner and binding generation 0, which
-// sends no owner, stores authority parts that decode to the empty owner and generation 0.
-func TestARegistrationWithNoOwnerStoresTheEmptyOwnerAndGenerationZero(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
-	c := r.contextOf(1, rigSession, 0)
-	if body := encode(t, c.registerRequest(alphaTopic)); bytes.Contains(body, []byte(`"owner"`)) {
-		t.Fatalf("the registration of no owner sends %s, want no owner", body)
-	}
-	c.registered(alphaTopic)
-	if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != "" || got.BindingGeneration() != 0 {
-		t.Errorf("the registration's authority parts name owner %q and generation %d, want none and 0", got.Owner(), got.BindingGeneration())
-	}
-}
-
-// A registration in one message on the context id of no owner and generation 0 whose request names
-// owner legion-a, or binding generation 3, is answered authority_mismatch before any challenge:
-// the head key holds no value at all and no authority key exists.
-func TestARegistrationWhoseOwnerTheContextIDDoesNotHashIsRefusedAndStoresNothing(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
-	c := r.contextOf(1, rigSession, 0)
-	for _, row := range []struct {
-		name   string
-		change func(*listenerwire.CatchupRegisterRequest)
-	}{
 		{"owner legion-a", func(r *listenerwire.CatchupRegisterRequest) { r.Owner = "legion-a" }},
 		{"binding generation 3", func(r *listenerwire.CatchupRegisterRequest) { r.BindingGeneration = 3 }},
 	} {
@@ -1087,8 +1029,44 @@ func TestARegistrationWhoseOwnerTheContextIDDoesNotHashIsRefusedAndStoresNothing
 			t.Errorf("%s: the registration was answered %s, want authority_mismatch", row.name, raw)
 		}
 	}
-	c.noRecords("the registrations whose owner or generation the context id does not hash")
-	noAuthorityParts(t, r, c, "the registrations whose owner or generation the context id does not hash")
+	c.noRecords("the registrations whose authority does not hash to the context")
+	noAuthorityParts(t, r, c, "the registrations whose authority does not hash to the context")
+	c.registered(alphaTopic)
+}
+
+// ownedAuthority is the authority of a session whose token answer names owner legion-infra and
+// binding generation 3, of the scope and project contextOf's first context names.
+func ownedAuthority() native.ContextAuthority {
+	return native.NewContextAuthority("person", false, []string{catchuptest.CopyProject}, "legion-infra", 3)
+}
+
+// A registration in one message stores the owner and binding generation that the session's token
+// answer names in its authority parts, which, read by key at the leader as fan-out reads them,
+// decode against its context id to them: owner legion-infra and generation 3, again once retired
+// and registered under acknowledges over its retired head; and, for a session with no owner, whose
+// registration sends none, the empty owner and generation 0.
+func TestARegistrationStoresItsOwnerAndGenerationInItsAuthorityParts(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	holds := func(c *contextClient, what, owner string, generation uint64) {
+		t.Helper()
+		if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != owner || got.BindingGeneration() != generation {
+			t.Errorf("%s left authority parts of owner %q and generation %d, want %q and %d", what, got.Owner(), got.BindingGeneration(), owner, generation)
+		}
+	}
+	owned := r.contextClientOf(1, rigSession, ownedAuthority())
+	owned.registered(alphaTopic)
+	holds(owned, "the registration", "legion-infra", 3)
+	owned.retired()
+	owned.registered(alphaTopic)
+	holds(owned, "the registration over the retired head", "legion-infra", 3)
+
+	none := r.contextOf(1, rigSession, 0)
+	if body := encode(t, none.registerRequest(alphaTopic)); bytes.Contains(body, []byte(`"owner"`)) {
+		t.Fatalf("the registration of no owner sends %s, want no owner", body)
+	}
+	none.registered(alphaTopic)
+	holds(none, "the registration of no owner", "", 0)
 }
 
 // A registration in one message whose text has no binding_generation is answered bad_request, as

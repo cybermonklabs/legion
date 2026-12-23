@@ -1,4 +1,5 @@
-import { isWellFormedText, textBytes } from "./envoy-native-text";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { isWellFormedText, isWholeNumber, textBytes } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 /** The first member of the array a context id hashes, which names the rule and its version. */
@@ -58,13 +59,22 @@ export function contextId(sid: string, authority: EnvoyContextAuthority): string
     .map((project) => ({ project, bytes: textBytes(project) }))
     .sort((left, right) => compareBytes(left.bytes, right.bytes))
     .map(({ project }) => project);
-  return sha256Hex(contextText(sid, { ...authority, projects: unique }));
+  // Each member is read by name: a spread copies own properties only, and leaves out a getter's.
+  return sha256Hex(
+    contextText(sid, {
+      scope: authority.scope,
+      read_only: authority.read_only,
+      projects: unique,
+      owner: authority.owner,
+      binding_generation: authority.binding_generation,
+    })
+  );
 }
 
 /** The UTF-8 text `contextId` hashes, with `projects` in the order given, which a context's
  *  authority parts hold. It refuses text that has no UTF-8 encoding, an owner that is neither `""`
- *  nor `isContextOwner`'s, and a binding generation that is not a whole number from 0 to 2^53 − 1.
- *  The Go twin is `native.ContextText`. */
+ *  nor `isContextOwner`'s, and a binding generation that is not a whole number from 0 to
+ *  JSON_SEQUENCE_MAX. The Go twin is `native.ContextText`. */
 export function contextText(sid: string, authority: EnvoyContextAuthority): Uint8Array {
   const { scope, projects, owner } = authority;
   const generation = authority.binding_generation;
@@ -72,8 +82,10 @@ export function contextText(sid: string, authority: EnvoyContextAuthority): Uint
   if (owner !== "" && !isContextOwner(owner)) {
     throw new Error(`a context names an owner that is no session owner: ${JSON.stringify(owner)}`);
   }
-  if (!Number.isSafeInteger(generation) || generation < 0) {
-    throw new Error(`a context names binding generation ${generation}, not 0 to 2^53 − 1`);
+  if (!isWholeNumber(generation, JSON_SEQUENCE_MAX)) {
+    throw new Error(
+      `a context names binding generation ${generation}, not 0 to ${JSON_SEQUENCE_MAX}`
+    );
   }
   return textBytes(
     JSON.stringify([

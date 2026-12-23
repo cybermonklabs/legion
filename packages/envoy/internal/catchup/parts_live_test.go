@@ -285,6 +285,46 @@ func TestARegistrationInPartsWhoseStagedOwnerTheContextIDDoesNotHashIsRefusedAtI
 	noAuthorityParts(t, r, c, "the refused manifest")
 }
 
+// A registration in parts over the topics of the registration in force, whose staged parts hold the
+// seven-element text of owner legion-a under the context id of no owner and generation 0, is
+// answered authority_mismatch at its manifest, as the same registration in one message is, not the
+// registration in force: that registration and its authority parts stay in force. The same
+// registration in parts with the authority in force staged is answered the registration in force.
+func TestARegistrationInPartsEqualToTheOneInForceIsRefusedWhereItsStagedOwnerTheContextIDDoesNotHash(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic, betaTopic)
+	head := r.writer.Head(c.sid, c.ctx)
+	inForce, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, native.NewContextAuthority(c.authority.Scope(), c.authority.ReadOnly(), c.authority.Projects(), "legion-a", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := newChangeID()
+	stageRegistration(c, change, staged)
+	answer := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+		manifestBody(t, change, native.ContextChangeRegistration, uint64(len(staged)), alphaTopic, betaTopic))
+	if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+		raw, _ := json.Marshal(answer)
+		t.Errorf("the manifest over staged parts of owner legion-a, equal in topics to the registration in force, was answered %s, want authority_mismatch", raw)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ID != head.Value.Registration.ID {
+		t.Errorf("the refused manifest left the head %+v, want the registration %s in force", h, head.Value.Registration.ID)
+	}
+	authorityHolds(t, r, c, inForce, "after the refused manifest")
+	equal := newChangeID()
+	stageRegistration(c, equal, inForce)
+	result := admitted(t, "the registration in parts equal to the one in force", askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+		manifestBody(t, equal, native.ContextChangeRegistration, uint64(len(inForce)), alphaTopic, betaTopic)))
+	if result.Commit.Change != head.Value.Registration.ID {
+		t.Errorf("the equal registration in parts was answered change %s, want the change in force %s", result.Commit.Change, head.Value.Registration.ID)
+	}
+}
+
 // authorityHolds fails t unless each authority key of c holds, at the bucket stream's leader, the
 // bytes of its part of parts, when names when the test reads them.
 func authorityHolds(t *testing.T, r *rig, c *contextClient, parts [][]byte, when string) {

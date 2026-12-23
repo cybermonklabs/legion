@@ -124,7 +124,7 @@ import {
   textBytes,
   wireText,
 } from "./envoy-native-text";
-import { PROJECT_VISIBILITIES } from "./envoy-native-token";
+import { PROJECT_VISIBILITIES, tokenAnswerAuthority } from "./envoy-native-token";
 import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -233,15 +233,10 @@ export function catchupAuthority(authority: EnvoyContextAuthority): CatchupAutho
   };
 }
 
-/** The authority the wire form `authority` names, an absent owner read as `""`. */
+/** The authority the wire form `authority` names, an absent owner read as `""`: it holds a token
+ *  answer's fields, which `tokenAnswerAuthority` reads. */
 export function catchupRequestAuthority(authority: CatchupAuthority): EnvoyContextAuthority {
-  return {
-    scope: authority.scope,
-    read_only: authority.read_only,
-    projects: authority.projects,
-    owner: authority.owner ?? "",
-    binding_generation: authority.binding_generation,
-  };
+  return tokenAnswerAuthority(authority);
 }
 
 export interface CatchupRegisterRequest extends CatchupAuthority {
@@ -1673,17 +1668,9 @@ export function decodeCatchupAuthorityParts(
   const [domain, named, scope, readOnly, projects, owner, generation] = members;
   if (domain !== ENVOY_CONTEXT_DOMAIN) fail(what, `not under ${ENVOY_CONTEXT_DOMAIN}`);
   if (named !== sid) fail(what, "the authority of another session");
-  // The owner and the generation take their own rules, not a registration's: a registration
-  // leaves out an owner it has none of, where the hashed text writes "".
-  if (owner !== "" && !isContextOwner(owner)) {
-    fail(
-      what,
-      `owner is neither empty nor 1 to ${ENVOY_CONTEXT_OWNER_MAX_BYTES} bytes of [a-z0-9-]`
-    );
-  }
-  if (!isWholeNumber(generation, JSON_SEQUENCE_MAX)) {
-    fail(what, `binding_generation is not a whole number from 0 to ${JSON_SEQUENCE_MAX}`);
-  }
+  // The owner takes its own rule, not a registration's: a registration leaves out an owner it has
+  // none of, where the hashed text writes "". contextText refuses any other owner.
+  if (typeof owner !== "string") fail(what, "owner is not text");
   const authority: EnvoyContextAuthority = {
     scope: decodeValue(`${what} scope`, registrationField("scope"), scope) as string,
     read_only: decodeValue(
@@ -1692,10 +1679,19 @@ export function decodeCatchupAuthorityParts(
       readOnly
     ) as boolean,
     projects: decodeValue(`${what} projects`, registrationField("projects"), projects) as string[],
-    owner: owner as string,
-    binding_generation: generation,
+    owner,
+    binding_generation: decodeValue(
+      `${what} binding_generation`,
+      registrationField("binding_generation"),
+      generation
+    ) as number,
   };
-  const canonical = contextText(sid, authority);
+  let canonical: Uint8Array;
+  try {
+    canonical = contextText(sid, authority);
+  } catch (error) {
+    fail(what, `not the encoding of an authority: ${(error as Error).message}`);
+  }
   if (!sameBytes(canonical, bytes)) {
     fail(what, "not the one encoding of its authority");
   }

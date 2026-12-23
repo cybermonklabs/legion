@@ -13,9 +13,9 @@ import (
 // ContextAuthority is what a context id binds beside its session: the scope, read_only and
 // projects of the token answer, the session's owner ("" where it has none) and its binding
 // generation (0 where it has no binding). Only NewContextAuthority makes one. The zero value names
-// no owner and no generation on purpose, so ContextID, ContextText and every encoder that takes an
-// authority refuse it. The TypeScript twin is EnvoyContextAuthority in packages/contracts
-// (src/envoy-native-context.ts).
+// no owner and no generation on purpose, so Check, and with it ContextID, ContextText and every
+// encoder that takes an authority, refuses it. The TypeScript twin is EnvoyContextAuthority in
+// packages/contracts (src/envoy-native-context.ts).
 type ContextAuthority struct {
 	scope             string
 	readOnly          bool
@@ -26,7 +26,7 @@ type ContextAuthority struct {
 }
 
 // NewContextAuthority is the authority of scope, readOnly, projects, owner and bindingGeneration,
-// holding its own copy of projects. It checks no value: ContextText refuses an invalid one.
+// holding its own copy of projects. It checks no value: Check refuses an invalid one.
 func NewContextAuthority(scope string, readOnly bool, projects []string, owner string, bindingGeneration uint64) ContextAuthority {
 	return ContextAuthority{scope: scope, readOnly: readOnly, projects: slices.Clone(projects), owner: owner, bindingGeneration: bindingGeneration, made: true}
 }
@@ -71,18 +71,26 @@ func ContextID(sid string, a ContextAuthority) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// ContextText is the text ContextID hashes, with projects in the order given, which a context's
-// authority parts hold. It refuses an authority NewContextAuthority did not make, text that is not
-// UTF-8, an owner that is neither "" nor ValidContextOwner's, and a binding generation past
-// JSONSequenceMax, which TypeScript cannot hold exactly.
-func ContextText(sid string, a ContextAuthority) ([]byte, error) {
+// Check refuses an authority NewContextAuthority did not make, an owner that is neither "" nor
+// ValidContextOwner's, and a binding generation past JSONSequenceMax, which TypeScript cannot hold
+// exactly: every rule of an authority but its text's UTF-8, which ContextText checks with sid.
+func (a ContextAuthority) Check() error {
 	switch {
 	case !a.made:
-		return nil, errors.New("native: a context authority that NewContextAuthority did not make names no owner and binding generation")
+		return errors.New("native: a context authority that NewContextAuthority did not make names no owner and binding generation")
 	case a.owner != "" && !ValidContextOwner(a.owner):
-		return nil, fmt.Errorf("native: a context names an owner that is not 1 to %d bytes of [a-z0-9-]: %q", ContextOwnerMaxBytes, a.owner)
+		return fmt.Errorf("native: a context names an owner that is not 1 to %d bytes of [a-z0-9-]: %q", ContextOwnerMaxBytes, a.owner)
 	case a.bindingGeneration > JSONSequenceMax:
-		return nil, fmt.Errorf("native: a context names binding generation %d, past %d", a.bindingGeneration, uint64(JSONSequenceMax))
+		return fmt.Errorf("native: a context names binding generation %d, past %d", a.bindingGeneration, uint64(JSONSequenceMax))
+	}
+	return nil
+}
+
+// ContextText is the text ContextID hashes, with projects in the order given, which a context's
+// authority parts hold. It refuses what Check refuses, and text that is not UTF-8.
+func ContextText(sid string, a ContextAuthority) ([]byte, error) {
+	if err := a.Check(); err != nil {
+		return nil, err
 	}
 	for _, texts := range [2][]string{{sid, a.scope}, a.projects} {
 		for _, text := range texts {

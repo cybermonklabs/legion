@@ -1402,9 +1402,13 @@ func (r CatchupRegisterRequest) Authority() native.ContextAuthority {
 }
 
 // SetAuthority sets r's scope, read_only, projects, owner and binding generation to a's, which
-// leaves owner out where a names none.
-func (r *CatchupRegisterRequest) SetAuthority(a native.ContextAuthority) {
+// leaves owner out where a names none. It refuses what a.Check refuses, and sets nothing then.
+func (r *CatchupRegisterRequest) SetAuthority(a native.ContextAuthority) error {
+	if err := a.Check(); err != nil {
+		return err
+	}
 	r.Scope, r.ReadOnly, r.Projects, r.Owner, r.BindingGeneration = a.Scope(), a.ReadOnly(), a.Projects(), a.Owner(), a.BindingGeneration()
+	return nil
 }
 
 // DecodeCatchupAuthorityParts is the authority of context ctx of session sid that its parts hold,
@@ -1457,30 +1461,32 @@ func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (native.Contex
 	if named, _ := catchupString(members[1]); named != sid {
 		return native.ContextAuthority{}, catchupFail(what, "the authority of another session")
 	}
-	// The authority's scope, read_only and projects keep a registration's rules for its fields of
-	// those names, read into a registration's own.
+	// The authority's scope, read_only, projects and binding_generation keep a registration's rules
+	// for its fields of those names, read into a registration's own.
 	var registration CatchupRegisterRequest
 	into := reflect.ValueOf(&registration).Elem()
 	fields := catchupShapes["CatchupRegisterRequest"].fields
-	for i, name := range []string{"scope", "read_only", "projects"} {
-		field := fields[slices.IndexFunc(fields, func(f catchupField) bool { return f.json == name })]
-		if err := decodeCatchupValue(what+" "+name, field, members[2+i], into.FieldByName(field.goName)); err != nil {
+	for _, member := range []struct {
+		index int
+		name  string
+	}{{2, "scope"}, {3, "read_only"}, {4, "projects"}, {6, "binding_generation"}} {
+		field := fields[slices.IndexFunc(fields, func(f catchupField) bool { return f.json == member.name })]
+		if err := decodeCatchupValue(what+" "+member.name, field, members[member.index], into.FieldByName(field.goName)); err != nil {
 			return native.ContextAuthority{}, err
 		}
 	}
-	// The owner and the generation take their own rules, not a registration's: a registration
-	// leaves out an owner it has none of, where the hashed text writes "".
+	// The owner takes its own rule, not a registration's: a registration leaves out an owner it has
+	// none of, where the hashed text writes "". ContextText refuses any other owner.
 	owner, ok := catchupString(members[5])
-	if !ok || owner != "" && !native.ValidContextOwner(owner) {
-		return native.ContextAuthority{}, catchupFail(what, "owner is neither empty nor 1 to %d bytes of [a-z0-9-]", native.ContextOwnerMaxBytes)
-	}
-	generation, ok := native.WholeNumber(members[6], native.JSONSequenceMax)
 	if !ok {
-		return native.ContextAuthority{}, catchupFail(what, "binding_generation is not a whole number from 0 to %d", uint64(native.JSONSequenceMax))
+		return native.ContextAuthority{}, catchupFail(what, "owner is not text")
 	}
-	authority := native.NewContextAuthority(registration.Scope, registration.ReadOnly, registration.Projects, owner, generation)
+	authority := native.NewContextAuthority(registration.Scope, registration.ReadOnly, registration.Projects, owner, registration.BindingGeneration)
 	canonical, err := native.ContextText(sid, authority)
-	if err != nil || !bytes.Equal(canonical, text) {
+	if err != nil {
+		return native.ContextAuthority{}, catchupFail(what, "not the encoding of an authority: %v", err)
+	}
+	if !bytes.Equal(canonical, text) {
 		return native.ContextAuthority{}, catchupFail(what, "not the one encoding of its authority")
 	}
 	return authority, nil

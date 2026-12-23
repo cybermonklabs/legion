@@ -170,9 +170,12 @@ export function decodeTokenAnswer(text: string): TokenAnswer | undefined {
 }
 
 /** The authority `answer`'s context id binds: its scope, `read_only`, projects, owner (`""` where
- *  it names none) and binding generation. The one place a token answer becomes an authority; the
- *  Go twin is `native.TokenAnswer.Authority`. */
-export function tokenAnswerAuthority(answer: TokenAnswer): EnvoyContextAuthority {
+ *  it names none) and binding generation. The one place a token answer, or a registration's wire
+ *  authority that copies its fields (`catchupRequestAuthority`), becomes an authority; the Go twin
+ *  is `native.TokenAnswer.Authority`. */
+export function tokenAnswerAuthority(
+  answer: Pick<TokenAnswer, "scope" | "read_only" | "projects" | "owner" | "binding_generation">
+): EnvoyContextAuthority {
   return {
     scope: answer.scope,
     read_only: answer.read_only,

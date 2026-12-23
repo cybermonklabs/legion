@@ -191,14 +191,16 @@ func (s *Service) manifestRequest(ctx context.Context, conn *bus.Client, sid, ci
 	if err != nil {
 		return request, err
 	}
-	request.SetAuthority(authority)
+	if err := request.SetAuthority(authority); err != nil {
+		return request, err
+	}
 	request.Topics = topics
 	return request, nil
 }
 
 // contextManifest commits the change request's manifest names, the last request of a change in
 // parts. A registration's is register's, which reads its topics and authority once the class lets
-// it commit, so a manifest that meets a recovery state copies no staged part and stores no text.
+// it go on, so a manifest that meets a recovery state copies no staged part and stores no text.
 // A follow's and an unfollow's first read decides a context with no registration as unregistered
 // does, and answers a change it finds committed; a follow then reads its texts, and both commit
 // through their step 2 (changeTopics, manifestUnfollow).
