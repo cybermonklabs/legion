@@ -1,0 +1,5 @@
+kind: Changed
+body: >-
+  The controller prompt no longer assigns follow-ups for stalled merges or for verification
+  checks still without a pass 24 hours after merge. The issue's architect handles both.
+time: 2026-12-23T01:40:47Z
