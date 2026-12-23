@@ -8,7 +8,7 @@ $record[0] as $work
 | (events("pull_request.finalized")) as $finalized
 | (events("request.answered") | map(select(.payload.reason == "close_basis_unmet"))) as $refusals
 | (events("issue.close_basis") | map(select(.payload.holds))) as $passing_basis
-| (events("issue.status_changed") | map(select(.payload.new_status == "done" and .payload.reason == "close"))) as $closed
+| (events("issue.status_changed") | map(select(.payload.new_status == "done"))) as $closed
 | (events("work.obligation_decided") | map(.payload.obligation_id)) as $decided
 | (events("work.obligation_opened") | map(.payload.obligation_id) | unique) as $opened
 | ([$work.decisions[].actions[].action_id]) as $actions
@@ -61,4 +61,6 @@ $record[0] as $work
 | require(($closed | length) == 1 and any($passing_basis[]; .event_seq < $closed[0].event_seq) and
     $merge_report[0].event_seq < $closed[0].event_seq;
     "issue closed before the basis held or before the merger reported")
+| require($closed[0].payload.reason == "close" and $closed[0].payload.writer_kind == "architect";
+    "the issue did not close through the A2 architect's verified close")
 | "PASS architect-a2: one bound protected merge, one report per attempt, and a verified close"

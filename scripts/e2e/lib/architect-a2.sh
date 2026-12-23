@@ -116,6 +116,8 @@ architect_a2_receipts() {
       .completed_at <= $pr[0].merged_at)' "$run_dir/gate.json" >/dev/null
   timeout 120 gh api "repos/$repo/compare/$merged...$tested" --jq .status >"$run_dir/tested-merge-ancestry"
   [[ $(<"$run_dir/tested-merge-ancestry") =~ ^(identical|ahead)$ ]] || fail "check ran at a commit without the merge"
+  timeout 120 gh api "repos/$repo/compare/$tested...main" --jq .status >"$run_dir/tested-main-ancestry"
+  [[ $(<"$run_dir/tested-main-ancestry") =~ ^(identical|ahead)$ ]] || fail "check did not run at a commit on main"
   timeout 120 gh api "repos/$repo/contents/runs/$issue/build.txt?ref=$tested" --jq .content |
     base64 -d >"$run_dir/tested-build.txt"
   cmp "$run_dir/tested-build.txt" <(printf '%s\n' "$issue")

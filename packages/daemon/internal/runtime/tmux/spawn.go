@@ -658,7 +658,15 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-		if err := r.sessionWork.Compose(ctx, &spec, work, workDir); err != nil {
+		var clone string
+		if work.Checkout != nil && work.Checkout.Base != nil {
+			location, err := workspace.Location(r.stateDir, spec.Repository, spec.Issue)
+			if err != nil {
+				return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+			}
+			clone = location.Clone
+		}
+		if err := r.sessionWork.Compose(ctx, &spec, work, clone); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	}

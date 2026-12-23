@@ -18,6 +18,7 @@ import (
 )
 
 var ErrRoleUnavailable = errors.New("role_unavailable")
+var ErrStaleHandle = handle.ErrStale
 
 type SessionWork struct {
 	Resolver *handle.Resolver
