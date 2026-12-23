@@ -171,10 +171,15 @@ func (p *deliveryRankProof) acrossScope() {
 	a1 := a.file("a1: between the two of B", 2, nil)
 	hidden := h.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{b2.Key}})
 	board.order(hidden, b1, a1, b2)
-	// Production ownership routes require a signed-in team owner. Set the fixture project's
-	// visibility and owner in the isolated database, as the rank API fixture does: the person smoke
-	// (signedInAsThePerson) owns H, and no other caller of the step is on it.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
+	// The browser owner is the positive control for the rank reads. H's daemon acts for a
+	// different person, who also needs access to read the label history at boot.
+	if _, err := board.pool.Exec(p.t.Context(), `
+		with private as (
+			update projects set visibility='private', owner='smoke' where key=$1 returning key
+		)
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		select key, 'person', $2, '{"kind":"user","id":"smoke"}' from private
+	`, h.cfg.Project, scratchBrokerOperator); err != nil {
 		p.t.Fatal(err)
 	}
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.

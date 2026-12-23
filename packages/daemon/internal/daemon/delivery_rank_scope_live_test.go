@@ -108,9 +108,9 @@ func (p *deliveryRankProof) scopeHidden() {
 	e := a.file("Independent start", 2, nil)
 	hidden := q.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{d.Key}})
 	board.order(hidden, e, d)
-	// Production ownership routes require a signed-in team owner. Set the fixture project's
-	// initial visibility in the isolated database, as the rank API fixture does.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {
+	// The daemon's named token needs its operator to see the project before it can read
+	// the label history at boot. A's named token still does not list this project.
+	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner=$2 where key=$1`, q.cfg.Project, scratchBrokerOperator); err != nil {
 		p.t.Fatal(err)
 	}
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.
