@@ -299,7 +299,7 @@ export function AgentTokensSection(): ReactNode {
 
       {shownToken === undefined ? null : (
         <div
-          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          className={`mt-6 rounded-xl border p-4 ${card}`}
           role="status"
         >
           <h3
