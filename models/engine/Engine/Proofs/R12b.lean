@@ -31,3 +31,4 @@ import Engine.Proofs.R12b.AdmissionTurnOrigin
 import Engine.Proofs.R12b.AdmissionFirstTurn
 import Engine.Proofs.R12b.AdmissionGrant
 import Engine.Proofs.R12a.StopArrival
+import Engine.Proofs.R12b.RefusedRetry
