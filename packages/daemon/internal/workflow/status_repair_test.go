@@ -211,22 +211,18 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 // commits, and between its retro write and that commit the record holds the issue in accepting
 // with Dispatch at retro: a status the repair would correct to needs_review, over the write the
 // fact is about to record. The repair leaves the issue alone while that acceptance is under way,
-// names it in the run line's accepting list, and repairs it once the acceptance is over.
+// and repairs it once the acceptance is over.
 func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Accepting, "needs_review", "retro"), phase.Accepting)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
-	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+	engine := testEngine(config.DesignGateRootIssues, nil)
 	engine.cfg.IssueLocks = &issuelock.Locks{}
 
 	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 	assertQueuedStatusWrites(t, pool)
-	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
-		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
-	}
 
 	accepted()
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})

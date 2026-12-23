@@ -42,12 +42,12 @@ func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeSt
 
 			apply := applyFacts(t, pool, engine)
 			mustSpend(t, "the merge of #42 onto staging", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42,
-				MergeSHA: "merge-42", HeadSHA: "head", Base: "staging", MergedAt: time.Now().UTC().Truncate(time.Second)}))
+				MergeSHA: "merge-42", HeadSHA: "head", Base: "staging", MergedAt: stepClock.Add(time.Minute)}))
 			if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
 				t.Fatalf("premise: after its merge sjawhar/legion#42 is %+v, want it merged as the issue's merge", pr)
 			}
 			mustSpend(t, "the opened of #43 onto "+base, apply("opened-43", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43,
-				Branch: claim.IssueBranch(key), Base: base, HeadSHA: "head-43", UpdatedAt: time.Now()}))
+				Branch: claim.IssueBranch(key), Base: base, HeadSHA: "head-43", UpdatedAt: stepClock.Add(2 * time.Minute)}))
 			if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestOpen {
 				t.Fatalf("premise: after its opened sjawhar/legion#43 is %+v, want it recorded open", pr)
 			}
@@ -62,8 +62,8 @@ func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeSt
 				return err
 			})
 			mergers := phaseStartsOf(supervisesSince(t, pool, key, mark), phase.Merging)
-			if after := issueOf(t, pool, engine, key); after.Phase == phase.Merging || len(mergers) != 0 {
-				t.Fatalf("after the release %s stands in %s with merger starts %+v; want the merge of #42 taken with no merger, "+
+			if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || len(mergers) != 0 {
+				t.Fatalf("after the release %s stands in %s with merger starts %+v; want it in verifying on the merge of #42 with no merger, "+
 					"since #43, opened after it onto %s, replaces no row of the branch", key, after.Phase, mergers, base)
 			}
 		})

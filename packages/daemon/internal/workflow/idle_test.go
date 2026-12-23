@@ -809,9 +809,10 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, PluginContract: idleContract}); err != nil {
 		t.Fatalf("seed the operator's spawn of %s: %v", issue, err)
 	}
-	// The spawn has been quiet for twice the idle period, and its session reported after its last
-	// turn that it runs no background work with no reminder armed.
-	now := time.Now().UTC()
+	// The spawn has been quiet for twice the idle period at idleNow, the moment the rule decides at,
+	// and its session reported after its last turn that it runs no background work with no reminder
+	// armed.
+	now := idleNow
 	if _, err := pool.Exec(ctx, `update claims set updated_at = $2, activity_at = $2, activity_background = false,
 		activity_kinds = '', activity_next_reminder_at = null where token = $1`, string(token), now.Add(-2*idlePeriod)); err != nil {
 		t.Fatalf("backdate the spawn: %v", err)

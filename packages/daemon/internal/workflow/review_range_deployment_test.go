@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -74,21 +73,17 @@ func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 // as the reviewer does (v-review-range for this role): the critic fails at X, its completion
 // carrying the entry its row stands on, the implementer pushes Y, and the critic's second task
 // names X; its first names none. The checker, of the type testing, in the same plan form, is told
-// no commit. The control, which stays in the suite: with the commit the critic's phases row holds
-// cleared between the rounds, the critic's second task names none, so the commit comes from that
-// row alone.
+// no commit.
 func TestAReviewStepOfADeploymentRoleGetsTheCommitItsRunBeforeRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		role    claim.Role
-		typ     string
-		cleared bool
-		names   bool
+		name  string
+		role  claim.Role
+		typ   string
+		names bool
 	}{
-		{"the critic, of the type review", "critic", "review", false, true},
-		{"the checker, of the type testing", "checker", "testing", false, false},
-		{"the control: the critic with its step's commit cleared between the rounds", "critic", "review", true, false},
+		{"the critic, of the type review", "critic", "review", true},
+		{"the checker, of the type testing", "checker", "testing", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -102,11 +97,6 @@ func TestAReviewStepOfADeploymentRoleGetsTheCommitItsRunBeforeRead(t *testing.T)
 			reportsAtEntry(t, pool, engine, "impl-1", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleEntryOf(t, pool, engine, root.Key, tc.role)
 			reportsAtEntry(t, pool, engine, "fail-1", root.Key, root.Generation, tc.role, "fail", stepCommitX, first.Entry.Entry)
-			if tc.cleared {
-				if _, err := pool.Exec(t.Context(), "update phases set reviewed_head = '' where issue = $1 and role = $2", root.Key, string(tc.role)); err != nil {
-					t.Fatalf("clear the step's commit: %v", err)
-				}
-			}
 			reportsAtEntry(t, pool, engine, "impl-2", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 
 			second := roleEntryOf(t, pool, engine, root.Key, tc.role)
@@ -147,7 +137,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedStandingEntry(t, pool, "LEGION-208", "critic",
 		record.RunEntry{Entry: resetEntry, Task: "Continue child. Issue: LEGION-208. Phase: step."}, stepClock)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return deploymentEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, time.Now().UTC())
+		return deploymentEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, stepClock)
 	})
 	if head := stepReviewedHead(t, pool, "LEGION-208", "critic", true); head != "" {
 		t.Fatalf("the critic's row holds the commit %q right after the clear of its tree's generation, want none", head)

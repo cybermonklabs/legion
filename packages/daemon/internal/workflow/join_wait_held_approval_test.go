@@ -25,37 +25,28 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	mustTake(t, "the second request for changes", apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
 	held := apply("review-3", r.review(3, "head-c", "approved", "Looks good."))
 	mid := tasksOf(t, f.pool, f.engine, key)
-	row := reviewerRowOf(t, f.pool, key, "c")
-	t.Logf("after the held approval: result %+v (refusal %+v); A = state %s, pass %d; C = state %s, place %+v, wait %q, join attempt %d; C's reviewer's row: commit %q, record %q, completed %t, completed at %v, verdict %q, decision %s",
-		held, held.Refusal, mid["a"].State, mid["a"].Counts.Pass, mid["c"].State, mid["c"].Place, mid["c"].StepWait, mid["c"].JoinAttempt,
-		row.HandoffCommit, row.HandoffRecord, row.Completed(), row.CompletedAt, row.Verdict, joinWaitDecision(row))
 	if mid["a"].State != record.TaskRunning || mid["c"].StepWait != record.StepWaitAttestation {
-		t.Fatalf("setup: after the second request for changes and the approval, A = state %s, C = wait %q; want A back at its implementation and C waiting for its attestation",
-			mid["a"].State, mid["c"].StepWait)
+		row := reviewerRowOf(t, f.pool, key, "c")
+		t.Fatalf("setup: after the second request for changes and the approval (result %+v, refusal %+v), A = state %s, C = wait %q, C's reviewer's row decision %s; want A back at its implementation and C waiting for its attestation",
+			held, held.Refusal, mid["a"].State, mid["c"].StepWait, joinWaitDecision(row))
 	}
-	reviewers := len(startsOfTask(t, f.pool, key, claim.RoleReviewer, "c"))
 	deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
 	third := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
 	third.Commit, third.HandoffRecord = "head-a", "a-third"
 	third.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
 	mustTake(t, "A's implementation a third time at head-a", apply("a-third", third))
 	later := tasksOf(t, f.pool, f.engine, key)
-	row = reviewerRowOf(t, f.pool, key, "c")
 	attempts := joinRowAttempts(t, f.pool, key, "c")
 	last := 0
 	if len(attempts) > 0 {
 		last = attempts[len(attempts)-1]
 	}
-	t.Logf("after A passed again: issue in %s; A = state %s, pass %d, passed head %q; C = state %s, place %+v, wait %q, join attempt %d, pass %d, joined head %q, joined inputs %v, passed head %q; C's task_branch rows' attempts %v (the last acts: %t); C's reviewer starts %d (were %d); C's reviewer's row: commit %q, record %q, completed %t, completed at %v, verdict %q, decision %s; Z = state %s, starts %d",
-		issueAt(t, f.pool, key), later["a"].State, later["a"].Counts.Pass, later["a"].PassedHead, later["c"].State, later["c"].Place,
-		later["c"].StepWait, later["c"].JoinAttempt, later["c"].Counts.Pass, later["c"].JoinedHead, later["c"].JoinedInputs, later["c"].PassedHead,
-		attempts, joinRowActs(later["c"], last), len(startsOfTask(t, f.pool, key, claim.RoleReviewer, "c")), reviewers,
-		row.HandoffCommit, row.HandoffRecord, row.Completed(), row.CompletedAt, row.Verdict, joinWaitDecision(row), later["z"].State,
-		len(taskStarts(t, f.pool, key, "z")))
 	if c := later["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitJoin ||
 		c.JoinAttempt != mid["c"].JoinAttempt+1 || !joinRowActs(c, last) {
-		t.Fatalf("C after A passed again = state %s, place %+v, wait %q, attempt %d (its row acting: %t); want it joined again at its reviewer at attempt %d, its row acting: C's row holds no report on this join",
-			c.State, c.Place, c.StepWait, c.JoinAttempt, joinRowActs(c, last), mid["c"].JoinAttempt+1)
+		row := reviewerRowOf(t, f.pool, key, "c")
+		t.Fatalf("C after A passed again = state %s, place %+v, wait %q, attempt %d (its rows' attempts %v, the last acting: %t), its reviewer's row commit %q, record %q, decision %s; want it joined again at its reviewer at attempt %d, its row acting: C's row holds no report on this join",
+			c.State, c.Place, c.StepWait, c.JoinAttempt, attempts, joinRowActs(c, last), row.HandoffCommit, row.HandoffRecord,
+			joinWaitDecision(row), mid["c"].JoinAttempt+1)
 	}
 	if z := later["z"]; z.State != record.TaskWaiting {
 		t.Errorf("Z, which needs C, after A passed again = state %s; want it waiting", z.State)
@@ -64,10 +55,6 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	// round on that report.
 	joinEnds(t, f.pool, f.engine, key, "c")
 	joined := tasksOf(t, f.pool, f.engine, key)
-	row = reviewerRowOf(t, f.pool, key, "c")
-	t.Logf("after C's join: C = state %s, place %+v, wait %q, joined head %q; C's reviewer starts %d; C's reviewer's row: commit %q, record %q, completed %t, decision %s; Z = state %s",
-		joined["c"].State, joined["c"].Place, joined["c"].StepWait, joined["c"].JoinedHead, len(startsOfTask(t, f.pool, key, claim.RoleReviewer, "c")),
-		row.HandoffCommit, row.HandoffRecord, row.Completed(), joinWaitDecision(row), joined["z"].State)
 	if c := joined["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone {
 		t.Fatalf("C after its join = state %s, place %+v, wait %q; want it running at its reviewer with no wait", c.State, c.Place, c.StepWait)
 	}
@@ -77,12 +64,9 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	done.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
 	reported := r.apply("c-review-new-join", done)
 	final := tasksOf(t, f.pool, f.engine, key)
-	row = reviewerRowOf(t, f.pool, key, "c")
-	t.Logf("after C's reviewer reported on the new join: result %+v (refusal %+v); C = state %s, place %+v, wait %q, passed head %q; C's reviewer's row: commit %q, record %q, decision %s; Z = state %s, starts %d",
-		reported, reported.Refusal, final["c"].State, final["c"].Place, final["c"].StepWait, final["c"].PassedHead,
-		row.HandoffCommit, row.HandoffRecord, joinWaitDecision(row), final["z"].State, len(taskStarts(t, f.pool, key, "z")))
 	if c := final["c"]; c.State != record.TaskPassed || c.PassedHead != "head-c" {
-		t.Errorf("C after its reviewer's report on the new join = state %s, passed head %q; want it passed at head-c on the held approval",
-			c.State, c.PassedHead)
+		row := reviewerRowOf(t, f.pool, key, "c")
+		t.Errorf("C after its reviewer's report on the new join (result %+v, refusal %+v) = state %s, passed head %q, its reviewer's row decision %s; want it passed at head-c on the held approval",
+			reported, reported.Refusal, c.State, c.PassedHead, joinWaitDecision(row))
 	}
 }

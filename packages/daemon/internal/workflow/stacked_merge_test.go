@@ -3,7 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -1133,12 +1132,10 @@ func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 // and the earlier run's check open on it, and its new run's pull request merges into another
 // issue's branch (record.PullRequest.MergedIntoIssueBase), which writes no snapshot and moves the
 // child nowhere. That pull request is no merge of the child, so the close of the run that left
-// never reads it as the merge snapshot (mergeOf), which names the earlier run's merge and so the
-// earlier check: it reads the stacked merge's own check path (checkPathsAtClose). Where the base
-// has not merged yet, the earlier check closes as not run because the new run's merge opens no
-// check now, and not as a run that left with no merge. Where the base merged into main before the
-// close, the earlier check stays open for the carrier's check to replace, which closes it as not
-// run naming the carrier's merge commit, then opens on the carrier.
+// never reads it as the merge snapshot (mergeOf) and opens no check on it: it reads the stacked
+// merge's own check path (checkPathsAtClose). Where the base has not merged yet, the earlier check
+// closes as not run and no other check opens. Where the base merged into main before the close, the
+// earlier check closes as not run and the carrier's check, which replaced it, opens on the carrier.
 func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
@@ -1153,9 +1150,8 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			var logged testlog.Buffer
 			engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
-				ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, slog.New(slog.NewTextHandler(&logged, nil)), testCore)
+				ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil, testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "run-left", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
@@ -1202,39 +1198,33 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 				apply("base-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head-42", MergeSHA: "merge-42", Base: "main",
 					MergedAt: childAt.Add(2 * time.Minute)})
 			}
-			mark := logged.Len()
 			apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 				Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 			if got := storedIssue(t, pool, child).Phase; got != phase.Done {
 				t.Fatalf("%s phase after its close = %s, want done", child, got)
 			}
 
-			journal := logged.String()[mark:]
-			if strings.Contains(journal, "production check of a run that left with no merge closes as not run") {
-				t.Fatalf("the journal of the close =\n%s\nwant no close of the earlier check as a run that left with no merge: "+
-					"the new run's merge into %s was read as the earlier run's merge", journal, base)
+			var checks []record.ProductionCheck
+			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+				checks, err = record.NewStore().ProductionChecksOfIssue(t.Context(), tx, child)
+				return err
+			})
+			isEarlier := func(c record.ProductionCheck) bool { return c.MergeSHA == "merge-41" }
+			at := slices.IndexFunc(checks, isEarlier)
+			if at < 0 || checks[at].Open() || checks[at].Outcome != record.CheckNotRun {
+				t.Fatalf("%s's production checks after the close = %+v, want the earlier check on merge-41 closed as not run", child, checks)
 			}
-			closes := checkCloseLines(journal, child)
-			if len(closes) != 1 || !strings.Contains(closes[0], "mergeCommit=merge-41") || !strings.Contains(closes[0], "outcome=not_run") {
-				t.Fatalf("the journal of the close =\n%s\nwant one close of the earlier check on merge-41 as not run", journal)
-			}
-			check := productionCheck(t, pool, child)
+			others := slices.DeleteFunc(slices.Clone(checks), isEarlier)
 			if !tc.carrierMerged {
-				if !strings.Contains(journal, `msg="workflow: production check closes as not run because the new run's merge opens no check now" issue=`+child) ||
-					strings.Contains(closes[0], "replacedBy=") {
-					t.Fatalf("the journal of the close =\n%s\nwant the earlier check closed because the new run's merge opens no check now, "+
-						"naming no merge that replaced it", journal)
-				}
-				if check == nil || check.Open() || check.Outcome != record.CheckNotRun || check.MergeSHA != "merge-41" {
-					t.Fatalf("production check after the close = %+v, want the earlier check on merge-41 closed as not run", check)
+				if len(others) != 0 {
+					t.Fatalf("%s's production checks after the close = %+v, want only the earlier check on merge-41: "+
+						"the new run's merge into %s is no merge of the child and opens no check now", child, checks, base)
 				}
 				return
 			}
-			if !strings.Contains(closes[0], "replacedBy=merge-42") {
-				t.Fatalf("the earlier check's close = %q, want it replaced by the carrier's merge-42", closes[0])
-			}
-			if check == nil || !check.Open() || check.Number != 42 || check.MergeSHA != "merge-42" {
-				t.Fatalf("production check after the close = %+v, want open on the carrier #42 at merge-42", check)
+			if len(others) != 1 || !others[0].Open() || others[0].Number != 42 || others[0].MergeSHA != "merge-42" {
+				t.Fatalf("%s's production checks after the close = %+v, want the earlier check replaced by one open on the carrier #42 at merge-42",
+					child, checks)
 			}
 		})
 	}

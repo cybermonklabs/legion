@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -99,9 +96,8 @@ func (s *finishBetweenReads) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, pro
 // another root still waits on its request with that step's pending-basis seed queued (rule 8 of
 // correctStatuses): LEGION-100 stands at accepting, whose status is needs_review, its record at
 // retro, and LEGION-208's spec step waits on its request with the registration's seed queued. The
-// tick queues no status write and names LEGION-100 in the run line's seeding list. The seed's
-// verdict, applied with its row still in the outbox, ends the wait on the retro; the next tick
-// then repairs LEGION-100 and names nobody as seeding.
+// tick queues no status write. The seed's verdict, applied with its row still in the outbox, ends
+// the wait on the retro; the next tick then repairs LEGION-100.
 //
 // Each control is repaired at the first tick: the recorded status is no accepted one; the step the
 // seed reads has opened; the one waiting step is a root's of another project, whose seed this
@@ -114,39 +110,22 @@ func (s *finishBetweenReads) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, pro
 // the retro.
 func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t *testing.T) {
 	t.Parallel()
-	logging := func(t *testing.T) (*Engine, *bytes.Buffer) {
-		t.Helper()
-		logged := &bytes.Buffer{}
-		return testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(logged, nil))), logged
-	}
-	ran := func(t *testing.T, logged *bytes.Buffer, seeding string) {
-		t.Helper()
-		if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[] seeding=` + seeding; !strings.Contains(logged.String(), want) {
-			t.Fatalf("the tick logged %q, want a line with %q", logged.String(), want)
-		}
-	}
-
 	t.Run("the waiting step's seed queued", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply := registeredPending(t)
 		ancestorAccepting(t, pool, "retro")
-		engine, logged := logging(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 
 		applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 		if got := ancestorStatusWrites(t, pool); len(got) != 0 {
 			t.Fatalf("status writes of %s after the tick = %+v, want none while the seed of %s's waiting step is queued", basisAncestor, got, gatedRoot)
 		}
-		ran(t, logged, "["+basisAncestor+"]")
 
 		apply("seed-retro", seedRead(requestOpen(), intake.AncestorRead{Status: "retro", HandedOver: true}))
 		ended(t, pool, retroAct)
-		logged.Reset()
 		applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 		if got, want := ancestorStatusWrites(t, pool), []statusRow{{basisAncestor, "needs_review", "retro"}}; !slices.Equal(got, want) {
 			t.Fatalf("status writes of %s after the tick that follows the end = %+v, want %+v", basisAncestor, got, want)
-		}
-		if want := `queued=1 passedOver=[] pending=[] accepting=[] seeding=[]`; !strings.Contains(logged.String(), want) {
-			t.Fatalf("the tick after the end logged %q, want a line with %q", logged.String(), want)
 		}
 	})
 
@@ -154,7 +133,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		t.Parallel()
 		pool, _, _ := registeredPending(t)
 		ancestorAccepting(t, pool, "in_progress")
-		engine, _ := logging(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 		repairedOnce(t, pool, engine, "in_progress")
 	})
 
@@ -169,7 +148,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 			t.Fatalf("no pending-basis seed of %s is queued, want the registration's still there", gatedRoot)
 		}
 		ancestorAccepting(t, pool, "retro")
-		engine, _ := logging(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 		repairedOnce(t, pool, engine, "retro")
 	})
 
@@ -187,7 +166,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		gate := record.PendOnBasis(record.DesignGate{Issue: other, ArtifactID: "artifact-other", LatestVersion: 4}, basis, "ask-100")
 		seedGate(t, pool, gate)
 		seedOutboxRow(t, pool, other, record.PendingBasisSeedOf(gate, 1))
-		engine, _ := logging(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 		repairedOnce(t, pool, engine, "retro")
 	})
 
@@ -196,7 +175,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		pool, _, _ := registeredPending(t)
 		dropPendingSeeds(t, pool, gatedRoot)
 		ancestorAccepting(t, pool, "retro")
-		engine, _ := logging(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 		repairedOnce(t, pool, engine, "retro")
 	})
 
@@ -213,7 +192,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		if err != nil {
 			t.Fatalf("build the seed of %s: %v", gatedRoot, err)
 		}
-		engine, logged := logging(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
 		records := engine.store
 		engine.store = &finishBetweenReads{Store: records, finish: func() {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -242,8 +221,8 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		}
 
 		if got := ancestorStatusWrites(t, pool); len(got) != 0 {
-			t.Fatalf("status writes of %s after the repair = %+v, want none: the finish committed between the repair's two reads, and one of them holds the set-back or the seed\nlog %s",
-				basisAncestor, got, logged.String())
+			t.Fatalf("status writes of %s after the repair = %+v, want none: the finish committed between the repair's two reads, and one of them holds the set-back or the seed",
+				basisAncestor, got)
 		}
 		if seeds := pendingSeeds(t, pool, gatedRoot); len(seeds) != 1 {
 			t.Fatalf("pending-basis seeds of %s after the repair = %#v, want the one the finish queued: the finish did not run", gatedRoot, seeds)

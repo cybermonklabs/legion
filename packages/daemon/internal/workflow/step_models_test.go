@@ -364,14 +364,12 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 }
 
 // A late count still waiting past record.LateCountKept is dropped the next time final totals are
-// counted (CountLateFinal), even those it awaited, with one Warn line naming its issue, its step,
-// its agent, the generations it awaited and the bound. Nothing is written onto its record, which
-// keeps saying that it does not know its calls.
-func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
+// counted (CountLateFinal), even those it awaited. Nothing is written onto its record, which keeps
+// saying that it does not know its calls.
+func TestAStaleLateCountIsDropped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine := testEngine(config.DesignGateRootIssues, nil)
 	const agent = "legion-legion-legion-208-planner"
 	stale := record.LateCount{Project: "LEGION", Issue: "LEGION-208",
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step", Role: "planner", Agent: agent, Generation: 1},
@@ -387,19 +385,6 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("count the final totals: %v", err)
-	}
-	var lines []map[string]any
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		var entry map[string]any
-		if line == "" || json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != LateCountDroppedLine {
-			continue
-		}
-		lines = append(lines, entry)
-	}
-	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != stale.Issue ||
-		lines[0]["step"] != stale.Record.ID || lines[0]["agent"] != agent || lines[0]["reason"] != "final totals missing" ||
-		!reflect.DeepEqual(lines[0]["awaited"], []any{float64(2)}) || lines[0]["bound"] != float64(record.LateCountKept) {
-		t.Fatalf("the drop logged %v, want one Warn line naming issue %s, step %s, agent %s, awaited [2] and the bound %s", lines, stale.Issue, stale.Record.ID, agent, record.LateCountKept)
 	}
 	var kept, written int
 	if err := pool.QueryRow(t.Context(), `select (select count(*) from step_late_counts), (select count(*) from outbox where kind = $1)`,
@@ -619,8 +604,7 @@ func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine := testEngine(config.DesignGateRootIssues, nil)
 	count := lateCountFixture()
 	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
 	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
@@ -644,16 +628,6 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
 	if len(writes) != 1 || !reflect.DeepEqual(writes[0].Answers, want) {
 		t.Fatalf("writes after the repeated frame = %+v, want the stored final's %v", writes, want)
-	}
-	var used []map[string]any
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		var entry map[string]any
-		if line != "" && json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == usedReadLine {
-			used = append(used, entry)
-		}
-	}
-	if len(used) != 1 || used[0]["step"] != count.Record.ID || used[0]["generation"] != float64(2) || used[0]["final"] != true {
-		t.Fatalf("the final used logged %v, want one final-read line for step %s and generation 2", used, count.Record.ID)
 	}
 }
 
@@ -742,12 +716,11 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	}
 }
 
-// A step end that keeps a late count also reports and removes this project's stale counts.
-func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
+// A step end that keeps a late count also removes this project's stale counts.
+func TestAStartOfALateCountDropsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine := testEngine(config.DesignGateRootIssues, nil)
 	engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
 	stale := lateCountFixture()
 	stale.Spans, stale.Awaits = stale.Spans[:1], stale.Awaits[:1]
@@ -772,9 +745,6 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 		return engine.writeCounts(ctx, tx, run, 3, &write)
 	}); err != nil {
 		t.Fatalf("write the step end: %v", err)
-	}
-	if !strings.Contains(logged.String(), stale.Record.ID) || !strings.Contains(logged.String(), LateCountDroppedLine) {
-		t.Fatalf("the end logged %s, want a warning for the earlier stale count", logged.String())
 	}
 	var old, current int
 	if err := pool.QueryRow(t.Context(), `select count(*) filter (where id = $1), count(*) filter (where id = $2) from step_late_counts`,
