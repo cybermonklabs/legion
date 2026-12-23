@@ -6,10 +6,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,10 +21,11 @@ import (
 // once nats.go has reconnected. It returns the client, the life the drop is to end (still current,
 // since the drain holds the report), and the func that lets the drain go on, which the test's
 // cleanup calls too. before, when not nil, runs once the client is connected and before the drop,
-// so a row can take a life the drop cuts off.
+// so a row can take a life the drop cuts off. The client's windows run on a clock that never moves
+// (WithWindowClock), so a window's pin waits for its connection alone, however slow the machine.
 func lateDropReport(t *testing.T, before func(*Client)) (client *Client, old <-chan struct{}, letGo func()) {
 	t.Helper()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, WithWindowClock(clocktest.Held()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -145,11 +146,7 @@ var lateTakes = []lateTake{
 // taken: what the life was taken for goes out on the connection that came back, which answers it.
 // nats.go reports the drop to the drain's listener under its connection lock, before it
 // reconnects, and counts the reconnect under that lock too, so the report is queued before the
-// reconnect is done; a drain the machine schedules late takes it after the life was taken. Before
-// the fix each taker took the life the drop was to end, and that late report ended what it was
-// taken for although its connection was up: a sent request whose answer could still come, answered
-// as one cut off (ErrRequestLostWithConnection), which its caller sends again; a window refused as
-// lost; a live view ended.
+// reconnect is done; a drain the machine schedules late takes it after the life was taken.
 //
 // The life is taken while the drain holds the drop's report, and the drain goes on only once the
 // taker has either returned, holding the life it took, or waits for the drain to take the reports
@@ -189,16 +186,20 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
 	}
 }
 
-// waitsForTheDrain reports whether the goroutine with the id id waits in connLife.settle, for the
-// drain to take the reports nats.go sent before it.
+// waitsForTheDrain reports whether the goroutine with the id id is parked in connLife.settle,
+// blocked on the drain taking the reports nats.go sent before it.
 func waitsForTheDrain(id uint64) bool {
-	header := fmt.Sprintf("goroutine %d ", id)
-	for _, trace := range goroutinetest.Traces() {
-		if strings.HasPrefix(trace, header) {
-			return strings.Contains(trace, "internal/bus.(*connLife).settle(")
-		}
+	trace, live := goroutinetest.Trace(id)
+	if !live {
+		return false
 	}
-	return false
+	lines := strings.SplitN(trace, "\n", 3)
+	if len(lines) < 2 {
+		return false
+	}
+	header, frame := lines[0], lines[1]
+	blocked := strings.Contains(header, "[select") || strings.Contains(header, "[chan receive")
+	return blocked && strings.HasPrefix(frame, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
 }
 
 // Control: a life taken before the drop is ended at the drop's report, however late the drain
@@ -224,22 +225,22 @@ func TestALifeTakenBeforeADropIsEndedByTheDropsLateReport(t *testing.T) {
 // settle must take a drop's report that waits in the drain's listener while the drain is busy, not
 // only one the drain is about to receive. The drain takes a report sent while it waits straight
 // into its select; a report sent while it is busy goes to the listener's buffer, and its next
-// select finds reports and settles both ready and takes one at random. Every take of a life now
-// sends the drain a settle, so the busy case is common, and only the drain's take of every queued
+// select finds reports and settles both ready and takes one at random. Every take of a life sends
+// the drain a settle, so the busy case is common, and only the drain's take of every queued
 // report before it answers a settle keeps a life settle returns from being ended by a drop already
 // reported.
 //
-// The row builds a connLife by hand and drives its drain through reportTaken, as the check tests
-// do: it holds the drain at a first report, queues a second behind it, waits until a settler is
-// parked in settle, and lets the drain go, so its next select has both ready. It holds the drain
-// again at the second report, so a settle that answered before that report is read as such and not
-// raced by the drain's next take. The random choice means one round can miss the race, so the row
-// runs many; each builds and closes its own connLife.
+// The row builds a connLife by hand (handBuiltLife) and drives its drain through reportTaken, as
+// the check tests do: it holds the drain at a first report, queues a second behind it, waits until
+// a settler is parked in settle, and lets the drain go, so its next select has both ready. It holds
+// the drain again at the second report, so a settle that answered before that report is read as
+// such and not raced by the drain's next take. The random choice means one round can miss the
+// race, so the row runs many; each builds and closes its own connLife.
 func TestSettleTakesADropReportQueuedWhileTheDrainWasBusy(t *testing.T) {
 	t.Parallel()
 	const rounds = 200
 	for i := range rounds {
-		l := &connLife{reports: make(chan nats.Status, 10), checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
+		l := handBuiltLife(t, 10)
 		held1, release1 := make(chan struct{}), make(chan struct{})
 		held2, release2 := make(chan struct{}), make(chan struct{})
 		var calls atomic.Int32
@@ -254,7 +255,6 @@ func TestSettleTakesADropReportQueuedWhileTheDrainWasBusy(t *testing.T) {
 			}
 		}
 		l.reportTaken.Store(&hook)
-		go l.drain()
 		l.reports <- nats.RECONNECTING
 		testwait.Receive(t, "the drain to hold the first report", held1)
 		l.reports <- nats.RECONNECTING
@@ -275,24 +275,25 @@ func TestSettleTakesADropReportQueuedWhileTheDrainWasBusy(t *testing.T) {
 			close(release2)
 		case <-held2:
 			// Held at the second report, the drain cannot answer the settle unless it took the
-			// report queued before it. A settle answered before that report returns here.
-			select {
-			case life = <-got:
-			case <-time.After(50 * time.Millisecond):
-			}
+			// report queued before it. A settler answered before that report reads its life here,
+			// before the drain may take it; one not answered stays parked in settle.
+			testwait.Until(t, "the settler to read its life, or to stay parked in settle, while the drain holds the second report", func() (string, bool) {
+				select {
+				case life = <-got:
+					return "the settler read its life", true
+				default:
+				}
+				return "the settler has been answered and not yet read its life", waitsForTheDrain(id)
+			})
 			close(release2)
 			if life == nil {
 				life = testwait.Receive(t, "the settled life", got)
 			}
 		}
 		// The life settle returned must survive the second report, which was queued before the
-		// settle. Wait for the drain to take it (the buffer empties) and settle once more, so the
-		// drain has gone past it, then read the life: a drain that answered the settle without
-		// taking the queued report leaves it to end that life here.
-		testwait.Until(t, "the drain to take the queued second report", func() (string, bool) {
-			return fmt.Sprintf("%d report(s) still queued", len(l.reports)), len(l.reports) == 0
-		})
-		l.settle()
+		// settle: a drain that answered the settle without taking the queued report leaves it to
+		// end that life once it goes on.
+		taken(t, l)
 		if !lifeCurrent(life) {
 			t.Fatalf("round %d: the life settle returned was ended by a report queued before the settle, want it kept", i)
 		}

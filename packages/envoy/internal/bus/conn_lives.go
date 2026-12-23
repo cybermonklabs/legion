@@ -196,10 +196,10 @@ func (l *connLife) current() <-chan struct{} {
 	return l.life
 }
 
-// followedLife is conn's current life when something already follows conn (lifeOf), and nil
-// otherwise, taken once the drain has taken every report nats.go had sent (settled). It registers
-// nothing and reads no state of nats.go's, so it never waits for nats.go's connection lock: a
-// request takes it on its caller's goroutine before its send (watchedRequest).
+// followedLife is conn's life as connLife.settled takes it when something already follows conn
+// (lifeOf), and nil otherwise. It registers nothing and reads no state of nats.go's, so it never
+// waits for nats.go's connection lock: a call takes it on its caller's goroutine before its send
+// (watchedRequest, boundedBeside).
 func followedLife(conn *nats.Conn) <-chan struct{} {
 	life := followed(conn)
 	if life == nil {
@@ -325,9 +325,8 @@ func (l *connLife) reportsUp() bool {
 
 // CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn
 // reconnecting, disconnected or closed, except the reconnecting of a reconnect attempt whose
-// handshake failed (connLife). It is taken once the drain has taken every report nats.go had sent
-// (settled), so no drop nats.go has already reported ends it. A caller that takes it before it
-// subscribes on conn holds a channel that a loss between the two closes too, as
+// handshake failed (connLife). It is the life connLife.settled takes. A caller that takes it
+// before it subscribes on conn holds a channel that a loss between the two closes too, as
 // StartRequestStoredTo takes it before its inbox's subscribe. It follows conn from now on when
 // nothing follows it yet, and that registration can wait for nats.go's connection lock (lifeOf). A
 // connection nats.go has closed has no life left and is not followed again: CurrentLife returns a
@@ -384,20 +383,11 @@ func (l *connLife) drain() {
 			l.endReconnected(read.reconnects)
 			close(read.acted)
 		case taken := <-l.settles:
+			// Only the drain takes from reports, so each report queued now is there to take.
 			closed := false
-		queued:
-			for reports != nil {
-				select {
-				case status, open := <-reports:
-					if !open {
-						reports = nil
-						break queued
-					}
-					if closed = l.takeReport(&reading, status, reports); closed {
-						break queued
-					}
-				default:
-					break queued
+			for range len(reports) {
+				if closed = l.takeReport(&reading, <-reports, reports); closed {
+					break
 				}
 			}
 			close(taken)
@@ -433,10 +423,10 @@ func (l *connLife) takeReport(reading *reportReading, status nats.Status, report
 // schedules late can still hold that then, and a life taken in that lag is the one that report is
 // to end, which would end what went out on the connection that came back. So each taker of a life
 // for what it sends next takes it once settle has returned (settled); a taker that reads the
-// reconnect count reads it before settle (watchConnection, watchUnowned, pinFirst), so no reconnect
-// the count has seen leaves its drop's report to end the life taken after it. It waits for the
-// drain's goroutine, which serves it between two reports and holds no lock of nats.go's, and costs
-// a taker one hand-off to that goroutine.
+// reconnect count reads it before settle (watchUnowned, pinFirst), so no reconnect the count has
+// seen leaves its drop's report to end the life taken after it. It waits for the drain's
+// goroutine, which serves it between two reports and holds no lock of nats.go's, and costs a taker
+// one hand-off to that goroutine.
 func (l *connLife) settle() {
 	taken := make(chan struct{})
 	select {

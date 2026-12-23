@@ -178,18 +178,16 @@ func alreadyWatched(ctx context.Context) bool {
 // nats.go and the call run beside the wait, so a held handshake cannot hold the caller past ctx.
 //
 // The connection's life is taken before the send, on the caller's goroutine, when something
-// already follows the connection (followedLife), which reads no state of nats.go's. It is taken
-// once the drain has taken every report nats.go had sent (connLife.settled), so a call made after a
-// drop and its reconnect, in the drain's lag, takes the life of the connection that came back
-// rather than the one the drop's late report is to end, which would end a call sent on that
-// connection as lost. The goroutine beside the call that takes the rest of the watch can run only
-// after the call has sent its request and the connection has dropped. Without that life it found
-// the drop already made, took the connection for one down before the send, and left a request the
-// drop had lost to wait out its own bound. A connection nats.go is connecting when that goroutine
-// runs is waited for beside that life alone, so its end is the loss, whether or not it has ended by
-// then: nats.go marks the connection reconnecting in the same hold of its lock in which it hands
-// its report of the drop to the life's listener (nats.go@v1.55.0 nats.go:3653-3661, 6903-6909), and
-// the life ends only once the drain takes that report (connLife.drain), so a goroutine that reads
+// already follows the connection (followedLife), which reads no state of nats.go's. It is the life
+// connLife.settled takes. The goroutine beside the call that takes the rest of the watch can run
+// only after the call has sent its request and the connection has dropped. Without that life it
+// found the drop already made, took the connection for one down before the send, and left a
+// request the drop had lost to wait out its own bound. A connection nats.go is connecting when
+// that goroutine runs is waited for beside that life alone, so its end is the loss, whether or not
+// it has ended by then: nats.go marks the connection reconnecting in the same hold of its lock in
+// which it hands its report of the drop to the life's listener (nats.go@v1.55.0
+// nats.go:3653-3661, 6903-6909), and the life ends only once the drain takes that report
+// (connLife.drain), so a goroutine that reads
 // the connection reconnecting can still find the life current. A call made while the connection is
 // down is waited for the same way, since nothing tells it from a call the drop cut off: it answers
 // nats.go's refusal of its send (the client keeps no reconnect buffer), with its reconnect name,
@@ -257,7 +255,8 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	if owner.watchRead != nil {
 		watch = func() connWatch { return owner.watchRead(read) }
 	}
-	value, _, err := boundedBeside(ctx, owner.log, watch, send)
+	// The watch already follows the life taken before the send, so the wait takes no second one.
+	value, _, err := boundedBeside(ctx, owner.log, nil, nil, watch, send)
 	// The outer wait can reach ctx's end before the inner named request does. Keep that
 	// request's reconnect name too, without renaming a server refusal read above it.
 	if ctx.Err() != nil && err == ctx.Err() {
