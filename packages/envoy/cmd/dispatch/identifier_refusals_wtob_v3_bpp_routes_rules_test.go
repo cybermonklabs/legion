@@ -16,7 +16,8 @@ import (
 // the entry states them.
 
 // wtobV3AbsentCase is a refusal-build case of a route W does not mount: W's router 404 for the
-// request's method and path with no row, beside B's answer and window.
+// request's method and path, its window holding each table and log B's holds, as both stacks
+// capture the same ones, with no row and no call, beside B's answer and window.
 func wtobV3AbsentCase(req identifierWToBRequest, bStatus int, bBody string, bHeader http.Header, b *identifierRequestEffectDelta) identifierWToBCase {
 	sent := &identifierSentRequest{Method: req.Method, Pattern: req.Pattern, Path: req.Path, RawQuery: req.RawQuery, Body: req.Body, Credential: req.Credential, IdempotencyKey: req.IdempotencyKey}
 	code, hint, link := "NO_ROUTE", "GET /api/v2 lists every route", wtobLinkV2ServiceDesc
@@ -24,7 +25,17 @@ func wtobV3AbsentCase(req identifierWToBRequest, bStatus int, bBody string, bHea
 		code, hint, link = "NOT_FOUND", "GET /api/v1 lists every route", wtobLinkV1Index
 	}
 	router := `{"code":"` + code + `","error":"no route for ` + req.Method + ` ` + req.Path + `","hint":"` + hint + `"}` + "\n"
-	w := wtobFxDelta(wtobFxLWin, nil, map[string][]map[string]any{"broker-introspection": {}}, nil)
+	tables, calls, probes := map[string][]r4TableRow{}, map[string][]map[string]any{}, map[string]int64{}
+	for table := range b.Tables {
+		tables[table] = []r4TableRow{}
+	}
+	for log := range b.Calls {
+		calls[log] = []map[string]any{}
+	}
+	for probe := range b.Probes {
+		probes[probe] = 0
+	}
+	w := wtobFxDelta(wtobFxLWin, tables, calls, probes)
 	return identifierWToBCase{Mode: compareWToB, Answer: "answer", Request: req,
 		W: wtobFxAnswer(req.Method, http.StatusNotFound, router, http.Header{"Content-Type": {"application/json"}, "Link": {link}}, w, sent),
 		B: wtobFxAnswer(req.Method, bStatus, bBody, bHeader, b, sent)}
@@ -322,7 +333,6 @@ func wtobV3TestWB77(t *testing.T) {
 		if strings.HasPrefix(req.Path, "/api/v1/") {
 			c.B.Header["Link"] = []string{wtobV1Successor(&c)}
 		}
-		c.W.RequestEffects.Probes = map[string]int64{"listener_requests": 0, "nats_stream_head": 0}
 		return c
 	}
 	const persons, access, members = "/api/v2/projects/{key}/access/persons/{email}", "/api/v2/projects/{key}/access", "/api/v2/members/{email}"
