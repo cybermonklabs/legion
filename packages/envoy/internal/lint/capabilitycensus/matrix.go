@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 )
 
-// state is what a family's capabilityMatrixStates literal says of one rule: the cases whose state
-// makes it refuse, or why no fixture can produce its refusal, or the binding whose fixed body no
-// planned step's inputs reach it from; and where the first literal that names it says so.
 type state struct {
 	cases              []string
 	at                 []token.Pos
@@ -20,15 +17,6 @@ type state struct {
 	entry              token.Pos
 }
 
-// matrix holds the verdict matrix (capability_matrix_test.go) to the census: each rule the walk
-// reaches from a covered route's handler, outside every stop, that the route's judge does not name
-// at-call has a state in a family's capabilityMatrixStates literal, read from the test files of
-// package api: a case of a tool bound to that route whose state makes the rule refuse, or why no
-// fixture can produce its refusal, or the binding whose fixed body no planned step's inputs reach
-// its branch from. A state keyed "<METHOD> <pattern> <rule>" holds for that route alone, in place
-// of the rule's own, so a reason that holds on one route exempts no other. The rules of routeLayers
-// are the credential classes' own, which each case meets for every class. Each case a state names
-// is one a family declares.
 func (c *checker) matrix(inventory map[string][]rule, reaches map[string]reach) []finding {
 	states, cases, findings, declared := c.matrixSource()
 	if !declared {
@@ -77,10 +65,6 @@ func (c *checker) matrix(inventory map[string][]rule, reaches map[string]reach) 
 const matrixAdvice = "give it a case whose state makes it refuse, in its family's capability_matrix_<family>_test.go, and name that case in the family's " +
 	"capabilityMatrixStates, or name there why no fixture can produce its refusal (noFixture) or the binding whose fixed body no planned step's inputs reach it from (noInput)"
 
-// matrixSource reads every capabilityMatrixStates literal of package api's test files, merged by
-// rule (a rule two families' literals name takes the cases of both), every "<tool>/<state>" of
-// their capabilityMatrixCase literals, and the faults of each part it cannot read; declared is
-// whether any test file declares a capabilityMatrixStates literal.
 func (c *checker) matrixSource() (states map[string]state, cases map[string]bool, faults []finding, declared bool) {
 	states, cases = map[string]state{}, map[string]bool{}
 	unread := func(node ast.Node, literal, what string) {
@@ -166,7 +150,6 @@ func (c *checker) matrixSource() (states map[string]state, cases map[string]bool
 	return states, cases, faults, declared
 }
 
-// stringOf is the value of expression where it is a string constant.
 func (c *checker) stringOf(expression ast.Expr) (string, bool) {
 	if expression == nil {
 		return "", false
@@ -174,7 +157,6 @@ func (c *checker) stringOf(expression ast.Expr) (string, bool) {
 	return astread.StringValue(c.pass, expression)
 }
 
-// literalFields is each keyed field of literal by its name.
 func literalFields(literal *ast.CompositeLit) map[string]ast.Expr {
 	fields := map[string]ast.Expr{}
 	for _, element := range literal.Elts {
@@ -185,7 +167,6 @@ func literalFields(literal *ast.CompositeLit) map[string]ast.Expr {
 	return fields
 }
 
-// identName is the name expression is written as, "" for any other expression.
 func identName(expression ast.Expr) string {
 	if ident, ok := expression.(*ast.Ident); ok {
 		return ident.Name

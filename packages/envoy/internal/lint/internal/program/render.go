@@ -116,7 +116,6 @@ func (p *Program) String() string {
 	return strings.Join(parts, " | ")
 }
 
-// short is fn's name in a rendering: its Func.Name, a literal's as "<declaring name>.func@<line>".
 func short(fn *Func) string {
 	if fn.Function.Name != "" {
 		return fn.Name
@@ -128,7 +127,6 @@ func short(fn *Func) string {
 	return fmt.Sprintf("%s.func@%d", where, fn.Function.At.Line)
 }
 
-// render is one function of String.
 func (p *Program) render(fn *Func) string {
 	f := fn.Function
 	var items []string
@@ -250,15 +248,12 @@ func (p *Program) render(fn *Func) string {
 		switch {
 		case name != "":
 		case site.Call.Names.Func > 0 && len(site.Named) == 1:
-			// A literal called in place.
 			name = short(site.Named[0])
 		default:
 			name = site.Call.Expr
 		}
 		item := fmt.Sprintf("%d %s", index, name)
 		if site.Call.Names.Interface > 0 || site.Call.Var > 0 {
-			// What a call of an interface method or through a variable runs is the closure's to
-			// say; what a call of a function runs is that function.
 			runs := []string{}
 			for target := range site.Runs() {
 				runs = append(runs, short(target))

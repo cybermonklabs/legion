@@ -4,14 +4,6 @@ import (
 	"maps"
 )
 
-// The census's tables of calls outside the module and of the sink: the callbacks code outside the
-// module calls (Callbacks), the calls that compute only their result (ResultOnly, ThirdParty), the
-// methods reached only through a value (ValueMethods), and how a status, a not-found and an error
-// a writer maps are read (StatusAnswerers, StatusReaders, NoStatus, NotFoundReads, Mappings,
-// ServeHTTP).
-
-// callbacks are the func parameters functions outside the module hand the callbacks module calls
-// pass them (Census.Callbacks).
 var callbacks = map[string]Callback{
 	"github.com/reearth/ygo/provider/websocket.Server.Apply": {Arg: 2, Param: 1,
 		Runs: []string{
@@ -35,8 +27,6 @@ var callbacks = map[string]Callback{
 			"that holds it"},
 }
 
-// resultOnly are the calls outside the module the walk of the capability route's writes passes,
-// each computing only its result (Census.ResultOnly).
 var resultOnly = map[string]string{
 	"strings":                          "its functions compute their result from their arguments",
 	"strconv":                          "its functions compute their result from their arguments",
@@ -138,7 +128,6 @@ var resultOnly = map[string]string{
 	"reflect.Value.NumField":         reflectReason,
 	"reflect.Value.Type":             reflectReason,
 
-	// In-process state.
 	"sync.Map.Load":                     inProcessReason,
 	"sync.Map.LoadOrStore":              inProcessReason,
 	"sync.Once.Do":                      inProcessReason + ": it runs the function it is handed once, which the walk follows",
@@ -241,8 +230,6 @@ var resultOnly = map[string]string{
 		"reads a rune of its own source and moves only itself (reader.go); the walk reads the reader as any type the module converts to text.Reader",
 }
 
-// valueMethods are the methods the walk of the capability route's writes reaches only through a
-// value whose type the census reads from conversions alone (Census.ValueMethods).
 var valueMethods = map[string]string{
 	"bus.severableConn.Write": "it writes to the NATS connection's socket: a severableConn is the net.Conn the bus's dialer (severableDialer.Dial, sever.go) " +
 		"makes for nats.go, at the listener's start, and only nats.go writes to it, so no value the capability route's walk holds is one",
@@ -255,15 +242,10 @@ var valueMethods = map[string]string{
 		"the capability route's walk holds is one",
 }
 
-// syncLockReason is why the walk passes a lock of package sync.
 const syncLockReason = "an in-process lock, no state outside the process"
 
-// inProcessReason is why the walk passes the in-process state of packages sync, sync/atomic and
-// time.
 const inProcessReason = "in-process state, no state outside the process"
 
-// contextDerivedReason and contextCancelReason are why the walk passes a function of context that
-// derives a context, and a call of the cancel function one answers.
 const (
 	contextDerivedReason = "it derives a new context from the one it is given and writes nothing; the new context runs the given one's Deadline, " +
 		"Done, Err and Value, which the walk enters (methodsRun)"
@@ -271,13 +253,8 @@ const (
 		"derived from through its Done and Value, which the walk enters (methodsRun)"
 )
 
-// reflectReason is why the walk passes a method or function of package reflect it names: each calls
-// no function of its value, so Value.Call, Value.CallSlice and every route to a Method value stay
-// reported.
 const reflectReason = "it reads or builds a type or a value and calls no function of it"
 
-// thirdParty are the functions and methods of another module the walk of the capability route's
-// writes passes (Census.ThirdParty), each read against the version go.mod requires.
 var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 	"github.com/google/uuid.Parse":       {Module: uuidModule, Version: uuidVersion, Reason: "it parses its argument"},
 	"github.com/google/uuid.UUID.String": {Module: uuidModule, Version: uuidVersion, Reason: "it renders the id"},
@@ -339,7 +316,6 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
 	"golang.org/x/sync/singleflight.Group.DoChan": {Module: syncModule, Version: syncVersion,
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
-	// What inbox.Record.Scan reads of a composite record a statement answered (rows.go).
 	pgxModule + "/pgtype.NewCompositeBinaryScanner": {Module: pgxModule, Version: pgxVersion,
 		Reason: "it reads the field count of the binary composite it is handed into the scanner it answers (composite.go)"},
 	pgxModule + "/pgtype.CompositeBinaryScanner.FieldCount": {Module: pgxModule, Version: pgxVersion, Reason: pgtypeCompositeReason},
@@ -353,8 +329,6 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 			"(store.scanTimestampsInUTC), and pgtype's own wrap functions, keeping the map's type cache in the process's memory (pgtype.go planScan)"},
 	pgxModule + "/pgtype.ScanPlan.Scan": {Module: pgxModule, Version: pgxVersion,
 		Reason: "it decodes the field's bytes into the target it is handed, with a plan Map.PlanScan made of pgtype's own codecs"},
-	// What the pool's tracer reads of a connection pgx hands it, and its close of one
-	// (store.argumentReleaser, large_arguments.go), which the walk enters at each statement.
 	pgxModule + ".Conn.PgConn":   {Module: pgxModule, Version: pgxVersion, Reason: "it answers the low-level connection the connection holds (conn.go)"},
 	pgxModule + ".Conn.IsClosed": {Module: pgxModule, Version: pgxVersion, Reason: "it reads whether the connection is closed (conn.go)"},
 	pgxModule + "/pgconn.PgConn.IsBusy": {Module: pgxModule, Version: pgxVersion,
@@ -370,7 +344,6 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 			"one connection of the pool and changes no row"},
 })
 
-// The modules ThirdParty's entries name, at the versions go.mod requires.
 const (
 	uuidModule      = "github.com/google/uuid"
 	uuidVersion     = "v1.6.0"
@@ -390,10 +363,8 @@ const (
 	ygoVersion      = "v1.55.1-legion.26"
 	joseModule      = "github.com/go-jose/go-jose/v4"
 	joseVersion     = "v4.1.6"
-	// pgxReads, ThirdParty's pgx entries and the entries of pgx in methodsRun, scanRuns,
-	// statementRuns and argumentRuns were read against pgxVersion.
-	pgxModule  = "github.com/jackc/pgx/v5"
-	pgxVersion = "v5.13.0"
+	pgxModule       = "github.com/jackc/pgx/v5"
+	pgxVersion      = "v5.13.0"
 
 	grafanaAzureModule      = "github.com/grafana/ai-sdk/providers/azure"
 	grafanaAzureVersion     = "v0.1.0-alpha.1"
@@ -403,14 +374,8 @@ const (
 	anthropicVersion        = "v1.84.0"
 )
 
-// pgtypeCompositeReason is why the walk passes a getter of pgtype's composite scanner.
 const pgtypeCompositeReason = "it answers what the scanner read of the composite it holds (composite.go)"
 
-// goldmarkChanges are goldmark's methods and functions, by their package within the module, that
-// change only the tree, the parser context or the reader the caller built, or visit a tree with
-// the walker it is handed, which the walk follows. A method of text.Reader moves only the reader,
-// goldmark's NewReader's or NewBlockReader's, both of which read nothing but their own source
-// (reader.go); a reader of the module the walk enters at the call.
 var goldmarkChanges = []string{
 	"ast.BaseNode.RemoveChild", "ast.BaseNode.SetAttribute", "ast.BaseNode.SetPos", "ast.NewRawTextSegment", "ast.Node.InsertAfter",
 	"ast.Node.InsertBefore", "ast.Node.RemoveChild", "ast.Node.ReplaceChild", "ast.Node.SetAttribute", "ast.Walk", "parser.Context.Get",
@@ -420,18 +385,12 @@ var goldmarkChanges = []string{
 	"text.Reader.SkipBlankLines", "text.Reader.Match", "text.Reader.FindSubMatch", "text.Reader.FindClosure",
 }
 
-// ygoReads are ygo's methods and functions, by their package within the module, that encode or
-// decode a buffer the caller holds, or read an awareness's states under its own in-process lock.
 var ygoReads = []string{
 	"awareness.Awareness.EncodeUpdate", "awareness.Awareness.GetStates", "encoding.Decoder.ReadVarString", "encoding.Decoder.ReadVarUint",
 	"encoding.Decoder.Remaining", "encoding.EncodeBytes", "encoding.Encoder.WriteRaw", "encoding.Encoder.WriteVarString",
 	"encoding.Encoder.WriteVarUint", "encoding.NewDecoder",
 }
 
-// goldmarkParse is goldmark's parse and the parser it hands out: the parse runs every block and
-// inline parser and every transformer registered with it, which the module registers
-// (pmdoc/display.go, parse.go, table.go and its extensions), so the walk enters each method of
-// each type of the module that implements one of those interfaces.
 var goldmarkParse = map[string]ThirdPartyRead{
 	goldmarkModule + ".Markdown.Parser": {Module: goldmarkModule, Version: goldmarkVersion, Reason: "it answers the parser the Markdown was built with"},
 	goldmarkModule + "/parser.Parser.Parse": {Module: goldmarkModule, Version: goldmarkVersion,
@@ -442,9 +401,6 @@ var goldmarkParse = map[string]ThirdPartyRead{
 		}},
 }
 
-// goldmarkReads are goldmark's methods and functions, by their package within the module, that
-// read its tree, a segment of its source or a byte without changing anything; a method of
-// text.Reader reads the source of goldmark's own reader, as goldmarkChanges says.
 var goldmarkReads = []string{
 	"ast.Node.Kind", "ast.Node.Type", "ast.Node.Parent", "ast.Node.FirstChild", "ast.Node.LastChild", "ast.Node.NextSibling",
 	"ast.Node.PreviousSibling", "ast.Node.ChildCount", "ast.Node.HasChildren", "ast.Node.Lines", "ast.Node.Pos", "ast.Node.Attribute",
@@ -459,8 +415,6 @@ var goldmarkReads = []string{
 	"text.Reader.Position",
 }
 
-// withThirdPartyLists is reads with an entry for each of goldmarkReads, goldmarkChanges and
-// ygoReads, and each of goldmarkParse.
 func withThirdPartyLists(reads map[string]ThirdPartyRead) map[string]ThirdPartyRead {
 	for _, name := range goldmarkReads {
 		reads[goldmarkModule+"/"+name] = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
@@ -478,14 +432,12 @@ func withThirdPartyLists(reads map[string]ThirdPartyRead) map[string]ThirdPartyR
 	return reads
 }
 
-// statusAnswerers are the server's functions whose int result is a code's status.
 var statusAnswerers = map[string]string{
 	"api.refusalPair": "it answers the status the request's API version gives the code it is given (renderCode), so the code is the refusal",
 	"api.renderCode": "it answers the status the version gives the code it is given, or the call's status for a code whose status is the call's, " +
 		"and 500 INTERNAL for a code the version does not answer, which is no refusal",
 }
 
-// statusReaders are net/http's functions that write a status the census reads.
 var statusReaders = map[string]StatusReader{
 	"net/http.Error":    {Argument: 2, Reason: "it writes its code argument as the status"},
 	"net/http.Redirect": {Argument: 3, Reason: "it writes its code argument as the status"},
@@ -498,7 +450,6 @@ var statusReaders = map[string]StatusReader{
 		"it cannot serve with 416"},
 }
 
-// noStatus are the functions outside the module that take the ResponseWriter and write no status.
 var noStatus = map[string]string{
 	"net/http.MaxBytesReader": "it bounds the body's reads: a read past the bound returns *http.MaxBytesError to its caller, and it writes no status",
 	"net/http.NewResponseController": "it builds the controller over the ResponseWriter and writes nothing; each method is judged at its own call, " +
@@ -509,8 +460,6 @@ var noStatus = map[string]string{
 	"net/http.ResponseController.EnableFullDuplex": "it lets the handler read the body while it writes, and writes nothing",
 }
 
-// notFoundReads are the functions whose value use of pgx.ErrNoRows is a read's own not-found
-// (Census.NotFoundReads).
 var notFoundReads = map[string]string{
 	"store.batchRow.Scan": "it answers pgx.ErrNoRows where the statement its caller queued with Queued.QueryRow returned no row " +
 		"(writebatch.go): the not-found of that read of one row, its own, as pgx's Row.Scan answers it for a QueryRow",
@@ -527,9 +476,6 @@ var notFoundReads = map[string]string{
 		"check's context the same way (judgeSeenTarget, seenStepTarget)",
 }
 
-// mappings are the 4xx mappings of errors declared outside the module that the error writers make,
-// and the unique violations a route's walk answers with a refusal (Census.Mappings), as
-// readMappings' inventory of the server lists them.
 var mappings = []Mapping{
 	{In: handlerErrorName, Err: notFoundName, Code: "NOT_FOUND",
 		Reason: "a read of one row that finds none, or a value use of pgx.ErrNoRows: the census counts each where it is made, a read's not-found " +
@@ -545,6 +491,4 @@ var mappings = []Mapping{
 			"transaction; the function's site stop holds the refusal"},
 }
 
-// serveHTTP are the calls of a handler outside the module that write no status the census must
-// read.
 var serveHTTP = map[SiteKey]string{}

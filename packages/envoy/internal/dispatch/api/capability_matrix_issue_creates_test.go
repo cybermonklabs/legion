@@ -9,17 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// matrixIssueCreatesPrivate is the issue-creates family's private project, owned by
-// brokerTestPerson, and matrixIssueCreatesParent its one issue.
 const (
 	matrixIssueCreatesPrivate = "MXICP"
 	matrixIssueCreatesParent  = matrixIssueCreatesPrivate + "-1"
 )
 
-// The issue-creates family asks the create of a credential that names one project, on servers
-// whose DISPATCH_ISSUE_CREATE_SCOPE is off, its default: the issues family's servers turn it on, and
-// there the project-scoped class, which holds neither person nor issue-create, is refused before
-// the create asks about a parent or a blocker of another project (foreignDependencyTargets).
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "issue-creates",
 	private: matrixIssueCreatesPrivate,
@@ -32,8 +26,6 @@ func TestCapabilityMatrixIssueCreates(t *testing.T) {
 	runCapabilityMatrix(t, "issue-creates")
 }
 
-// fillCapabilityMatrixIssueCreates files matrixIssueCreatesParent, lists its project on the writing
-// personal token, and then makes the project private.
 func fillCapabilityMatrixIssueCreates(t *testing.T, fill capabilityMatrixFill) error {
 	requireTaken(t, "create project "+matrixIssueCreatesPrivate, fill.asPerson(t, http.MethodPost, "/api/v1/projects",
 		map[string]any{"key": matrixIssueCreatesPrivate, "name": matrixIssueCreatesPrivate}), http.StatusCreated)
@@ -60,11 +52,6 @@ func fillCapabilityMatrixIssueCreates(t *testing.T, fill capabilityMatrixFill) e
 	return tx.Commit(fill.ctx)
 }
 
-// capabilityMatrixIssueCreatesCases are creates in brokerTestProject, the project-scoped class's
-// own, that name matrixIssueCreatesParent, an issue of a private project that class does not name:
-// as its parent, and as an issue it waits on. The create answers a parent or a blocker its caller
-// does not see as one nobody filed (foreignDependencyTargets), and the unseen class's person reads
-// none of the project its token names.
 var capabilityMatrixIssueCreatesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue", state: "scoped-parent-in-a-private-project",
 		policy:     map[string]any{"project": brokerTestProject, "title": "A child of the private project's issue", "parent": matrixIssueCreatesParent, "force": true},

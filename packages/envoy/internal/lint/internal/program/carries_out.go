@@ -40,8 +40,6 @@ func CarriesOut(sig *types.Signature, pkg *types.Package) []string {
 	return ways
 }
 
-// varName is how a way names each, a parameter or a result at index: by its name, or by its place
-// where it has none.
 func varName(index int, each *types.Var) string {
 	if name := each.Name(); name != "" && name != "_" {
 		return name
@@ -49,10 +47,6 @@ func varName(index int, each *types.Var) string {
 	return strconv.Itoa(index + 1)
 }
 
-// passesOut is how a receiver or a parameter of type t can carry an error out of its function,
-// and "" where it cannot: an http.ResponseWriter writes the answer, a func or a chan can hand out
-// an error where its type can hold one (HoldsError), and a struct value can where a field of it, or
-// of a struct value it holds, is such a func or chan.
 func passesOut(t types.Type) string {
 	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && objectName(named.Obj()) == "net/http.ResponseWriter" {
 		return "is the answer's http.ResponseWriter"
@@ -70,8 +64,6 @@ func passesOut(t types.Type) string {
 	return ""
 }
 
-// handsOut reports whether t, a struct value, holds a func or a chan that can hold an error in a
-// field of its own or of a struct value it holds.
 func handsOut(t types.Type, seen map[types.Type]bool) bool {
 	if seen[t] {
 		return false

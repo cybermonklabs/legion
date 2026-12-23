@@ -1,9 +1,5 @@
 package api
 
-// capability_rig_test.go is the rig the capability route's tests and the verdict matrix share: the
-// fixture both twins clone, the credential classes, the route's answer as a test reads it, the
-// going call a step is paired with, and the tracer of the statements a request runs.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -33,34 +29,20 @@ import (
 )
 
 const (
-	capabilityChecksPath = "/api/v2/me/capability-checks"
-	// capabilityActingSession is the session a credential that proves none names in actor, as the
-	// write body takes it, and so in its check's policy.
-	capabilityActingSession = "ses_capability_actor"
-	// capabilityControllerSession is the session project_controllers binds to brokerTestProject in
-	// capabilityFixture.
+	capabilityChecksPath        = "/api/v2/me/capability-checks"
+	capabilityActingSession     = "ses_capability_actor"
 	capabilityControllerSession = "ses_capability_controller"
-	// The issues capabilityFixture files in brokerTestProject, in the order it files them, and the
-	// one it files in privateTestProject.
-	capabilityTitled        = brokerTestProject + "-1"
-	capabilityOwnP0         = brokerTestProject + "-2"
-	capabilityPriorityTwo   = brokerTestProject + "-3"
-	capabilityControlled    = brokerTestProject + "-4"
-	capabilityKeyedPriority = brokerTestProject + "-5"
-	capabilityPrivateIssue  = privateTestProject + "-1"
-	// capabilityCommentPrefix is the prefix two comments of capabilityTitled share.
-	capabilityCommentPrefix = "cafe0001"
-	// capabilityPrivateComment is a comment of capabilityPrivateIssue, by its whole id.
-	capabilityPrivateComment = "c0ffee00-0000-4000-8000-000000000001"
-	// capabilityMissingID is a whole id no row holds.
-	capabilityMissingID = "c0ffee00-0000-4000-8000-0000000000ff"
+	capabilityTitled            = brokerTestProject + "-1"
+	capabilityOwnP0             = brokerTestProject + "-2"
+	capabilityPriorityTwo       = brokerTestProject + "-3"
+	capabilityControlled        = brokerTestProject + "-4"
+	capabilityKeyedPriority     = brokerTestProject + "-5"
+	capabilityPrivateIssue      = privateTestProject + "-1"
+	capabilityCommentPrefix     = "cafe0001"
+	capabilityPrivateComment    = "c0ffee00-0000-4000-8000-000000000001"
+	capabilityMissingID         = "c0ffee00-0000-4000-8000-0000000000ff"
 )
 
-// capabilityFixture is the filled fixture each capability test's twins clone: the projects
-// brokerTestProject and privateTestProject (private, owned by brokerTestPerson), the issues the
-// capability constants name, the controller binding of brokerTestProject, two comments of
-// capabilityTitled whose ids share capabilityCommentPrefix, a comment and an ask of the private
-// issue, and the rows the credential classes need (writeCredentialClassRows).
 func capabilityFixture(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{Key: "api capability checks (capabilityFixture)", Fill: func(ctx context.Context, database *store.Store) error {
@@ -134,14 +116,6 @@ func capabilityFixture(t *testing.T) storetest.Filled {
 	}}
 }
 
-// capabilityTwins is two servers on two clones of fill's template, each built with options and
-// newBrokerTokenRigOn, whose verifier serves the delegated token, as Dispatch's does
-// (cmd/dispatch's brokerTokenVerifier, serveDelegationForTest), and takes broker, so a test can set
-// its clock: check answers the capability route and call makes the call it judges, so the call
-// changes nothing the check reads.
-// Each server's browser sign-in reads the sessions of its own clone (identity.CookieIdentity). The
-// call server carries no tracer: a write takes locks and writes rows that a check must not. Each
-// rig has its own broker stub; credentialClasses says each class's answer to both.
 func capabilityTwins(t *testing.T, fill storetest.Filled, options testServerOptions, broker ...func(*ciphertoken.Options)) (check, call *brokerTokenRig) {
 	t.Helper()
 	broker = append([]func(*ciphertoken.Options){serveDelegationForTest}, broker...)
@@ -156,21 +130,13 @@ func capabilityTwins(t *testing.T, fill storetest.Filled, options testServerOpti
 	return check, call
 }
 
-// credentialClass is one credential class a caller-introspection route answers: a browser
-// sign-in, each broker-issued token, a personal token, the shared agent token and a service
-// token. session is the session the credential proves, "" for none, and acting says a write it
-// makes names the session it acts as in actor, since it proves none (bodyNamesWriter).
 type credentialClass struct {
 	name    string
 	session string
 	acting  bool
-	// request is a request of method to path carrying body as JSON, presenting the credential, to
-	// a server whose database holds writeCredentialClassRows's rows.
 	request func(t *testing.T, method, path string, body any) *http.Request
 }
 
-// actor is the actor a write by class names in its body, nil where its credential proves the
-// session it writes as.
 func (class credentialClass) actor() any {
 	if !class.acting {
 		return nil
@@ -178,21 +144,16 @@ func (class credentialClass) actor() any {
 	return map[string]any{"kind": "session", "id": capabilityActingSession}
 }
 
-// fixedPersonalToken is a personal token whose plaintext name alone decides, so a template
-// filled once serves every test that clones it.
 func fixedPersonalToken(name string) string {
 	random := sha256.Sum256([]byte("capability credential class " + name))
 	return PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
 }
 
-// The two personal tokens writeCredentialClassRows writes, each owned by brokerTestPerson.
 var (
 	readOnlyPersonalToken = fixedPersonalToken("read-only-personal")
 	writingPersonalToken  = fixedPersonalToken("writing-personal")
 )
 
-// writeCredentialClassRows writes the rows the credential classes need: the browser sign-in's
-// session of brokerTestPerson, and the read-only and the writing personal tokens.
 func writeCredentialClassRows(ctx context.Context, database *store.Store) error {
 	if _, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(ctx, brokerTestPerson); err != nil {
 		return err
@@ -210,10 +171,6 @@ func writeCredentialClassRows(ctx context.Context, database *store.Store) error 
 	return nil
 }
 
-// credentialClasses are the credential classes on rigs, whose databases each hold
-// writeCredentialClassRows's rows: each broker-issued token's answer is said to every rig's broker,
-// issuer mints the service token, and the read-only token's cut is cut. The browser sign-in's
-// cookie is of the session rigs[0]'s database holds, which every rig's clone holds too.
 func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, rigs ...*brokerTokenRig) []credentialClass {
 	t.Helper()
 	generation, err := peoplestore.NewPgSessionStore(rigs[0].database.Pool).EnsureSession(t.Context(), brokerTestPerson)
@@ -247,13 +204,8 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 		return request
 	}
 	serviceToken := issuer.mint(t, serviceTokenAudience)
-	// A token the broker minted for a person's pod: the person's broker token, which acts for its
-	// person but is refused that person's own decisions (personPodDecisionRefusal).
 	pod := personScopedTokenAnswer(caller.jkt)
 	pod.PersonPod = true
-	// The broker's registered-session delegation: its subject is the session it proves, and its
-	// act is the Legion daemon of the one project it names. It reads as that session and writes
-	// only text answers in that project (delegationAdmits, delegatedTargetRefusal).
 	delegated := personScopedTokenAnswer(caller.jkt)
 	delegated.Subject, delegated.Scope = brokerTestSession, ""
 	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{brokerTestProject}
@@ -277,7 +229,6 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 	}
 }
 
-// credentialClassNamed is the class of classes named name.
 func credentialClassNamed(t *testing.T, classes []credentialClass, name string) credentialClass {
 	t.Helper()
 	for _, class := range classes {
@@ -289,14 +240,11 @@ func credentialClassNamed(t *testing.T, classes []credentialClass, name string) 
 	return credentialClass{}
 }
 
-// capabilityRig is a test's twins and the credential classes on both.
 type capabilityRig struct {
 	check, call *brokerTokenRig
 	classes     []credentialClass
 }
 
-// newCapabilityRig is the twins of capabilityFixture built with options, and the credential
-// classes on both.
 func newCapabilityRig(t *testing.T, options testServerOptions, broker ...func(*ciphertoken.Options)) capabilityRig {
 	t.Helper()
 	issuer := newServiceTokenIssuer(t)
@@ -311,7 +259,6 @@ func (rig capabilityRig) class(t *testing.T, name string) credentialClass {
 	return credentialClassNamed(t, rig.classes, name)
 }
 
-// capabilityAnswerForTest is a capability route's answer.
 type capabilityAnswerForTest struct {
 	Command  string                  `json:"command"`
 	Decision string                  `json:"decision"`
@@ -336,15 +283,11 @@ type capabilityGapForTest struct {
 	Message string `json:"message"`
 }
 
-// checked is one answer of the capability route: the response, and its body as an answer where it
-// is 200.
 type checked struct {
 	response *httptest.ResponseRecorder
 	answer   capabilityAnswerForTest
 }
 
-// ask sends class's capability check of command, with targets and policy, to the check twin, with
-// headers set on the request, and requires 200. An acting class names its session in policy.
 func (rig capabilityRig) ask(t *testing.T, class credentialClass, command string, targets map[string]string, policy map[string]any) checked {
 	t.Helper()
 	answered := rig.send(t, class, capabilityRequest(class, command, targets, policy), nil)
@@ -354,8 +297,6 @@ func (rig capabilityRig) ask(t *testing.T, class credentialClass, command string
 	return answered
 }
 
-// capabilityRequest is the body of class's check of command. An acting class names its session in
-// policy, where policy names no actor of its own.
 func capabilityRequest(class credentialClass, command string, targets map[string]string, policy map[string]any) map[string]any {
 	named := map[string]any{}
 	for name, value := range policy {
@@ -369,7 +310,6 @@ func capabilityRequest(class credentialClass, command string, targets map[string
 	return map[string]any{"command": command, "targets": targets, "policy": named}
 }
 
-// send sends body to the capability route as class, with headers set on the request.
 func (rig capabilityRig) send(t *testing.T, class credentialClass, body map[string]any, headers http.Header) checked {
 	t.Helper()
 	request := class.request(t, http.MethodPost, capabilityChecksPath, body)
@@ -384,9 +324,6 @@ func (rig capabilityRig) send(t *testing.T, class credentialClass, body map[stri
 	return answered
 }
 
-// capabilityCallDoer is the going caller's client for class on the call twin: it sends each
-// request the caller builds as class presents it, with actor in the body for a class that proves
-// no session, and with added, the members a client leaves out of its check (prose, file bytes).
 type capabilityCallDoer struct {
 	t     *testing.T
 	twin  *brokerTokenRig
@@ -416,15 +353,12 @@ func (doer capabilityCallDoer) Do(request *http.Request) (*http.Response, error)
 	return doer.twin.serve(doer.class.request(doer.t, request.Method, request.URL.EscapedPath(), body)).Result(), nil
 }
 
-// callResult is the call twin's answer to one call: its status and, for a refusal, its code.
 type callResult struct {
 	status int
 	code   string
 	body   string
 }
 
-// makeCall makes on the call twin the call the going caller sends for class of command with
-// arguments, adding added to its body.
 func (rig capabilityRig) makeCall(t *testing.T, class credentialClass, command string, arguments, added map[string]any) callResult {
 	t.Helper()
 	caller := GoingCaller{
@@ -449,8 +383,6 @@ func (rig capabilityRig) makeCall(t *testing.T, class credentialClass, command s
 	return result
 }
 
-// requirePairedWithCall holds step's verdict to the call's answer: allowed with a 2xx, denied
-// with the call's status's refusal and its code.
 func requirePairedWithCall(t *testing.T, what string, step capabilityStepForTest, call callResult) {
 	t.Helper()
 	switch step.Verdict {
@@ -467,7 +399,6 @@ func requirePairedWithCall(t *testing.T, what string, step capabilityStepForTest
 	}
 }
 
-// oneStep is the one step of answer, and fails t where it holds another count.
 func oneStep(t *testing.T, what string, answer capabilityAnswerForTest) capabilityStepForTest {
 	t.Helper()
 	if len(answer.Steps) != 1 {
@@ -476,12 +407,10 @@ func oneStep(t *testing.T, what string, answer capabilityAnswerForTest) capabili
 	return answer.Steps[0]
 }
 
-// titleUpdate is the arguments of one dispatch_issue_update that sets issue's title.
 func titleUpdate(issue, title string) (map[string]string, map[string]any) {
 	return map[string]string{"issue": issue}, map[string]any{"title": title}
 }
 
-// callArguments is targets and policy as the call's arguments.
 func callArguments(targets map[string]string, policy map[string]any) map[string]any {
 	arguments := map[string]any{}
 	for name, value := range targets {
@@ -493,14 +422,10 @@ func callArguments(targets map[string]string, policy map[string]any) map[string]
 	return arguments
 }
 
-// capabilityTraceKey is the request-context key of the statements a traced request runs.
 type capabilityTraceKey struct{}
 
-// capabilityStatementKey is the query-context key of the statement a traced query runs.
 type capabilityStatementKey struct{}
 
-// capabilityStatement is one statement a traced request ran, and whether its connection was in a
-// transaction once it ended.
 type capabilityStatement struct {
 	sql  string
 	inTx bool
@@ -517,8 +442,6 @@ func (trace *capabilityTrace) read() []capabilityStatement {
 	return slices.Clone(trace.statements)
 }
 
-// capabilityTracer records each statement a request carrying a *capabilityTrace runs; background
-// work on the same pool carries none.
 type capabilityTracer struct{}
 
 func (capabilityTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

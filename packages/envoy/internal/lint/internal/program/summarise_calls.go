@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// What a body's own calls name and are passed, as the type checker says (collectCalls,
-// resolveCall), and the effects of its own a rule reads (readEffects): its statements' SQL, its
-// pool calls, its reads of the raw query, the types it builds, its writes of a projected table, and
-// its calls of graphstore's writers and of the checks.
-
-// collectCalls reads every call of n's own body, a go or a defer statement's marked and each call
-// in os.Exit's arguments, and what each names and is passed.
 func (b *builder) collectCalls(n *node) {
 	var visit func(root ast.Node, flags Flags)
 	visit = func(root ast.Node, flags Flags) {
@@ -64,7 +57,6 @@ func RangeCall(info *types.Info, x *ast.RangeStmt) *ast.CallExpr {
 	return &ast.CallExpr{Fun: x.X, Lparen: x.X.End(), Rparen: x.X.End()}
 }
 
-// callsExit reports whether c calls os.Exit.
 func (b *builder) callsExit(c *ast.CallExpr) bool {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok {
@@ -74,11 +66,6 @@ func (b *builder) callsExit(c *ast.CallExpr) bool {
 	return ok && fn.Pkg() != nil && fn.Pkg().Path() == "os" && fn.Name() == "Exit"
 }
 
-// resolveCall reads what c, a call of n's, names, as the type checker says: a function or method,
-// a variable or field it runs, the variable or field of a sync/atomic.Pointer whose pointee it
-// runs (Sink.pointees), or a literal it calls in place; each function passed to it, and each
-// variable or field of a function type it is handed; and the struct field a method call's receiver
-// is.
 func (b *builder) resolveCall(n *node, c *call) {
 	info := b.pass.TypesInfo
 	fun := withoutInstance(c.expr.Fun)
@@ -128,8 +115,6 @@ func (b *builder) resolveCall(n *node, c *call) {
 	}
 }
 
-// withoutInstance is expression without the type arguments it is instantiated with
-// (send[T], send[A, B]): the function it names.
 func withoutInstance(expression ast.Expr) ast.Expr {
 	expression = ast.Unparen(expression)
 	switch generic := expression.(type) {
@@ -141,7 +126,6 @@ func withoutInstance(expression ast.Expr) ast.Expr {
 	return expression
 }
 
-// fieldOf is the struct field expression selects, nil where it selects none.
 func (b *builder) fieldOf(expression ast.Expr) *types.Var {
 	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
 	if !ok {
@@ -155,8 +139,6 @@ func (b *builder) fieldOf(expression ast.Expr) *types.Var {
 	return field
 }
 
-// functionVariable is the variable or field of a function type value names, nil where it names
-// none: a call it is passed to is handed every function the closure stores in it.
 func (b *builder) functionVariable(value ast.Expr) *types.Var {
 	info := b.pass.TypesInfo
 	var object types.Object
@@ -180,8 +162,6 @@ func (b *builder) functionVariable(value ast.Expr) *types.Var {
 	return variable.Origin()
 }
 
-// targetOf is what a call of fn runs: an interface method, one of the package's bodies, or a
-// function of another package.
 func (b *builder) targetOf(fn *types.Func) target {
 	fn = fn.Origin()
 	if receiver := fn.Signature().Recv(); receiver != nil && types.IsInterface(receiver.Type()) {
@@ -193,9 +173,6 @@ func (b *builder) targetOf(fn *types.Func) target {
 	return target{fn: fn}
 }
 
-// through is t with the interface operand, a selected method's receiver, has: an interface method
-// read where operand is a named interface other than the one that declares it, or an instance of
-// it.
 func (t target) through(operand types.Type) target {
 	if t.iface == nil || operand == nil {
 		return t
@@ -208,8 +185,6 @@ func (t target) through(operand types.Type) target {
 	return t
 }
 
-// functionValue is what calling value would run: a function literal, or a function or method
-// named as a value, instantiated or not.
 func (b *builder) functionValue(value ast.Expr) []target {
 	info := b.pass.TypesInfo
 	switch v := withoutInstance(value).(type) {
@@ -233,9 +208,6 @@ func (b *builder) functionValue(value ast.Expr) []target {
 	return nil
 }
 
-// calledFunction is the function or method call names, as the type information resolves its
-// function expression, instantiated or not; nil for a call through a value, a conversion or a
-// builtin.
 func (b *builder) calledFunction(c *ast.CallExpr) *types.Func {
 	var object types.Object
 	switch fun := withoutInstance(c.Fun).(type) {
@@ -252,8 +224,6 @@ func (b *builder) calledFunction(c *ast.CallExpr) *types.Func {
 	return fn
 }
 
-// onceRuns is f where value is a call of sync.OnceFunc, sync.OnceValue or sync.OnceValues of f,
-// whose result runs f; nil for any other value.
 func (b *builder) onceRuns(value ast.Expr) ast.Expr {
 	call, ok := ast.Unparen(value).(*ast.CallExpr)
 	if !ok || len(call.Args) != 1 {
@@ -270,8 +240,6 @@ func (b *builder) onceRuns(value ast.Expr) ast.Expr {
 	return nil
 }
 
-// calledName is the name of the function call names, as guardName gives it (calledFunctionName):
-// empty for none, or for one of no package.
 func (b *builder) calledName(c *ast.CallExpr) string {
 	if fn := b.calledFunction(c); fn != nil && fn.Pkg() != nil {
 		return guardName(fn)
@@ -279,9 +247,6 @@ func (b *builder) calledName(c *ast.CallExpr) string {
 	return ""
 }
 
-// readEffects reads what n's own body does that a rule reads: the statements of its SQL, its
-// pool calls, its reads of the raw query, the types it builds, its writes of a projected table,
-// its calls of graphstore's writers, and the checks it calls.
 func (b *builder) readEffects(n *node) {
 	fn := &n.function
 	ast.Inspect(n.body, func(visited ast.Node) bool {
@@ -314,8 +279,6 @@ func (b *builder) readEffects(n *node) {
 		}
 		return false
 	})
-	// The scan of projected-table writes read the bodies of declared functions, a literal's
-	// with them, and no package-level declaration.
 	projections := n.object != nil || n.declaring != nil
 	inner := map[*ast.BinaryExpr]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
@@ -353,7 +316,6 @@ func (b *builder) readEffects(n *node) {
 	b.readCensus(n)
 	b.readLeaves(n)
 	b.readStatus(n)
-	// An error read off a field is followed too: the capability census reads package api's fields.
 	followed := func(each Returns) bool {
 		return slices.ContainsFunc(each.From, func(origin Origin) bool {
 			return origin.Kind != ReadNil && (origin.Kind != ReadUnread || origin.Var != nil)
@@ -369,9 +331,6 @@ func (b *builder) readEffects(n *node) {
 	}
 }
 
-// readCall reads the effects of one call: a pool statement, a statement sent through an
-// interface that may hold a pool, a call of a store writer, of a check, or of fmt.Sprintf with a
-// write whose table a verb names.
 func (b *builder) readCall(n *node, c *call, projections bool) {
 	fn := &n.function
 	if pool, ok := b.poolCall(n, c.expr); ok {
@@ -410,9 +369,6 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 	}
 }
 
-// poolCall reads a call of a statement method on a named type that is no interface, a method
-// that takes a context.Context first as each method of a pool and a connection does (a URL's
-// Query method is none).
 func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok {
@@ -449,9 +405,6 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 	return pool, true
 }
 
-// sql is the statement expression names: one of n's parameters, where n is a declared function
-// whose body never assigns it, or its folded text, with the constants it may hold where the fold
-// cannot read it.
 func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
 		return &SQL{Param: index}
@@ -461,8 +414,6 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Texts: texts, TextVars: vars}
 }
 
-// readOnly reports whether a BeginTx call opens a read-only transaction: an argument names
-// ReadOnly.
 func readOnly(c *ast.CallExpr) bool {
 	read := false
 	for _, argument := range c.Args {

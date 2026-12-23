@@ -2,47 +2,6 @@
 
 package main
 
-// The live proof that a caller who may not read a row's project learns nothing of the row from a
-// write route whose worker a /api/v2 route shares, on the real envoy-dispatch the e2e rig starts
-// (served_addresses_e2e_test.go): a person signs in through dev-oidc-issuer, and the rig's stub
-// broker answers the broker tokens.
-//
-// Three people take part. e2ePerson, the one person the issuer signs in, is the person of the four
-// callers held to the rule on project unreadablePrivate: the browser sign-in, a personal token it
-// mints, a broker token that names that project (its scope gate lets a row of that project
-// through, since the token lists it), and the broker's delegation of that project to its Legion
-// daemon's session. unreadableRestricted, a restricted member, is the person of a fifth caller, a
-// broker token that names the public project unreadablePublic: a restricted member reads a public
-// project only where its access list names them, and none names them. unreadableOwner owns both
-// projects through broker tokens alone, and writes every row through the routes while both are
-// still public. No route makes a project private, lists a person on it or sets a person's member
-// kind, and no route signs in a person the issuer does not, so these rows are written in SQL: the
-// owner's people row (a project's default assignee must have signed in), the restricted member's,
-// the switch to private, the access list's rows naming e2ePerson, and the rows and keys an older
-// build left, which no route writes (seedShort, unreadableMergeBaseForm).
-//
-// A token that names the project is held at the project gate, before the body decoder and the
-// authority gates, so "hidden" also sends it a body the decoder refuses: the gate answers it for
-// a row it may not read as for an id no row holds, whatever the body. "hidden" also sends the
-// restricted member's token that names unreadableSecret to the public project's rows, and
-// "agent-credentials" sends the shared agent token and a service-account token of the bare issuer
-// to the private rows of the comment, message and ask routes.
-//
-// Each route gets rows of its own, on issues of their own, so no answer depends on what another
-// route or another subtest wrote: the hidden issue's rows and the public hidden issue's rows for
-// "hidden" (and, once e2ePerson reads the private project, for "hidden-reader"), the reader issue's
-// for "reader", and for the later subtests rows of their own (unreadableLater, seedShort). A server
-// built at a base that leaks may write a hidden row, and the readers' rows are untouched by it. A
-// base run takes
-// `-run '^TestUnreadableRowsLiveTester$/^(reader|index|result-readers|kept-readers|short-readers|approve-readers)$'`,
-// which seeds the same rows, sends the same requests under the same keys while the projects are
-// public, and sends no hidden pair at all.
-//
-// "reader" writes each reader's answer to the file UNREADABLE_ROWS_READER_OUT names, and
-// "result-readers", "kept-readers", "short-readers" and "approve-readers" add theirs after it;
-// "index" writes GET /api/v1's body to the file UNREADABLE_ROWS_INDEX_OUT names, so a run at the
-// head and a run at the base are compared outside the test.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -63,52 +22,29 @@ const (
 	unreadableReaderOutEnv = "UNREADABLE_ROWS_READER_OUT"
 	unreadableIndexOutEnv  = "UNREADABLE_ROWS_INDEX_OUT"
 
-	unreadablePrivate = "URPRIV"
-	// unreadablePublic holds the child issue whose results are recorded against a check of a
-	// private issue: a retraction is appended to the check's issue too.
-	unreadablePublic        = "URPUB"
-	unreadableOwner         = "unreadable-owner@example.test"
-	unreadableOwnerSession  = "unreadable-rows-owner-session"
-	unreadableScopedSession = "unreadable-rows-scoped-session"
-	// unreadableDelegatedSession is the session the delegation is for: its subject.
-	unreadableDelegatedSession = "unreadable-rows-delegated-session"
-	// unreadableRestricted is a restricted member (people.member_kind) whom no access list names.
-	unreadableRestricted        = "unreadable-restricted@example.test"
-	unreadableRestrictedSession = "unreadable-rows-restricted-session"
-	// unreadableSecret is a private project no caller of e2ePerson's ever reads, the reader's grant
-	// included: the project of the result and read-order rows a browser and a personal token are
-	// held to. unreadableKept is a private project whose access list names e2ePerson from before it
-	// turns private, the project of the keys e2ePerson's credentials keep.
-	unreadableSecret = "URSEC"
-	unreadableKept   = "URKEEP"
-	// The sessions of the broker tokens the later subtests add.
+	unreadablePrivate             = "URPRIV"
+	unreadablePublic              = "URPUB"
+	unreadableOwner               = "unreadable-owner@example.test"
+	unreadableOwnerSession        = "unreadable-rows-owner-session"
+	unreadableScopedSession       = "unreadable-rows-scoped-session"
+	unreadableDelegatedSession    = "unreadable-rows-delegated-session"
+	unreadableRestricted          = "unreadable-restricted@example.test"
+	unreadableRestrictedSession   = "unreadable-rows-restricted-session"
+	unreadableSecret              = "URSEC"
+	unreadableKept                = "URKEEP"
 	unreadableSecretScopedSession = "unreadable-rows-secret-scoped-session"
 	unreadableCheckScopedSession  = "unreadable-rows-check-scoped-session"
 	unreadablePersonSession       = "unreadable-rows-person-session"
 	unreadableApproveSession      = "unreadable-rows-approve-session"
-	// unreadableElsewhereSession is the session of the restricted member's token that names
-	// unreadableSecret, a project other than the public one whose rows it is sent to.
-	unreadableElsewhereSession = "unreadable-rows-restricted-elsewhere-session"
-	// unreadableOtherSession is the session a repeat's body names where the kept body named
-	// e2eSession: the same request with a different body.
-	unreadableOtherSession = "unreadable-rows-other-session"
-	// The service-account token of the bare issuer: its subject and the audience the server takes.
-	unreadableServiceSubject  = "system:serviceaccount:unreadable-rows:writer"
-	unreadableServiceAudience = "dispatch-unreadable-rows-e2e"
-	// unreadableAskBlock is a body holding an ask block, which an edit's body rules refuse 400
-	// DECISION_BLOCK_IN_BODY before the row is read (blockBoundError).
-	unreadableAskBlock = ":::ask{urgency=\"med\"}\nShip it?\n:::\n"
-	// unreadableStaleTag is an ETag no comment body answers: a stale If-Match.
-	unreadableStaleTag = `"0-unreadable-rows-stale"`
-	// unreadableMissingID is a full id no row holds: every row's id is gen_random_uuid's.
-	unreadableMissingID = "0195d1a0-7640-4000-8000-0000000000aa"
-	// unreadableNoState is a body naming a state no /api/v2 state route declares an arm for.
-	unreadableNoState = `{"state":"unreadable-rows-no-such-state"}`
+	unreadableElsewhereSession    = "unreadable-rows-restricted-elsewhere-session"
+	unreadableOtherSession        = "unreadable-rows-other-session"
+	unreadableServiceSubject      = "system:serviceaccount:unreadable-rows:writer"
+	unreadableServiceAudience     = "dispatch-unreadable-rows-e2e"
+	unreadableAskBlock            = ":::ask{urgency=\"med\"}\nShip it?\n:::\n"
+	unreadableStaleTag            = `"0-unreadable-rows-stale"`
+	unreadableMissingID           = "0195d1a0-7640-4000-8000-0000000000aa"
+	unreadableNoState             = `{"state":"unreadable-rows-no-such-state"}`
 
-	// The refusals of a token naming a project for an id no row holds: the project gate's
-	// (outsideProjectScopeError, unreadableScopeRefusal), and the delegation's, by the project gate
-	// on a route the delegation admits and by the limited-token gate on every other
-	// (delegationRefusal).
 	unreadableDelegationPrefix  = "this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; "
 	unreadableDelegationOutside = unreadableDelegationPrefix + "this write does not resolve within the delegated project"
 	unreadableDelegationRoute   = unreadableDelegationPrefix + "this route is not a session read or a permitted text answer operation"
@@ -120,30 +56,18 @@ const (
 		"Each write answers as for a row that does not exist.\n:::\n"
 )
 
-// unreadableCaller is one credential the proof sends as.
 type unreadableCaller struct {
-	name    string
-	headers func(t *testing.T, method, path string) http.Header
-	// namesActor is a credential that proves no session: the personal token.
-	namesActor bool
-	// scoped is a broker token that names a project.
-	scoped bool
-	// delegated is the broker's delegation of a project, which reads that project's visibility as a
-	// named token does and writes only what the delegation policy admits.
-	delegated bool
-	// approveOnly is a broker token whose one scope is approve, which the limited-token gate
-	// holds to the routes an approve-only token may call.
+	name        string
+	headers     func(t *testing.T, method, path string) http.Header
+	namesActor  bool
+	scoped      bool
+	delegated   bool
 	approveOnly bool
-	// project is the one project a broker token names, which the project gate's refusal names.
-	project string
+	project     string
 }
 
-// unreadableRow is a route's row on one issue, and for the body PUT the ETag of the body its
-// owner read.
 type unreadableRow struct{ id, etag string }
 
-// unreadableReaderLine is one answer to a reader, as the reader file holds it. A /api/v1 refusal
-// carries its body with each id and time made a placeholder (unreadableNormalBody).
 type unreadableReaderLine struct {
 	Route   string `json:"route"`
 	Version string `json:"version"`
@@ -156,20 +80,9 @@ type unreadableReaderLine struct {
 type unreadableProof struct {
 	client *http.Client
 	server *e2eServer
-	// owner is the owner's broker token scoped to its person, which writes every row while the
-	// project is public.
-	owner unreadableCaller
+	owner  unreadableCaller
 }
 
-// TestUnreadableRowsLiveTester holds each write route whose worker a /api/v2 route shares, on both
-// versions, to one answer for an id no row holds and for a row of a project its caller may not
-// read, for a browser sign-in, a personal token, a token naming that project and the delegation of
-// that project, the last two with a body the decoder refuses as well, and for the agent
-// credentials of no person; then the results' rows, the rows each of whose rules reads the stored
-// row, with their key headers, the kept keys and the keys in the merge base's form, short ids, and
-// the credentials that read less than their person. It records each answer to a caller who may
-// read the row, the repeats for an id no row holds under kept keys, GET /api/v1/messages/{id} by
-// short ids, and GET /api/v1's body. A missing input fails the proof rather than skipping a subtest.
 func TestUnreadableRowsLiveTester(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
@@ -179,9 +92,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	t.Setenv(e2eDispatchBinEnv, head)
 	dispatchSlots.reserve(t, 1)
 	rig := newE2ERig(t)
-	// The server takes service-account tokens of the bare issuer, as the capability proof's does,
-	// and lists no project repository reader (DISPATCH_PROJECT_REPOSITORY_READERS), so such a token
-	// writes as any other credential of no project does.
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = unreadableServiceAudience
@@ -219,21 +129,13 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	proof := &unreadableProof{client: client, server: server, owner: broker("owner", "unreadable-rows-owner",
 		ciphertoken.Introspection{Session: unreadableOwnerSession, Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopePerson,
 			Scope: "dispatch.write"})}
-	// The owner's named token, the one of the owner's credentials that reads the project once it
-	// is private: an agent credential reads a private project only where its list names it
-	// (access.CredentialCovers). It proves the session the rows were written as.
 	ownerReader := broker("owner-named", "unreadable-rows-owner-named", ciphertoken.Introspection{Session: unreadableOwnerSession,
 		Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
 	scoped := broker("project-scoped", "unreadable-rows-project-scoped", ciphertoken.Introspection{Session: unreadableScopedSession,
 		Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
-	// The broker's registered-session delegation, as capabilityLiveDelegated mints it at the head:
-	// its subject is the session it proves, and its act is the Legion daemon of the one project it
-	// names. Its person is e2ePerson, who may not read that project.
 	delegated := broker("delegated", "unreadable-rows-delegated", ciphertoken.Introspection{Subject: unreadableDelegatedSession,
 		Session: unreadableDelegatedSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeDelegated,
 		Projects: []string{unreadablePrivate}, Act: &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + unreadablePrivate}})
-	// A restricted member's token naming the public project: the scope gate lets a row of that
-	// project through, and the member reads none of it, since its access list does not name them.
 	restricted := broker("restricted-scoped", "unreadable-rows-restricted-scoped", ciphertoken.Introspection{
 		Session: unreadableRestrictedSession, Person: unreadableRestricted, ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects: []string{unreadablePublic}, Scope: "dispatch.write"})
@@ -249,11 +151,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	personal := unreadableCaller{name: "personal", namesActor: true, headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Authorization": {"Bearer " + personalToken}}
 	}}
-	// The later subtests' callers. Each broker token's person is e2ePerson: a token naming the
-	// secret project, one naming the public project (the check's project of a result whose own
-	// issue is secret), one scoped to its person and naming no project, and an approve-only token
-	// (the broker's person approve, as openAPILiveCredentials mints it). The shared agent token
-	// every test process takes names its session in the body, as a personal token does.
 	secretScoped := broker("secret-scoped", "unreadable-rows-secret-scoped", ciphertoken.Introspection{
 		Session: unreadableSecretScopedSession, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects: []string{unreadableSecret}, Scope: "dispatch.write"})
@@ -267,14 +164,9 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	agent := unreadableCaller{name: "shared-agent", namesActor: true, headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 	}}
-	// A service-account token of the bare issuer, which names no person and no project, and names
-	// its session in the body as the shared agent token does.
 	service := unreadableCaller{name: "service-token", namesActor: true, headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Authorization": {"Bearer " + serviceToken}}
 	}}
-	// The restricted member's token naming unreadableSecret, a project other than the public one
-	// whose rows it is sent to: the scope gate lets a public project's row through for any named
-	// token, and the member reads none of the public project.
 	restrictedElsewhere := broker("restricted-elsewhere", "unreadable-rows-restricted-elsewhere", ciphertoken.Introspection{
 		Session: unreadableElsewhereSession, Person: unreadableRestricted, ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects: []string{unreadableSecret}, Scope: "dispatch.write"})
@@ -287,12 +179,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	proof.create(t, "/api/v1/projects", map[string]any{"key": unreadablePublic, "name": "Rows checked in a private project"})
 	hiddenIssue, hidden := proof.seedIssue(t, unreadablePrivate, unreadablePublic, "Rows no caller of the proof reads")
 	_, readable := proof.seedIssue(t, unreadablePrivate, unreadablePublic, "Rows a reader of the proof is given")
-	// The public project's own rows, which only the restricted member's caller is sent to. Their
-	// results are recorded on a child in the same project, so the retraction's second project is
-	// the public one too.
 	publicIssue, public := proof.seedIssue(t, unreadablePublic, unreadablePublic, "Rows a restricted member of the proof does not read")
-	// The later subtests' rows, made while every project is public, and the keys e2ePerson's
-	// credentials use then: the access list of unreadableKept names e2ePerson before any of it.
 	proof.create(t, "/api/v1/projects", map[string]any{"key": unreadableSecret, "name": "Rows no caller of e2ePerson's reads"})
 	proof.create(t, "/api/v1/projects", map[string]any{"key": unreadableKept, "name": "Rows whose keys e2ePerson keeps"})
 	server.exec(t, "the access list's row of "+unreadableKept+" naming "+e2ePerson,
@@ -300,8 +187,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableKept, e2ePerson, `{"kind":"user","id":"`+unreadableOwner+`"}`)
 	extra := proof.seedLater(t, browser, personal)
 	shorts := proof.seedShort(t, publicIssue, extra.direct)
-	// The switch also names the project's owner, who with its list is all that reads a private
-	// project (accessrule.PersonSeesProjectSQL).
 	server.exec(t, "project "+unreadablePrivate+"'s switch to private",
 		`update projects set visibility = 'private', owner = $2 where key = $1`, unreadablePrivate, unreadableOwner)
 	server.exec(t, "projects "+unreadableSecret+" and "+unreadableKept+" switched to private",
@@ -338,7 +223,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 						if !caller.scoped && !caller.delegated {
 							continue
 						}
-						// The project gate answers a token naming the project before the body is read.
 						missing = proof.writeBody(t, route, caller, unreadableMissingID, row.etag, key+"-refused-missing", route.refused)
 						unseen = proof.writeBody(t, route, caller, row.id, row.etag, key+"-refused-row", route.refused)
 						requireUnreadablePair(t, route, caller, "a body its decoder refuses", missing, unseen, row.id)
@@ -348,10 +232,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	// The shared agent token and a service-account token of the bare issuer, which name no person
-	// and list no project, on the comment, message and ask routes: access's read of each admits no
-	// row of the private project. On a route that holds a credential with no person scope to that
-	// scope before any row is read (needsPerson), the pair alone is held.
 	t.Run("agent-credentials", func(t *testing.T) {
 		callers := []unreadableCaller{agent, service}
 		probe := unreadableProbe(t, hidden)
@@ -379,8 +259,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		server.exec(t, "the access list's row naming "+e2ePerson,
 			`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', $2, $3::jsonb)`,
 			unreadablePrivate, e2ePerson, `{"kind":"user","id":"`+unreadableOwner+`"}`)
-		// A personal token is no reader: it lists no project, and an agent credential reads a
-		// private project only where its list names it.
 		readers := []unreadableCaller{browser, scoped, ownerReader}
 		probe := unreadableProbe(t, readable)
 		for _, caller := range readers {
@@ -415,18 +293,10 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableWriteOut(t, unreadableIndexOutEnv, index.body)
 	})
 
-	// The two retraction routes, by version, and the approval answers both versions take.
 	retractions := [2]string{"v1-result-retract", "v2-result-retracted"}
 	approveV1 := map[string]any{"selected": []string{"Approve"}, "expected_edited_at": nil}
 	approveV2 := map[string]any{"state": "answered", "selected": []string{"Approve"}, "expected_edited_at": nil}
 
-	// The results' rows, on each version, by full ids: a result of a public issue whose check is
-	// a secret issue's, one of a secret issue retracted already, and an id no result holds. The
-	// grant of the reader subtest stands: e2ePerson reads unreadablePrivate, never unreadableSecret.
-	// A result is seen by whoever sees both its recording issue's project and its check's, so a
-	// result recorded on a secret issue against a public issue's check is hidden too, unretracted
-	// or retracted already, from the browser and the personal token, which read the check's
-	// project: on the mounted chain and, behind it, at the workers' own read check.
 	t.Run("result-rows", func(t *testing.T) {
 		proof.requireFollowers(t, extra.open, http.StatusNotFound, browser, personal)
 		for v, label := range retractions {
@@ -446,21 +316,12 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				proof.pair(t, "rr-recorded-retracted", "a result of "+unreadableSecret+" checked in "+unreadablePublic+" and retracted already",
 					route, own.caller, extra.ownSecretRetracted[v], "", route.bodyFor(t, own.caller), unreadableKeyAuto, true)
 			}
-			// A token naming the check's project, whose person reads it, and not the result's own.
 			proof.pair(t, "rr-own", "a result of "+unreadableSecret+" checked in "+unreadablePublic, route, checkScoped,
 				extra.ownSecret[v], "", route.bodyFor(t, checkScoped), unreadableKeyAuto, true)
-			// The same token on a result of its own project checked in the secret project, which it
-			// does not name: the gate refuses it with the missing id's message, also for a body the
-			// decoder refuses.
 			proof.pair(t, "rr-own-public", "a public result checked in "+unreadableSecret, route, checkScoped,
 				extra.checkSecret[v], "", route.bodyFor(t, checkScoped), unreadableKeyAuto, true)
 			proof.pair(t, "rr-own-public-refused", "a public result checked in "+unreadableSecret+", with a body the decoder refuses",
 				route, checkScoped, extra.checkSecret[v], "", route.refused, unreadableKeyAuto, true)
-			// A token naming the result's own project, whose person, a full member, reads the public
-			// check project and may not read that one, on a result of that project checked in the
-			// public project, unretracted and retracted already: the project gate refuses both with
-			// the missing id's message, also for a body refused before the row is read (the /api/v1
-			// handler's decode, the /api/v2 decoder), which a gate that passed the row would answer 400.
 			for _, sent := range []struct{ tag, what, body string }{
 				{"rr-scoped-recorded", "", route.bodyFor(t, secretScoped)},
 				{"rr-scoped-recorded-refused", ", with a body the decoder refuses", route.refused},
@@ -473,15 +334,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	// The results' readers, whose answers the reader file holds beside the reader subtest's: callers
-	// that see both the result's recording project and its check's. The browser, which holds the
-	// person scope, and the personal token, minted with it, retract an unretracted result (201 on
-	// /api/v1, 200 on /api/v2) and are refused one the owner retracted already, 409
-	// RESULT_RETRACTED. The shared agent token, whose session neither recorded the result nor holds
-	// its issue's claim, and which carries no person, is refused one it reads, 403
-	// RETRACTION_FORBIDDEN. On /api/v2 each caller that retracted a result, sending the same
-	// retraction again under a key of its own, gets the result as it did, and no retraction is
-	// written.
 	t.Run("result-readers", func(t *testing.T) {
 		unreadableGrant(t, server, unreadablePrivate)
 		var lines bytes.Buffer
@@ -552,14 +404,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
-	// The rows each of whose rules reads the stored row, all of unreadableSecret: each answers a
-	// browser sign-in and a personal token that lists no project as an id no row holds does, with
-	// the same key headers. First the outer sight hold's route and caller list for every caller that
-	// sends a pair, from the route declarations and the gates' conditions alone, recorded before
-	// any pair: only its entries take the hold's answer, which keeps no key; every other request
-	// sent under a key echoes it (echoPair), but the approve-only token's, which its gate answers
-	// before the keyed layer. On a route that keeps keys each request sends
-	// one of its own, and on one that keeps none, none.
 	t.Run("read-order", func(t *testing.T) {
 		callers := []unreadableCaller{browser, personal}
 		outerSight := unreadableOuterSightList(t, unreadableRoutes, browser, personal, agent, service, personBroker, approveOnly,
@@ -610,8 +454,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				proof.echoPair(t, c.tag, c.what, route, caller, c.id, "", route.bodyFor(t, caller), unreadableKeyKept, true)
 			}
 		}
-		// The approve-only token, with an Idempotency-Key and without one. /api/v2 takes no PUT
-		// without one, so that pair is held to one answer alone.
 		for _, c := range []struct {
 			label string
 			body  map[string]any
@@ -626,8 +468,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			proof.pair(t, "approve-unkeyed", "an approval request, with no Idempotency-Key", route, approveOnly,
 				extra.approval, "", route.bodyFor(t, approveOnly), unreadableKeyNever, route.version() == "v1")
 		}
-		// A stale If-Match from the comment's author: e2ePerson's browser wrote it while the project
-		// was public, and the personal token names no session, so it writes as that person too.
 		body := unreadableRouteNamed(t, "v2-comment-body")
 		for _, caller := range callers {
 			proof.echoPair(t, "stale", "a stale If-Match from the comment's author", body, caller,
@@ -637,35 +477,18 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			if extra.direct == "" {
 				t.Fatalf("the owner's direct message to %s was not made: %s", unreadableOwnerSession, extra.unmade["direct"])
 			}
-			// The pair is the proof: GET /api/v2/messages/{id} judges a thread otherwise than the
-			// conversation rule the writes are held to, so no read precondition is asked here.
 			for _, label := range []string{"v1-message-edit", "v2-message-edit", "v1-message-delete", "v2-message-delete"} {
 				route := unreadableRouteNamed(t, label)
 				for _, caller := range callers {
 					proof.echoPair(t, "direct", "a direct message the conversation rule does not admit", route, caller,
 						extra.direct, "", route.bodyFor(t, caller), unreadableKeyAuto, true)
 					if route.version() == "v1" {
-						// Under a key too: the edit keeps keys and the delete keeps none
-						// (requireUnreadableKeyHeaders); where the outer sight hold answers the
-						// pair, neither request reaches the keyed layer (requireUnreadableOuterRefusal).
 						proof.echoPair(t, "direct-keyed", "a direct message the conversation rule does not admit, with an Idempotency-Key", route, caller,
 							extra.direct, "", route.bodyFor(t, caller), unreadableKeyAlways, true)
 					}
 				}
 			}
 		})
-		// Each route that keeps keys: the personal token repeats, once the project is private, the
-		// request that it, or its person's browser, made under a key while the project was public,
-		// and the same request for an id no row holds, made then under a key of its own. Where the
-		// outer sight hold answers the personal token on the route (unreadableOuterSight), it answers
-		// each repeat with the route's missing-row refusal and leaves each key as it was, whatever
-		// the body. Where the route's own read check answers instead, with the body the key kept the
-		// two answer alike, as the missing id's repeat; with another body, each is 422 KEY_REUSED,
-		// the same but for the id and the key it names. Then the bodies the /api/v1 workers refuse
-		// before they read the row, which the keys kept 400 for: where the route's own read check
-		// answers, the kept 400 replayed for both. And the refusals the browser, which reads the
-		// project, is given after the read check, which the personal token repeats under the
-		// browser's key.
 		t.Run("kept-keys", func(t *testing.T) {
 			probe := unreadableProbe(t, extra.keptPersonal)
 			proof.requireFollowers(t, probe, http.StatusOK, browser)
@@ -765,12 +588,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		})
 	})
 
-	// The repeats for an id no row holds under the keys the personal token and the browser kept
-	// while unreadableKept was public, with the body each key kept, with another body, and with a
-	// body its /api/v1 worker refuses before it reads the row: the reader file holds each answer,
-	// which a server built at the head's merge base with main gives alike when it is built the same
-	// way, both on the mounted chain or both skipping the outer sight hold. It runs before
-	// merge-base-keys rewrites those keys.
 	t.Run("kept-readers", func(t *testing.T) {
 		var lines bytes.Buffer
 		for index, route := range unreadableRoutes {
@@ -805,13 +622,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
-	// Keys in the form a server built at the head's merge base with main keeps them, on this
-	// database (unreadableMergeBaseForm): the browser's keys whose request answered a success while
-	// unreadableKept was public, which the personal token repeats with the body they kept, and the
-	// keys of a body refused before the row is read, kept 400 for an id no row holds, which answers
-	// that id's 404 at the head. A request the outer sight hold answers keeps no key, so where it
-	// answers the missing id (unreadableOuterSight) no key is kept under the missing id's name to
-	// rewrite, and the repeats leave each key as it was.
 	t.Run("merge-base-keys", func(t *testing.T) {
 		made := 0
 		for index, route := range unreadableRoutes {
@@ -862,11 +672,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	// Short ids, each of a row e2ePerson's callers read and a row the conversation rule does not
-	// admit them to that share their first eight hex digits (seedShort): those eight name the
-	// readable row alone, as its whole id does, and never the hidden one's id; the short id only
-	// the hidden row carries answers as one of the same length that no row carries, the same but
-	// for the short id: the route's not-found.
 	t.Run("short-ids", func(t *testing.T) {
 		for _, kind := range shorts {
 			if kind.unmade != "" {
@@ -915,9 +720,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	// GET /api/v1/messages/{id} by the two short ids of the message rows, which the reader file
-	// holds, each body with its ids, short id and times made placeholders (unreadableShortBody):
-	// a server built at the head's merge base with main answers alike.
 	t.Run("short-readers", func(t *testing.T) {
 		var lines bytes.Buffer
 		for _, kind := range shorts {
@@ -947,10 +749,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
-	// Credentials of a person who reads a private project, each reading less than its person: a
-	// personal token and a broker token, neither naming a project, on the hidden rows; then
-	// e2ePerson made a restricted member, whose browser sign-in and personal token read no public
-	// project that does not list them, on the public project's rows.
 	t.Run("hidden-reader", func(t *testing.T) {
 		unreadableGrant(t, server, unreadablePrivate)
 		probe := unreadableProbe(t, hidden)
@@ -966,8 +764,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 		t.Run("restricted", func(t *testing.T) {
 			server.exec(t, e2ePerson+" made a restricted member", `update people set member_kind = 'restricted' where email = $1`, e2ePerson)
-			// A defer, not t.Cleanup: exec connects under t.Context(), which is canceled before
-			// the cleanups run.
 			defer server.exec(t, e2ePerson+" made a full member again", `update people set member_kind = 'full' where email = $1`, e2ePerson)
 			callers := []unreadableCaller{browser, personal}
 			proof.requireFollowers(t, unreadableProbe(t, public), http.StatusNotFound, callers...)
@@ -981,9 +777,6 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		})
 	})
 
-	// An approve-only token of a person who reads the private project answers an approval request
-	// of it, with an Idempotency-Key and without one, on each version: the reader file holds each
-	// answer beside the reader subtest's.
 	t.Run("approve-readers", func(t *testing.T) {
 		unreadableGrant(t, server, unreadablePrivate)
 		var lines bytes.Buffer

@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// A named result a deferred literal reads is read through its assignments (value), while one whose
-// address a deferred call takes is unread (pointer): the docs hooks hand logLoadFailure their
-// result's value, so their returns are read.
 func TestACapturedResultRemainsReadableWhenLoggingTakesItsValue(t *testing.T) {
 	t.Parallel()
 	const source = `package hooks

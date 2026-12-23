@@ -9,7 +9,6 @@ import (
 	"strconv"
 )
 
-// censusSite is a CensusSite before record names it in Strings.
 type censusSite struct {
 	at   Pos
 	kind CensusKind
@@ -18,9 +17,6 @@ type censusSite struct {
 
 var errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 
-// readCensus reads what the capability census reads of n: each place its own body builds,
-// converts to, uses or tests an error, names an API code, reads the stored rows or calls an access
-// predicate, the shape of its signature, and, for an error type's own Is or As, what it matches.
 func (b *builder) readCensus(n *node) {
 	info := b.pass.TypesInfo
 	add := func(at token.Pos, kind CensusKind, name string) {
@@ -39,8 +35,6 @@ func (b *builder) readCensus(n *node) {
 				}
 			}
 		case *ast.UnaryExpr:
-			// The address of a local of a named error type is a value of that type made here, as a
-			// literal of it is (Sink reads it so); errors.As's target is only written.
 			if ident, ok := ast.Unparen(x.X).(*ast.Ident); ok && x.Op == token.AND && !asTargets[x] {
 				if variable, ok := info.Uses[ident].(*types.Var); ok && !packageLevel(variable) {
 					if name := errorTypeName(info.TypeOf(x)); name != "" {
@@ -88,8 +82,6 @@ func (b *builder) readCensus(n *node) {
 	}
 }
 
-// readCensusCall reads one call: a conversion to an error type, an error tested, an access
-// predicate called, a read of the stored rows.
 func (b *builder) readCensusCall(c *ast.CallExpr, add func(token.Pos, CensusKind, string)) {
 	info := b.pass.TypesInfo
 	called := b.calledFunction(c)
@@ -153,8 +145,6 @@ func (b *builder) readCensusCall(c *ast.CallExpr, add func(token.Pos, CensusKind
 	}
 }
 
-// readShape reads the shape of n's signature: a method that renders a value, the type an Unwrap of
-// that shape unwraps, a writer or a code among its parameters.
 func (b *builder) readShape(n *node) {
 	if n.sig == nil {
 		return
@@ -307,8 +297,6 @@ func Matches(info *types.Info, fn *types.Func, body *ast.BlockStmt) (sentinels, 
 	return sentinels, nil, true
 }
 
-// identOf is the identifier expression is, or the name a qualified identifier selects; nil for
-// any other expression.
 func identOf(expression ast.Expr) *ast.Ident {
 	switch e := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -319,10 +307,6 @@ func identOf(expression ast.Expr) *ast.Ident {
 	return nil
 }
 
-// comparedIdents is each identifier of body, outside its literals, that an error comparison or test
-// reads, or that fmt.Errorf prints and does not wrap, none of which uses the error as itself
-// (ErrorVar): an operand of == or !=, a case of a switch, an argument of errors.Is or errors.As,
-// and an argument of fmt.Errorf that Printed names.
 func comparedIdents(body *ast.BlockStmt, info *types.Info, called func(*ast.CallExpr) *types.Func) map[*ast.Ident]bool {
 	compared := map[*ast.Ident]bool{}
 	mark := func(expression ast.Expr) {
@@ -382,7 +366,6 @@ func Printed(info *types.Info, c *ast.CallExpr, fn *types.Func) []ast.Expr {
 	return printed
 }
 
-// errorsTest is "Is" or "As" for errors.Is or errors.As, and "" for any other function.
 func errorsTest(fn *types.Func) string {
 	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "errors" {
 		return ""
@@ -394,8 +377,6 @@ func errorsTest(fn *types.Func) string {
 	return ""
 }
 
-// objectVar is the variable an identifier or a selector's name denotes, nil for any other
-// expression.
 func (b *builder) objectVar(expression ast.Expr) *types.Var {
 	switch e := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -412,13 +393,10 @@ func packageLevel(variable *types.Var) bool {
 	return variable != nil && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
 }
 
-// objectName names a package-level object by its package's path and its name.
 func objectName(object types.Object) string {
 	return object.Pkg().Path() + "." + object.Name()
 }
 
-// namedName names the named type t is, or points to, by its package's path and its name; "" for
-// any other type.
 func namedName(t types.Type) string {
 	if pointer, ok := t.(*types.Pointer); ok {
 		t = pointer.Elem()
@@ -430,8 +408,6 @@ func namedName(t types.Type) string {
 	return objectName(named.Origin().Obj())
 }
 
-// errorTypeName is namedName of t where the named type's value or its pointer is an error, and ""
-// for any other type.
 func errorTypeName(t types.Type) string {
 	name := namedName(t)
 	if name == "" {
@@ -446,7 +422,6 @@ func errorTypeName(t types.Type) string {
 	return ""
 }
 
-// recordCensus writes n's census sites, each name in Strings.
 func (b *builder) recordCensus(n *node) []CensusSite {
 	if len(n.census) == 0 {
 		return nil
@@ -458,8 +433,6 @@ func (b *builder) recordCensus(n *node) []CensusSite {
 	return sites
 }
 
-// recordCodes writes, in the summary of CodePackage, each package-level variable a call of a
-// function of the package declares.
 func (b *builder) recordCodes() {
 	if b.pass.Pkg.Path() != CodePackage {
 		return
@@ -502,7 +475,6 @@ func (b *builder) recordCodes() {
 	}
 }
 
-// constantText is a string constant's value or an integer constant's in decimal, "" for any other.
 func constantText(value constant.Value) string {
 	switch {
 	case value == nil:

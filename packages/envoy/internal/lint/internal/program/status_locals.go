@@ -7,12 +7,6 @@ import (
 	"slices"
 )
 
-// Where a variable the sink reads comes from: a parameter the body never assigns, the variadic
-// parameter and a slice spread into a variadic call, the zero value of a named result, or each
-// value the body gives a local that can reach the read, read once for every variable of the body
-// (readLocals).
-
-// objectVar is the variable an identifier or a selector's name denotes.
 func (s *Sink) objectVar(expression ast.Expr) *types.Var {
 	switch e := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -25,7 +19,6 @@ func (s *Sink) objectVar(expression ast.Expr) *types.Var {
 	return nil
 }
 
-// variable is where variable, read in the body at at, comes from.
 func (s *Sink) variable(variable *types.Var, at token.Pos, as valueKind, seen map[*types.Var]bool) []Origin {
 	unread := []Origin{{Kind: ReadUnread}}
 	switch {
@@ -62,7 +55,6 @@ func (s *Sink) variable(variable *types.Var, at token.Pos, as valueKind, seen ma
 	return s.local(variable, at, as, seen)
 }
 
-// zero is the origin of the zero value of what as names.
 func (*Sink) zero(as valueKind) []Origin {
 	if as == readsStatus {
 		return []Origin{{Kind: ReadConstant}}
@@ -70,9 +62,6 @@ func (*Sink) zero(as valueKind) []Origin {
 	return []Origin{{Kind: ReadNil}}
 }
 
-// local is where variable, a local, a named result or an assigned parameter of the function, read
-// at at, comes from: each value the body gives it that can reach at (reaches). A named result the
-// body never assigns is its zero value alone.
 func (s *Sink) local(variable *types.Var, at token.Pos, as valueKind, seen map[*types.Var]bool) []Origin {
 	if seen[variable] {
 		return nil
@@ -104,10 +93,6 @@ func (s *Sink) local(variable *types.Var, at token.Pos, as valueKind, seen map[*
 	return origins
 }
 
-// reaches reports whether a value an assignment of the body gives once end has passed can be the
-// value a read at at sees: end comes before at, or a for or range statement holds both, whose
-// next pass reads what this one assigned. In a body with a goto every value reaches every read,
-// since the reading follows no jump.
 func (s *Sink) reaches(end, at token.Pos) bool {
 	if end <= at {
 		return true
@@ -129,8 +114,6 @@ func (s *Sink) reaches(end, at token.Pos) bool {
 	return s.jumps || slices.ContainsFunc(s.loops, func(loop ast.Node) bool { return loop.Pos() <= at && end <= loop.End() })
 }
 
-// variadicParam is the index of the variadic parameter expression names; -1 for any other
-// expression.
 func (s *Sink) variadicParam(expression ast.Expr) int {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok || !s.variadic {
@@ -142,7 +125,6 @@ func (s *Sink) variadicParam(expression ast.Expr) int {
 	return len(s.params) - 1
 }
 
-// unassigned reports whether the body never assigns the parameter index or takes its address.
 func (s *Sink) unassigned(index int) bool {
 	held := s.assignmentsOf(s.params[index])
 	return !held.unread && len(held.values) == 0
@@ -172,7 +154,6 @@ func (s *Sink) SpreadElements(expression ast.Expr) ([]ast.Expr, bool) {
 	return nil, false
 }
 
-// assignmentsOf is each value the body gives variable, read once for every variable of the body.
 func (s *Sink) assignmentsOf(variable *types.Var) *assignments {
 	if s.locals == nil {
 		s.readLocals()
@@ -183,13 +164,6 @@ func (s *Sink) assignmentsOf(variable *types.Var) *assignments {
 	return &assignments{}
 }
 
-// readLocals reads each value the body gives each variable in its own statements and in those of
-// its function literals, an assignment or a declaration, a func value a comma-ok index of a map
-// gives as that element and the value a comma-ok assertion of a context's value under a key type
-// gives (contextLoad) among them, and the error errors.As reads a variable's value from; and
-// marks unread each it gives one the census cannot follow: a range's key or value, an increment,
-// an assignment that computes, an address taken but errors.As's and a sync/atomic.Pointer's
-// Store's, and a literal's range of a variable.
 func (s *Sink) readLocals() {
 	s.locals = map[*types.Var]*assignments{}
 	held := func(expression ast.Expr) *assignments {
@@ -289,7 +263,6 @@ func (s *Sink) readLocals() {
 					each.unread = true
 				}
 			case *ast.CallExpr:
-				// errors.As gives its target an error of its first argument's chain.
 				if fn := calledFunc(s.info, x); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "errors" && fn.Name() == "As" && len(x.Args) == 2 {
 					if target, ok := ast.Unparen(x.Args[1]).(*ast.UnaryExpr); ok && target.Op == token.AND {
 						if each := held(target.X); each != nil {
@@ -298,8 +271,6 @@ func (s *Sink) readLocals() {
 						}
 					}
 				}
-				// A sync/atomic.Pointer's Store keeps the variable's address, whose value its Load reads
-				// back (pointees), where the body assigns the variable nothing else.
 				if _, value, ok := atomicStore(s.info, x); ok && value != nil {
 					for _, argument := range x.Args {
 						if address, ok := ast.Unparen(argument).(*ast.UnaryExpr); ok && address.Op == token.AND && address.X == value {

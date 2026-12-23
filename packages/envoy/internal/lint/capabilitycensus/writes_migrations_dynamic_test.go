@@ -15,17 +15,6 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 )
 
-// A migration's dynamic SQL is read where the census can put it together: an execute's text
-// joined by || from string literals and calls of format whose text is a literal, each %s of it
-// taking a literal or an integer variable its body declares once, which stands as $0. What that
-// text creates is a fault, as a literal's is, a trigger among it. An execute of anything else, a
-// do block in a language other than PL/pgSQL or whose body the scanner does not read, a function
-// in a language other than SQL and PL/pgSQL, a do block or a PL/pgSQL function whose body
-// Postgres's PL/pgSQL parser does not read, SQL a body runs that Postgres's parser does not read, a
-// create of an extension, a domain, a type, a trigger or an event trigger in a literal, a rename in
-// a literal, and an object created or moved outside public, or one a set search path or a create
-// of an extension with cascade could make there, are faults too; a create in public by its
-// schema's name and a function's own search path are none.
 func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -95,14 +84,6 @@ func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testi
 	}
 }
 
-// A do block's, an execute's or a function's body, which need not run, adds a partition or an
-// inheritance child, with the trigger on it, as a migration's own statement does: a static
-// statement of a PL/pgSQL body, as Postgres's PL/pgSQL parser reads it, a variable of a table's
-// row type among its declarations, an execute's SQL the census puts together, a statement of an
-// SQL function's body, and one of a standard body (begin atomic), which Postgres's deparser
-// writes. A detach, a no inherit, a drop of a trigger and an enable or a disable of a trigger or of
-// a rule there, which would take away or change what the census holds, report themselves, where a
-// drop of a table and an enable of a trigger that change nothing it holds are none.
 func TestABodyAddsAChildAsAStatementDoesAndReportsWhatItTakesAway(t *testing.T) {
 	t.Parallel()
 	const legacy = auditedFunction + `
@@ -159,9 +140,6 @@ create trigger legacy_used after update of last_used_at on tokens_legacy for eac
 	}
 }
 
-// A PL/pgSQL statement whose text the JSON of Postgres's PL/pgSQL parser holds at no key the
-// census reads, a static statement's or an execute's, is a fault, where the same JSON with the key
-// gives its text.
 func TestAPLpgSQLStatementWithNoTextIsAFault(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, source, kind, path string }{
@@ -189,8 +167,6 @@ func TestAPLpgSQLStatementWithNoTextIsAFault(t *testing.T) {
 	}
 }
 
-// withoutQuery takes the query off each statement of kind within node, JSON of Postgres's PL/pgSQL
-// parser, at its key path, and reports whether it took one off.
 func withoutQuery(node any, kind, path string) bool {
 	removed := false
 	switch node := node.(type) {
@@ -210,11 +186,6 @@ func withoutQuery(node any, kind, path string) bool {
 	return removed
 }
 
-// A child a routine's body adds stays the routine's while the migrations leave the routine, since a
-// call of it adds the child again: a later statement of a migration that detaches the child, or
-// makes it no longer inherit, reports, the routine renamed among them; one after a drop of the
-// routine, by its arguments or by its name alone, or after a do block, which runs once, adds it, is
-// none.
 func TestAChildARoutineAddsCannotBeTakenOffWhileTheRoutineStands(t *testing.T) {
 	t.Parallel()
 	const (
@@ -247,12 +218,6 @@ func TestAChildARoutineAddsCannotBeTakenOffWhileTheRoutineStands(t *testing.T) {
 	}
 }
 
-// stringCreate is what the text of a string literal of text, a statement whose tokens are
-// tokens, creates where Postgres runs it, as a do block's body, an execute's argument or a
-// function's body is run, read as a migration's statements are, past their comments: "a function",
-// "a view", "a cast", "an operator", "a rule", "a policy", "an extension", "a domain", "a type",
-// "a trigger" or "an event trigger", the first such create the census meets in a literal or a
-// literal within one; "" where it meets none.
 func stringCreate(text string, tokens []*pg_query.ScanToken, depth int) string {
 	objects := map[pg_query.Token]string{pg_query.Token_FUNCTION: "a function", pg_query.Token_PROCEDURE: "a function", pg_query.Token_AGGREGATE: "a function",
 		pg_query.Token_VIEW: "a view", pg_query.Token_CAST: "a cast", pg_query.Token_OPERATOR: "an operator", pg_query.Token_RULE: "a rule", pg_query.Token_POLICY: "a policy",
@@ -284,19 +249,8 @@ func stringCreate(text string, tokens []*pg_query.ScanToken, depth int) string {
 	return ""
 }
 
-// publicAlone ends the fault of a migration that makes an object outside public, or can: the
-// census keys each object by its name alone, so one of another schema would read as public's.
 const publicAlone = "the census reads each object the migrations create by its name alone, as public's: keep every one in public"
 
-// dynamicFault is the fault of the SQL text runs where the census reads no statement of its own:
-// text is a migration's statement, or, at depth > 0, the text of a string literal within one,
-// which a do block, an execute or a function's body runs, or an execute's SQL; tokens are its
-// tokens. The faults are a do block in a language other than PL/pgSQL, or whose body Postgres's
-// scanner does not read; an execute, within a literal, whose SQL the census cannot put together
-// (executeText), the scanner does not read, or that creates an object (stringCreate); a set of the
-// search path, by a set that starts a statement or is within a literal, or by set_config, under
-// which a name with no schema makes an object outside public; a move of an object into a schema
-// other than public; and, within a literal, a rename. "" where it holds none.
 func dynamicFault(text string, tokens []*pg_query.ScanToken, depth int) string {
 	const (
 		searchPath = "sets the search path, under which a name with no schema can make an object outside public, and " + publicAlone
@@ -376,9 +330,6 @@ func dynamicFault(text string, tokens []*pg_query.ScanToken, depth int) string {
 	return ""
 }
 
-// bodyOf is the language and the body options give, a do block's arguments or a function's
-// options: the language clause's, lower-cased, language where none is there, and the one string of
-// the as clause, "" where it holds none or more.
 func bodyOf(options []*pg_query.Node, language string) (string, string) {
 	body := ""
 	for _, option := range options {
@@ -397,10 +348,6 @@ func bodyOf(options []*pg_query.Node, language string) (string, string) {
 	return language, body
 }
 
-// bodyTexts is the SQL that source, the body of statement, a do block or a create of a function,
-// in language, runs: in SQL, source; in PL/pgSQL, each statement plpgsqlTexts gives. why is the
-// fault of a body in another language, which the census does not read, or of what plpgsqlTexts
-// cannot read.
 func bodyTexts(statement, language, source string) (texts []string, why string) {
 	switch language {
 	case "sql":
@@ -412,9 +359,6 @@ func bodyTexts(statement, language, source string) (texts []string, why string) 
 		"write it in SQL or PL/pgSQL"
 }
 
-// standardTexts is the text of each statement of body, a function's standard body (begin atomic),
-// as Postgres's deparser writes it, none for a return's expression or no body. why is the fault of
-// a statement the deparser does not write.
 func standardTexts(body *pg_query.Node) (texts []string, why string) {
 	for _, list := range body.GetList().GetItems() {
 		for _, statement := range list.GetList().GetItems() {
@@ -428,9 +372,6 @@ func standardTexts(body *pg_query.Node) (texts []string, why string) {
 	return texts, ""
 }
 
-// bodyRuns reads the SQL of a body that might never run. Each statement may add possible schema
-// effects, but removing an existing effect or a callable routine would discard a possibility.
-// Such changes report through taken, and the routine records remain available to later reads.
 func (state migrationState) bodyRuns(texts []string) string {
 	for _, text := range texts {
 		statements, err := migrationStatements(text)
@@ -454,15 +395,11 @@ func (state migrationState) bodyRuns(texts []string) string {
 	return ""
 }
 
-// snapshot keeps the records that a body must not remove. Mutations replace slice and map
-// values, so cloning the outer maps preserves their earlier values.
 func (state migrationState) snapshot() migrationState {
 	return migrationState{triggers: maps.Clone(state.triggers), rules: maps.Clone(state.rules),
 		children: maps.Clone(state.children), routines: maps.Clone(state.routines)}
 }
 
-// taken describes the first schema effect or callable routine that the statement removed or
-// changed. Added records are permitted because a body may run later.
 func (state migrationState) taken(before migrationState) string {
 	for _, link := range missingLinks(childLinks(before.children), childLinks(state.children)) {
 		return link.taken()
@@ -507,15 +444,11 @@ func (state migrationState) taken(before migrationState) string {
 	return ""
 }
 
-// childLink is a table, child, that takes the writes of another, parent, as a partition of it
-// where partition is set, an inheritance child otherwise.
 type childLink struct {
 	child, parent string
 	partition     bool
 }
 
-// taken is what a statement that takes link off does: a detach of a partition, a no inherit of an
-// inheritance child.
 func (link childLink) taken() string {
 	if link.partition {
 		return "detaches " + link.child + " from " + link.parent
@@ -523,7 +456,6 @@ func (link childLink) taken() string {
 	return "makes " + link.child + " no longer inherit " + link.parent
 }
 
-// childLinks is each table of children with each table whose writes it takes.
 func childLinks(children map[string]migrationChild) []childLink {
 	var links []childLink
 	for _, child := range slices.Sorted(maps.Keys(children)) {
@@ -534,8 +466,6 @@ func childLinks(children map[string]migrationChild) []childLink {
 	return links
 }
 
-// keepRoutine replaces the routine's possible attachments with all attachments read from its
-// body, including relationships that already exist in the shared schema.
 func (state migrationState) keepRoutine(routine string, links []childLink) {
 	delete(state.routines, routine)
 	if len(links) > 0 {
@@ -553,8 +483,6 @@ func missingLinks(before, after []childLink) []childLink {
 	return missing
 }
 
-// dropRoutine takes off what state keeps with the routine dropped names, each routine of its name
-// where it names no arguments.
 func (state migrationState) dropRoutine(dropped *pg_query.ObjectWithArgs) {
 	name := lastName(dropped.GetObjname())
 	if dropped.GetArgsUnspecified() {
@@ -564,7 +492,6 @@ func (state migrationState) dropRoutine(dropped *pg_query.ObjectWithArgs) {
 	delete(state.routines, routineKey(name, argumentTypes(dropped.GetObjargs())))
 }
 
-// renameRoutine moves what state keeps with the routine renamed names to its new name, to.
 func (state migrationState) renameRoutine(renamed *pg_query.ObjectWithArgs, to string) {
 	types := argumentTypes(renamed.GetObjargs())
 	if links, ok := state.routines[routineKey(lastName(renamed.GetObjname()), types)]; ok {
@@ -573,9 +500,6 @@ func (state migrationState) renameRoutine(renamed *pg_query.ObjectWithArgs, to s
 	}
 }
 
-// routineTakes is the fault of a statement of a migration that took off a child of before, the
-// children state held before it, that the body of a routine the migrations leave adds again where
-// something calls it, "" for none.
 func (state migrationState) routineTakes(before []childLink) string {
 	for _, link := range missingLinks(before, childLinks(state.children)) {
 		for _, routine := range slices.Sorted(maps.Keys(state.routines)) {
@@ -588,9 +512,6 @@ func (state migrationState) routineTakes(before []childLink) string {
 	return ""
 }
 
-// routineKey is the routine name with the types of its arguments, types, as Postgres tells two
-// routines of one name apart: each by the last part of its name, with [] for each dimension of an
-// array, so integer and int4 read alike.
 func routineKey(name string, types []*pg_query.TypeName) string {
 	words := make([]string, 0, len(types))
 	for _, each := range types {
@@ -599,14 +520,11 @@ func routineKey(name string, types []*pg_query.TypeName) string {
 	return name + "(" + strings.Join(words, ", ") + ")"
 }
 
-// lastName is the last of names, a qualified name's parts: the object's own name.
 func lastName(names []*pg_query.Node) string {
 	parts := nodeNames(names)
 	return parts[len(parts)-1]
 }
 
-// parameterTypes is the type of each of parameters, a create of a routine's, that tells it apart
-// (routineKey): each but an out and a table column.
 func parameterTypes(parameters []*pg_query.Node) []*pg_query.TypeName {
 	var types []*pg_query.TypeName
 	for _, each := range parameters {
@@ -619,7 +537,6 @@ func parameterTypes(parameters []*pg_query.Node) []*pg_query.TypeName {
 	return types
 }
 
-// argumentTypes is the type each of arguments, a drop or a rename of a routine's, names.
 func argumentTypes(arguments []*pg_query.Node) []*pg_query.TypeName {
 	types := make([]*pg_query.TypeName, 0, len(arguments))
 	for _, each := range arguments {
@@ -628,9 +545,6 @@ func argumentTypes(arguments []*pg_query.Node) []*pg_query.TypeName {
 	return types
 }
 
-// plpgsqlTexts is the SQL each statement of source, the PL/pgSQL body of statement, a do block or
-// a create of a function, runs, as Postgres's PL/pgSQL parser reads the body (plpgsqlTextsOf).
-// why is the fault of what the census cannot read there, "" where it reads it all.
 func plpgsqlTexts(statement, source string) (texts []string, why string) {
 	parsed, err := pgquery.ParsePlPgSqlToJSON(rowtypesAsRecords(statement, source))
 	var functions any
@@ -643,11 +557,6 @@ func plpgsqlTexts(statement, source string) (texts []string, why string) {
 	return plpgsqlTextsOf(functions, source)
 }
 
-// plpgsqlTextsOf is the SQL each statement of source, a PL/pgSQL body, runs, as functions, the JSON
-// Postgres's PL/pgSQL parser gives for it, holds them (plpgsqlRuns), in the order of their lines: a
-// static statement's text, and the SQL of an execute (executeText), each %s taking a literal or an
-// integer variable source declares once (integerVariables). why is the fault of a statement whose
-// text the census does not find there, or of what it cannot read, "" where it reads it all.
 func plpgsqlTextsOf(functions any, source string) (texts []string, why string) {
 	var runs []plpgsqlRun
 	plpgsqlRuns(functions, &runs)
@@ -678,19 +587,12 @@ func plpgsqlTextsOf(functions any, source string) (texts []string, why string) {
 	return texts, ""
 }
 
-// plpgsqlRun is a statement of a PL/pgSQL body that runs SQL, as Postgres's PL/pgSQL parser gives
-// it: the line of the body it starts on; a static statement's text, or an execute's argument; and
-// whether it is an execute.
 type plpgsqlRun struct {
 	line    float64
 	text    string
 	execute bool
 }
 
-// plpgsqlRuns adds to runs each statement that runs SQL within node, JSON of Postgres's PL/pgSQL
-// parser: a static statement (PLpgSQL_stmt_execsql) and an execute (PLpgSQL_stmt_dynexecute). The
-// other statements that run SQL, a loop's, a cursor's, a perform's or a return's query, run a
-// query that returns rows, which no statement writeRuns reads does.
 func plpgsqlRuns(node any, runs *[]plpgsqlRun) {
 	switch node := node.(type) {
 	case []any:
@@ -713,7 +615,6 @@ func plpgsqlRuns(node any, runs *[]plpgsqlRun) {
 	}
 }
 
-// jsonAt is what node, JSON as encoding/json decodes it, holds at the path keys, nil for nothing.
 func jsonAt(node any, keys ...string) any {
 	for _, key := range keys {
 		object, _ := node.(map[string]any)
@@ -722,11 +623,6 @@ func jsonAt(node any, keys ...string) any {
 	return node
 }
 
-// rowtypesAsRecords is statement, a do block or a create of a function whose body is source, with
-// each type%rowtype in source as record. Postgres's PL/pgSQL parser reads no catalog, so it takes
-// a variable of a table's row type for a scalar, which no assignment to one of its fields may
-// name, where Postgres reads a row; a record's fields it reads as Postgres does, and the SQL the
-// body runs is the same.
 func rowtypesAsRecords(statement, source string) string {
 	scanned, err := pgquery.Scan(source)
 	if err != nil {
@@ -766,11 +662,6 @@ func rowtypesAsRecords(statement, source string) string {
 	return statement
 }
 
-// executeText is the SQL of the execute whose argument starts at tokens[from], of text, a body
-// whose tokens past their comments are tokens: string literals and calls of format (formatText),
-// each %s taking a literal or a variable of integers, joined by ||, up to the semicolon, into,
-// using or loop after them. why says what else the argument holds, which the census cannot put
-// together, "" where it holds nothing else.
 func executeText(text string, tokens []*pg_query.ScanToken, from int, integers map[string]bool) (sql, why string) {
 	word := func(at int) string {
 		if at >= len(tokens) {
@@ -805,12 +696,6 @@ func executeText(text string, tokens []*pg_query.ScanToken, from int, integers m
 	}
 }
 
-// formatText is the text the call of format whose argument list opens at tokens[open], of text,
-// gives, and the index of the parenthesis that closes the list: each argument is one token, the
-// first a string literal whose every directive is %% or %s, and each %s takes the next argument,
-// a string literal, as its text, or a variable of integers, the integer variables its body
-// declares once (integerVariables), as builtPart, which digits or nothing stand for. why says what
-// else the call holds, "" where it holds nothing else.
 func formatText(text string, tokens []*pg_query.ScanToken, open int, integers map[string]bool) (formatted string, closing int, why string) {
 	closing = matchingParenthesis(tokens, open)
 	if closing >= len(tokens) {
@@ -858,9 +743,6 @@ func formatText(text string, tokens []*pg_query.ScanToken, open int, integers ma
 	return out.String(), closing, ""
 }
 
-// integerVariables are the variables of an integer type that a body, text whose tokens past their
-// comments are tokens, declares once, in the declare section it starts with, where it holds no
-// other declare section, whose declaration of the same name would hide one.
 func integerVariables(text string, tokens []*pg_query.ScanToken) map[string]bool {
 	integers := map[string]bool{}
 	if len(tokens) == 0 || tokens[0].GetToken() != pg_query.Token_DECLARE ||
@@ -891,15 +773,12 @@ func integerVariables(text string, tokens []*pg_query.ScanToken) map[string]bool
 	return integers
 }
 
-// codeTokens is tokens less their comments.
 func codeTokens(tokens []*pg_query.ScanToken) []*pg_query.ScanToken {
 	return slices.DeleteFunc(slices.Clone(tokens), func(token *pg_query.ScanToken) bool {
 		return token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT
 	})
 }
 
-// foldedName is the name token names in text as Postgres folds it: a quoted identifier's within
-// its quotes, any other word lower-cased.
 func foldedName(text string, token *pg_query.ScanToken) string {
 	if word := text[token.GetStart():token.GetEnd()]; !strings.HasPrefix(word, `"`) {
 		return strings.ToLower(word)
@@ -907,9 +786,6 @@ func foldedName(text string, token *pg_query.ScanToken) string {
 	return tokenName(text, token)
 }
 
-// literalText is the text a string literal, a constant's token as the scanner reads it, holds: a
-// dollar-quoted one's between its tags, a quoted one's with each doubled quote one, and an
-// escaped one's with each backslash escape of a quote or a backslash undone.
 func literalText(literal string) string {
 	if strings.HasPrefix(literal, "$") {
 		tag := literal[:strings.Index(literal[1:], "$")+2]

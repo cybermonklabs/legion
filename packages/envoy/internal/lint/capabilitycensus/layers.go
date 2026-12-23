@@ -14,41 +14,23 @@ import (
 )
 
 const (
-	// checkLayers is the check of the layer table, routeLayerTable: a row or a use of it the census
-	// cannot read, a rule a row's wrap reaches that the row's judge does not, a call of a next-layer
-	// parameter its function assigns a value the census cannot name, and a layer routeLayers wraps
-	// the route's handler in, or a call judgeStep makes, outside the table's loop.
 	checkLayers    = "layers"
 	layerTableVar  = "routeLayerTable"
 	layerTableName = "api." + layerTableVar
-	// nextLayerCall is what a call of a next-layer parameter runs, in layerTable.calls: nothing.
-	nextLayerCall = "next layer"
-	rowAdvice     = "Name in the row the judge that calls the predicate its wrap decides by, so judgeStep judges the rule at the row routeLayers applies it from; " +
+	nextLayerCall  = "next layer"
+	rowAdvice      = "Name in the row the judge that calls the predicate its wrap decides by, so judgeStep judges the rule at the row routeLayers applies it from; " +
 		"a stop the walk shows goes into capabilitycensus.Stops with its reason"
-	// apiRouteName and routeHandlerField are package api's type of a route and its field that holds
-	// the route's own handler, which routeLayers wraps.
 	apiRouteName      = apiPath + ".apiRoute"
 	routeHandlerField = "Handler"
 )
 
-// layerFields are the fields of a row of routeLayerTable, each naming a declared function: the
-// condition under which a route runs the layer, the wrapper routeLayers puts around the route's
-// handler, and the judge judgeStep runs in its place.
 var layerFields = []string{"applies", "wrap", "judge"}
 
-// layerRow is one row of routeLayerTable: where it is, and the function it names in each field.
 type layerRow struct {
 	at    token.Pos
 	named map[string]*node
 }
 
-// layerTable is routeLayerTable read row by row (readLayers). calls is each call the table
-// settles: a call through a row's field in the loops of routeLayers and judgeStep, which runs the
-// functions the rows name in that field, and a call of a next-layer parameter, which runs nothing.
-// handlers is the local each wrap call of routeLayers' loop is passed and assigns, the handler the
-// loop wraps from row to row. owners is the declared function of package api each parameter is a
-// parameter of; taken each such function a non-test file names but to call it or as a row's wrap;
-// next what nextLayer read of each parameter. verdicts is Census.LayerVerdicts.
 type layerTable struct {
 	rows     []layerRow
 	calls    map[*call]layerCall
@@ -59,15 +41,11 @@ type layerTable struct {
 	verdicts map[string]string
 }
 
-// loopRow is a local of routeLayers or judgeStep that holds a row of routeLayerTable
-// (readLayerLoop), and the index it reads the row at, nil for a range's value.
 type loopRow struct {
 	object types.Object
 	index  ast.Expr
 }
 
-// layerCall is a call the layer table settles: the field of the rows whose functions it runs, or
-// nextLayerCall; and the function whose body makes it.
 type layerCall struct {
 	runs string
 	in   *node
@@ -82,13 +60,6 @@ const (
 	layerNotNext
 )
 
-// readLayers reads routeLayerTable's literal row by row, as rows reads the route table and
-// bindings the going catalogue; reads each call through a row's applies, wrap or judge in the loops
-// of routeLayers and judgeStep as a call of the functions the rows name there, and holds both
-// functions to those loops (readLayerLoop, readLayerExits, readLayersHandler, readStepCalls with
-// census.JudgeStepCalls, readJudgeArguments, and readVerdicts with census.LayerVerdicts); and
-// reads each call of a next-layer parameter as no call (readNextLayers). A package with no
-// routeLayerTable has none of these.
 func (r *reader) readLayers(files []*ast.File, census Census) {
 	r.layerTable = layerTable{
 		calls: map[*call]layerCall{}, handlers: map[*call]*types.Var{}, owners: map[*types.Var]*node{},
@@ -127,10 +98,6 @@ func (r *reader) readLayers(files []*ast.File, census Census) {
 	r.readNextLayers()
 }
 
-// readLayerRows reads routeLayerTable's literal into r.layerTable.rows, with the fault of each row
-// the census cannot read: one not keyed, since the census reads a row's functions by their keys,
-// and one that names no field's function, or names it by a literal rather than a declared function.
-// It answers the identifier each row's wrap names its function by.
 func (r *reader) readLayerRows(files []*ast.File, table *types.Var) map[*ast.Ident]bool {
 	wraps := map[*ast.Ident]bool{}
 	value := astread.Value(files, layerTableVar)
@@ -189,7 +156,6 @@ func (r *reader) readLayerRows(files []*ast.File, table *types.Var) map[*ast.Ide
 	return wraps
 }
 
-// namingIdent is the identifier expression names a function by in place: f, p.f, x.m or (*T).m.
 func namingIdent(expression ast.Expr) *ast.Ident {
 	switch e := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -200,13 +166,6 @@ func namingIdent(expression ast.Expr) *ast.Ident {
 	return nil
 }
 
-// readLayerLoop reads n, routeLayers or judgeStep: each call through a row's field of a local that
-// holds a row of table (a range's value over it, or a local defined as one of its elements inside
-// a loop whose header names table) runs the function each row names in that field; a use of such
-// a local but to make such a call is a fault, since the census could not tell what it runs. Each
-// call is credited to every row, so n is held to the one loop whose rows are the rows a request
-// meets (readLoopForm), which reads each such local where this reads it, by the statement that
-// defines it. defined takes each use of table that defines such a local.
 func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident]bool) {
 	info := r.pass.TypesInfo
 	var loops []ast.Node
@@ -286,9 +245,6 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 	r.readLoopForm(n, table, loops, rows)
 }
 
-// readLayersHandler holds routeLayers, n, to its table loop: the handler each wrap call of the
-// loop assigns (layerTable.handlers) is declared from the route's Handler, written by nothing but
-// those calls, and returned as it is, so each layer a route's handler meets is a row of the table.
 func (r *reader) readLayersHandler(n *node) {
 	info := r.pass.TypesInfo
 	wrapped := map[ast.Expr]*types.Var{}
@@ -346,7 +302,6 @@ func (r *reader) readLayersHandler(n *node) {
 	})
 }
 
-// routeHandler reports whether expression reads a route's own handler, apiRoute's Handler.
 func (r *reader) routeHandler(expression ast.Expr) bool {
 	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
 	if !ok {
@@ -356,12 +311,6 @@ func (r *reader) routeHandler(expression ast.Expr) bool {
 	return ok && selection.Kind() == types.FieldVal && selection.Obj().Name() == routeHandlerField && namedKey(selection.Recv()) == apiRouteName
 }
 
-// readStepCalls holds judgeStep, n, to its table loop: each call its body makes, its literals'
-// among them, but the loop's calls of a row's applies and judge and a call of the route's judge (a
-// parameter of n of package api's capabilityJudge type), runs a declared function or method
-// stepCalls, Census.JudgeStepCalls, names; an entry n does not call is a fault. A call of a local
-// n binds to function literals alone is the calls of their bodies, read where they are written; a
-// call of any other func value names no function the list could hold.
 func (r *reader) readStepCalls(n *node, stepCalls map[string]string) {
 	info := r.pass.TypesInfo
 	inLoop := map[*ast.CallExpr]bool{}
@@ -423,8 +372,6 @@ func (r *reader) readStepCalls(n *node, stepCalls map[string]string) {
 	}
 }
 
-// literalLocal reports whether variable is a local n binds to function literals alone: it declares
-// the local with one, and assigns it nothing else.
 func (r *reader) literalLocal(n *node, variable *types.Var) bool {
 	declared := false
 	for _, write := range r.varWrites(n, variable) {
@@ -436,7 +383,6 @@ func (r *reader) literalLocal(n *node, variable *types.Var) bool {
 	return declared
 }
 
-// namesVar reports whether node names variable.
 func namesVar(info *types.Info, node ast.Node, variable *types.Var) bool {
 	named := false
 	ast.Inspect(node, func(visited ast.Node) bool {
@@ -448,8 +394,6 @@ func namesVar(info *types.Info, node ast.Node, variable *types.Var) bool {
 	return named
 }
 
-// rowCallees is what a call through a row's field runs: the function each row names in field, and
-// each function c is passed, as callOf reads a call.
 func (r *reader) rowCallees(field string, c *call) []*node {
 	var callees []*node
 	for _, row := range r.layerTable.rows {
@@ -471,16 +415,11 @@ func (r *reader) layerFault(at token.Pos, subject, message string) {
 	r.problems = append(r.problems, finding{at: at, check: checkLayers, subject: subject, message: message})
 }
 
-// place is where at is, "<path>:<line>".
 func (r *reader) place(at token.Pos) string {
 	site, _ := report.SiteOf(r.pass, at)
 	return site.Path + ":" + strconv.Itoa(site.Line)
 }
 
-// layerFaults is, for each row of routeLayerTable, each rule its wrap reaches that its own judge
-// does not, where judgeStep reaches it elsewhere (stepReach); census reports a rule judgeStep
-// reaches nowhere. So two rows whose judges are swapped report at each wrap, though judgeStep
-// still reaches each refusal through the other row.
 func (r *run) layerFaults(stepReach map[string]bool) []finding {
 	var faults []finding
 	for _, row := range r.c.layerTable.rows {

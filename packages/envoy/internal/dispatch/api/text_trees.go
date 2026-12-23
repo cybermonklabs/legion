@@ -181,9 +181,6 @@ func (r *displayTreeReader) resolve() {
 	}
 }
 
-// fill is resolve less the store: it fills every registered field and answers the index of each
-// text whose tree it built, which the table held none of. A reader that stores nothing
-// (builtDisplayTrees) is filled alone, so no call of its reaches the store.
 func (r *displayTreeReader) fill() []int {
 	if r == nil || len(r.texts) == 0 {
 		return nil

@@ -120,8 +120,6 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 	return gates, nil
 }
 
-// designGatesOf is validDesignGates' decision, which a capability check of a PATCH makes too
-// (judgeIssuePatch): published as the set its write stores, or its 400 INVALID_ISSUE.
 func designGatesOf(published []issueDesignGateInput) ([]issueDesignGate, error) {
 	gates := make([]issueDesignGate, 0, len(published))
 	for _, entry := range published {

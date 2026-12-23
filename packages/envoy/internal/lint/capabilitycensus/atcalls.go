@@ -9,16 +9,8 @@ import (
 	"strings"
 )
 
-// atCallForm is the form of a ruleAtCallOf call's site (Census.AtCalls).
 const atCallForm = "ruleAtCallOf"
 
-// readAtCalls reads the rules each ruleAtCallOf call of package api's files names from table,
-// Census.AtCalls (checker.atCallRules), and the faults of a call with no entry, of an entry that
-// names no rule or a name that is no function (ruleNodes), and of an entry that names no call. The
-// census keys a call itself, by the declared function whose body makes it and its ordinal among
-// that function's ruleAtCallOf calls, so no argument of the call ties it to a rule; and since an
-// added call has no entry and a removed one leaves an entry that names no call, the table pins how
-// many each function makes.
 func (c *checker) readAtCalls(table map[SiteKey][]string) []finding {
 	c.atCallRules = map[*ast.CallExpr][]*node{}
 	var faults []finding
@@ -79,9 +71,6 @@ func (c *checker) readAtCalls(table map[SiteKey][]string) []finding {
 	return faults
 }
 
-// ruleNodes is the node of each function name names: those the program holds, else, for a function
-// of another package the summary does not keep, which runs no refusal, the node of its name alone,
-// as a function value that names it gives (nodeOf).
 func (c *checker) ruleNodes(name string) []*node {
 	if nodes := c.named[name]; len(nodes) > 0 {
 		return nodes
@@ -92,8 +81,6 @@ func (c *checker) ruleNodes(name string) []*node {
 	return nil
 }
 
-// importedFunc is the function or method that name, "<package name>.<function>" or "<package
-// name>.<type>.<method>", names in a package the pass imports, directly or not; nil for none.
 func (c *checker) importedFunc(name string) *types.Func {
 	pkg, member, _ := strings.Cut(name, ".")
 	typeName, method, isMethod := strings.Cut(member, ".")

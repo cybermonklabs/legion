@@ -137,9 +137,6 @@ func delegationRefusal(reason string) *apiError {
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)
 }
 
-// outsideScopeRefusal is the project check's refusal of a write that does not resolve within the
-// one project callerProject its credential names: the delegation's own refusal for a delegated
-// write (delegatedWrite), and outsideProjectScopeError for every other.
 func outsideScopeRefusal(callerProject string, delegatedWrite bool) *apiError {
 	if delegatedWrite {
 		return delegationRefusal("this write does not resolve within the delegated project")
@@ -281,10 +278,6 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 	}
 }
 
-// readDelegatedV1Body reads the body of a delegated token's /api/v1 text answer, which no decoder reads,
-// as the input of the operation whose targets the delegation checks (delegationV1Body): refused
-// where it is no JSON text or no JSON object, and held to the operation's members and state
-// (delegationBodyRefusal). The bytes are put back as r.Body for the route behind.
 func readDelegatedV1Body(r *http.Request, route apiRoute) (any, error) {
 	if r.Header.Get("Content-Type") != "" && jsonContentTypeRefusal(r) != nil {
 		return nil, delegationRefusal("this operation accepts JSON text, not an upload or form")
@@ -306,11 +299,6 @@ func readDelegatedV1Body(r *http.Request, route apiRoute) (any, error) {
 	return delegationV1Body(route.Delegation, data)
 }
 
-// listenedReplierRefusal is the delegation's refusal of a delegated reply to delivery, which names
-// another session than the subject actor: what the Envoy listener says of the message's role and of
-// the session that replaced the delivery's (lookUpRoleHolderReply), and, where it names actor for
-// neither, of the holder of the role the delivery was kept for (keptMessageReplier), judged by
-// delegatedReplierRefusal.
 func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery delegatedDelivery) error {
 	target := messageTarget(delivery.message.Target)
 	roleReply, err := s.lookUpRoleHolderReply(r.Context(), target, delivery.session, actor, s.callerPrincipal(r))
@@ -326,8 +314,6 @@ func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, deli
 	return delegatedReplierRefusal(roleReply, kept, delivery, actor.ID)
 }
 
-// delegationV1Body is the body data of a /api/v1 text answer operation holds, as the input type of
-// the operation whose targets the delegation checks, and nil for an operation it checks none of.
 func delegationV1Body(operation delegationWrite, data []byte) (any, error) {
 	switch operation {
 	case delegationIssueComment, delegationDocumentComment:
@@ -340,7 +326,6 @@ func delegationV1Body(operation delegationWrite, data []byte) (any, error) {
 	return nil, nil
 }
 
-// delegationInputOf is data decoded as an operation's input T.
 func delegationInputOf[T any](data []byte) (any, error) {
 	var input T
 	if err := json.Unmarshal(data, &input); err != nil {
@@ -349,10 +334,6 @@ func delegationInputOf[T any](data []byte) (any, error) {
 	return input, nil
 }
 
-// delegatedDelivery is the delivery of a conversation message a delegated reply names whose
-// session is not the reply's subject: the message, the attempt, and the session and the state the
-// delivery holds. Only the Envoy listener says whether the subject may answer it
-// (delegatedReplierRefusal).
 type delegatedDelivery struct {
 	message model.Message
 	attempt int
@@ -360,13 +341,6 @@ type delegatedDelivery struct {
 	state   string
 }
 
-// delegatedTargetRefusal is the delegation's refusal of the targets a delegated token's text
-// answer write to route at path names, for a token naming the one project covers and proving the
-// session subject, read on q, with body the operation's decoded input. A comment's body may name
-// no session or role outside code, and the comment, the ask and the document it names belong to
-// covers; a message replies to a message of covers; and a delivery reply answers a message of an
-// issue of covers, or a delivery of a conversation message that names subject. A delivery that
-// names another session is answered, unrefused, for the listener's check (delegatedReplierRefusal).
 func (s *server) delegatedTargetRefusal(ctx context.Context, q queryer, covers, subject string, route *apiRoute, path pathValues, body any) (*delegatedDelivery, error) {
 	switch route.Delegation {
 	case delegationIssueComment, delegationDocumentComment:
@@ -381,10 +355,6 @@ func (s *server) delegatedTargetRefusal(ctx context.Context, q queryer, covers, 
 	return nil, nil
 }
 
-// delegatedCommentRefusal is the delegation's refusal of a delegated comment, input, on the issue
-// or the document (operation) the path names: a body that names a session or a role outside code,
-// and a comment it replies to, an ask it answers or a document its anchor quotes that does not
-// belong to covers.
 func (s *server) delegatedCommentRefusal(ctx context.Context, q queryer, covers string, operation delegationWrite, path pathValues, input commentInput) error {
 	if bodyNamesDeliveredParty(text.ExtractAt(pmdoc.LineFeeds(input.Body), s.deps.Origins)) {
 		return delegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
@@ -425,8 +395,6 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q queryer, covers 
 	return nil
 }
 
-// delegatedTargetOutside is the delegation's refusal of a target id a delegated write names whose
-// project, as lookup reads it on q, is not covers.
 func delegatedTargetOutside(ctx context.Context, q queryer, lookup func(context.Context, queryer, string) (string, bool, error), covers, id string) error {
 	project, _, err := lookup(ctx, q, id)
 	if err != nil {
@@ -438,11 +406,6 @@ func delegatedTargetOutside(ctx context.Context, q queryer, lookup func(context.
 	return nil
 }
 
-// delegatedReplyRefusal is the delegation's refusal of a delegated delivery reply to the message
-// messageID at attempt, read on q: a message no row holds, or one Postgres reads as no uuid
-// (postgresUUID); a message of an issue outside covers; and a conversation message whose attempt
-// no delivery holds. A conversation delivery that names another session than subject is its
-// answer, for the listener's check.
 func (s *server) delegatedReplyRefusal(ctx context.Context, q queryer, covers, subject, messageID string, attempt int) (*delegatedDelivery, error) {
 	id, ok := postgresUUID(messageID)
 	if !ok {
@@ -477,9 +440,6 @@ func (s *server) delegatedReplyRefusal(ctx context.Context, q queryer, covers, s
 	return &delivery, nil
 }
 
-// delegatedReplierRefusal is the delegation's refusal of a delegated reply to delivery, which names
-// another session than subject: refused unless the listener named subject as the holder of the
-// message's role (roleReply) or as the holder of the role the delivery was kept for (kept).
 func delegatedReplierRefusal(roleReply roleHolderReply, kept keptRoleReplier, delivery delegatedDelivery, subject string) error {
 	target := messageTarget(delivery.message.Target)
 	if roleReply.allows(target) {

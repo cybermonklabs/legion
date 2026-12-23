@@ -5,19 +5,8 @@ import (
 	"testing"
 )
 
-// capabilityConversationAsk is an ask on a file of conversationSession's conversation, which no
-// project owns, by its whole id.
 const capabilityConversationAsk = "c0ffee00-0000-4000-8000-0000000000a1"
 
-// TestAStepOnATargetItsCallerDoesNotSeeIsJudgedAsItsCall: the check judges a step whose target the
-// call's hidden-target layer hides (withinSeenTarget) as that call answers it, on each twin's clone
-// of the same rows. An ask on a file of an agent's conversation belongs to no project, so only the
-// access rule of an ask (access.ItemOwnerClause) hides it from a caller outside that conversation:
-// the person's broker token's follow of it is at-call TARGET_NOT_READABLE, as the call answers 404.
-// A broker token that names the private project, held by a person who does not read that project,
-// is covered by its own list (access.CredentialCovers), so only the mark the hidden-target layer
-// leaves makes the project check refuse it: its resolve of the private project's ask is denied 403
-// PROJECT_SCOPE with the call's message.
 func TestAStepOnATargetItsCallerDoesNotSeeIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})

@@ -1,7 +1,5 @@
 package capabilitycensus
 
-// carryHelpers are the carry helpers of the judges' walks, each with the hash of its code, which
-// its reason reads (Census.CarryHelpers).
 var carryHelpers = map[string]CarryEntry{
 	"api.server.judgeStep.refused": {Reason: "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)",
 		Code: "d190dfb5883dffcb"},
@@ -25,10 +23,6 @@ var carryHelpers = map[string]CarryEntry{
 		"otherwise the at-call it is handed", Code: "95ceee1bf6ae4cb5"},
 }
 
-// carryTranslations are the clauses and the call sites of the judges' walks that answer an error
-// as something else, or keep it on purpose, each with its reason, the later call that reason
-// leaves the error to where it leaves it to one, and the hash of its function's code, which the
-// reason reads (Census.Translations).
 var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.server.judgeStep", Form: "errors.Is(err, errStepTargetUnreadable)", Ordinal: 1}: {Reason: "a layer that cannot read the step's target answers it at-call " +
 		"TARGET_NOT_READABLE (unreadableTargetStep), as the call answers such a target before any rule of its route", Code: "626fe5a1daec873f"},
@@ -405,9 +399,6 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "the function literal #1 in store.Queued.Query", Form: "err != nil", Ordinal: 1}:                                       {Reason: "Queued.failed wraps the statement's error with %w under its name, or answers it as it stands", Code: "458ffb8af3576bac"},
 }
 
-// carryResults are the calls on the judges' walks whose result's part can hold a refusal, each
-// with how the judge carries it and the hash of its function's code, which that reads
-// (Census.Results).
 var carryResults = map[SiteKey]ResultCarry{
 	{Function: "api.server.closedOwnerRefusal", Form: "api.pooledOwnerRead", Ordinal: 1}:                  {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "89a71cae4104722b"},
 	{Function: "api.server.correctedComment", Form: "api.pooledOwnerRead", Ordinal: 1}:                    {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "cf660a55fac776cb"},
@@ -443,9 +434,6 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "the function literal #1 in events.Broker.QueueAppendWithLogins", Form: "events.withThreadLogins", Ordinal: 1}: {Reason: "the payload with its thread logins set becomes the event's payload; withThreadLogins answers the payload's own type, which holds no error, and its error is returned", Code: "960ab303bfa33dc8"},
 }
 
-// carryRewrites are the defer statements on the judges' walks that change a result after a return
-// statement and change no answer, each with the hash of its function's code, which its reason
-// reads (Census.Rewrites).
 var carryRewrites = map[SiteKey]CarryEntry{
 	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the parse panicked, " +
 		"to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "5b8cdff34c92c402"},
@@ -453,9 +441,6 @@ var carryRewrites = map[SiteKey]CarryEntry{
 		"the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "34b42ca6c7b945d5"},
 }
 
-// carryContexts are the functions on the judges' walks that return a context.Context they derive
-// with a cause or a value, each with why that context carries no refusal and the hash of its code,
-// which that reads (Census.Contexts).
 var carryContexts = map[string]CarryEntry{
 	"api.withHidden": {Reason: "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
 		"does not see: two lists of strings, which hold no error, no code and no at-call", Code: "66c6d2ed5aa3e442"},

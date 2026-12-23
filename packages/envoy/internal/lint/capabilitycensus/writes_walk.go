@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// How the walk of the capability route's writes runs a function: the calls its syntax makes and
-// the arguments they hand each parameter, a row's read held until every caller of its function is
-// met (settleRowReads), and a call through a func value or of a method of an interface of the
-// module, read as the census's walks read it.
-
-// visit runs n and walks what it runs, once the types n converts are admitted.
 func (w *writesWalk) visit(n *node) {
 	if n == nil || w.reached[n] {
 		return
@@ -35,7 +29,6 @@ func (w *writesWalk) visit(n *node) {
 	}
 }
 
-// release enters held, a call the gate held, as the walk that met it.
 func (w *writesWalk) release(held heldCall) {
 	judging := w.judging
 	w.judging = held.judging
@@ -43,13 +36,6 @@ func (w *writesWalk) release(held heldCall) {
 	w.judging = judging
 }
 
-// edge records site, a reached call of callee, and walks callee: but a function Census.OutboundReads
-// or Census.AtCut names, which the walk passes, one Census.ResolutionCalls names, which it passes
-// only on the walk from the handler, however the call reaches it, and a method Census.ValueMethods
-// names, which it passes where it reaches it through a value (writeSite.byValue), and beneath
-// another entry (valueWalk) wherever it is called, with an item of the call, since the entry's own
-// pins hold what lies beneath it. Each call outside the module callee hands a parameter of its own
-// runs what site passes there (forward).
 func (w *writesWalk) edge(callee *node, site writeSite) {
 	if callee == nil {
 		return
@@ -85,9 +71,6 @@ func (w *writesWalk) edge(callee *node, site writeSite) {
 	w.visit(callee)
 }
 
-// arrive keeps site, a reached call that runs callee with its arguments, as an edge the walk came
-// into callee through, where a call through a parameter of callee runs what site passes there
-// (walk.argumentAt), and enters that at each such call the walk met before.
 func (w *writesWalk) arrive(callee *node, site writeSite) {
 	c := writeCall(site)
 	if c == nil {
@@ -106,9 +89,6 @@ func (w *writesWalk) arrive(callee *node, site writeSite) {
 	}
 }
 
-// report is a finding of the walk at where in n, whose message is fault, what the walk meets there,
-// and then advice, what to change, after ": ", where it gives any; the tables walk reads the fault
-// alone (tablesOf). Only a walk that reports (walkMode.reports) makes one.
 func (w *writesWalk) report(n *node, where place, fault, advice string) {
 	if !w.mode.reports() {
 		return
@@ -120,15 +100,10 @@ func (w *writesWalk) report(n *node, where place, fault, advice string) {
 	w.findings = append(w.findings, writeFinding{finding: finding{at: where.at, site: where.site, check: checkWrites, subject: n.function(), message: message}, fault: fault})
 }
 
-// placeOf is where pos of n's summary is.
 func placeOf(n *node, pos program.Pos) place {
 	return place{site: n.fn.Package.Site(pos)}
 }
 
-// readSyntax reads an api function from its syntax: each call its own body makes, a go and a
-// deferred one among them, a range statement's call of the func value it ranges over (rangeCall),
-// and each literal it declares; of the windowed function's body, only those between the window's
-// ends.
 func (w *writesWalk) readSyntax(n *node) {
 	sites := map[report.Site][]*program.CallSite{}
 	if n.fn != nil {
@@ -160,7 +135,6 @@ func (w *writesWalk) readSyntax(n *node) {
 	})
 }
 
-// siteAt is the call the summary keeps at x's place, nil where it keeps none.
 func (w *writesWalk) siteAt(x *ast.CallExpr, sites map[report.Site][]*program.CallSite) *program.CallSite {
 	at, arity, ok := w.c.callPlace(x)
 	if !ok {
@@ -178,7 +152,6 @@ func (w *writesWalk) siteAt(x *ast.CallExpr, sites map[report.Site][]*program.Ca
 	return nil
 }
 
-// readCall reads one call of an api function's body.
 func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, forms map[string]int) {
 	info := w.c.pass.TypesInfo
 	if value, ok := info.Types[x.Fun]; ok && (value.IsType() || value.IsBuiltin()) {
@@ -186,10 +159,6 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 	}
 	at := place{at: x.Pos()}
 	fn := w.c.calledFunc(x)
-	// ruleAtCallOf stores its rule in the answer for the write to call; the check never runs it.
-	// A function handed to any other call runs where the callee calls it, so one the census holds
-	// none of is judged here, as the summary of another package keeps it at the call
-	// (program.Function.Outside).
 	if fn == nil || funcName(fn) != ruleAtCallOfName {
 		passed := writeSite{caller: n, at: at, expr: x, site: site, passed: true}
 		for _, argument := range x.Args {
@@ -259,7 +228,6 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 	}
 }
 
-// methodType is the name of the named type fn is a method of, "" for a function.
 func methodType(fn *types.Func) string {
 	if recv := fn.Signature().Recv(); recv != nil {
 		if named := namedOf(recv.Type()); named != nil {
@@ -269,8 +237,6 @@ func methodType(fn *types.Func) string {
 	return ""
 }
 
-// arg is what site hands the parameter index of the function it runs, and false where the call
-// places no argument there.
 func (w *writesWalk) arg(site writeSite, index int) (writeArg, bool) {
 	at := index + site.shift
 	switch {
@@ -297,7 +263,6 @@ func (w *writesWalk) arg(site writeSite, index int) (writeArg, bool) {
 	return writeArg{}, false
 }
 
-// argOf is what argument, an argument of a call n makes, hands its parameter.
 func (w *writesWalk) argOf(n *node, argument ast.Expr) writeArg {
 	arg := writeArg{param: -1}
 	if ident, ok := ast.Unparen(argument).(*ast.Ident); ok && w.tx != nil && w.c.pass.TypesInfo.Uses[ident] == w.tx {
@@ -320,8 +285,6 @@ func (w *writesWalk) argOf(n *node, argument ast.Expr) writeArg {
 	return arg
 }
 
-// paramOf is the index of the parameter of n that argument names, where n's body never assigns
-// it, -1 for any other argument.
 func (w *writesWalk) paramOf(n *node, argument ast.Expr) int {
 	ident, ok := ast.Unparen(argument).(*ast.Ident)
 	if !ok {
@@ -335,11 +298,6 @@ func (w *writesWalk) paramOf(n *node, argument ast.Expr) int {
 	return -1
 }
 
-// constants is texts, each constant a statement's SQL may hold (program.SQL.Texts), where each
-// package-level variable of vars, which some of them come from, still holds its declared value,
-// built of constants alone; nil where one does not: a function of the module assigns it or takes
-// its address, init included, or a declaration takes its address (program.Package.AssignedVars),
-// or its value takes what is no constant.
 func (w *writesWalk) constants(texts, vars []string) []string {
 	if len(vars) == 0 {
 		return texts
@@ -364,8 +322,6 @@ func (w *writesWalk) constants(texts, vars []string) []string {
 	return texts
 }
 
-// constantText reports whether text, a declaration's value, is built of constants alone: literals,
-// constants and package-level declarations whose own values are.
 func constantText(code *builtCode, text program.Text, seen map[string]bool) bool {
 	switch text.Kind {
 	case program.TextConst:
@@ -388,7 +344,6 @@ func constantText(code *builtCode, text program.Text, seen map[string]bool) bool
 	return false
 }
 
-// assigned reports whether body assigns variable, or takes its address, anywhere.
 func assigned(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool {
 	is := func(expression ast.Expr) bool {
 		ident, ok := ast.Unparen(expression).(*ast.Ident)
@@ -411,10 +366,6 @@ func assigned(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool {
 	return found
 }
 
-// implementations walks each function site runs: what it names, what its variable or field holds,
-// but a Scan of a row no function hands on as a pgx.Row (rowCallee), and, for a call of an
-// interface method, the method of a type the gate has not admitted; the method a call of an
-// interface method runs it reaches through a value (writeSite.byValue).
 func (w *writesWalk) implementations(site *program.CallSite, call writeSite) {
 	if rowReadCall(site) {
 		if method, recv, ok := w.c.rowOrigin(call.caller, call.expr, call.site, w.tx); ok {
@@ -442,11 +393,6 @@ func (w *writesWalk) implementations(site *program.CallSite, call writeSite) {
 	}
 }
 
-// settleRowReads enters, for each rowRead, the callees its statement lets it run: each one where
-// some reading of the statement's receiver is no transaction of the check's, or the census cannot
-// tell; where every reading is the check's transaction, those of a type a statement of that
-// method on the transaction can answer (txAnswered). Entering meets more callers and more row
-// reads, so it goes on until a pass enters nothing.
 func (w *writesWalk) settleRowReads() {
 	for changed := true; changed; {
 		changed = false
@@ -477,10 +423,6 @@ func (w *writesWalk) settleRowReads() {
 	}
 }
 
-// onTxAlone reports whether every reading of recv, what a statement of fn is sent on, is the
-// check's transaction: onTx, or a parameter each reached call of fn hands the transaction, or a
-// parameter that is so in turn (sentArg). A passed callback counts only where its receiver's
-// summary follows every use through calls or argument forwarding (passedOnTx).
 func (w *writesWalk) onTxAlone(fn *node, recv int, seen map[sentOn]bool) bool {
 	switch {
 	case recv == onTx:
@@ -511,9 +453,6 @@ func (w *writesWalk) onTxAlone(fn *node, recv int, seen map[sentOn]bool) bool {
 	return true
 }
 
-// sentArg is what site hands its callee's parameter index, as sentValue reads it in package api's
-// syntax, and as the summary's Holds read it in any other; ok is false where the census reads no
-// argument there.
 func (w *writesWalk) sentArg(site writeSite, index int) (sentOn, bool) {
 	at := index + site.shift
 	switch {
@@ -533,8 +472,6 @@ func (w *writesWalk) sentArg(site writeSite, index int) (sentOn, bool) {
 	return sentOn{}, false
 }
 
-// shifted is call for callee, an api function call runs through a value: a method run through a
-// method expression's value takes its receiver as the call's first argument.
 func shifted(callee *node, call writeSite, arity int) writeSite {
 	if callee.object != nil && callee.object.Signature().Recv() != nil && len(callee.params) == arity-1 {
 		call.shift = 1
@@ -542,11 +479,6 @@ func shifted(callee *node, call writeSite, arity int) writeSite {
 	return call
 }
 
-// valueCall reads a call of an api function's body that names no function: a literal called in
-// place, a method of the error interface, a call through a value of a judge's or a body-target
-// read's type, one through a value of a func type of another module, but a range statement's call
-// (rangeCall), which runs what its value holds, and a call through any other func value
-// (throughCall).
 func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite, at place) {
 	info := w.c.pass.TypesInfo
 	fun := ast.Unparen(x.Fun)
@@ -587,15 +519,6 @@ func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite,
 	w.throughCall(n, at, call, arity)
 }
 
-// throughCall reads call, a call of n's through a func value, as the census's walks read it
-// (run.shapeOf): it runs each function the value names, and each a variable or a field holds
-// that a parameter of another function stored; a parameter it is, of n or of the function that
-// declares a capture, runs what each call the walk came into that function through passes there
-// (paramUse); a call routeLayerTable's rows or a next-layer parameter settle, and an at-call,
-// runs what the census enters there (run.callees); a test seam or a Deps field the census table
-// names runs nothing; and each function the value can be that the census holds none of is judged
-// by what it runs (unkeptValue). What the census cannot follow reports on this walk too, in the
-// census's own words, since this walk enters the stops the reach walks do not.
 func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 	r := w.gate.run
 	c := writeCall(call)
@@ -637,9 +560,6 @@ func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 	}
 }
 
-// paramUse enters what key, a parameter that c, a call of n's at site, runs through, is passed at
-// each call the walk came into key's function through (walk.paramCallees), and keeps the use for
-// each such call the walk meets later (arrive).
 func (w *writesWalk) paramUse(n *node, c *call, site writeSite, key paramKey, arity int) {
 	w.uses[key.fn] = append(w.uses[key.fn], writeUse{n: n, c: c, site: site, index: key.param, arity: arity})
 	for _, fn := range w.reach.paramCallees(n, c, key) {
@@ -647,10 +567,6 @@ func (w *writesWalk) paramUse(n *node, c *call, site writeSite, key paramKey, ar
 	}
 }
 
-// unkeptValue judges, at where in n, a func value that can be name ("<path>.<name>"), a function
-// the census holds none of: one outside the module as a call of it, one whose call answers the
-// value among them, and one of the module by what its package's summary lists it as running
-// (unkeptCalls); one no summary lists reports.
 func (w *writesWalk) unkeptValue(n *node, where place, name string) {
 	ref := splitRef(name)
 	if !report.InModule(ref.Path) {
@@ -668,8 +584,6 @@ func (w *writesWalk) unkeptValue(n *node, where place, name string) {
 	}
 }
 
-// splitRef is name, "<path>.<name>" as a Ref writes it, at the first dot past the path's last
-// slash.
 func splitRef(name string) program.Ref {
 	slash := strings.LastIndex(name, "/") + 1
 	dot := strings.Index(name[slash:], ".")
@@ -679,7 +593,6 @@ func splitRef(name string) program.Ref {
 	return program.Ref{Path: name[:slash+dot], Name: name[slash+dot+1:]}
 }
 
-// refName is fn as a Ref writes it, "<path>.<name>", a method by its type.
 func refName(fn *types.Func) string {
 	if recv := methodType(fn); recv != "" {
 		return fn.Pkg().Path() + "." + recv + "." + fn.Name()
@@ -687,7 +600,6 @@ func refName(fn *types.Func) string {
 	return fn.Pkg().Path() + "." + fn.Name()
 }
 
-// packageName is the name of the package of the program at path, path where it holds none.
 func (w *writesWalk) packageName(path string) string {
 	for _, pkg := range w.c.prog.Packages {
 		if pkg.Path == path {
@@ -697,16 +609,6 @@ func (w *writesWalk) packageName(path string) string {
 	return path
 }
 
-// moduleInterface reads a call of a method name of an interface of the module as the census's
-// walks read the interface (reader.unlisted, unexportedMethod, outsideNamed): the walk runs each
-// implementation the program lists of a type it admits (implementations), and judges what each
-// other value of the interface can run: the method of a type of the module no summary keeps, by
-// what its package's summary lists it as running (unkeptCalls), and the method of a named type
-// outside the module the program converts to the interface, as a call outside the module, each
-// type as interfaceTypes reads it. An interface of an exported method the program makes no value
-// of, and the table names no types for, is one only main wires in, which this walk cannot read,
-// unlike the reach walks, so it reports; one the table names types for runs each, as main makes
-// it, and a type it names that package api's program does not hold reports.
 func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, call writeSite, name string) {
 	c := writeCall(call)
 	if site == nil || c == nil || site.Call.Names.Interface == 0 {
@@ -757,14 +659,6 @@ func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, 
 	w.implementations(site, call)
 }
 
-// interfaceTypes is each type the program makes a value of held of, as program.Conversion keys a
-// type: module, each named type of the module, from the conversions to held and to each
-// interface of the module whose values held takes, each type Census.Implementers names for it
-// that package api's program holds, and, for id, a method of an unexported name (qualified by its
-// package), each type a non-test file of that package declares with a method of that name, which
-// alone can implement it, but a type of a package only test files import, whose value no route
-// makes (reader.productionPath); and outside, each named type outside the module a conversion
-// converts (outsideNamed).
 func (w *writesWalk) interfaceTypes(held program.Interface, id string) (module, outside []string) {
 	if w.c.interfaces == nil {
 		w.c.interfaces = newInterfaceValues(w.c.prog.Packages)
@@ -827,9 +721,6 @@ func (w *writesWalk) interfaceTypes(held program.Interface, id string) (module, 
 	return module, outside
 }
 
-// methodRef is the Ref of the method name a value of the type key ("<path>.<type>") runs: the one
-// the type declares or takes from an embedded type, as go/types reads it where the pass's packages
-// hold the type, and the type's own otherwise.
 func (w *writesWalk) methodRef(key, name string) program.Ref {
 	path, typeName := key[:strings.LastIndex(key, ".")], key[strings.LastIndex(key, ".")+1:]
 	if pkg := w.c.typesPackage(path); pkg != nil {

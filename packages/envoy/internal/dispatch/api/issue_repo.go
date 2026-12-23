@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A closure would hide the caller's refusal code from the capability census.
 func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo *string, provided bool, err error) {
 	if len(raw) == 0 {
 		return nil, false, nil
@@ -46,11 +45,20 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	return r.own, r.resolved, nil
 }
 
-func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) (*string, bool) {
-	repo, err := refs.IssueRepository(ctx, q, issueKey)
+func (r *repoScan) answer(key string) repositoryAnswer {
+	_, resolved, err := r.resolve(key)
+	return answeredRepository(key, resolved, err)
+}
+
+func answeredRepository(issueKey string, repo *string, err error) repositoryAnswer {
 	if err != nil {
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
-		return nil, false
+		return repositoryAnswer{}
 	}
-	return repo, true
+	return repositoryAnswer{repo: repo, answered: true}
+}
+
+func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) repositoryAnswer {
+	repo, err := refs.IssueRepository(ctx, q, issueKey)
+	return answeredRepository(issueKey, repo, err)
 }

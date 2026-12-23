@@ -77,6 +77,7 @@ go_library(
 
 go_analysis_test(
     name = "capabilitycensus_test",
+    size = "small",
     srcs = [
         "capabilitycensus_corpus_adapter_test.go",
         "capabilitycensus_corpus_tables_test.go",
@@ -95,11 +96,8 @@ go_analysis_test(
         "writes_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy:go.mod",
-        # writes_sql_test.go reads the Postgres the infra module runs the Dispatch server's database
-        # on and the test Postgres's pins of the extensions the migrations create, and
-        # writes_migrations_test.go reads the store's migrations.
         "//bazel/postgres:extensions.bzl",
+        "//packages/envoy:go.mod",
         "//packages/envoy/infra/aws:aurora.go",
         "//packages/envoy/infra/gcp:dispatch.go",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",

@@ -257,9 +257,10 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 				if got.Kind != want.Kind || !stringPointersEqual(got.Person, want.Person) ||
 					!stringPointersEqual(got.Service, want.Service) || !stringPointersEqual(got.Session, want.Session) ||
 					!stringPointersEqual(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||
+					got.Admin != want.Admin ||
 					(want.Scopes != nil && !slices.Equal(got.Scopes, want.Scopes)) {
-					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t",
-						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired)
+					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t admin=%t",
+						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired, want.Admin)
 				}
 			}
 			switch class.name {

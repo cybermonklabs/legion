@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// An origin that carries no error a writer maps makes no refusal at the call that hands it on
-// (carriesNone). What that rests on is read once (readOutside), and its faults are found
-// (sinkFaults): a function that changes what a form reads, and an error writer that maps an error
-// by means the census does not read or answers a refusal to one it does not map.
-
-// carriesNone reports whether an origin, by its kind, name and value (and its alternatives, of),
-// makes no refusal at the call that hands it on: nil, a value a parameter brings (its caller's),
-// the database's own error, a read of one row (whose not-found its own function makes where a
-// writer maps pgx.ErrNoRows, readAnswered, and which is the database's own error where none
-// does), a built error of a type a writer maps, of a module type that has no Unwrap, Is or As
-// method (an error no mapping matches, which the writer answers 500), or of one whose Unwrap and
-// Is the summary read into what it carries (program's Value 1, followed in follow), a sentinel a
-// writer maps or that makes a refusal, or one no writer maps whose declared value carries none,
-// while no function assigns it, and an error of a call outside the module of a form that carries
-// no mapped error (outsideForm).
 func (r *reader) carriesNone(kind program.ReadKind, name string, number int, seen map[string]bool) bool {
 	switch kind {
 	case program.ReadNil, program.ReadParam, program.ReadParamCall, program.ReadVariadic, program.ReadDatabase, program.ReadNotFound:
@@ -64,8 +49,6 @@ func (r *reader) carriesNone(kind program.ReadKind, name string, number int, see
 	return false
 }
 
-// declaredCarriesNone is carriesNone for a read of a sentinel's declared value, and of what a
-// built error of it carries where the summary read its type's Unwrap and Is (program's Value 1).
 func (r *reader) declaredCarriesNone(pkg *program.Package, read program.Read, seen map[string]bool) bool {
 	if read.Kind == program.ReadEither || read.Kind == program.ReadBuilt && read.Value == 1 {
 		for _, each := range read.Of {
@@ -80,8 +63,6 @@ func (r *reader) declaredCarriesNone(pkg *program.Package, read program.Read, se
 	return r.carriesNone(read.Kind, pkg.Strings[read.Name], read.Value, seen)
 }
 
-// decidesMatch reports whether named or its pointer has an Unwrap, Is or As method, which can make
-// errors.Is or errors.As match an error the writer maps.
 func (r *reader) decidesMatch(named *types.Named) bool {
 	if matches, read := r.matches[named]; read {
 		return matches
@@ -99,11 +80,6 @@ func (r *reader) decidesMatch(named *types.Named) bool {
 	return matches
 }
 
-// outsideForm reports whether name, a function outside the module (program.ReadOutside), is a
-// form whose error carries no error a writer maps where the call meets its condition: fmt.Errorf
-// and errors.New, context.Context's Err while no module type declares an Err of its own, and the
-// functions of argumentErrors; none of a package a writer maps an error of, or whose package-level
-// variables the module changes (excluded).
 func (r *reader) outsideForm(name string) bool {
 	if r.excluded[packageOf(name)] {
 		return false
@@ -117,11 +93,6 @@ func (r *reader) outsideForm(name string) bool {
 	return slices.Contains(argumentErrors, name)
 }
 
-// argumentErrors are the functions outside the module, and the methods of package-level
-// variables of inert types outside it, whose error is built from their arguments alone and which
-// use no package-level variable the module could change but through a package-level variable the
-// census checks (readOutside): each carries no error a writer maps where every argument is inert
-// (program.Inert). http.Get is none, since it runs http.DefaultClient's transport.
 var argumentErrors = []string{
 	"encoding/json.Marshal", "encoding/json.MarshalIndent", "encoding/json.Unmarshal",
 	"encoding/json/v2.Marshal", "encoding/json/v2.Unmarshal",
@@ -135,19 +106,11 @@ var argumentErrors = []string{
 	"net/netip.ParseAddr", "net/netip.ParseAddrPort", "net/netip.ParsePrefix",
 }
 
-// sentinel is where a package-level error variable's declared value comes from, read off its
-// package's summary.
 type sentinel struct {
 	pkg  *program.Package
 	from []program.Read
 }
 
-// readOutside reads what the forms that carry no mapped error rest on: the functions that change
-// each package-level variable (Function.Assigns), the declared value of each sentinel, the
-// packages outside the module the forms do not read (one a writer maps an error of, and one whose
-// variables the module changes), the module's named types, and whether a type of a package of the
-// program's non-test files implements context.Context with an Err of its own (Package.Contexts);
-// the served pass reads the packages the server links besides (servedPass).
 func (r *reader) readOutside() {
 	r.excluded, r.assigners, r.sentinels, r.moduleTypes = map[string]bool{}, map[string][]*node{}, map[string]sentinel{}, map[string]*types.Named{}
 	for _, pkg := range r.prog.Packages {
@@ -197,7 +160,6 @@ func (r *reader) readOutside() {
 	visit(r.pass.Pkg)
 }
 
-// packageOf is the package path of name, "<path>.<name>…".
 func packageOf(name string) string {
 	slash := strings.LastIndex(name, "/") + 1
 	if dot := strings.Index(name[slash:], "."); dot >= 0 {
@@ -206,11 +168,6 @@ func packageOf(name string) string {
 	return name
 }
 
-// sinkFaults are the faults of what the forms that carry no mapped error rest on: each function
-// that changes a package-level variable of a package outside the module, each that assigns a
-// sentinel a writer maps after its declaration, and each error writer that maps an error by other
-// means than errors.Is, errors.As, == or a helper of the module, or whose fallback answers a
-// refusal to an error none of its branches maps.
 func (c *checker) sinkFaults() []finding {
 	var faults []finding
 	for _, name := range slices.Sorted(maps.Keys(c.assigners)) {
@@ -269,10 +226,6 @@ func (c *checker) sinkFaults() []finding {
 	return faults
 }
 
-// otherMeans is how writer decides on its error param other than by errors.Is or errors.As, an ==
-// or != against nil or a package-level variable, or a call of a function of the module, in a
-// condition of an if or a switch, or a type switch over a type it cannot name; "" where it does
-// not.
 func (r *reader) otherMeans(writer *node, param *types.Var) string {
 	info := r.pass.TypesInfo
 	how := ""
@@ -332,9 +285,6 @@ func (r *reader) otherMeans(writer *node, param *types.Var) string {
 	return how
 }
 
-// decidesBy reports whether parent, the expression that holds ident, the writer's error, decides
-// by a mapping the census reads: an argument of errors.Is or errors.As, or of a function of the
-// module, or an operand of == or != against nil or a package-level variable.
 func (r *reader) decidesBy(parent ast.Node, ident *ast.Ident) bool {
 	switch x := parent.(type) {
 	case *ast.CallExpr:
@@ -359,10 +309,6 @@ func (r *reader) decidesBy(parent ast.Node, ident *ast.Ident) bool {
 	return false
 }
 
-// decided is param, a writer's error, and each local the writer's body assigns from a call that
-// decides on one of those by a mapping the census reads (decidesBy), such as documentCode and
-// documentError of `documentCode, documentError := documentErrorCode(err)`: a test of one of
-// them is a test of the error.
 func (r *reader) decided(body *ast.BlockStmt, param *types.Var) map[*types.Var]bool {
 	info := r.pass.TypesInfo
 	decided := map[*types.Var]bool{param: true}
@@ -395,9 +341,6 @@ func (r *reader) decided(body *ast.BlockStmt, param *types.Var) map[*types.Var]b
 	return decided
 }
 
-// computes reports whether statement, one of a writer's fallback, is an assignment or a
-// declaration that does not name answer, the writer's http.ResponseWriter: it writes no status,
-// and a code it computes is answered only by a later statement that hands it to a writer.
 func (r *reader) computes(statement ast.Node, answer *types.Var) bool {
 	switch statement.(type) {
 	case *ast.AssignStmt, *ast.DeclStmt:
@@ -414,9 +357,6 @@ func (r *reader) computes(statement ast.Node, answer *types.Var) bool {
 	return !named
 }
 
-// fallback is each statement of a writer's statements that runs for an error none of its branches
-// maps: each but an if or a switch that tests one of decided (in its init or its condition), of
-// which its else and its default clause, up to a return.
 func (r *reader) fallback(statements []ast.Stmt, decided map[*types.Var]bool) []ast.Node {
 	info := r.pass.TypesInfo
 	tests := func(condition ast.Node) bool {

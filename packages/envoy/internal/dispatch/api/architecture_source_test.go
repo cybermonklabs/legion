@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -53,6 +54,7 @@ var fixtureBranches = map[string]bool{"main": true, "release": true}
 type fakeArchitectureRepo struct {
 	commit        string
 	files         map[string]string
+	ciChecks      *string
 	branchMissing bool
 }
 
@@ -94,7 +96,7 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		fmt.Fprint(w, `{}`)
+		fmt.Fprint(w, `{"default_branch":"main"}`)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		f.headReads = append(f.headReads, r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("branch"))
@@ -134,8 +136,9 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if _, dir, ok := strings.Cut(r.PathValue("ref"), ":"); !ok || dir != architecture.SourceDir {
-			t.Errorf("tree read %q is not the %s subtree", r.PathValue("ref"), architecture.SourceDir)
+		_, dir, ok := strings.Cut(r.PathValue("ref"), ":")
+		if !ok || (dir != ".dispatch" && dir != architecture.SourceDir) {
+			t.Errorf("tree read %q is neither .dispatch nor %s", r.PathValue("ref"), architecture.SourceDir)
 		}
 		repo := f.repo(r)
 		if repo == nil {
@@ -148,15 +151,39 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 		sort.Strings(names)
 		digest := sha256.New()
-		entries := []map[string]any{}
 		for _, name := range names {
 			fmt.Fprintf(digest, "%s\x00%s\x00", name, repo.files[name])
+		}
+		subSHA := "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
+		if dir == ".dispatch" {
+			entries := []map[string]any{
+				{"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA},
+			}
+			dispatchDigest := sha256.New()
+			_, _ = fmt.Fprintf(dispatchDigest, "architecture\x00%s\x00", subSHA)
+			if repo.ciChecks != nil {
+				sum := sha256.Sum256([]byte(*repo.ciChecks))
+				blobSHA := "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
+				_, _ = fmt.Fprintf(dispatchDigest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
+				entries = append(entries, map[string]any{
+					"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": blobSHA, "size": len(*repo.ciChecks),
+				})
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"sha": "dispatch-" + hex.EncodeToString(dispatchDigest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			}); err != nil {
+				t.Errorf("encode .dispatch tree: %v", err)
+			}
+			return
+		}
+		entries := []map[string]any{}
+		for _, name := range names {
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": subSHA, "truncated": false, "tree": entries,
 		}); err != nil {
 			t.Errorf("encode tree: %v", err)
 		}
@@ -167,7 +194,20 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
+		blobSHA := r.PathValue("sha")
+		if strings.HasPrefix(blobSHA, "blob-cichecks-") {
+			if repo.ciChecks == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"content": base64.StdEncoding.EncodeToString([]byte(*repo.ciChecks)), "encoding": "base64",
+			}); err != nil {
+				t.Errorf("encode ci-checks blob: %v", err)
+			}
+			return
+		}
+		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -1058,30 +1098,12 @@ func (h logHook) WithGroup(name string) slog.Handler {
 	return h
 }
 
-// A sync whose import fails and records nothing answers as the import's own error says it ended,
-// not as the request's context reads after it: POST /api/v2/projects/{key}/architecture-syncs
-// naming the project's one source (Importer.Sync) and naming none (Importer.SyncProject).
-//
-// A failure that is no cancel is a server fault, even where the client leaves once the import has
-// answered and before the handler answers: 500 INTERNAL, the request's line reads 500, and one
-// ERROR line names the failure's SQLSTATE, the project and the route. A trigger that refuses every
-// update of the source's row is the failure, so the import records nothing. The client leaves as
-// the first line at WARN or above that names the project is written: the failure's own line,
-// which is written between the import's answer and the handler's.
-//
-// An import that its client's close ended, which the close reaches while the import waits on the
-// source's row lock the test holds, is a request closed by its client: 500 INTERNAL still, which a
-// client still reading takes for the failure it is, while its line reads 499, with the debug line
-// in place of an ERROR line.
 func TestArchitectureSyncThatRecordsNothingAnswersAsItsImportEnded(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	const (
 		project, repo = "UNREC", "legion/arch"
 		route         = "/api/v2/projects/{key}/architecture-syncs"
 		refusedState  = "P0001"
 	)
-	// newSync is a server whose project holds one source from repo that no sync has imported, and
-	// the request of a sync of body, whose client closes it when the CancelFunc answered is called.
 	newSync := func(t *testing.T, body map[string]any) (http.Handler, *store.Store, *http.Request, context.CancelFunc) {
 		t.Helper()
 		handler, database := newArchitectureSourceServer(t, &fakeGitHubApp{
@@ -1173,8 +1195,6 @@ func TestArchitectureSyncThatRecordsNothingAnswersAsItsImportEnded(t *testing.T)
 			closeClient()
 			testwait.Receive(t, "the closed sync's handler to return", served)
 			release()
-			// The import goes on without its caller once the lock is free, so the test waits for its
-			// record rather than leave its writes running past the test.
 			testwait.Until(t, "the import its client left to record the source", func() (bool, bool) {
 				var recorded bool
 				if err := database.Pool.QueryRow(t.Context(), `select last_sync_at is not null from architecture_sources where project_key = $1`, project).Scan(&recorded); err != nil {

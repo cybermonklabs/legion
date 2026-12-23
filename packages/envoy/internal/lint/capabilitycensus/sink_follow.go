@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The follow: each origin an error or a code read in one function comes from, through the closed
-// set of the sink's rule, into the returns of each call it is a result of, to each argument a
-// parameter of its function is given at a call, and to the row of a pgx read's Scan.
-
-// followKey is a call followed into, or a function a func value names, and the result it is
-// followed for; or a field followed into its writes.
 type followKey struct {
 	call   *call
 	fn     *node
@@ -26,19 +20,6 @@ type followKey struct {
 	field  *types.Var
 }
 
-// follow is each origin v, read in n, comes from, followed into each static call of the module it
-// is a result of: each of the callee's returns, a parameter of the callee read at the call
-// (mapAt). The follow ends at a walk stop, whose list holds what it returns, and runs on through a
-// route stop with the routes it is stopped on cut. A call followed again along the same path adds
-// nothing. A function a pgx collector, or a function program's callbackErrors names, calls back is
-// followed into its returns (passedReturns), and a hook of a call of a method program's hookErrors
-// names into the returns of the functions its receiver holds there (CallSite.Hooks). An
-// error read off a field is followed into the values the field is written with (fieldLeaves). An
-// error a function literal captures is followed into the values the function that declares it
-// gives it (captured): a call there of that function's func parameter is a call of each function
-// a call of it passes (paramFuncs), and any other parameter of that function among them is unread,
-// since the literal can run apart from that function's call. A built error whose Unwrap and Is the
-// summary read (program's Value 1) is followed into what they match, besides itself.
 func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 	switch v.kind {
 	case program.ReadField:
@@ -59,8 +40,6 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 			for _, got := range r.follow(v.frame, each, seen) {
 				switch {
 				case got.kind == program.ReadParamCall:
-					// A call of the frame's func parameter is a call of each function a call of the
-					// frame passes there, read where the literal makes the call (value.runs).
 					all := r.paramFuncs(v.frame, got.number, map[any]bool{})
 					if all.unread {
 						leaves = append(leaves, value{kind: program.ReadUnread, name: "parameter a function literal captures", in: v.frame, cut: got.cut})
@@ -129,8 +108,6 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 		if len(callees) == 0 {
 			name := "call of no function the census holds"
 			if v.call != nil && v.call.expr != nil {
-				// A function of the module the summary of its package keeps none of, read from package
-				// api's syntax, is the unread call the summary names in any other package.
 				name = "call " + types.ExprString(v.call.expr.Fun)
 			}
 			return []value{r.leaf(n, value{kind: program.ReadUnread, name: name, cut: v.cut})}
@@ -146,9 +123,6 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 			if r.walkStopped[callee.name] {
 				continue
 			}
-			// A function the call only passes is run where its callee calls the parameter it is
-			// given, whose leaf reads its parameters there (value.runs); outside the module, by
-			// code the census does not read.
 			passed := !slices.Contains(r.runs(v.call), callee)
 			cut := unionRoutes(v.cut, r.routeStopped[callee.name])
 			for _, leaf := range r.returnLeaves(callee, v.number) {
@@ -170,10 +144,6 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 	return []value{r.endLeaf(r.leaf(n, v))}
 }
 
-// mapHeld is mapAt at v's call, a call of n's body or of a function literal n holds. Package api's
-// arguments are read off the syntax in n's own sink, where a parameter of the literal reads as
-// unread. Another package's summary reads them in the literal's frame, so a value a parameter of
-// the literal brings is unread there: the census does not see what calls the literal.
 func (r *reader) mapHeld(n *node, v value, leaf value, seen map[followKey]bool) []value {
 	if v.callIn == nil || n.api {
 		return r.mapAt(n, v.call, leaf, seen)
@@ -188,7 +158,6 @@ func (r *reader) mapHeld(n *node, v value, leaf value, seen map[followKey]bool) 
 	return leaves
 }
 
-// leaf is v as a leaf of n.
 func (r *reader) leaf(n *node, v value) value {
 	if v.in == nil {
 		v.in = n
@@ -196,8 +165,6 @@ func (r *reader) leaf(n *node, v value) value {
 	return v
 }
 
-// endLeaf is a read's not-found whose pgx.ErrNoRows the path tests and leaves, read as the
-// database's own error.
 func (r *reader) endLeaf(v value) value {
 	if v.kind == program.ReadNotFound && v.ended {
 		v.kind = program.ReadDatabase
@@ -205,11 +172,6 @@ func (r *reader) endLeaf(v value) value {
 	return v
 }
 
-// mapAt is each origin leaf, a value a parameter of the function c runs brings, comes from at c,
-// a call of n's, followed in n: the argument of a parameter; the returns of each function c passes
-// a func parameter that is called, or n's own func parameter it passes on; each argument c lists
-// for a variadic parameter, or n's own variadic parameter it spreads on, or the elements of a
-// slice literal it spreads.
 func (r *reader) mapAt(n *node, c *call, leaf value, seen map[followKey]bool) []value {
 	carry := func(values []value) []value {
 		var leaves []value
@@ -266,12 +228,6 @@ func (r *reader) mapAt(n *node, c *call, leaf value, seen map[followKey]bool) []
 	return []value{leaf}
 }
 
-// passedReturns is each origin of result leaf.result of the function argument index of c, a call
-// of n's, passes (index -1 its receiver), followed: the returns of each function the argument can
-// be (funcsOf), and a func parameter of n's it passes on, as a ReadParamCall of n's run where leaf
-// is. A parameter the passed function brings is read at the call that runs it, where leaf began
-// (value.runs), and is unread where no such call is known, as for a callback code outside the
-// module runs.
 func (r *reader) passedReturns(n *node, c *call, index int, leaf value, seen map[followKey]bool) []value {
 	all := r.argumentFuncs(n, c, index)
 	var leaves []value
@@ -288,10 +244,6 @@ func (r *reader) passedReturns(n *node, c *call, index int, leaf value, seen map
 	return append(leaves, r.calledReturns(n, nil, all.fns, leaf, seen)...)
 }
 
-// calledReturns is each origin of result leaf.result of each of fns, functions a func value can
-// be, followed (returnLeaves). A parameter a function brings is read at at, the call of n's
-// through the value, and is unread where there is none, since code the census does not read calls
-// the function a func value is given.
 func (r *reader) calledReturns(n *node, at *call, fns []*node, leaf value, seen map[followKey]bool) []value {
 	var leaves []value
 	for _, each := range fns {
@@ -315,13 +267,6 @@ func (r *reader) calledReturns(n *node, at *call, fns []*node, leaf value, seen 
 	return leaves
 }
 
-// returnLeaves is each origin of fn's result, followed from fn's own returns, each once, read once
-// for every call of fn and every call through a func value that can be fn. Where the returns lead
-// back to a function whose returns are still being read, that read gives what it gave last
-// (returnsGuess, none at first), and the first function of the cycle reads its returns again
-// until no read in it gives other leaves; a read that leads back further out is kept by none, so
-// it is read again from the start where it is next met. The leaves are the least set the cycle's
-// returns give, whatever function of it the follow meets first.
 func (r *reader) returnLeaves(fn *node, result int) []value {
 	key := followKey{fn: fn, result: result}
 	if leaves, ok := r.returnsRead[key]; ok {
@@ -361,7 +306,6 @@ func (r *reader) returnLeaves(fn *node, result int) []value {
 	}
 }
 
-// valueKey is a value as a comparable key, its alternatives and its cut routes as text.
 type valueKey struct {
 	kind                     program.ReadKind
 	number, result, variadic int
@@ -389,7 +333,6 @@ func (v value) valueKey() valueKey {
 	return key
 }
 
-// uniqueValues is values with each value once, in the order each first comes.
 func uniqueValues(values []value) []value {
 	held := make(map[valueKey]bool, len(values))
 	var unique []value
@@ -402,7 +345,6 @@ func uniqueValues(values []value) []value {
 	return unique
 }
 
-// sameValues reports whether values and other, each with each value once, hold the same values.
 func sameValues(values, other []value) bool {
 	if len(values) != len(other) {
 		return false
@@ -414,18 +356,6 @@ func sameValues(values, other []value) bool {
 	return !slices.ContainsFunc(values, func(each value) bool { return !held[each.valueKey()] })
 }
 
-// rowAt is leaf, the Scan of a pgx.Row parameter, at c, a call of n's that passes the row: a read
-// of one row, still at the Scan, where a QueryRow on a DatabaseReceivers type or a
-// pgx.BatchResults answers the row c passes, which a one-row stop of n, the function that runs
-// the QueryRow, holds by its statement's hash; the Scan of n's own pgx.Row parameter where c
-// passes that on; the returns of the Scan of a type of the module, walked as a function of the
-// module, where c passes a value of that type; unread for any other row. It is read from n's
-// syntax in package api and from the call's rows (Call.Rows) in any other package, where a value
-// of a type of the module is unread. A Scan whose destinations take its function's variadic
-// parameter is unread where c gives that parameter an argument that is not inert (inertVariadic).
-// Where c spreads n's own variadic parameter on, the Scan of n's own row parameter is held to it
-// at each call of n the follow maps it to, and any other row to it at every call of n
-// (callersInert).
 func (r *reader) rowAt(n *node, c *call, leaf value, seen map[followKey]bool) []value {
 	read, always, param, hash := false, false, -1, ""
 	switch {
@@ -481,10 +411,6 @@ func (r *reader) rowAt(n *node, c *call, leaf value, seen map[followKey]bool) []
 	return []value{r.leaf(n, value{kind: program.ReadUnread, name: "row the census cannot follow", cut: leaf.cut})}
 }
 
-// inertVariadic reports whether c, a call of n's, gives its callee's variadic parameter only inert
-// arguments (program.Sink.InertVariadic): read from n's syntax in package api, and from the
-// call's summary (Call.InertVariadic) in any other package. forwards is the index+1 of n's own
-// variadic parameter where c spreads it on, whose arguments each call of n gives; 0 for none.
 func (r *reader) inertVariadic(n *node, c *call) (inert bool, forwards int) {
 	switch {
 	case c == nil:
@@ -498,10 +424,6 @@ func (r *reader) inertVariadic(n *node, c *call) (inert bool, forwards int) {
 	return false, 0
 }
 
-// callersInert reports whether every call of n gives n's variadic parameter only inert arguments
-// (inertVariadic), each that spreads its own function's on held to it at every call of that
-// function, and n is no function a call runs through a value, whose arguments the census does not
-// see.
 func (r *reader) callersInert(n *node, seen map[*node]bool) bool {
 	if seen[n] {
 		return true
@@ -523,8 +445,6 @@ func (r *reader) callersInert(n *node, seen map[*node]bool) bool {
 	return true
 }
 
-// moduleScan is the Scan method of the type of expression where that is a type of the module,
-// as the census holds it; nil for any other expression.
 func (r *reader) moduleScan(expression ast.Expr) *node {
 	t := r.pass.TypesInfo.TypeOf(expression)
 	if t == nil {
@@ -547,8 +467,6 @@ func unionRoutes(routes, more []string) []string {
 	return routes
 }
 
-// passedFunction is the function expression, a func value n passes to a call, names, as
-// program.Sink.FuncValue reads it; nil for any other func value.
 func (r *reader) passedFunction(n *node, expression ast.Expr) *node {
 	lit, fn := r.sinkOf(n).FuncValue(expression)
 	switch {
@@ -560,9 +478,6 @@ func (r *reader) passedFunction(n *node, expression ast.Expr) *node {
 	return nil
 }
 
-// followed is each function c runs that a value read off its result is followed into: those the
-// program resolves it to, or, for a call of package api the summary keeps nothing of, the function
-// of package api its syntax names.
 func (r *reader) followed(c *call) []*node {
 	switch {
 	case c == nil:

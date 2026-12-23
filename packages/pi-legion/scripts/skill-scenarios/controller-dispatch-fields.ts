@@ -278,8 +278,6 @@ const SCOPED_BODY = [
   {
     match: routes([["POST", "/api/v2/me/capability-checks"]]),
     fields: exclusions(["command", "the command a read-only capability check judges"]),
-    // The member names of targets and policy are the judged call's own targets and arguments, so
-    // a member at any depth under either is left out by the map's name.
     maps: exclusions([
       "targets policy",
       "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",

@@ -1,12 +1,5 @@
 package capabilitycensus
 
-// The census's stops at functions and sites: the walk stops, the site stops and the kinds of
-// unread origin they hold (Origins), the calls a route that sets HidesRow may make before its read
-// check (RowIndependent), the calls judgeStep makes outside routeLayerTable's loop
-// (JudgeStepCalls) and the answers of a row's judge that end the step (LayerVerdicts), and the
-// stops of reads of one row (OneRow, Built, SameRead).
-
-// walkStops are the functions of the server the walk does not enter, but the writers.
 var walkStops = map[string]WalkStop{
 	"api.checkGoingArguments": {Kind: Holds, Reason: "the tool schema judges a going call's arguments: the capability route refuses a step whose " +
 		"arguments it refuses 400 INVALID_BODY before any step, and a command-bar agent's candidate read (goingReadCandidates), a GET no step " +
@@ -80,11 +73,6 @@ var walkStops = map[string]WalkStop{
 		"(judgeBodyDrain, through bodyBoundOf), and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
 }
 
-// siteStops are the refusals of the server the census does not count, by the function or the
-// literal that makes them and their code (an access predicate's not-found by the predicate's
-// name), each with how many of them it makes: the reason holds for those alone, so a function
-// that makes another number of them is reported, a refusal of the same code added beside them
-// included.
 var siteStops = map[string]map[string]SiteStop{
 	"api.lockPatchOwnersAndParent": {
 		"PARENT_CONTENDED": {Count: 2, Reason: "a bounded retry whose target, the issue's parent or the issues above it, another writer moved at every attempt, which no read can judge"},
@@ -135,9 +123,6 @@ var siteStops = map[string]map[string]SiteStop{
 			"inserts into design_gates and design_gate_changes add no row to its RETURNING, and design_gate_publications has no trigger, rule or row " +
 			"security that drops the row"},
 	},
-	// The resolution of a path's targets, which judgeStep answers through the same cores: their
-	// not-found answer and the caller's read rule alone. Each other refusal they make or reach
-	// counts as a rule of each route whose handler reaches them.
 	"api.server.resolvePathValue":     {"": {Count: 1, Reason: targetReason}},
 	"api.server.requireIssueV2":       {"ISSUE_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.requireAskV2":         {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
@@ -169,8 +154,6 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.writeUnrecordedImport": {"": {Count: 1, Reason: "the end of an architecture import its request's cancel cut short, context.Canceled " +
 		"itself, which writeHandlerError maps to none of its codes: it answers 500 INTERNAL, logged as closed by its client where the client left " +
 		"(accesslog.ClosedByClient)"}},
-	// The functions that hand a writer errors of origins the census cannot read, each origin held
-	// by its pin and its kind's reason.
 	"api.server.answerIssueWrite":                 {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.answerMessageDelivery":            {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.applyEdits":                       {"": {Count: 11, Reason: unreadOriginsReason}},
@@ -220,8 +203,6 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.requestArtifactApprovalV2": {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.createArtifactAskV2":       {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.createIssueAskV2":          {"": {Count: 1, Reason: unreadOriginsReason}},
-	// The refusals a function literal makes, by the literal's place in its function, each pinning
-	// the literal's code (SiteStop.Code).
 	"the function literal #1 in api.queueDeletedPostSettlement": {"DELETE_CONTENDED": {Count: 1, Code: "1532f9316f2d62f1",
 		Reason: "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"}},
 	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
@@ -252,25 +233,16 @@ var siteStops = map[string]map[string]SiteStop{
 	"the function literal #1 in api.server.readV2Upload": {"": {Count: 1, Code: "222a9c141d617c30", Reason: unreadOriginsReason}},
 }
 
-// unreadOriginsReason is why a site stop of a code the census cannot read counts none of its
-// refusals: each is an unread origin the function hands a writer, which its origin pin holds
-// under its kind, whose reason Census.Origins gives.
 const unreadOriginsReason = "each of these refusals is an origin the census cannot read that the function hands a writer, held by its origin pin " +
 	"(Census.Held's unread lines) under its kind, whose reason Census.Origins gives: why an origin of the kind carries no error a writer maps, or the " +
 	"refusal the judge reaches for it"
 
-// targetReason is why the census does not count the not-found answer of a path target, and the
-// caller's read rule of one.
 const targetReason = "the resolution of a path target, which judgeStep reads through the same core and answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"
 
-// hiddenScopeReason is why the answer a credential that names a project gets for a row it may not
-// read on a route that sets HidesRow is no rule of that route.
 const hiddenScopeReason = "a credential that names a project is answered for a row it may not read what it is answered for an id no row has, " +
 	"the project-scope layer's refusal (outsideScopeRefusal), which that layer (projectScopeRefusal) gives first on every route that sets " +
 	"HidesRow, and which judgeStep judges by the same check"
 
-// unreadOrigins are the kinds of the unread origins the site stops of a code the census cannot
-// read hold (Census.Origins), each with why an origin of the kind carries no mapped error.
 var unreadOrigins = map[string]string{
 	"built encoding/json.UnmarshalTypeError": githubappReason,
 	"built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError": "an ask value that did not decode (ScanAsk, api's scanAskRead), " +
@@ -421,52 +393,35 @@ var unreadOrigins = map[string]string{
 	"var github.com/reearth/ygo/provider/websocket.ErrNoChanges":     ygoSentinelReason,
 }
 
-// envoyReason is why an error of package envoy carries no error a writer maps to a refusal.
 const envoyReason = "an error of package envoy, which wraps only its own errors and those of the packages it imports (fileerr, clock, contracts, " +
 	"googleidentity, nettimeout, redact, listenerwire, roleholder) and of the standard library: of all of them a writer maps only envoy.RefillingError " +
 	"and envoy.ErrUnavailable, which writeEnvoyError answers 503 (ENVOY_REFILLING, ENVOY_UNAVAILABLE), no refusal"
 
-// countedWhereMade is the refusal the judge reaches for an origin whose every mapped error is made
-// by a function the walk runs where the origin is held: the census counts that refusal there, as
-// a rule the route's judge must reach, so its later delivery through the origin adds none. It
-// holds for the holders its reason names, each read with the makers the held atcall lines list
-// beneath the docs entries; the origin pins (Census.Held's unread lines) hold those holders alone,
-// so a holder of the kind no one has read is a held fault.
 const countedWhereMade = "each refusal it can carry is made in a function the walk runs there, where the census counts it as a rule " +
 	"the route's judge must reach; the origin pins hold the holders this names alone"
 
-// githubappReason is why an error of githubapp's REST and token calls carries no mapped error.
 const githubappReason = "an error of githubapp's REST and token calls: go-github's, net/http's and encoding/json's errors and githubapp's own types " +
 	"over them (RateLimitError, ResponseTooLargeError, ResponseReadError, restReadError, noAnswerError, shownError, and ShownErr's copies of " +
 	"url.Error, time.ParseError and json.UnmarshalTypeError), while the rate-limit store's errors never leave the package (heldLimit, " +
 	"recordRESTLimit and recordGraphQLLimit log them): writeHandlerError and the forwarding writers map no type or sentinel of any of them"
 
-// pmdocMapped is why an error pmdoc builds of its schema refusals carries no mapped error.
 const pmdocMapped = "pmdoc imports no package whose errors a writer maps, and of its own a writer maps only ErrTargetNotFound, " +
 	"ErrTargetSpansBlocks, ErrTableWidth, ErrTargetAmbiguous, ErrBlockPointer and ErrTooManyElements, none of which this error carries"
 
-// ygoApplyReason is why the error of an apply of an update to a ygo document carries no mapped
-// error.
 const ygoApplyReason = "ygo's own error of decoding and integrating the update, or, on a document docs gives an apply check " +
 	"(installPageUpdateCheck, restoreGuardedScratch), the crdt.RefusedItemsError of insertedMembershipCheck, whose cause names pmdoc's schema " +
 	"refusals alone: that check is the one callback of the module whose error ygo returns from an apply, and writeHandlerError maps none of these"
 
-// ygoMergeReason is why the error of ygo's work on encoded updates alone carries no mapped error.
 const ygoMergeReason = "ygo's own error of decoding the updates it is handed, from a function that runs no code of the module, which " +
 	"writeHandlerError maps none of"
 
-// ygoSentinelReason is why a sentinel of ygo's websocket provider carries no mapped error.
 const ygoSentinelReason = "ygo's errors.New sentinel itself, which no code of the module assigns and no writer tests for"
 
-// jsontextReason is why the error of a read of graphstore's attribute decoder carries no mapped
-// error.
 const jsontextReason = "the error of a jsontext.Decoder graphstore reads attributes with, which reads a byte slice alone (refuseNullAttributes " +
 	"decodes a bytes.Buffer of the attributes, and walkAttributeNulls reads the decoder its callers, refuseNullAttributes and itself, hand it): " +
 	"jsontext's own syntactic errors and io.ErrUnexpectedEOF, since a bytes.Buffer answers no error but io.EOF and the decoder runs no code of " +
 	"the module, none of which writeHandlerError maps"
 
-// rowIndependent are the functions a route that sets HidesRow may call before its read check
-// (Census.RowIndependent).
 var rowIndependent = map[string]string{
 	"api.requireUUIDPath":             "it refuses a path id that is no UUID, the request's shape",
 	"api.parseAskID":                  "it parses the path's ask id, the request's shape",
@@ -516,8 +471,6 @@ var rowIndependent = map[string]string{
 		"is none, so replayAnswer reads no row (answerEndedByDelete answers at once) and writes the kept refusal again as it was",
 }
 
-// judgeStepCalls are the functions judgeStep may call outside routeLayerTable's loop
-// (Census.JudgeStepCalls).
 var judgeStepCalls = map[string]string{
 	"(*" + apiPath + ".server).handlerRefusalOf": "the read of the status, the code and the words the call answers a refusal with: a refusal is the step's denial, or from 500 up the check's own failure",
 	apiPath + ".deniedStep":                      "the verdict of a step a layer or the judge refuses",
@@ -530,8 +483,6 @@ var judgeStepCalls = map[string]string{
 	"fmt.Errorf":                                 "the check's own failure, where a judge answers both a rule at call and an error",
 }
 
-// layerVerdicts are the fields of the answer of a row's judge that end the step
-// (Census.LayerVerdicts).
 var layerVerdicts = map[string]string{
 	"api.layerJudgement.refusal": "the refusal the call answers at this layer, which judgeStep answers as the step's denial: the call stops there, " +
 		"and meets no layer after it",
@@ -543,18 +494,13 @@ var layerVerdicts = map[string]string{
 		"past this layer is what the check cannot read, so it judges no layer after it",
 }
 
-// answerEncodingReason is why the error of json.Marshal of a 2xx answer's body carries no refusal.
 const answerEncodingReason = "the error of json.Marshal of a 2xx answer's body: encoding/json's own (an unsupported type or value, a RawMessage that is " +
 	"no JSON) and, wrapped in a MarshalerError, what a MarshalJSON method of the body's types returns; the module's return encoding/json's errors, " +
 	"errors.New and fmt.Errorf texts with no %w and displaymodel's errHistoricalTreeAnchorForm, and the module declares no MarshalText, so " +
 	"writeHandlerError maps none of them and answers 500 INTERNAL"
 
-// keyedReason is why the census does not count the keyed layer's refusals.
 const keyedReason = "the keyed layer's refusal of a request whose Idempotency-Key another request holds, which no step sends"
 
-// oneRowStops are the reads whose statement answers exactly one row though no shape the summary
-// reads admits it (Census.OneRow), by the function whose body runs the statement's QueryRow and
-// the statement's hash, each with why its statement answers one row and, for an INSERT, its table.
 var oneRowStops = map[string]map[string]OneRowStop{
 	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
 		"a person no join finds reads as null, which fails the Scan with its own error"}},
@@ -581,18 +527,12 @@ var oneRowStops = map[string]map[string]OneRowStop{
 		"so it answers that one row, a missing issue or artifact reading as null"}},
 }
 
-// oneValuesRow is why an INSERT ... RETURNING of one VALUES row with no ON CONFLICT answers one
-// row: it inserts that row and returns it, or fails with its own error.
 const oneValuesRow = "an INSERT ... RETURNING of one VALUES row with no ON CONFLICT inserts the row and returns it, or fails with its own error; " +
 	"no trigger or rule of its table drops a row"
 
-// roomMembersRow is why roomQueryMembersStatement answers one row.
 const roomMembersRow = "its select list is coalesce(array_agg(…), '{}') and a boolean that reads no column of its FROM, over " +
 	"pg_stat_activity with no GROUP BY: an aggregate, which answers one row over no rows too"
 
-// builtStops are the reads whose statement a function's QueryRow builds at run time and which
-// answer one row (Census.Built), by that function and the hash of the code that builds the
-// statement, each with why the built statement answers one row.
 var builtStops = map[string]map[string]string{
 	"access.Resolve": {"f2f5a094c704133f": "its FROM is one VALUES row, the credential, cross joined to a lateral select whose WITH reads one " +
 		"viewer row from selects with no FROM, and whose select over viewer, left-joined to projects, groups by viewer's columns alone, so it " +
@@ -615,11 +555,6 @@ var builtStops = map[string]map[string]string{
 		"root's max(depth) and the holder's bool_or and array_agg have no GROUP BY, so each answers one row over no rows too and their cross join answers one row"},
 }
 
-// sameReadStops are the reads of one row whose row an earlier read the route's judge reaches
-// reads first and refuses where missing (Census.SameRead), by the later read's function and
-// statement hash, each naming the earlier read. Each names a read the declared judge makes
-// itself: judgeStep's readStepTargets refuses a missing target first, but the census holds a stop
-// to the reads of the route's own judge.
 var sameReadStops = map[string]map[string]SameReadStop{
 	"api.server.loadAskAnchorArtifact": {"044113bb8165712b": {Earlier: map[string]string{"api.server.readAnchorArtifact": ""},
 		Reason: "the judge's anchorDocument reads the anchor's artifact row first (readAnchorArtifact) and refuses a missing one, and this read selects " +
@@ -742,15 +677,10 @@ var sameReadStops = map[string]map[string]SameReadStop{
 	},
 }
 
-// askTransitionReads are the earlier reads of an ask's hand-on judge (judgeAskHandOn): the ask
-// row, read twice as the write reads it.
 var askTransitionReads = map[string]string{"api.server.loadAsk": "", "api.server.readAskForTransition": ""}
 
-// messageEarlierReads are the earlier reads of a message thread's judges: the reply parent on a
-// create, the path's message on a reply, a patch and a delete, and the follow-up's answer.
 var messageEarlierReads = map[string]string{"api.loadMessageReplyParent": "", "api.server.deliveredMessage": "", "api.server.loadMessage": ""}
 
-// messageThreadReason is why a walk up a message's thread finds its root.
 const messageThreadReason = "it walks up in_reply_to from a message an earlier read of the check found (the post's in_reply_to, the path's message or the " +
 	"answer a follow-up goes under); messages_in_reply_to_fkey holds every message the walk reaches, in_reply_to is set once at insert and names an older " +
 	"row, and no write of this server deletes a message, so the walk finds a root wherever its first message stands"

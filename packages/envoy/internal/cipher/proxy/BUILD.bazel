@@ -23,6 +23,7 @@ go_library(
         "github_route.go",
         "intermediate.go",
         "leftover.go",
+        "legion_full_suite_status.go",
         "proxy.go",
         "proxy_caller.go",
         "record.go",

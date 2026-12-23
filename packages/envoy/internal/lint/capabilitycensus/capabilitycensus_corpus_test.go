@@ -22,17 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The corpus holds the census to every form a refusal, an error or a write can take past it
-// (testdata/corpus/<tree>). Each row is one planted form, in the function of its tree that a
-// "// corpus: <kind>/<form>" line names: a reporting row passes where the census reports in that
-// function's span with "capabilitycensus: <check>: <subject>", the subject being the function's
-// name as the census writes it; an admitted row passes where the census reports nothing there.
-// The census table of each tree is mapped to the census's Census by the adapter
-// (capabilitycensus_corpus_adapter_test.go), so that a change of Census changes no row.
-
-// corpusRow is one row: its kind and form, the check it reports by ("" for an admitted row, which
-// stays silent), its tree where that is not its kind's, and each name its report must hold besides
-// its subject (naming).
 type corpusRow struct {
 	kind, form, check, tree string
 	naming                  []string
@@ -45,8 +34,6 @@ func (row corpusRow) treeName() string {
 	return row.kind
 }
 
-// The checks a row reports by, as the census names its reports (the first word of each), and
-// ckAdmitted for a row that stays silent.
 const (
 	ckAdmitted = ""
 	ckRule     = "rule"
@@ -61,23 +48,17 @@ const (
 	ckLayers   = "layers"
 )
 
-// corpusPlace is where a row's function is: its name as the census writes it, its file relative
-// to the module, and its first and last lines.
 type corpusPlace struct {
 	subject string
 	corpusSpan
-	// more are the spans of the functions a "// corpus+: <kind>/<form>" line adds to the row: where
-	// the planted flow sits in another function than the subject, a report there is the row's too.
 	more []corpusSpan
 }
 
-// corpusSpan is a function's lines in a file relative to the module.
 type corpusSpan struct {
 	file        string
 	first, last int
 }
 
-// holds is whether the report at file:line is in one of the place's spans.
 func (place corpusPlace) holds(file string, line int) bool {
 	for _, span := range append([]corpusSpan{place.corpusSpan}, place.more...) {
 		if file == span.file && line >= span.first && line <= span.last {
@@ -87,8 +68,6 @@ func (place corpusPlace) holds(file string, line int) bool {
 	return false
 }
 
-// corpusDiagnostic is one report of the census over a tree: the file relative to the module, the
-// line, and the message from "capabilitycensus: " on.
 type corpusDiagnostic struct {
 	file    string
 	line    int
@@ -97,8 +76,6 @@ type corpusDiagnostic struct {
 
 var corpusMarker = regexp.MustCompile(`^corpus(\+?): (\S+)$`)
 
-// corpusPlaces reads each "// corpus: <kind>/<form>" line of the tree at dir: the function or the
-// variable whose doc comment holds it, with the spans its "// corpus+:" lines add.
 func corpusPlaces(t *testing.T, dir string) map[string]corpusPlace {
 	t.Helper()
 	module := filepath.Join(dir, "src", filepath.FromSlash(report.ModulePath))
@@ -175,8 +152,6 @@ func corpusPlaces(t *testing.T, dir string) map[string]corpusPlace {
 	return places
 }
 
-// receiverName is "<type>." for a method, its type with no pointer or type arguments, and "" for a
-// function.
 func receiverName(decl *ast.FuncDecl) string {
 	if decl.Recv == nil || len(decl.Recv.List) == 0 {
 		return ""
@@ -196,7 +171,6 @@ func receiverName(decl *ast.FuncDecl) string {
 
 var corpusLine = regexp.MustCompile(`^[^:]+: (\S+):(\d+): (capabilitycensus: .*)$`)
 
-// corpusTree is one tree's places and the census's reports over it, read once.
 type corpusTree struct {
 	once        sync.Once
 	places      map[string]corpusPlace
@@ -216,8 +190,6 @@ func (tree *corpusTree) read(t *testing.T, name string) {
 			t.Fatal(err)
 		}
 		census := table.census(string(pins))
-		// A tree's migrations give its views and the functions it proves, as the store's give the
-		// census's (viewCalls, readOnlyFunctions).
 		if _, err := os.Stat(filepath.Join(dir, "migrations")); err == nil {
 			read := readMigrations(t, filepath.Join(dir, "migrations"))
 			census.Views, census.ReadFunctions = read.views, read.functions
@@ -237,7 +209,6 @@ func (tree *corpusTree) read(t *testing.T, name string) {
 	})
 }
 
-// in is each report of the tree in place's span.
 func (tree *corpusTree) in(place corpusPlace) []corpusDiagnostic {
 	var found []corpusDiagnostic
 	for _, diagnostic := range tree.diagnostics {
@@ -248,10 +219,6 @@ func (tree *corpusTree) in(place corpusPlace) []corpusDiagnostic {
 	return found
 }
 
-// TestCorpus runs each row of corpusRows over its tree, as the subtest <kind>/<form>, and
-// fails where a row's outcome differs from its own, where a row names no function of its tree or
-// a function of a tree names no row, and where the census reports in a tree outside every row's
-// span.
 func TestCorpus(t *testing.T) {
 	trees := map[string]*corpusTree{}
 	named := map[string]bool{}
@@ -325,7 +292,6 @@ func TestCorpus(t *testing.T) {
 	}
 }
 
-// corpusOutcome is whether row's reports in place's span give its outcome, and what it wants.
 func corpusOutcome(row corpusRow, place corpusPlace, found []corpusDiagnostic) (bool, string) {
 	if row.check == ckAdmitted {
 		return len(found) == 0, "no report"
@@ -337,27 +303,15 @@ func corpusOutcome(row corpusRow, place corpusPlace, found []corpusDiagnostic) (
 	}
 	return slices.ContainsFunc(found, func(diagnostic corpusDiagnostic) bool {
 		rest, ok := strings.CutPrefix(diagnostic.message, prefix)
-		// The subject ends where the name does, so api.missingRow is not api.missingRowAlias.
 		return ok && (rest == "" || !corpusNameByte(rest[0])) && !slices.ContainsFunc(row.naming, func(name string) bool { return !strings.Contains(rest, name) })
 	}), want
 }
 
-// corpusNameByte is whether b can continue a name as the census writes it.
 func corpusNameByte(b byte) bool {
 	return b == '.' || b == '_' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
 }
 
-// corpusRows is the corpus's table: one row for each planted form.
-// Plants of the real tree that no static census can see have no row. nc1 (the P0 rule skipped by
-// the judge) is caught by TestThePriorityZeroRuleReadsTheStoredPriority and
-// TestCapabilityMatrixIssues; nc4 (targets read before the credential rules) by
-// TestAPrivateIssueAndAMissingKeyAnswerAlike and TestAnUnreadableTargetIsAtCallAndToldNothingMore;
-// nc5 and nc6 (a reply judged on the parent's owner, and the reply target read first) by
-// TestAReplyIsJudgedOnItsNamedOwner; nc18 (the resolve arm of a block ask without its at-call) by
-// TestCapabilityMatrixAsks. nc16 and nc17, the same change on the answer and decline arms, are
-// caught by no test: no mapped tool reaches those arms, so the change alters no answer.
 var corpusRows = []corpusRow{
-	// sinkstore: errors kept where a write reads them back, each answered at the sink.
 	{kind: "sink", form: "stored-field-answered", check: ckRule, tree: "sinkstore"},
 	{kind: "sink", form: "admitted-stored-field-unread", check: ckAdmitted, tree: "sinkstore"},
 	{kind: "sink", form: "ow10-stored-package-var", check: ckRule, tree: "sinkstore"},
@@ -383,10 +337,7 @@ var corpusRows = []corpusRow{
 	{kind: "sink", form: "spread-of-an-appended-slice", check: ckRule, tree: "sinkstore"},
 	{kind: "sink", form: "holds-returns-kept-failure", check: ckHeld, tree: "sinkstore"},
 	{kind: "sink", form: "admitted-holds-returns-kept-failure-pinned", check: ckAdmitted, tree: "sinkstore"},
-	// sinkwrap: a ResponseWriter wrapper whose status field is also stored from a row's value.
 	{kind: "sink", form: "wrapper-status-from-row", check: ckRule, tree: "sinkwrap"},
-	// sinkstore: the forms that carry no mapped error (an error none of the writer's mappings can
-	// match is answered 500, no refusal), and the forms beside them that can carry one.
 	{kind: "sink", form: "errgroup-wait-answered", check: ckRule, tree: "sinkstore"},
 	{kind: "sink", form: "unmarshal-any-field", check: ckRule, tree: "sinkstore"},
 	{kind: "sink", form: "unmarshal-field-unmarshaler", check: ckRule, tree: "sinkstore"},
@@ -400,34 +351,14 @@ var corpusRows = []corpusRow{
 	{kind: "sink", form: "wrap-bad-index-mapped-sentinel", check: ckRule, tree: "sinkstore"},
 	{kind: "sink", form: "is-method-matches-sentinel", check: ckRule, tree: "sinkstore"},
 	{kind: "sink", form: "admitted-ctx-err", check: ckAdmitted, tree: "sinkstore"},
-	// One tree each, since each is a condition of the whole module: a second writer that maps by an
-	// error's message, a writer whose fallback refuses every error, a module type that implements
-	// context.Context, a module assignment to a package variable of net/http, and a reassigned mapped
-	// sentinel.
 	{kind: "sink", form: "writer-maps-by-message", check: ckRule, tree: "sinkmsg"},
 	{kind: "sink", form: "writer-fallback-refuses", check: ckRule, tree: "sinkfall"},
 	{kind: "sink", form: "ctx-err-with-module-context", check: ckRule, tree: "sinkctx"},
 	{kind: "sink", form: "default-transport-assigned", check: ckRule, tree: "sinkglobal"},
 	{kind: "sink", form: "admitted-default-client-nil", check: ckAdmitted, tree: "sinkglobal"},
 	{kind: "sink", form: "sentinel-reassigned", check: ckRule, tree: "sinkreassign"},
-	// A served package that package api does not import implements context.Context.
 	{kind: "sink", form: "ctx-err-served-module-context", check: ckRule, tree: "sinkserved"},
-	// judgecarry, in a tree of its own since a tree has one judgeStep: judgeStep calls the route's
-	// judge through its parameter and drops the judge's error that errors.Is matches.
 	{kind: "judgecarry", form: "judgestep-drops-judge", check: ckRule, tree: "judgestep"},
-	// judgecarry: a judge's carry of a predicate's refusal along its whole walk. Each route's judge
-	// carries a helper per row in an admitted form; a helper that drops its predicate's error leaves
-	// the predicate unreached, also where another call of the judge reaches it, and a defer, a
-	// result's type, a carry helper's return or a translation whose later call the judge does not
-	// make next as its entry says (Translation.Later) reports at the function that holds it, as
-	// does an entry whose function's code, or one of whose Holds, no longer hashes to its pin. A
-	// later call's answer the judge holds to a check further on is carried as program's heldError
-	// reads it. Holds pins each function a write hands, between its two calls, a value that can
-	// share memory with the later call's operands, by their types, and each function that answers
-	// the later call at call time; and where the write sends between them a statement that writes
-	// a table the later call reads, through a view too, or one the census cannot read, or makes a
-	// call the walk of the writes would report, every stop entered, the judge answers the later call
-	// at call time instead of holding it (laterAtCall).
 	{kind: "judgecarry", form: "nc9-blank", check: ckRule},
 	{kind: "judgecarry", form: "shared-mapper-dropped", check: ckRule},
 	{kind: "judgecarry", form: "later-call-missing", check: ckCarry, naming: []string{"it makes no call after that call"}},
@@ -494,9 +425,6 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "errors-is-return-nil", check: ckRule},
 	{kind: "judgecarry", form: "and-cond", check: ckRule},
 	{kind: "judgecarry", form: "closure-capture", check: ckRule},
-	// judgecarry error flow: the route /api/v2/judgecarry/flows, whose judge carries a helper per
-	// row; the helper hands its predicate's error on through the row's form, and a form that does
-	// not carry leaves the predicate unreached.
 	{kind: "judgecarry", form: "errors-join", check: ckRule},
 	{kind: "judgecarry", form: "errors-as-return", check: ckRule},
 	{kind: "judgecarry", form: "errors-is-return-other", check: ckRule},
@@ -550,17 +478,8 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "defer-clears-result", check: ckCarry},
 	{kind: "judgecarry", form: "defer-helper-rewrites-result", check: ckCarry},
 	{kind: "judgecarry", form: "defer-clears-result-other-package", check: ckCarry},
-	// A function of another package than api on a judge's walk that answers the plain error of a
-	// function of a third package as a refusal of its own at its check, or binds it to _, each
-	// where Census.Translations names that site: the call is kept as a call of the function's own
-	// package would be, so the entry is needed and holds.
 	{kind: "judgecarry", form: "imported-plain-translation", check: ckAdmitted},
 	{kind: "judgecarry", form: "imported-plain-drop", check: ckAdmitted},
-	// A function of another package than api on a judge's walk that loses the coded refusal of a
-	// function of a third package, which the route's handler answers: it binds the refusal to _, or
-	// answers it as a refusal of another code at a check Census.Translations does not name. The
-	// rule reports as its same-package forms do (helper-one-down-drops, errors-is-return-other),
-	// naming the call that does not carry it.
 	{kind: "judgecarry", form: "imported-refusal-dropped", check: ckRule,
 		naming: []string{"carrystore.DropClaim calls carryunits.DroppedClaim: it is bound to _"}},
 	{kind: "judgecarry", form: "imported-refusal-turned", check: ckRule,
@@ -573,10 +492,6 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "shared-drop-conditional", check: ckRule},
 	{kind: "judgecarry", form: "shared-drop-write-applies-elsewhere", check: ckRule},
 	{kind: "sink", form: "notice-field-answered", check: ckRule, tree: "judgecarry"},
-	// writes: the walk from the capability route's handler (postCapabilityCheck) and from each
-	// judge: a write off the check's read-only transaction, a statement that takes a lock or ends
-	// that transaction, a statement or a call the walk cannot read, a write that is no SQL, and a
-	// write beneath a Drops stop the pins do not hold; and the admitted shapes, which it passes.
 	{kind: "writes", form: "nc7-judge-write", check: ckWrites},
 	{kind: "writes", form: "defer-write", check: ckWrites},
 	{kind: "writes", form: "pools-in-judge", check: ckWrites},
@@ -668,58 +583,25 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "nc2-write-before-transaction", check: ckWrites},
 	{kind: "writes", form: "nc15-resolution-table-other-column", check: ckWrites},
 	{kind: "writes", form: "pgx-conn-execparams", check: ckWrites},
-	// What pgx runs on what a judge hands it: a scan's module destination, through its Scan and its
-	// UnmarshalJSON, a statement's module argument, through its Value, and the pool's tracer at every
-	// statement; and a module context's Value, which context.WithCancel runs on the context it
-	// derives from.
 	{kind: "writes", form: "pgx-scan-module-scanner", check: ckWrites},
 	{kind: "writes", form: "pgx-argument-module-valuer", check: ckWrites},
 	{kind: "writes", form: "pgx-json-destination-module-unmarshaler", check: ckWrites},
 	{kind: "writes", form: "pgx-tracer-module-writer", check: ckWrites},
 	{kind: "writes", form: "module-context-value-writes", check: ckWrites},
-	// A call of the standard library that runs a module method, each in a tree where no other call
-	// runs a method of that name, so each row fails where its own entry of methodsRun drops the
-	// method: in the writes tree, the HEAD request's client hands net/http's code a value that holds
-	// an any, so its call runs every exported method of each type the tree converts, and a statement
-	// with arguments runs String and MarshalJSON.
 	{kind: "writes", form: "json-marshal-module-writer", check: ckWrites, tree: "writesformat"},
 	{kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites, tree: "writesformat"},
 	{kind: "writes", form: "fprintf-module-writer", check: ckWrites, tree: "writesformat"},
 	{kind: "writes", form: "tee-writer-under-readall", check: ckWrites, tree: "writestee"},
-	// A call of a context's method enters the method of the module context a judge converts, as a
-	// call of a reader's Read does (implementations), in a tree where no function of context runs it.
 	{kind: "writes", form: "context-method-module-writes", check: ckWrites, tree: "writestee"},
-	// A call outside the module the walk passes runs every exported method of a value of the module
-	// it is handed, or what methodsRun narrows it to, in a tree where no other call runs a method of
-	// that name: base64.NewEncoder, which no entry narrows, runs its writer's Write;
-	// context.WithCancel runs its parent's AfterFunc, through context's unexported afterFuncer;
-	// binary.Read the Uint16 of its ByteOrder; errors.Is the Is of its error; and, in a tree of its
-	// own since a logger runs a writer's Write too, a slog.Logger its handler's Handle.
 	{kind: "writes", form: "base64-encoder-module-writer", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "context-afterfunc-module-parent", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "binary-read-module-byteorder", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "errors-is-module-writer", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "slog-handler-module-writer", check: ckWrites, tree: "writeslog"},
-	// A value of the module reaches such a call through any field, element, key or pointee of a
-	// value of another module's type it is handed, also one converted to any alone, and a value of
-	// the standard library built over one, made where the walk does not run, carries it to each
-	// later call of its methods, each in a tree of its own: http.Request's Body, which
-	// httputil.DumpRequest reads; the slice of writers a gob encoder writes into; the writer a
-	// bufio.Writer flushes into; and a value of a map[string]any a gob encoder encodes.
 	{kind: "writes", form: "request-body-module-reader", check: ckWrites, tree: "writesrequest"},
 	{kind: "writes", form: "slice-of-module-writers", check: ckWrites, tree: "writesslice"},
 	{kind: "writes", form: "bufio-writer-made-earlier", check: ckWrites, tree: "writeskept"},
 	{kind: "writes", form: "map-of-any-module-value", check: ckWrites, tree: "writesboxed"},
-	// A func a call outside the module is handed hands what its parameters and results can hold, in
-	// a tree where no other call runs a method of a value of the module: the writer
-	// zip.RegisterCompressor's compressor returns, which an archive writes into; the value of the
-	// module a func sync.OnceValue is handed returns, which takes nothing; and the value of the
-	// module a sequence iter.Pull is handed passes to the func Pull passes it, which returns nothing
-	// of the module. A func of a rune that answers a bool hands nothing, though a type of the tree
-	// converted on the walk has an exported method that writes. A sync.Pool's Get runs the func its
-	// New holds, which no argument hands it: each func the module stores in a pool's New, so a
-	// write there reports, and a New that writes nothing passes; and, in a tree of its own since Get
-	// runs every such func, a Get where a store there is one the census cannot follow reports.
 	{kind: "writes", form: "func-result-module-writer", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "func-result-module-value", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "func-parameter-module-value", check: ckWrites, tree: "writesfunc"},
@@ -727,9 +609,6 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "pool-new-writes", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "admitted-pool-new-writes-nothing", check: ckAdmitted, tree: "writesfunc"},
 	{kind: "writes", form: "pool-new-unread", check: ckWrites, tree: "writespool"},
-	// A method expression's first argument is its receiver, so the second is what its first
-	// parameter is handed: a module reader given bufio.Writer.ReadFrom's reader runs its Read, and a
-	// module buffer given as the receiver of the ReadFrom it takes from bufio.Writer is no reader.
 	{kind: "writes", form: "method-expression-module-reader", check: ckWrites, tree: "writesmethodexpr"},
 	{kind: "writes", form: "admitted-method-expression-receiver", check: ckAdmitted, tree: "writesmethodexpr"},
 	{kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
@@ -747,12 +626,6 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "admitted-docs-read", check: ckAdmitted},
 	{kind: "writes", form: "admitted-outbound-read", check: ckAdmitted},
 	{kind: "writes", form: "admitted-call-read", check: ckAdmitted},
-	// What a stop holds: beneath a Drops stop, only the writes its own path hands a helper, a Deps
-	// field's method's write, a write of a table its code builds at run time as one it cannot read,
-	// and a text Postgres's scanner does not read as one too; beneath a walk stop, the refusal of a
-	// layer its function returns, and the refusal of a status a helper returns as its second result.
-	// A Drops stop whose reason names its writes pins the code of each function beneath it that
-	// writes what the census cannot read (UnreadWrites).
 	{kind: "writes", form: "admitted-drops-param-at-call", check: ckAdmitted},
 	{kind: "writes", form: "admitted-drops-deps-call", check: ckAdmitted},
 	{kind: "writes", form: "admitted-drops-runtime-table", check: ckAdmitted},
@@ -763,8 +636,6 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "admitted-unread-writer-of-no-text-pinned", check: ckAdmitted},
 	{kind: "writes", form: "admitted-walk-stop-wrapper", check: ckAdmitted},
 	{kind: "writes", form: "admitted-walk-stop-status-result", check: ckAdmitted},
-	// unread: a rule on a handler's own path that the census cannot read, and a call on a write's
-	// or a judge's walk that it cannot follow; each route of the tree plants one form.
 	{kind: "unread", form: "ow30-func-from-map", check: ckAdmitted},
 	{kind: "unread", form: "ow31-interface-method", check: ckRule},
 	{kind: "unread", form: "ow32-three-helpers", check: ckRule},
@@ -772,7 +643,6 @@ var corpusRows = []corpusRow{
 	{kind: "unread", form: "generic-instantiation", check: ckAdmitted},
 	{kind: "unread", form: "type-param-method", check: ckUnread},
 	{kind: "unread", form: "admitted-outside-callback-parameter-the-table-names", check: ckAdmitted},
-	// Two literals an entry of Census.Callbacks runs, which swapped places after it pinned their code.
 	{kind: "unread", form: "callback-literals-swapped", check: ckUnread},
 	{kind: "unread", form: "wg-go", check: ckRule},
 	{kind: "unread", form: "goroutine-channel", check: ckRule},
@@ -787,9 +657,6 @@ var corpusRows = []corpusRow{
 	{kind: "unread", form: "deps-func-field-unnamed", check: ckUnread},
 	{kind: "unread", form: "admitted-deps-func-field-named", check: ckAdmitted},
 	{kind: "unread", form: "interface-unlisted", check: ckUnread},
-	// sink: each row writes a status to the ResponseWriter on a handler's path, which the route's
-	// judge does not reach; a forwarding error writer whose mapping writes a status for an error no
-	// table names; and the admitted shapes, which write no refusal.
 	{kind: "sink", form: "ow20-writeheader-403", check: ckRule},
 	{kind: "sink", form: "ow21-http-error", check: ckRule},
 	{kind: "sink", form: "status-from-response", check: ckRule},
@@ -814,8 +681,6 @@ var corpusRows = []corpusRow{
 	{kind: "sink", form: "admitted", check: ckAdmitted},
 	{kind: "sink", form: "admitted-maxbytes", check: ckAdmitted},
 	{kind: "sink", form: "admitted-controller", check: ckAdmitted},
-	// mapping: the error writers' mappings, each writer a forwarding writer of its own route; a
-	// write's own unique-violation mappings; and a package-level alias of pgx.ErrNoRows.
 	{kind: "mapping", form: "admitted", check: ckAdmitted},
 	{kind: "mapping", form: "third-helper", check: ckMapping},
 	{kind: "mapping", form: "interface-helper", check: ckMapping},
@@ -829,24 +694,18 @@ var corpusRows = []corpusRow{
 	{kind: "mapping", form: "errnorows-body-row", check: ckRule},
 	{kind: "mapping", form: "admitted-errnorows-judged-read", check: ckAdmitted},
 	{kind: "mapping", form: "admitted-errnorows-tested-and-dropped", check: ckAdmitted},
-	// The same caller, with a destination whose own Scan can refuse: the rest of the error carries it.
 	{kind: "mapping", form: "scan-into-module-scanner", check: ckRule},
-	// pgx.CollectRows answers its callback's error, and a batch's QueryRow reads as a read.
 	{kind: "mapping", form: "collect-rows-module-callback", check: ckRule},
 	{kind: "mapping", form: "admitted-collect-rows-inert-callback", check: ckAdmitted},
 	{kind: "mapping", form: "errnorows-batch-row", check: ckRule},
 	{kind: "mapping", form: "admitted-errnorows-batch-judged-read", check: ckAdmitted},
 	{kind: "mapping", form: "admitted-errnorows-batch-tested-and-dropped", check: ckAdmitted},
-	// A module Row type is reached only from the Scan of a row whose origin is that type: rowparam
-	// hands one to a Row parameter, and rowdispatch declares one that no Scan's row comes from.
 	{kind: "mapping", form: "row-parameter-module-row", check: ckRule, tree: "rowparam"},
 	{kind: "mapping", form: "admitted-module-row-no-origin", check: ckAdmitted, tree: "rowdispatch"},
 	{kind: "mapping", form: "admitted-row-parameter-database-row", check: ckAdmitted, tree: "rowdispatch"},
 	{kind: "mapping", form: "admitted-collect-rows-pgx-rows", check: ckAdmitted, tree: "rowdispatch"},
-	// BeginTxFunc answers its callback's error.
 	{kind: "mapping", form: "begin-tx-func-callback", check: ckRule},
 	{kind: "mapping", form: "admitted-begin-tx-func-database-error", check: ckAdmitted},
-	// The statement shapes that always answer one row, parsed; any other read can answer none.
 	{kind: "mapping", form: "admitted-statement-scalar-now", check: ckAdmitted},
 	{kind: "mapping", form: "statement-set-returning-no-from", check: ckRule},
 	{kind: "mapping", form: "admitted-statement-aggregate", check: ckAdmitted},
@@ -859,33 +718,24 @@ var corpusRows = []corpusRow{
 	{kind: "mapping", form: "errnorows-reassigned-under-not-is", check: ckRule},
 	{kind: "mapping", form: "statement-insert-on-conflict-do-nothing", check: ckRule},
 	{kind: "mapping", form: "statement-set-returning-over-aggregate", check: ckRule},
-	// A one-row stop pins its statement's parse tree: the same pin over limit 1 holds, over limit 0 fails.
 	{kind: "mapping", form: "admitted-one-row-stop-pinned", check: ckAdmitted},
 	{kind: "mapping", form: "one-row-stop-edited", check: ckStop},
-	// A judge that reads a row and then the row keyed from it reaches both reads' 404s.
 	{kind: "mapping", form: "admitted-judge-reads-row-keyed-from-its-read", check: ckAdmitted},
 	{kind: "mapping", form: "judge-skips-row-keyed-from-its-read", check: ckRule},
-	// A one-row stop is keyed at the function that runs the QueryRow, and holds the Scan of a helper
-	// it hands the row to; the same handoff of a row that can be missing reports.
 	{kind: "mapping", form: "admitted-one-row-row-handed-to-helper", check: ckAdmitted},
 	{kind: "mapping", form: "one-row-row-handed-no-stop", check: ckRule},
-	// builtsql: statements built at run time, held by a hash of the code that builds them.
 	{kind: "builtsql", form: "admitted-built-stop-pinned", check: ckAdmitted},
 	{kind: "builtsql", form: "built-stop-builder-edited", check: ckStop},
 	{kind: "builtsql", form: "built-stop-const-edited", check: ckStop},
 	{kind: "builtsql", form: "built-stop-filter-from-request", check: ckStop},
 	{kind: "builtsql", form: "admitted-built-stop-filter-from-callers", check: ckAdmitted},
 	{kind: "builtsql", form: "built-stop-limit-from-request", check: ckStop},
-	// A builder's parameters bind to the followed call's arguments; only the stopped function's own
-	// parameters go to its callers.
 	{kind: "builtsql", form: "admitted-built-builder-stored-as-func-value", check: ckAdmitted},
 	{kind: "builtsql", form: "built-stop-builder-argument-edited", check: ckStop},
 	{kind: "builtsql", form: "admitted-built-builder-takes-stopped-parameter", check: ckAdmitted},
 	{kind: "builtsql", form: "built-stop-builder-takes-request-parameter", check: ckStop},
 	{kind: "mapping", form: "errnorows-tested-with-equality", check: ckRule},
 	{kind: "mapping", form: "errnorows-tested-with-condition", check: ckRule},
-	// layers: one ordered layer table (route_layers.go) that routeLayers wraps from and judgeStep
-	// judges from, each row a table row or a wrapper changed from the admitted shape.
 	{kind: "layers", form: "admitted", check: ckAdmitted},
 	{kind: "layers", form: "wrapper-refusal", check: ckRule},
 	{kind: "layers", form: "judge-misses-wrap", check: ckRule},
@@ -894,30 +744,24 @@ var corpusRows = []corpusRow{
 	{kind: "layers", form: "applies-literal", check: ckLayers},
 	{kind: "layers", form: "next-reassigned", check: ckLayers},
 	{kind: "unread", form: "next-other-param", check: ckUnread, tree: "layers"},
-	// site and literal: site stops of functions and of literals that count two refusals of their code.
 	{kind: "site", form: "admitted", check: ckAdmitted},
 	{kind: "site", form: "nc8-third-refusal", check: ckStop},
 	{kind: "literal", form: "admitted", check: ckAdmitted},
 	{kind: "literal", form: "third-refusal", check: ckStop},
 	{kind: "literal", form: "moved-out", check: ckStop},
-	// A literal's stop pins the literal's code: two literals of equal counts that swapped places, a
-	// site stop and a same-read stop that pin none, and a walk stop, which has no pin of it.
 	{kind: "literal", form: "swapped", check: ckStop},
 	{kind: "literal", form: "unpinned", check: ckStop},
 	{kind: "literal", form: "walk-stop", check: ckStop},
 	{kind: "literal", form: "same-read-pinned", check: ckAdmitted},
 	{kind: "literal", form: "same-read-unpinned", check: ckStop},
-	// route: a route stop, and a rule after an at-call that the judge names or does not.
 	{kind: "route", form: "admitted", check: ckAdmitted},
 	{kind: "route", form: "admitted-atcall", check: ckAdmitted},
 	{kind: "route", form: "atcall-unnamed", check: ckRule},
-	// atcall: rules a judge names with ruleAtCallOf.
 	{kind: "atcall", form: "admitted", check: ckAdmitted},
 	{kind: "atcall", form: "new-refusal-beneath", check: ckHeld},
 	{kind: "atcall", form: "result-dropped", check: ckRule},
 	{kind: "atcall", form: "dropped-one-up", check: ckRule},
 	{kind: "atcall", form: "same-code", check: ckRule},
-	// holds: Holds stops, each beside a change its pins do not hold.
 	{kind: "holds", form: "admitted", check: ckAdmitted},
 	{kind: "holds", form: "admitted-found", check: ckAdmitted},
 	{kind: "holds", form: "nc13-new-refusal", check: ckHeld},
@@ -925,15 +769,12 @@ var corpusRows = []corpusRow{
 	{kind: "holds", form: "refusal-moved", check: ckHeld},
 	{kind: "holds", form: "unread-code", check: ckHeld},
 	{kind: "holds", form: "route-new-refusal", check: ckHeld},
-	// What another route hands a committer two routes share is no part of this route's stop on it.
 	{kind: "holds", form: "admitted-route-param-at-call", check: ckAdmitted},
 	{kind: "holds", form: "status-written", check: ckHeld},
 	{kind: "holds", form: "caller-filter-removed", check: ckHeld},
 	{kind: "holds", form: "caller-filter-indirect", check: ckHeld},
 	{kind: "holds", form: "caller-filter-equality", check: ckHeld},
 	{kind: "holds", form: "beneath-unfollowed", check: ckUnread},
-	// drops: Drops stops, by the signature that carries an error out, by a caller that carries it
-	// on (the stop's own recursive call), and by a leave beneath a stop whose signature is clean.
 	{kind: "drops", form: "admitted", check: ckAdmitted},
 	{kind: "drops", form: "returns-error", check: ckDrops},
 	{kind: "drops", form: "returns-code", check: ckDrops},
@@ -977,7 +818,6 @@ var corpusRows = []corpusRow{
 	{kind: "drops", form: "leave-go-channel", check: ckHeld},
 	{kind: "drops", form: "error-writer-from-struct", check: ckRule},
 	{kind: "drops", form: "leave-writer-in-struct-4xx", check: ckHeld},
-	// nostop: a rule with no stop, which its judge does not reach, and the decoder's route layers.
 	{kind: "nostop", form: "nc3a-inline", check: ckRule},
 	{kind: "nostop", form: "ow00-inline-errorf", check: ckRule},
 	{kind: "nostop", form: "nc3b-named", check: ckRule},

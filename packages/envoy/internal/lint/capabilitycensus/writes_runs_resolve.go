@@ -7,8 +7,6 @@ import (
 	"slices"
 )
 
-// runLists is each list of methods a call or a statement runs: methodsRun's, statementRuns and
-// argumentRuns.
 func runLists() [][]runMethod {
 	lists := [][]runMethod{statementRuns, argumentRuns}
 	for _, entry := range methodsRun {
@@ -17,13 +15,6 @@ func runLists() [][]runMethod {
 	return lists
 }
 
-// resolveRuns is the interface of each method of runLists that names one, as the pass's packages
-// hold the types it is made of (runInterface), and the fault of each the census is built with no
-// such method of (compiledFault): a misspelt entry would run its method on no value, so it reports
-// in every pass, as a stale entry of the census table does. A package of an interface is one the
-// package whose calls run the method names in its own API, so the pass loads it wherever such a
-// call is made; one it does not load, or loads in another build that declares no such interface,
-// as a test tree's stub does, the walk cannot type, so it runs that method by its name.
 func (c *checker) resolveRuns() (map[runMethod]types.Type, []finding) {
 	through, faults := resolveRuns(c.typesPackage, runLists()...)
 	var findings []finding
@@ -33,10 +24,6 @@ func (c *checker) resolveRuns() (map[runMethod]types.Type, []finding) {
 	return through, findings
 }
 
-// resolveRuns is the interface of each method of lists that names one (runInterface), its package
-// read by lookup, which answers nil for one the pass does not load, none where lookup's package
-// declares no such interface, and the fault of each the census is built with no such method of,
-// sorted.
 func resolveRuns(lookup func(path string) *types.Package, lists ...[]runMethod) (map[runMethod]types.Type, []string) {
 	through := map[runMethod]types.Type{}
 	packages := map[string]*types.Package{}
@@ -70,10 +57,6 @@ func resolveRuns(lookup func(path string) *types.Package, lists ...[]runMethod) 
 	return through, slices.Compact(faults)
 }
 
-// compiledFault is the fault of method where its runSpec holds no method of that name as the
-// census is built with it: an interface without it, a type without the method it stands for, a
-// signature that is no func type of the language's own types, or no type at all; "" where it holds
-// one.
 func compiledFault(method runMethod) string {
 	spec := method.in
 	switch {
@@ -97,8 +80,6 @@ func compiledFault(method runMethod) string {
 	return ""
 }
 
-// reflectSignature is t, a func type of no name, as go/types writes it, of the predeclared types
-// and func types of them (contextPropagates' AfterFunc); nil for one of any other type.
 func reflectSignature(t reflect.Type) *types.Signature {
 	var params, results []*types.Var
 	for index := range t.NumIn() {
@@ -118,8 +99,6 @@ func reflectSignature(t reflect.Type) *types.Signature {
 	return types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), types.NewTuple(results...), t.IsVariadic())
 }
 
-// reflectType is t as go/types writes it, for a predeclared type or a func type of the types it
-// writes; nil for any other.
 func reflectType(t reflect.Type) types.Type {
 	if t.Name() != "" {
 		if declared, ok := types.Universe.Lookup(t.Name()).(*types.TypeName); ok && t.PkgPath() == "" {
@@ -135,9 +114,6 @@ func reflectType(t reflect.Type) types.Type {
 	return nil
 }
 
-// runInterface is the interface method runs through, as pkg, its runSpec's package, declares it: a
-// named interface that holds method's name, or an interface of method's name alone with the
-// signature of the runSpec's method of its type; nil where pkg declares neither.
 func runInterface(pkg *types.Package, method runMethod) types.Type {
 	declared, ok := pkg.Scope().Lookup(method.in.typ()).(*types.TypeName)
 	if !ok {

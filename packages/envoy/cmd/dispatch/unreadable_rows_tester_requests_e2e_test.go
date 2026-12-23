@@ -2,10 +2,6 @@
 
 package main
 
-// The proof's requests and their answers: each sent as a caller straight to the process, the pair
-// for a row a caller may not read and for an id no row holds held to one answer, and each answer
-// to a reader recorded, with what differs between two runs made a placeholder.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -16,27 +12,17 @@ import (
 	"testing"
 )
 
-// requireUnreadablePair holds the answer for the row a caller may not read to the answer for an
-// id no row holds, both with the body sent (a valid one, or one the decoder refuses), by status,
-// code and body, the request's own id read as one placeholder, and the missing id's answer to the
-// route's missing answer for that caller: its status and code, and for a token naming the project
-// its message.
 func requireUnreadablePair(t *testing.T, route unreadableRoute, caller unreadableCaller, sent string, missing, unseen serviceDescReply, id string) {
 	t.Helper()
 	requireUnreadableSame(t, route, caller, sent, missing, unseen, id)
 	requireUnreadableMissing(t, route, caller, sent, missing)
 }
 
-// requireUnreadableSame holds unseen, the answer for the row id, to missing, the answer for an id
-// no row holds, by status, code and body, the request's own id read as one placeholder.
 func requireUnreadableSame(t *testing.T, route unreadableRoute, caller unreadableCaller, sent string, missing, unseen serviceDescReply, id string) {
 	t.Helper()
 	requireUnreadableSameBut(t, route, caller, sent, missing, unseen, map[string]string{unreadableMissingID: "{id}"}, map[string]string{id: "{id}"})
 }
 
-// requireUnreadableSameBut is requireUnreadableSame with what each body may differ by: each key of
-// missingAs read in missing's body as its value, and each key of unseenAs in unseen's. A failure
-// prints each body trimmed, so it stays on one line of the log.
 func requireUnreadableSameBut(t *testing.T, route unreadableRoute, caller unreadableCaller, sent string, missing, unseen serviceDescReply, missingAs, unseenAs map[string]string) {
 	t.Helper()
 	replaced := func(body []byte, as map[string]string) string {
@@ -57,8 +43,6 @@ func requireUnreadableSameBut(t *testing.T, route unreadableRoute, caller unread
 	}
 }
 
-// requireUnreadableMissing holds missing, the answer for an id no row holds, to the route's missing
-// answer for caller: its status and code, and for a token naming a project its message.
 func requireUnreadableMissing(t *testing.T, route unreadableRoute, caller unreadableCaller, sent string, missing serviceDescReply) {
 	t.Helper()
 	missingCode := errorCodeOf(string(missing.body))
@@ -77,8 +61,6 @@ func requireUnreadableMissing(t *testing.T, route unreadableRoute, caller unread
 	}
 }
 
-// requireUnreadableReused holds both answers of a repeat under a kept key with a body other than
-// the one the key kept to 422 KEY_REUSED, the same but for the id and the key each request names.
 func requireUnreadableReused(t *testing.T, route unreadableRoute, caller unreadableCaller, sent string, missing, unseen serviceDescReply, id, missingKey, unseenKey string) {
 	t.Helper()
 	for _, answer := range []serviceDescReply{missing, unseen} {
@@ -91,10 +73,6 @@ func requireUnreadableReused(t *testing.T, route unreadableRoute, caller unreada
 		map[string]string{unreadableMissingID: "{id}", missingKey: "{key}"}, map[string]string{id: "{id}", unseenKey: "{key}"})
 }
 
-// requireUnreadableKeyHeaders holds unseen's key headers to missing's: each echoes the key its own
-// request sent, or neither carries one, and both say alike whether they were replayed. A request
-// sent with no key, and any request to a route that keeps none (keepsKeys), is answered with no
-// key header at all, the one or the other.
 func requireUnreadableKeyHeaders(t *testing.T, route unreadableRoute, caller unreadableCaller, sent string, missing, unseen serviceDescReply, missingKey, unseenKey string) {
 	t.Helper()
 	echo := func(answer serviceDescReply, key string) string {
@@ -126,31 +104,20 @@ func requireUnreadableKeyHeaders(t *testing.T, route unreadableRoute, caller unr
 	}
 }
 
-// unreadableKeyMode is when pair sends an Idempotency-Key.
 type unreadableKeyMode int
 
 const (
-	// unreadableKeyAuto sends one on /api/v2 alone, as the hidden subtest does.
 	unreadableKeyAuto unreadableKeyMode = iota
 	unreadableKeyAlways
 	unreadableKeyNever
-	// unreadableKeyKept sends one where the route keeps keys (keepsKeys), on either version.
 	unreadableKeyKept
 )
 
-// pair sends body as caller to the row id and to an id no row holds, each under a key of its own
-// where mode sends one, and holds the two answers to one (requireUnreadableSame) with the same key
-// headers (requireUnreadableKeyHeaders), and, where wantMissing is set, the missing id's answer to
-// the route's missing answer (requireUnreadableMissing). Where the outer sight hold answers the
-// pair (unreadableOuterSight), neither answer touches either key (requireUnreadableOuterRefusal).
-// tag keeps the keys of one subtest's rows apart.
 func (p *unreadableProof) pair(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) {
 	t.Helper()
 	p.pairAnswers(t, tag, what, route, caller, id, etag, body, mode, wantMissing)
 }
 
-// echoPair is pair, and where the outer sight hold does not answer the pair, each request sent
-// under a key reaches the keyed layer and echoes it (requireUnreadableEchoes).
 func (p *unreadableProof) echoPair(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) {
 	t.Helper()
 	missing, unseen, missingKey, unseenKey, outer := p.pairAnswers(t, tag, what, route, caller, id, etag, body, mode, wantMissing)
@@ -160,8 +127,6 @@ func (p *unreadableProof) echoPair(t *testing.T, tag, what string, route unreada
 	}
 }
 
-// pairAnswers is pair's work, with its two answers, the keys they were sent under, and whether
-// the outer sight hold answers them.
 func (p *unreadableProof) pairAnswers(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) (missing, unseen serviceDescReply, missingKey, unseenKey string, outer bool) {
 	t.Helper()
 	key := func(which string) string {
@@ -189,9 +154,6 @@ func (p *unreadableProof) pairAnswers(t *testing.T, tag, what string, route unre
 	return missing, unseen, missingKey, unseenKey, outer
 }
 
-// requireFollowers holds each of callers to status on GET /api/v2/comments/{id}/followers, which
-// answers a comment of a project its caller does not read as one that does not exist
-// (readsProjectOf): 404 for a caller that may not read id's project, 200 for one that may.
 func (p *unreadableProof) requireFollowers(t *testing.T, id string, status int, callers ...unreadableCaller) {
 	t.Helper()
 	for _, caller := range callers {
@@ -202,17 +164,12 @@ func (p *unreadableProof) requireFollowers(t *testing.T, id string, status int, 
 	}
 }
 
-// unreadableShortBody is body with every whole id, then the short id short, then every time made a
-// placeholder: a short id's answer may name whole ids that start with it, which differ between runs.
 func unreadableShortBody(body []byte, short string) string {
 	text := unreadableUUID.ReplaceAllString(string(body), "{uuid}")
 	text = strings.ReplaceAll(text, short, "{short}")
 	return unreadableTime.ReplaceAllString(text, "{time}")
 }
 
-// unreadableLine is one line of the reader file: answer to caller on route, named name, with a
-// /api/v1 refusal's body, id made a placeholder (unreadableNormalBody), as the reader subtest
-// writes its own.
 func unreadableLine(t *testing.T, name string, route unreadableRoute, caller unreadableCaller, answer serviceDescReply, id string) []byte {
 	t.Helper()
 	line := unreadableReaderLine{Route: name, Version: route.version(), Caller: caller.name, Status: answer.status}
@@ -229,8 +186,6 @@ func unreadableLine(t *testing.T, name string, route unreadableRoute, caller unr
 	return append(unreadableEncode(t, line), '\n')
 }
 
-// unreadableAppendOut adds content to the file setting names, where it names one, after what an
-// earlier subtest wrote there.
 func unreadableAppendOut(t *testing.T, setting string, content []byte) {
 	t.Helper()
 	path := os.Getenv(setting)
@@ -251,14 +206,11 @@ func unreadableAppendOut(t *testing.T, setting string, content []byte) {
 	t.Logf("added %d bytes to %s (%s)", len(content), path, setting)
 }
 
-// write sends route's body to the row id as caller (writeBody).
 func (p *unreadableProof) write(t *testing.T, route unreadableRoute, caller unreadableCaller, id, etag, key string) serviceDescReply {
 	t.Helper()
 	return p.writeBody(t, route, caller, id, etag, key, route.bodyFor(t, caller))
 }
 
-// writeBody sends body to route's row id as caller: a /api/v2 write with an Idempotency-Key of its
-// own, and the body PUT with the If-Match of etag.
 func (p *unreadableProof) writeBody(t *testing.T, route unreadableRoute, caller unreadableCaller, id, etag, key, body string) serviceDescReply {
 	t.Helper()
 	if route.version() != "v2" {
@@ -267,8 +219,6 @@ func (p *unreadableProof) writeBody(t *testing.T, route unreadableRoute, caller 
 	return p.writeKeyed(t, route, caller, id, etag, key, body)
 }
 
-// writeKeyed sends body to route's row id as caller, under the Idempotency-Key key where it is
-// not empty, on either version, and the body PUT with the If-Match of etag.
 func (p *unreadableProof) writeKeyed(t *testing.T, route unreadableRoute, caller unreadableCaller, id, etag, key, body string) serviceDescReply {
 	t.Helper()
 	extra := http.Header{}
@@ -281,8 +231,6 @@ func (p *unreadableProof) writeKeyed(t *testing.T, route unreadableRoute, caller
 	return p.send(t, caller, route.method, route.path(id), extra, body)
 }
 
-// send sends one request as caller straight to the process under the canonical Host, with the
-// Origin a browser's write carries.
 func (p *unreadableProof) send(t *testing.T, caller unreadableCaller, method, path string, extra http.Header, body string) serviceDescReply {
 	t.Helper()
 	headers := caller.headers(t, method, path)
@@ -295,7 +243,6 @@ func (p *unreadableProof) send(t *testing.T, caller unreadableCaller, method, pa
 	return readOpenAPILive(t, p.client, method, p.server.process.url(path), strings.TrimPrefix(e2eCanonical, "https://"), headers, body)
 }
 
-// create posts fields to path as the owner and requires 201.
 func (p *unreadableProof) create(t *testing.T, path string, fields map[string]any) serviceDescReply {
 	t.Helper()
 	answer := p.send(t, p.owner, http.MethodPost, path, nil, unreadableJSON(t, fields))
@@ -334,15 +281,12 @@ var (
 	unreadableTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
 )
 
-// unreadableNormalBody is body with what differs between two runs of one build made a placeholder:
-// the row's own id, every other uuid, and every time.
 func unreadableNormalBody(body []byte, id string) string {
 	text := strings.ReplaceAll(string(body), id, "{id}")
 	text = unreadableUUID.ReplaceAllString(text, "{uuid}")
 	return unreadableTime.ReplaceAllString(text, "{time}")
 }
 
-// unreadableWriteOut writes content to the file setting names, where it names one.
 func unreadableWriteOut(t *testing.T, setting string, content []byte) {
 	t.Helper()
 	path := os.Getenv(setting)

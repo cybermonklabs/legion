@@ -1,10 +1,5 @@
 package api
 
-// capability_judges_records.go holds the judges of the record routes a capability check judges:
-// a check's result and its retraction, a deploy, a project, an architecture sync, a handoff and a
-// lens. Each runs its route's handler rules in the handler's order on the check's read-only
-// transaction, with the predicates the handler calls.
-
 import (
 	"context"
 	"errors"
@@ -28,12 +23,6 @@ var (
 	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/lenses", (*server).judgeLensInvocation, readsBodyTargets((*server).lensBodyTargetsHeld))
 )
 
-// judgeResultRetraction judges a step of PUT /api/v2/results/{id}/state as putResultStateV2 and
-// retractCheckResultAs answer it: its writer, a reason of spaces, then on the result the project
-// check of its check's issue, who may retract it, and a retraction that stands. Where one stands
-// and the check leaves the reason out, the setter's own repeat is decided by the reason the call
-// names, so it is at-call naming the refusal that follows; anyone else's is refused whatever reason
-// it names.
 func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	body := step.decoded.body.(retractResultStateInput)
 	writer, err := issueWriterOf(caller, body.Actor)
@@ -73,12 +62,6 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 	return nil, err
 }
 
-// judgeResultRecord judges a step of POST /api/v2/issues/{key}/results as readResultRequest
-// answers it: its writer, the body's own fields, the check it names among the Verification
-// documents of the issue and the issues above it that the caller sees (resolveCheckRows), and the
-// project check of the check's issue. Whether CI proves the check is decided by the check block's
-// live attributes, which the call reads through the document service before its transaction
-// opens, so the step is at-call there, with that read and every rule after it.
 func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(checkResultInput)
 	if _, err := issueWriterOf(caller, input.Actor); err != nil {
@@ -98,17 +81,11 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 		"whether CI proves the check is the check block's live attribute, which only the call reads through the document service"), nil
 }
 
-// judgeDeploy judges a step of POST /api/v2/deploys: the record asks GitHub whether the repository
-// holds the commit before it reads the program's current deploy, so the step is at-call.
 func (s *server) judgeDeploy(context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) {
 	return ruleAtCallOf(apicode.DeployCommitUnknown,
 		"GitHub answers whether the repository holds the commit, which only the call asks"), nil
 }
 
-// judgeProjectCreate judges a step of POST /api/v2/projects as createProjectFrom answers it: its
-// writer, the key and the name, the default assignee it names or the person it acts for, a key a
-// project or a delivery-rank setting already holds, then whether that assignee may own the
-// project. A key the check leaves out is at-call at the held-key rule, which reads it.
 func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createProjectInput)
 	writer, err := issueWriterOf(caller, input.Actor)
@@ -140,9 +117,6 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	return nil, projectDefaultAssigneeRefusal(err)
 }
 
-// judgeArchitectureSync judges a step of POST /api/v2/projects/{key}/architecture-syncs as
-// syncArchitectureV2 answers it: a project with no source, or a named source it does not hold.
-// Each import records its own failure on the source's row, which the call answers 200.
 func (s *server) judgeArchitectureSync(ctx context.Context, q queryer, _ ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	key := step.path.PathValue("key")
 	repos := step.decoded.body.(architectureSyncV2Input).Repos
@@ -153,9 +127,6 @@ func (s *server) judgeArchitectureSync(ctx context.Context, q queryer, _ ruleCal
 	return nil, err
 }
 
-// judgeIssueHandoff judges a step of POST /api/v2/issues/{key}/handoffs as createIssueHandoffV2
-// and recordHandoffInput answer it: a caller at a browser, the phase, the writer, the step session
-// only the issue's daemon names, the body where the check sends it, and a closed issue.
 func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	if err := handoffCallerRefusal(caller.human); err != nil {
 		return nil, err
@@ -180,13 +151,6 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCa
 	return nil, openOwnerRefusal(ctx, q, issueOwner(key), refusedWhenClosed)
 }
 
-// judgeLensInvocation judges a step of POST /api/v2/issues/{key}/lenses as invokeLensFrom answers
-// it: its writer, the body's own fields, the visibility the caller may ask for, then what the
-// write reads before it writes (readLensInvocation) and the parents and the trigger it reads
-// again under the issue's lock (reasoningWriteRefusal). The store's write refuses a lens wider
-// than the node it stands on, which only the write decides, so it is at-call where the node is
-// reserved for its author and the lens is not. An on or a kind the check leaves out is at-call at
-// the rule that reads it.
 func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(lensInvocationInput)
 	if _, err := issueWriterOf(caller, input.Actor); err != nil {
@@ -233,10 +197,6 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 	return nil, nil
 }
 
-// lensBodyTargetsHeld is whether caller reads the nodes a lens's body names under the issue, its
-// on and its trigger, read as the write reads them (findWrittenNode, findEndUnderIssue): their
-// not-found answers a missing node and one the caller may not see alike. Any other refusal of
-// those reads is the judge's to answer, and a blank on the body's own check.
 func (s *server) lensBodyTargetsHeld(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error) {
 	input := step.decoded.body.(lensInvocationInput)
 	key, reader := step.path.PathValue("key"), caller.actor.Recorded()
@@ -253,8 +213,6 @@ func (s *server) lensBodyTargetsHeld(ctx context.Context, q queryer, caller rule
 	return true, nil
 }
 
-// bodyNodeHeld is a body-named node's read answer err as whether the node is one the step reads:
-// a 404 is not, any other refusal is, and any other error is the read's failure.
 func bodyNodeHeld(err error) (bool, error) {
 	var refusal *apiError
 	if errors.As(err, &refusal) {

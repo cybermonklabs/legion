@@ -16,25 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The reader of package api's declarations: each declareRoute and declareRow call of its route
-// files and the fields of each (reader.table), the going catalogue's /api/v2 bindings
-// (ReadBindings), and each declareCapabilityJudge call (ReadJudges).
-
-// reader reads the declarations of the pass of package api.
 type reader struct {
 	pass   *analysis.Pass
 	result *Result
-	// values is the value of each package-level variable of the package's non-test files that is
-	// declared one name to one value, which a declaration may name for its scopes or its arms.
 	values map[*types.Var]ast.Expr
 }
 
-// declaredForm is how a route file writes each kind of declaration, which an Unread of a whole
-// declaration names.
 const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, " +
 	"the function's last statement its only return and no statement of it a defer, each literal's fields named"
 
-// table reads every declaration of the pass's non-test files.
 func (r *reader) table() {
 	var files []*ast.File
 	for _, file := range r.pass.Files {
@@ -58,8 +48,6 @@ func (r *reader) table() {
 		}
 	}
 	for _, file := range files {
-		// Each call that is a package-level variable's value is one the package initializes
-		// before any of its functions runs; any other call is no declaration the reader knows.
 		atPackageLevel := map[*ast.CallExpr]bool{}
 		for _, declaration := range file.Decls {
 			if general, ok := declaration.(*ast.GenDecl); ok && general.Tok == token.VAR {
@@ -98,13 +86,9 @@ func (r *reader) table() {
 			default:
 				r.declaration(r.pass.Fset.File(file.Pos()).Name(), call, kind == "declareRow")
 			}
-			// A call inside this one's argument, such as one in a row's function, is no
-			// package-level variable's value, and the walk goes on to list it.
 			return true
 		})
 	}
-	// Each Declared points at its own entry of the table, which is whole once every declaration
-	// is read.
 	for index := range r.result.Declared {
 		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
@@ -298,9 +282,6 @@ func ReadJudges(pass *analysis.Pass, files []*ast.File) ([]Judged, []JudgeFault)
 	return judged, faults
 }
 
-// funcValue is the function or method value names in place, instantiated or not: a function's
-// name, a method expression or a method value; nil for a literal, a variable, a field or any other
-// value.
 func funcValue(pass *analysis.Pass, value ast.Expr) *types.Func {
 	expression := ast.Unparen(value)
 	switch generic := expression.(type) {
@@ -320,9 +301,6 @@ func funcValue(pass *analysis.Pass, value ast.Expr) *types.Func {
 	return fn
 }
 
-// coverFields lists as unreadable each field of the package's struct name that the reader neither
-// reads (readFields) nor names in Unmodelled, at the field. A package that declares no such
-// struct lists nothing here: its declare function's absence, or its declarations', says so.
 func (r *reader) coverFields(name string) {
 	declared, ok := r.pass.Pkg.Scope().Lookup(name).(*types.TypeName)
 	if !ok {
@@ -343,20 +321,15 @@ func (r *reader) coverFields(name string) {
 	}
 }
 
-// unreadable lists what the reader could not read at all: a declaration, a declare function the
-// package lacks, or a field of routeDecl or routeRow it neither reads nor names in Unmodelled.
 func (r *reader) unreadable(at token.Pos, why string) {
 	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why, pos: at})
 }
 
-// site is at as a report.Site, the zero Site where at is token.NoPos.
 func (r *reader) site(at token.Pos) report.Site {
 	site, _ := report.SiteOf(r.pass, at)
 	return site
 }
 
-// literal is the routeDecl or routeRow literal call declares, or nil where call writes it in a
-// form the reader does not know.
 func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	argument := ast.Unparen(call.Args[0])
 	if row {
@@ -384,11 +357,6 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	return literal
 }
 
-// returnsOnly reports whether last is the only way body's function gives its row: no other return
-// and no defer, outside the function literals body holds, whose returns and defers end those
-// functions alone. Another return would declare a row the reader never reads whenever the function
-// takes it, and a deferred call runs after last, where it can change a named result or recover a
-// panic into a zero row.
 func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
 	only := true
 	ast.Inspect(body, func(node ast.Node) bool {
@@ -405,7 +373,6 @@ func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
 	return only
 }
 
-// declaration reads the declaration call makes in file.
 func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	literal := r.literal(call, row)
 	if literal == nil {
@@ -497,8 +464,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 					"and whose Arms are a map literal, or a package-level variable holding one, of string constants to such values")
 			}
 		}
-		// An unreadable Body leaves what it decides at its zero: its kind, its arms, and the
-		// request and multipart its kind picks.
 		if bodyRead {
 			switch declaration.BodyKind {
 			case "bodyJSON", "bodyUpload":
@@ -518,13 +483,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	r.result.Table.Declarations = append(r.result.Table.Declarations, *declaration)
 }
 
-// routeShape is what the reader reads of a routeShape: the request it declares.
 type routeShape struct {
 	params, request types.Type
 	multipart       bool
 }
 
-// shape reads a routeShape literal, and is false where it cannot.
 func (r *reader) shape(expression ast.Expr) (shape routeShape, ok bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {
@@ -552,7 +515,6 @@ func (r *reader) shape(expression ast.Expr) (shape routeShape, ok bool) {
 	return shape, true
 }
 
-// keyed is each field of literal by its name, and false where an element names no field.
 func keyed(literal *ast.CompositeLit) (map[string]ast.Expr, bool) {
 	fields := make(map[string]ast.Expr, len(literal.Elts))
 	for _, element := range literal.Elts {
@@ -569,7 +531,6 @@ func keyed(literal *ast.CompositeLit) (map[string]ast.Expr, bool) {
 	return fields, true
 }
 
-// constantOf is the constant expression names, a name or a qualified name, or nil.
 func (r *reader) constantOf(expression ast.Expr) *types.Const {
 	switch name := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -582,7 +543,6 @@ func (r *reader) constantOf(expression ast.Expr) *types.Const {
 	return nil
 }
 
-// httpMethod is the method a Method constant of net/http names.
 func (r *reader) httpMethod(expression ast.Expr) (string, bool) {
 	object := r.constantOf(expression)
 	if object == nil || object.Pkg() == nil || object.Pkg().Path() != "net/http" || !strings.HasPrefix(object.Name(), "Method") || object.Val().Kind() != constant.String {
@@ -591,7 +551,6 @@ func (r *reader) httpMethod(expression ast.Expr) (string, bool) {
 	return constant.StringVal(object.Val()), true
 }
 
-// pattern is the value of a string literal or of a string constant.
 func (r *reader) pattern(expression ast.Expr) (string, bool) {
 	expression = ast.Unparen(expression)
 	if literal, ok := expression.(*ast.BasicLit); ok && literal.Kind == token.STRING {
@@ -604,8 +563,6 @@ func (r *reader) pattern(expression ast.Expr) (string, bool) {
 	return "", false
 }
 
-// handler is the method of the package that a method expression or a method value names, or
-// nil.
 func (r *reader) handler(expression ast.Expr) *types.Func {
 	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
 	if !ok {
@@ -622,7 +579,6 @@ func (r *reader) handler(expression ast.Expr) *types.Func {
 	return method
 }
 
-// boolean is the value of a boolean constant expression.
 func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil || value.Kind() != constant.Bool {
@@ -631,8 +587,6 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	return constant.BoolVal(value), true
 }
 
-// onlyV2 is whether a constant Versions is the package's onlyV2; false where Versions is no
-// constant or the package declares no constant onlyV2 to compare it with.
 func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil {
@@ -645,8 +599,6 @@ func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
 	return constant.Compare(value, token.EQL, only.Val()), true
 }
 
-// typeOf is the type of the value expression holds, nil for the literal nil, and false where its
-// type is an interface, whose value's own type the reader cannot tell.
 func (r *reader) typeOf(expression ast.Expr) (types.Type, bool) {
 	held := r.pass.TypesInfo.TypeOf(expression)
 	switch {
@@ -660,8 +612,6 @@ func (r *reader) typeOf(expression ast.Expr) (types.Type, bool) {
 	return held, true
 }
 
-// literalValue is expression as a composite literal: itself, or the value of the package-level
-// variable it names.
 func (r *reader) literalValue(expression ast.Expr) (*ast.CompositeLit, bool) {
 	expression = ast.Unparen(expression)
 	if name, ok := expression.(*ast.Ident); ok {
@@ -673,8 +623,6 @@ func (r *reader) literalValue(expression ast.Expr) (*ast.CompositeLit, bool) {
 	return literal, ok
 }
 
-// scopes is the string constants of a scope set: a literal, or a package-level variable holding
-// one.
 func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
 	literal, ok := r.literalValue(expression)
 	if !ok {
@@ -691,8 +639,6 @@ func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
 	return scopes, true
 }
 
-// body reads a routeRow's Body: the name of the bodyKind constant its Kind names, its arms, and
-// the type its Type holds; ok is false where it cannot read one of them.
 func (r *reader) body(expression ast.Expr) (kind string, arms []Arm, held types.Type, ok bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {

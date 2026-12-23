@@ -17,6 +17,7 @@ go_library(
 
 go_analysis_test(
     name = "sqltext_test",
+    size = "small",
     srcs = ["collapse_test.go"],
     deps = [":sqltext"],
 )

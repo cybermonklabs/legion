@@ -638,10 +638,6 @@ var Stops = Census{
 	Implementers:   implementers,
 }
 
-// stopsHeld is what each stop of Stops holds (Census.Held). CAPABILITY_CENSUS_HELD_OUT=<path>
-// makes the census write the lines it finds there, to be read against each stop's reason before
-// they replace these.
-//
 //go:embed stops_held.txt
 var stopsHeld string
 
@@ -688,9 +684,6 @@ func ForeignKeys() []ForeignKey {
 	return keys
 }
 
-// insertTables is each table a one-row or a site stop of census names (OneRowStop.Insert,
-// SiteStop.Insert), sorted, or only those of a site stop whose INSERT updates the row it conflicts
-// on, where upserts is set.
 func (census Census) insertTables(upserts bool) []string {
 	var tables []string
 	for _, statements := range census.OneRow {

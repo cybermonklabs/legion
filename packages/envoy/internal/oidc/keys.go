@@ -145,8 +145,6 @@ func NewKeysAt(jwksURI string, options ...LazyOption) *Keys {
 	return keysWithArm(jwksURI, lazyOptionsOf(options).arm)
 }
 
-// keysWithArm is NewKeysAt with its options already read to arm: keysAt, which discovery runs,
-// holds the arm alone and calls no option.
 func keysWithArm(jwksURI string, arm WaitArm) *Keys {
 	return &Keys{
 		Lifetime:       DefaultKeysLifetime,

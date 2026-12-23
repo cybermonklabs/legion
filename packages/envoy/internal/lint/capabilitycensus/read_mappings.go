@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The error writers' mappings as the census reads them (readMappings): each branch that tests an
-// error with errors.As or errors.Is, directly or through a helper, maps what it tests to the codes
-// it writes, read in the branch and in the helpers it calls, to two helpers deep.
-
-// readMappings reads which error types and package-level errors writeHandlerError and the
-// forwarding writers map to a 4xx code: each branch of theirs, and of the helpers of package api
-// they call, that tests an error with errors.As or errors.Is, directly or through a helper
-// (refusalWords[T], widerThanParentWords, docs.IsTooLarge), maps what it tests to the codes it
-// writes, read in the branch and in the helpers it calls (editPreconditionBody,
-// preconditionBody). It keeps each such mapping of an error declared outside the module, and each
-// branch that maps by a test it cannot read, for the census table to name (mappingFaults).
 func (r *reader) readMappings() {
 	mappers := map[*node]bool{}
 	for _, name := range r.errorWriters {
@@ -75,17 +64,12 @@ func (r *reader) readMappings() {
 	}
 }
 
-// tested is a type or a package-level variable an error is tested for, by "<path>.<name>"; or,
-// where unread is set, a test the census cannot read, as the source writes it.
 type tested struct {
 	name   string
 	isType bool
 	unread string
 }
 
-// mapBranch maps each error tests names to the refusal codes body, a branch of in's at at,
-// writes; the codes it maps pgx.ErrNoRows to are notFound. A mapping of an error declared outside
-// the module, and a branch with a test the census cannot read, are kept for mappingFaults.
 func (r *reader) mapBranch(in *node, at token.Pos, tests []tested, body ast.Node) {
 	if len(tests) == 0 {
 		return
@@ -121,17 +105,6 @@ func (r *reader) mapBranch(in *node, at token.Pos, tests []tested, body ast.Node
 	}
 }
 
-// errorTests is what root tests an error for: the type errors.As reads into or a type assertion
-// asserts, the package-level error errors.Is or == compares with, and, for any other call, its
-// type arguments, its package-level error arguments and the tests of the helper it calls, to two
-// helpers deep. Each test of an error it cannot read is an unread test: errors.Is against any
-// other value, errors.As into an interface or any other target, == or != between an error and any
-// other value than nil, an assertion of an error to an interface; and a call given an error of a
-// helper past that depth, of a method of an interface, through a func value, or of a function
-// outside the module that answers a bool. In a helper's body, whose parameters are params, an
-// errors.Is against a parameter, and an errors.As or an assertion into a type parameter, are read
-// at each call of the helper, by the argument it passes there (targetParams) and by its type
-// arguments.
 func (r *reader) errorTests(root ast.Node, depth int, params []*types.Var) []tested {
 	if root == nil {
 		return nil
@@ -257,9 +230,6 @@ func (r *reader) errorTests(root ast.Node, depth int, params []*types.Var) []tes
 	return tests
 }
 
-// helperTests is errorTests of helper's whole body: package api's from its syntax, any other's
-// from the summaries of it and of the literals it declares, where a call given an error that
-// resolves to no one function of the module, or one past the census's depth, is an unread test.
 func (r *reader) helperTests(helper *node, depth int) []tested {
 	if helper.api {
 		return r.errorTests(helper.body, depth, helper.params)
@@ -294,8 +264,6 @@ func (r *reader) helperTests(helper *node, depth int) []tested {
 	return tests
 }
 
-// bodyOf is the summary of n, a function of another package, and of each literal it declares: what
-// its whole body holds.
 func (r *reader) bodyOf(n *node) []*program.Func {
 	if n.fn == nil {
 		return nil
@@ -303,9 +271,6 @@ func (r *reader) bodyOf(n *node) []*program.Func {
 	return append([]*program.Func{n.fn}, r.declares[n.fn]...)
 }
 
-// helper is the body a call runs as a helper: the function or concrete method it names, and none
-// for an interface method or a method that renders a value, whose implementations map nothing of
-// the writer's.
 func (r *reader) helper(c *ast.CallExpr) *node {
 	fn := r.calledFunc(c)
 	if fn == nil || program.Rendering(fn) {
@@ -317,7 +282,6 @@ func (r *reader) helper(c *ast.CallExpr) *node {
 	return r.nodeOf(fn)
 }
 
-// summaryHelper is helper for a call of another package's function, read from its summary.
 func (r *reader) summaryHelper(site *program.CallSite) *node {
 	if site.Call.Names.Func == 0 || site.Call.Var > 0 || len(site.Named) != 1 {
 		return nil
@@ -329,9 +293,6 @@ func (r *reader) summaryHelper(site *program.CallSite) *node {
 	return callee
 }
 
-// branchCodes is every code body, a branch of in's, names, and the helpers it calls name, but a
-// function that writes a status or a code it is given (forwards), whose refusal is the code its
-// argument names, read as sink.go reads it, and the error writers, which write every code.
 func (r *reader) branchCodes(in *node, body ast.Node, depth int, seen map[*node]bool) []code {
 	var codes []code
 	ast.Inspect(body, func(visited ast.Node) bool {
@@ -367,8 +328,6 @@ func (r *reader) branchCodes(in *node, body ast.Node, depth int, seen map[*node]
 	return codes
 }
 
-// helperCodes is branchCodes of helper's whole body: package api's from its syntax, any other's
-// from the codes its summaries name.
 func (r *reader) helperCodes(helper *node, depth int, seen map[*node]bool) []code {
 	if helper.api {
 		return r.branchCodes(helper, helper.body, depth, seen)

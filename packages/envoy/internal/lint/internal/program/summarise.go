@@ -18,12 +18,9 @@ import (
 )
 
 const (
-	docsPackage       = report.ModulePath + "/internal/dispatch/docs"
-	copyLockConstant  = "projectCopiesLock"
-	graphstorePackage = report.ModulePath + "/internal/dispatch/graphstore"
-	// DecisionBlockRefusal over a call of DecisionBlockCheck is the shared check of a body's
-	// decision block, each named as a Func's Name names a function: its package's name, then its
-	// own. The summaries keep both functions, so a rule can tell one gone.
+	docsPackage          = report.ModulePath + "/internal/dispatch/docs"
+	copyLockConstant     = "projectCopiesLock"
+	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
 	// CodePackage is the package that declares each API code (Package.Codes), whose type Code a
@@ -36,24 +33,13 @@ const (
 // a call of one as a refusal (CallsAccess), and the summaries keep each function that calls one.
 var AccessPredicates = []string{"access.CredentialCovers", "api.viewerReads"}
 
-// readMethods are the methods that read the stored rows on a receiver that holds them, which the
-// capability census tells by the receiver's type (ReadsRows).
 var readMethods = []string{"Query", "QueryRow", "SendBatch"}
 
-// Each pattern writes the space between two words of SQL as \s+, so this package's own source
-// folds to no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+
-// matches the one space it holds.
 var (
-	pendingRowWrite = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
-	// EventInsertStatement is an insert into the table events (EventInsert). A name that events.
-	// qualifies, such as events.legion_schema_versions, is a table of a schema or a database named
-	// events (the ClickHouse event store's, internal/dispatch/telemetry), not the event log, so the
-	// match stops at the dot.
+	pendingRowWrite      = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
 	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
 )
 
-// AdvisoryLockWord is the word every statement that takes an advisory lock holds (AdvisoryLock):
-// the summaries keep the text of those statements alone.
 const AdvisoryLockWord = "pg_advisory"
 
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
@@ -79,12 +65,9 @@ type builder struct {
 	ifaces   map[string]int
 	keyer    *Keyer
 	writers  map[*types.TypeName]bool
-	// unkept is what each function of the closure no summary keeps runs outside the module
-	// (Package.Unkept), and reached what each function of the package does (reaches).
-	unkept  map[Ref][]outsideRef
-	reached map[*node][]outsideRef
-	// initial is the package's initialization (declareInit), nil where it makes no call.
-	initial *node
+	unkept   map[Ref][]outsideRef
+	reached  map[*node][]outsideRef
+	initial  *node
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -216,8 +199,6 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	for _, n := range b.nodes {
 		b.collectCalls(n)
 		if n == b.initial {
-			// The initialization has no effect of its own, but its calls' arguments are read as any
-			// body's are (recordCalls).
 			n.sink = NewSink(b.pass.TypesInfo, n.body, n.sig)
 			n.sink.ReadBodies(b.bodyOf)
 		} else {
@@ -239,13 +220,6 @@ func Holds(fn *Function) bool {
 		len(fn.DecisionChecks) > 0 || len(fn.Census) > 0 || fn.Shape&TakesCode != 0
 }
 
-// carriedLive is, for each function of pkg, a summary the closure carries, whether a call of it can
-// run something a rule reads: it holds a call or an effect, it returns an error or a code
-// (Returns) or a func value (FuncReturns) that is no nil and no value the census cannot follow,
-// which a caller's read of the call's result follows into, as the summary of its own package
-// counts it (readEffects), it writes a parameter into a variable or a field (a Store's Params),
-// whose calls the census follows the parameter at (storedParamHolder), or it holds a literal that
-// can, which the census walks with it, one of a go statement among them.
 func carriedLive(pkg *Package) []bool {
 	live := make([]bool, len(pkg.Functions))
 	followed := func(each Returned) bool {
@@ -262,8 +236,6 @@ func carriedLive(pkg *Package) []bool {
 			}
 		}
 	}
-	// A literal comes after its holder, so one pass from the last carries each literal's
-	// liveness up its holders.
 	for index := len(pkg.Functions) - 1; index >= 0; index-- {
 		fn := &pkg.Functions[index]
 		if live[index] && fn.Within > 0 && fn.Within <= len(live) {
@@ -339,11 +311,6 @@ func LiteralCode(fset *token.FileSet, lit *ast.FuncLit) string {
 	return codeHash(fset, lit)
 }
 
-// declareInit adds the package's initialization as one more node, after the bodies Declared
-// counts: the calls each package-level variable's value makes outside a function literal, which
-// run once as the package initializes, so a function only such a call names has a caller. It is
-// named init, as Go's init functions are, and holds no effect, store or literal of its own: the
-// package-level declarations' are read as they always are.
 func (b *builder) declareInit() {
 	var calls []ast.Stmt
 	var at token.Pos
@@ -371,8 +338,6 @@ func (b *builder) declareInit() {
 	if len(calls) == 0 {
 		return
 	}
-	// The body's braces both stand at the first such declaration's var keyword, where no variable
-	// is declared, so the readings that tell a body's own locals by position find none in it.
 	b.initial = &node{body: &ast.BlockStmt{Lbrace: at, List: calls, Rbrace: at}, at: at, name: "init", sig: types.NewSignatureType(nil, nil, nil, nil, nil, false)}
 	b.nodes = append(b.nodes, b.initial)
 }

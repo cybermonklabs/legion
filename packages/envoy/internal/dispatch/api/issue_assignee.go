@@ -14,13 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func parseIssueAssignee(ctx context.Context, q queryer, raw json.RawMessage) (assignee *string, provided bool, err error) {
+func parseIssueAssignee(ctx context.Context, q queryer, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
 	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
-		canonical, err := allowedLogin(ctx, q, login)
+		canonical, err := allowedProjectLogin(ctx, q, login, func() (string, error) {
+			project, _, err := issueProject(ctx, q, issueKey)
+			return project, err
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -38,6 +41,28 @@ func allowedLogin(ctx context.Context, q queryer, login string) (string, error) 
 		return "", errorf(apicode.AssigneeNotAllowed, "%q has not signed in to Dispatch", strings.TrimSpace(login))
 	}
 	return canonical, nil
+}
+
+func allowedProjectLogin(ctx context.Context, q queryer, login string, targetProject func() (string, error)) (string, error) {
+	viewer, restricted := restrictedPersonViewer(ctx)
+	if !restricted {
+		return allowedLogin(ctx, q, login)
+	}
+	canonical := model.CanonicalLogin(login)
+	if canonical != "" {
+		project, err := targetProject()
+		if err != nil {
+			return "", err
+		}
+		people, err := projectNamedPeople(ctx, q, viewer, project, []string{canonical})
+		if err != nil {
+			return "", err
+		}
+		if len(people) != 0 {
+			return canonical, nil
+		}
+	}
+	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
 }
 
 func allowedActingPerson(ctx context.Context, q queryer, person string) (string, error) {

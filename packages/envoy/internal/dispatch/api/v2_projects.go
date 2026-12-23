@@ -377,8 +377,6 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
 }
 
-// projectSourcesRefusal refuses a sync of every source of the project key, read on q, where the
-// project holds none: 404 SOURCE_NOT_FOUND.
 func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
 	var held bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
@@ -390,10 +388,6 @@ func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
 	return nil
 }
 
-// sourceHeldRefusal refuses a sync of the project key's source from repo where held says the
-// project holds none: 404 SOURCE_NOT_FOUND, naming it. The sync asks it of the sources it read
-// (namedArchitectureSources), and again of each import's own load of its source
-// (importArchitectureSource), which a removal between the two leaves without one.
 func sourceHeldRefusal(key, repo string, held bool) error {
 	if !held {
 		return sourceNotFoundError(key, repo)
@@ -401,9 +395,6 @@ func sourceHeldRefusal(key, repo string, held bool) error {
 	return nil
 }
 
-// namedArchitectureSources is the sources of the project key that repos names, each owner/name
-// once, in the order they were added, read on q; a value that is no repository is 400
-// SOURCE_INPUT, and one the project holds no source from 404 SOURCE_NOT_FOUND, naming it.
 func namedArchitectureSources(ctx context.Context, q queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
 	named := make([]string, 0, len(repos))
 	for _, raw := range repos {

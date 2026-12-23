@@ -10,16 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Where a call's result comes from as the sink reads it: a wrap of errors followed to what it
-// wraps, a call outside the module read by its form (outside) or by the function it calls back
-// (callbackErrors, hookErrors), and the arguments through which such a call can run code of the
-// module (passed, Inert).
-
-// result is where result index of c, a call of the body, comes from. A wrap of errors is followed
-// to what it wraps: fmt.Errorf to its %w operands, and errors.Join to each operand; an error of a
-// call outside the module is ReadOutside where its form may carry no mapped error (outside), and
-// the error of the function it calls back where callbackErrors names it (callback); a call through
-// a func value is followed through that value (ReadFuncCall).
 func (s *Sink) result(c *ast.CallExpr, index int, as valueKind, seen map[*types.Var]bool) Origin {
 	fn := calledFunc(s.info, c)
 	if fn == nil {
@@ -104,10 +94,6 @@ func (s *Sink) result(c *ast.CallExpr, index int, as valueKind, seen map[*types.
 	return Origin{Kind: ReadResult, Value: index, Call: c}
 }
 
-// passed is each argument of c, a call that runs a function outside the module, whose value can
-// run code of the module (ReadArgument): one of a func type, read as a func value (a spread
-// slice's elements, Elements marked), and one of an interface type or of a named type of the
-// module with methods (a spread slice's by its elements' type).
 func (s *Sink) passed(c *ast.CallExpr, seen map[*types.Var]bool) []Origin {
 	var origins []Origin
 	for index, argument := range c.Args {
@@ -146,9 +132,6 @@ func ModuleMethods(t types.Type) bool {
 	return types.NewMethodSet(types.NewPointer(t)).Len() > 0
 }
 
-// moduleInterface is the interface c, a call of an interface method, calls it through, as
-// types.TypeString writes it, where that is a named interface of the module with no type
-// arguments; "" for any other.
 func (s *Sink) moduleInterface(c *ast.CallExpr) string {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok {
@@ -167,9 +150,6 @@ func ModuleInterface(t types.Type) string {
 	return types.TypeString(named, nil)
 }
 
-// outside is the error of c, a call of fn outside the module, as ReadOutside: a package-level
-// function, a method of a package-level variable of a package outside the module, or
-// context.Context's Err; ok is false for any other call.
 func (s *Sink) outside(c *ast.CallExpr, fn *types.Func) (Origin, bool) {
 	if report.InModule(fn.Pkg().Path()) {
 		return Origin{}, false
@@ -260,8 +240,6 @@ func inert(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// returnsError reports whether a method of named or of its pointer, its own or promoted, returns
-// an error.
 func returnsError(named *types.Named) bool {
 	for _, each := range []types.Type{named, types.NewPointer(named)} {
 		set := types.NewMethodSet(each)
@@ -276,19 +254,8 @@ func returnsError(named *types.Named) bool {
 	return false
 }
 
-// callbackErrors are the functions outside the module whose error is the error of the function
-// argument at the index they call, and none of their own (result): ygo's Doc.TransactE returns what
-// fn returns, after its observers, and re-raises fn's panic (crdt/doc.go transactInternal, read at
-// cybermonklabs/ygo v1.55.1-legion.26, the version go.mod's replace requires).
 var callbackErrors = map[string]int{"(*github.com/reearth/ygo/crdt.Doc).TransactE": 0}
 
-// hookErrors are the methods outside the module that run functions of the module their receiver
-// holds and answer those functions' errors beside their own (ReadHook), by FullName: ygo's
-// websocket.Server.Apply answers its OnInject hook's refusal wrapped in ErrInjectRefused, and the
-// failure of its room's load as it stands, which its persistence adapter's LoadDoc or
-// LoadDocContext and its OnLoadDocument hook make, each wrapped with %w (provider/websocket
-// inject.go Apply, server.go getOrCreateRoom, loadRoom and loadRoomDoc, read at cybermonklabs/ygo
-// v1.55.1-legion.26, the version go.mod's replace requires).
 var hookErrors = map[string][]Hook{
 	"(*github.com/reearth/ygo/provider/websocket.Server).Apply": {
 		{Field: "OnInject"},
@@ -306,7 +273,6 @@ type Hook struct {
 	Result                   int
 }
 
-// hooked reports whether c calls a method hookErrors names.
 func hooked(info *types.Info, c *ast.CallExpr) bool {
 	fn := calledFunc(info, c)
 	if fn == nil {
@@ -316,10 +282,6 @@ func hooked(info *types.Info, c *ast.CallExpr) bool {
 	return ok
 }
 
-// callback is where the error of the function argument at of c, a call of a pgx collector or of
-// a function callbackErrors names, passes comes from: pgx's own row-to functions scan into the
-// type they are instantiated with, so their error is the database's own where that type is inert;
-// any other func value is followed as ReadCallback, as a func value (FuncOrigins).
 func (s *Sink) callback(c *ast.CallExpr, at int) Origin {
 	argument := c.Args[at]
 	unread := Origin{Kind: ReadUnread, Name: "callback " + types.ExprString(argument)}
@@ -347,10 +309,6 @@ func (s *Sink) callback(c *ast.CallExpr, at int) Origin {
 	return Origin{Kind: ReadCallback, Value: at, Result: result, Call: c}
 }
 
-// wrapped is each operand c, a call of fn, wraps where fn wraps errors: fmt.Errorf's %w operands
-// (wrapOperands), and errors.Join's operands. ok is false for any other function, for a format
-// wrapOperands does not read, holds no %w or holds one with no argument left, and for errors.Join
-// given a slice.
 func (s *Sink) wrapped(c *ast.CallExpr, fn *types.Func) ([]ast.Expr, bool) {
 	switch {
 	case fn.Pkg().Path() == "errors" && fn.Name() == "Join" && fn.Signature().Recv() == nil:
@@ -375,13 +333,6 @@ func (s *Sink) wrapped(c *ast.CallExpr, fn *types.Func) ([]ast.Expr, bool) {
 	return nil, false
 }
 
-// wrapOperands is the index, among the arguments after the format of c, a call of fmt.Errorf, of
-// each argument a %w verb of the format takes, as fmt reads the format (sqltext.Printf); a %w
-// with no argument left takes the argument count, which names none. ok is false for a format that
-// is no constant, for a spread call, whose argument count is unknown, and for a format with a
-// directive that does not parse (fmt's BADINDEX and NOVERB): fmt reads on past such a directive by
-// the rules of its error recovery, a bad index taking no argument, and the census does not take
-// those rules as what the format wraps.
 func wrapOperands(info *types.Info, c *ast.CallExpr) (wraps []int, ok bool) {
 	if len(c.Args) == 0 || c.Ellipsis.IsValid() {
 		return nil, false

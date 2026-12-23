@@ -6,12 +6,6 @@ import (
 	"strings"
 )
 
-// staleSameRead is the fault of each same-read stop whose later statement's hash (a constant's,
-// or the built-statement hash of one built at run time) is no longer its function's, or one of
-// whose earlier reads no longer runs the statement the stop names for it or is gone, at the
-// function: the stop holds only the statements whose reading its reason gives. A later statement
-// built at run time is held only by the same read function, or by an earlier read whose statement
-// the same code builds, since two builders can answer two texts.
 func (c *checker) staleSameRead(sameRead map[string]map[string]SameReadStop) []finding {
 	var faults []finding
 	var code *builtCode
@@ -81,13 +75,6 @@ func (c *checker) staleSameRead(sameRead map[string]map[string]SameReadStop) []f
 	return faults
 }
 
-// sameReadFaults is the fault of each same-read stop whose held read's not-found would reach a
-// writer on a route (reader.sameReadBy: the walk runs the function that hands the writer the
-// error, and no route stop of the route holds it) while none of the earlier reads the stop leans
-// on is reached there, at the function, once for each route. An earlier read is reached where the
-// route's judge reaches it, or where judgeStep, which runs on every step before the judge (its
-// readStepTargets), reaches it and it is the write's own read again: the later read's function
-// itself, or a read the stop pins to the later read's statement.
 func (r *run) sameReadFaults(sameRead map[string]map[string]SameReadStop, reaches map[string]reach) []finding {
 	var faults []finding
 	for _, route := range slices.Sorted(maps.Keys(r.walks)) {
@@ -119,7 +106,6 @@ func (r *run) sameReadFaults(sameRead map[string]map[string]SameReadStop, reache
 	return faults
 }
 
-// orNone is each of hashes, comma-joined, or "none".
 func orNone(hashes []string) string {
 	if len(hashes) == 0 {
 		return "none"

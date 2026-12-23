@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// What a WritesStatus site writes: the codes it refuses with, and the parameters of its function
-// whose status or code it forwards to each call of the function, one hop at a time; and the
-// faults of the ServeHTTP calls the census table names.
-
-// writtenStatus is what v, a status a WritesStatus site of n writes, writes: the codes it refuses
-// with, and the parameters of n it forwards.
 func (r *reader) writtenStatus(n *node, v value) ([]code, []forward) {
 	switch v.kind {
 	case program.ReadNone:
@@ -52,10 +46,6 @@ func (r *reader) writtenStatus(n *node, v value) ([]code, []forward) {
 	return []code{unreadable}, nil
 }
 
-// returnedStatus is what n writes off the status c, a call of a function of package api, returns
-// as its result index: each of that function's returns there, read as a status, a parameter of its
-// read at the call. A call of any other function, and one met again on the same path, is a status
-// the census cannot read.
 func (r *reader) returnedStatus(n *node, c *call, index int) ([]code, []forward) {
 	callees := r.followed(c)
 	if len(callees) != 1 || !callees[0].api || r.statusFollowing[c] {
@@ -77,12 +67,6 @@ func (r *reader) returnedStatus(n *node, c *call, index int) ([]code, []forward)
 	return codes, forwards
 }
 
-// readReplayed reads each struct field of package api that holds a status a ResponseWriter wrapper
-// replays: one its WriteHeader method stores from its own parameter, unchanged. A status read off
-// it is the one the handler wrote through the wrapper, which the handler's own site counts. Every
-// other store to it must give a constant below 400, which refuses nothing; a store of anything
-// else, a WritesStatus site of its own (program.StatusSite), is a status the census cannot read
-// (replayStores, by where it stores).
 func (r *reader) readReplayed(files []*ast.File) {
 	info := r.pass.TypesInfo
 	stored := map[string]bool{}
@@ -148,9 +132,6 @@ func (r *reader) readReplayed(files []*ast.File) {
 	}
 }
 
-// storeVisit judges each store to a field visited makes, at the field it stores: an assignment, a
-// keyed element of a struct literal, and, as no value it can judge, an increment and an address
-// taken.
 func storeVisit(info *types.Info, visited ast.Node, fieldOf func(ast.Expr) string, judge func(string, token.Pos, ast.Expr, *types.Func), writer *types.Func) bool {
 	switch x := visited.(type) {
 	case *ast.AssignStmt:
@@ -184,7 +165,6 @@ func storeVisit(info *types.Info, visited ast.Node, fieldOf func(ast.Expr) strin
 	return true
 }
 
-// assignsParam reports whether fn's body assigns a parameter of its own or takes its address.
 func assignsParam(info *types.Info, fn *ast.FuncDecl) bool {
 	object, ok := info.Defs[fn.Name].(*types.Func)
 	if !ok {
@@ -216,8 +196,6 @@ func assignsParam(info *types.Info, fn *ast.FuncDecl) bool {
 	return assigned
 }
 
-// writtenCode is what v, a code whose status n writes, writes, with status the status of a code
-// whose status is the call's (statusFrom).
 func (r *reader) writtenCode(n *node, v value, status int) ([]code, []forward) {
 	if v.kind == program.ReadNone {
 		return []code{unreadable}, nil
@@ -255,8 +233,6 @@ func unionForwards(forwards, more []forward) []forward {
 	return forwards
 }
 
-// siteWrites is what a WritesStatus site of n writes. A store to a field a wrapper replays writes
-// a status it cannot read where readReplayed says so; a store to any other field writes nothing.
 func (r *reader) siteWrites(n *node, site statusSite) ([]code, []forward) {
 	if site.name == "" {
 		return r.writtenStatus(n, site.reads[0])
@@ -287,8 +263,6 @@ func (r *reader) siteWrites(n *node, site statusSite) ([]code, []forward) {
 	return []code{unreadable}, nil
 }
 
-// passedTo is what n writes at c, a call of a function that forwards f: the codes it refuses with
-// at the call, and the parameters of its own it forwards on.
 func (r *reader) passedTo(n *node, c *call, f forward) ([]code, []forward) {
 	var args []ast.Expr
 	if n.api && c.expr != nil && !c.expr.Ellipsis.IsValid() {
@@ -297,9 +271,6 @@ func (r *reader) passedTo(n *node, c *call, f forward) ([]code, []forward) {
 	return r.passedArgs(n, args, f)
 }
 
-// passedArgs is passedTo for a call, with its arguments args (none for a call the census reads no
-// argument of). A code read off the value a constructor returned in n is the constructor's
-// refusal, which n already makes at the constructor's call (classify).
 func (r *reader) passedArgs(n *node, args []ast.Expr, f forward) ([]code, []forward) {
 	if f.param >= len(args) {
 		return []code{unreadable}, nil
@@ -321,10 +292,6 @@ func (r *reader) passedArgs(n *node, args []ast.Expr, f forward) ([]code, []forw
 	return r.writtenCode(n, r.origin(n, sink.CodeOf(args[f.param])), status)
 }
 
-// readForwards reads, for each function, the statuses and the codes its parameters hold that it
-// writes: at a WritesStatus site of its own, or passed to a function that forwards them on. A
-// call that is a WritesStatus site of its own reads its status there, so the functions it runs
-// add nothing to it.
 func (r *reader) readForwards() {
 	for changed := true; changed; {
 		changed = false
@@ -352,8 +319,6 @@ func (r *reader) readForwards() {
 	}
 }
 
-// staleServeHTTP is the fault of each call Census.ServeHTTP names that the program does not hold:
-// a function it does not hold, or one with no ServeHTTP site of that ordinal.
 func (c *checker) staleServeHTTP(table Census) []finding {
 	var faults []finding
 	for key := range table.ServeHTTP {

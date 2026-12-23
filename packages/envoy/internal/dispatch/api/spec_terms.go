@@ -363,8 +363,6 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
 	}
-	// The rows are read here rather than in a pgx.ForEachRow callback, which no walk of the capability
-	// census enters, so an extraction's refusal counts where specform makes it.
 	defer rows.Close()
 	for rows.Next() {
 		var (

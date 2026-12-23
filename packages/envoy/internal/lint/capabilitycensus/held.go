@@ -11,13 +11,8 @@ import (
 	"strings"
 )
 
-// holdings is what each stop holds, by its stop ("walk <name>", "route <route> <name>", "returns
-// <name>", "notfound <name>", "writer <name>", "atcall <name>", "value <name>" for an entry of
-// Census.ValueMethods, "unread <kind>" for the origin pins, or "readfirst <route>" for a read-first
-// line) and item, with each item's count (Census.Held).
 type holdings map[string]map[string]int
 
-// text is h as Census.Held writes it: one line per item, sorted.
 func (h holdings) text() string {
 	var lines []string
 	for stop, items := range h {
@@ -29,17 +24,6 @@ func (h holdings) text() string {
 	return strings.Join(lines, "")
 }
 
-// heldStop is one stop whose holdings Census.Held pins: its line's stop, how a finding names it,
-// the functions it names, the route its walk runs under ("" for a walk or a writer stop), the
-// caller of each call that enters it (none for a writer), the functions whose tests of an error it
-// holds (testers; none for a writer or an at-call rule), and whether it is a Drops stop, which
-// holds besides each panic and send of its own body (leaves), or the returns of a function of a
-// Holds walk or route stop, which hold each unread origin of an error it returns (stopReturns),
-// once for the function whatever routes stop at it. reads marks a stop that holds the reads'
-// not-founds beneath it: a walk and a writer stop, and, in place of a route stop and an at-call,
-// which hold none, the not-found stop of their function (notFound), once for it whatever routes
-// stop at it or name it at-call, which holds nothing else. unreadWrites is a walk or a route
-// stop's UnreadWrites.
 type heldStop struct {
 	key, named, route               string
 	nodes                           []*node
@@ -49,11 +33,6 @@ type heldStop struct {
 	unreadWrites                    map[string]string
 }
 
-// heldStops is every stop whose holdings Census.Held pins: each walk and route stop of table that
-// names a function the program holds, the returns of each function of a Holds one, each writer,
-// and each rule a judge or judgeStep names at-call, which holds what its at-call answers for. A
-// walk stop holds the tests of the functions that a route's walk or routeLayers' reaches it from,
-// a route stop those that its route's walk reaches it from.
 func (r *run) heldStops(table Census) []heldStop {
 	var held []heldStop
 	mapped := slices.Collect(maps.Values(r.walks))
@@ -106,8 +85,6 @@ func (r *run) heldStops(table Census) []heldStop {
 	return held
 }
 
-// reaching is each function a walk of walks ran from which that walk reaches a function named
-// name: one with a call that can run it, and each that calls or declares one of those in the walk.
 func reaching(name string, walks []*walk) map[*node]bool {
 	found := map[*node]bool{}
 	for _, w := range walks {
@@ -132,8 +109,6 @@ func reaching(name string, walks []*walk) map[*node]bool {
 	return found
 }
 
-// index reads, once, each function w ran by the name of each function a call of its can run
-// (runs), and the functions that call or declare each function it ran.
 func (w *walk) index() {
 	if w.into != nil {
 		return
@@ -164,8 +139,6 @@ func (w *walk) index() {
 	}
 }
 
-// callersOf is the caller of each call of a function named name that a function of the program
-// makes.
 func (r *run) callersOf(name string) []*node {
 	var callers []*node
 	for _, n := range r.c.all {
@@ -178,8 +151,6 @@ func (r *run) callersOf(name string) []*node {
 	return callers
 }
 
-// routeCallersOf is the caller of each call of a function named name that a function the walk
-// from route's handler ran makes.
 func (r *run) routeCallersOf(route, name string) []*node {
 	var callers []*node
 	if w := r.walks[route]; w != nil {
@@ -194,8 +165,6 @@ func (r *run) routeCallersOf(route, name string) []*node {
 	return callers
 }
 
-// runs reports whether c can run a function named name: one the program resolves it to, or the
-// one its syntax names, which is all a call the summary keeps nothing of has.
 func (c *call) runs(name string) bool {
 	if c.called != nil && funcName(c.called.Origin()) == name {
 		return true
@@ -203,11 +172,6 @@ func (c *call) runs(name string) bool {
 	return slices.ContainsFunc(c.callees, func(callee *node) bool { return callee.name == name })
 }
 
-// holdings is what each stop holds now, with the origin pins where the table names the origins'
-// kinds (originHoldings) and the entries of Census.ValueMethods (valueHoldings), and the faults
-// of each stop whose holdings are not those table.Held pins for it, of each origin kind with no
-// reason or each reason of a kind held nowhere, and of each line of table.Held that the census
-// cannot read or that pins what no stop holds.
 func (r *run) holdings(table Census) (holdings, []finding) {
 	pinned, faults := pinnedHoldings(table.Held)
 	held := holdings{}
@@ -265,15 +229,8 @@ func (r *run) holdings(table Census) (holdings, []finding) {
 	return held, faults
 }
 
-// originKey begins the stop of an origin pin's line (Census.Held).
 const originKey = "unread "
 
-// originHoldings is what the origin pins hold: under "unread <kind>" (originKind), each origin
-// that a function of a site stop of the code the census cannot read hands a writer and that the
-// census reads as an unread code, as "<holder> <origin>" by the function whose own body holds it,
-// with the number of those site stops whose function hands it on. A pair is pinned once whatever
-// stops reach it, since an origin is a fact of the function that holds it, so a new pair, or one
-// that newly reaches a stop, differs from its pin.
 func (r *run) originHoldings() holdings {
 	held := holdings{}
 	for _, name := range slices.Sorted(maps.Keys(r.stops.site)) {
@@ -301,9 +258,6 @@ func (r *run) originHoldings() holdings {
 	return held
 }
 
-// originKind is the kind of an unread origin: the text unreadText names it by, without its result
-// types, so the origins of one function outside the module, one type, one variable or one form
-// of the census's reading are one kind, whose reason Census.Origins gives once.
 func originKind(leaf value) string {
 	text := unreadText(leaf)
 	if at := strings.Index(text, " ("); at >= 0 {
@@ -316,7 +270,6 @@ const heldAdvice = "A stop holds only what Census.Held pins for it (capabilityce
 	"(call the predicate that decides it from the judge, or name it at-call with ruleAtCallOf), and pin a line, a caller or a caller's test of an error among them, " +
 	"only where the stop's reason holds for it; " + heldOutVar + "=<path> writes the lines the census finds"
 
-// differing is each item of from whose count other does not hold, with its count.
 func differing(from, other map[string]int) string {
 	var texts []string
 	for _, item := range slices.Sorted(maps.Keys(from)) {
@@ -330,7 +283,6 @@ func differing(from, other map[string]int) string {
 	return strings.Join(texts, ", ")
 }
 
-// pinnedHoldings reads held, Census.Held's lines, and the fault of each line it cannot read.
 func pinnedHoldings(held string) (holdings, []finding) {
 	pinned := holdings{}
 	var faults []finding
@@ -356,17 +308,6 @@ func pinnedHoldings(held string) (holdings, []finding) {
 	return pinned, faults
 }
 
-// heldBy is what stop holds: each refusal made in the functions it names and in every function the
-// walk reaches beneath them under every other stop, where the walk admits each type some route
-// admits (run.routeTypes), by function and code, a read's not-found only where it reaches a writer
-// through the stop: a function the walk reached beneath it hands the writer the read's error, or
-// the stop's own function returns it (returnedNotFounds); each call that enters it, by caller;
-// each test of an error its testers make (callerTests) whose sentinel or type maps to a code one of
-// those refusals carries, or each where one of them has a code the census cannot read, by
-// function, form and sentinel or type; and for a Drops stop, each panic and send of its function's
-// own body (leaves). The returns of a Holds stop's function hold each unread origin of an error it
-// returns (stopReturns), and nothing else. A route stop's walks read a parameter of its functions
-// at the calls its route's walk makes into them (cameFrom), not at every call of the program.
 func (r *run) heldBy(stop heldStop) map[string]int {
 	items := map[string]int{}
 	if stop.returns {
@@ -381,8 +322,6 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 	w.pinning = true
 	maps.Copy(w.converted, r.routeTypes)
 	w.cameFrom(r.walks[stop.route], stop.nodes)
-	// The walk stops at a literal a walk stop's function declares (run.stopped), and such a literal,
-	// a wrapper the function returns among them, is beneath the stop all the same.
 	var enter func(n *node)
 	enter = func(n *node) {
 		if !w.visited[n] {
@@ -435,13 +374,6 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 	return items
 }
 
-// cameFrom gives w, the walk beneath a route stop, the calls route, the walk from that route's
-// handler, made into each function of nodes, so a call through one of their parameters reads what
-// those calls pass (paramCallees) and not what every call of the program passes: another route's
-// call of a shared function hands it what this route never does. A function route entered by a
-// call whose arguments it does not read there (one through a stored or a startup value, which
-// runs it with no argument the walk names), or by none, keeps no calls, so its parameters are still
-// read at every call of the program. A nil route, a walk or a writer stop's, gives none.
 func (w *walk) cameFrom(route *walk, nodes []*node) {
 	if route == nil {
 		return
@@ -455,18 +387,11 @@ func (w *walk) cameFrom(route *walk, nodes []*node) {
 	}
 }
 
-// callerTest is one test of an error a function's own body makes against a package-level error
-// or a type an error writer maps to a refusal (readMappings): "<form> <sentinel or type>", and the
-// codes what it tests maps to.
 type callerTest struct {
 	what  string
 	codes []code
 }
 
-// callerTests is each test of an error n's own body makes against a package-level error or a type
-// an error writer maps to a refusal: errors.Is, errors.As, == and !=, a case of a switch on a value
-// (as ==), a type switch's case and a type assertion. A function of another package, read from its
-// summary alone, holds none the census can tell by its form.
 func (r *reader) callerTests(n *node) []callerTest {
 	if tests, read := r.tests[n]; read {
 		return tests
@@ -535,27 +460,16 @@ func (r *reader) callerTests(n *node) []callerTest {
 	return tests
 }
 
-// heldRefusal is one code of a refusal a function's body makes, and whether it is a read's
-// not-found.
 type heldRefusal struct {
 	code code
 	read bool
 }
 
-// readPlace is where a read of one row is made: its function, and its place there (NoPos for a
-// function read from its summary alone, which keeps none).
 type readPlace struct {
 	in *node
 	at token.Pos
 }
 
-// refusalsOf is each code of each refusal n's own body makes, once per place and code, as the
-// inventory counts a rule's: w.made for a function of package api, and for one of another package
-// its refusals less the site stops. A constructor's or a writer's are its caller's, so they count
-// only where n is the stopped function itself, or the walk reached it through a call that does not
-// name it (dispatchedTo). Where reaches is given, a read's not-found counts only where reaches
-// holds for it, once for each place it is read: a function read from its summary alone keeps no
-// place of its reads, so its not-founds of one code count once.
 func (w *walk) refusalsOf(n *node, stopped bool, reaches func(n *node, read made) bool) []heldRefusal {
 	type place struct {
 		at   token.Pos

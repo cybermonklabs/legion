@@ -224,7 +224,7 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if err := sightClassRefusal(route, caller.viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	if route.Sight != sightPath || s.heldByTheHiddenTargetCheck(route) {
+	if route.Sight != sightPath && route.Sight != sightProjectSettings || s.heldByTheHiddenTargetCheck(route) {
 		return layerJudgement{marked: ctx}, nil
 	}
 	if sightLeavesToTheHandler(route, caller.human) || sightServesUnread(route, caller.viewer,
@@ -243,7 +243,6 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 type stepTargetRead uint8
 
 const (
-	// These positions preserve rules a handler runs before its first target read.
 	targetsRead stepTargetRead = iota
 	targetUnread
 	targetUnreadInHandler

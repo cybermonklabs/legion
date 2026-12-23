@@ -4,12 +4,6 @@ import (
 	"maps"
 )
 
-// The route stops (Census.Routes): the (route, entry) and (route, rule) pairs the census does not
-// count on a route, each with its reason, gathered for each route from the stops of the work it
-// runs.
-
-// routeStops are the (route, entry) and (route, rule) pairs the census does not count on that
-// route, each with its reason.
 var routeStops = map[string]map[string]RouteStop{
 	"PATCH /api/v2/issues/{key}":   issuePatchStops,
 	"PATCH /api/v2/asks/{id}":      withStops(runOnlyWrites, documentGraphWrites),
@@ -96,9 +90,6 @@ var routeStops = map[string]map[string]RouteStop{
 	"POST /api/v2/agents/{session_id}/artifacts": uploadStops,
 }
 
-// approvalRequestStops are the entries and rules POST /api/v2/artifacts/{id}/approval-requests
-// reaches that no input of a step and no row a write of this server stores can make refuse, or
-// whose refusal is no answer of the call.
 var approvalRequestStops = map[string]RouteStop{
 	"api.server.approvalIssueCoverage": {Kind: Drops, Reason: "the coverage the answer carries, which approvalCoverage reads before the request's transaction: " +
 		"a read of it that fails is logged there and answers read false, and the request is recorded all the same, so no refusal beneath it is the call's answer"},
@@ -120,8 +111,6 @@ const (
 		"gone, over nodes the server builds from the row it removes and the person who removes it"
 )
 
-// withStops is the union of each route stop map of stops, a later map's stop in place of an
-// earlier one's of the same function.
 func withStops(stops ...map[string]RouteStop) map[string]RouteStop {
 	union := map[string]RouteStop{}
 	for _, each := range stops {
@@ -130,17 +119,11 @@ func withStops(stops ...map[string]RouteStop) map[string]RouteStop {
 	return union
 }
 
-// commentCreateStops are the entries of a comment's create that no input of a step and no row a
-// write of this server stores can make refuse: the follow a session's reply in an ask's thread
-// writes.
 var commentCreateStops = map[string]RouteStop{
 	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the follow of the ask a session's reply joins (asks.PlanFollowAuthor): the writer's own follow, over nodes the server builds; " +
 		"and " + askBlockFollowReason},
 }
 
-// commentEditStops are the entries and rules of PATCH /api/v2/comments/{id} that no input of a
-// step and no row a write of this server stores can make refuse: the If-Match an edit of the body
-// alone is held to.
 var commentEditStops = map[string]RouteStop{
 	"api.commentBodyPrecondition": {Kind: Holds, Reason: ifMatchReason},
 	"api.readCommentBody":         {Kind: Holds, Reason: ifMatchReason},
@@ -150,31 +133,21 @@ var commentEditStops = map[string]RouteStop{
 		newerContentReason},
 }
 
-// commentDeleteStops are the entries of DELETE /api/v2/comments/{id} that no input of a step and
-// no row a write of this server stores can make refuse.
 var commentDeleteStops = map[string]RouteStop{
 	"refs.PlanItemIndex": {Kind: Holds, Reason: "the delete's clear indexes the empty body it leaves (clearDeletedPostBody), which it cannot refuse"},
 }
 
 const ifMatchReason = "PATCH passes editCommentAs no If-Match, so only PUT /api/v2/comments/{id}/body holds the edit to the body read under one"
 
-// newerContentReason is why no stop's write of a document can refuse DOC_NEWER_CONTENT for a step:
-// ARCHITECTURE.md's capability invariant plans and judges no refusal that only stored state no
-// write of this server produces can cause.
 const newerContentReason = "DOC_NEWER_CONTENT (docs.newerContent) refuses a stored tree that holds an element this build does not know, which only " +
 	"a newer build's write leaves while two builds serve one database: stored state no write of this server produces"
 
-// architectureImportReason is why the census does not count an architecture source's import on
-// the sync route: its refusals never reach the call's answer.
 const architectureImportReason = "the import of the project's sources (architecture.Importer.Sync, SyncProject), which answers how each ended (architectureImport) " +
 	"and no error: a failure the import records on the source's row (last_error) the route answers 200 with the row; one it could not record is logged " +
 	"(logUnrecordedImport) and answered 500, a failed write and no refusal; and a source it found gone the handler refuses itself, through sourceHeldRefusal, " +
 	"which the judge reaches (namedArchitectureSources), or with syncProjectSources' own 404. Its writes are the source's rows, its snapshots, the " +
 	"components, their dependencies and facts, and the owner locks, events and display trees that record them, whose failure it records or logs as above"
 
-// architectureImportUnread pins the code of each function beneath an architecture source's import
-// whose writes the census cannot read: the owner locks and events, and the display trees'
-// partitions, that architectureImportReason names (UnreadWrites).
 var architectureImportUnread = map[string]string{
 	"events.Broker.QueueAppendWithLogins":                           "ca8c1a5908990de8",
 	"events.lockEventOwner":                                         "1ab14c505aee1f65",
@@ -186,9 +159,6 @@ var architectureImportUnread = map[string]string{
 	"the function literal #1 in store.withTextTreePartitionKey":     "63bdaf924fbb7bb1",
 }
 
-// runOnlyWrites are the run-only graph writes graphstore.PlanChangedForRun plans, directly or
-// through planCommentChangedForRun and planMessageChangedForRun: the zero write for a call made
-// for no going run, as the withinGoingRun stop assumes.
 var runOnlyWrites = map[string]RouteStop{
 	"graphstore.PlanChangedForRun": {Kind: Holds, Reason: runOnlyReason},
 	"graphstore.QueueNodes":        {Kind: Holds, Reason: runOnlyReason},
@@ -197,10 +167,6 @@ var runOnlyWrites = map[string]RouteStop{
 
 const runOnlyReason = "a run-only graph write graphstore.PlanChangedForRun plans, which writes nothing for a call made for no going run"
 
-// documentGraphWrites are the graph writes beneath the document work of the PATCH routes of issues,
-// asks and comments and of DELETE /api/v2/comments/{id}, beside their run-only write
-// (runOnlyWrites): the nodes a document's version and its asks' answers write, and the facts an
-// ask's answer states on its node.
 var documentGraphWrites = map[string]RouteStop{
 	"graphstore.QueueNodes":  {Kind: Holds, Reason: runOnlyReason + "; and " + documentNodesReason},
 	"graphstore.QueueCaused": {Kind: Holds, Reason: runOnlyReason + "; and " + answerFactsReason},
@@ -221,11 +187,6 @@ const (
 		"(settlement.appendEvents), over the nodes documentNodesReason names"
 )
 
-// issuePatchStops are the run-only graph writes of PATCH /api/v2/issues/{key} and those beneath
-// its document work (runOnlyWrites, documentGraphWrites), and the entries and rules of its close,
-// its reopen, the marked status write and the outage route's end it shares a core with that no
-// input of a step and no row a write of this server stores can make refuse, or whose refusal is no
-// answer of the call.
 var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]RouteStop{
 	"docs.documentOwner": {Kind: Holds, Reason: "it reads the owner of each of the issue's own documents, which the write lists in its transaction " +
 		"under the issue's owner lock, the lock a document's removal takes before it deletes the row (removeArtifact), so a listed row stands " +
@@ -338,28 +299,17 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"a PATCH sets none, so no step reaches it"},
 })
 
-// reopenSpecFormReadsReason is why the census does not count the reads of the versions a reopen
-// judges each withdrawn approval request it restores by (openRestoredRequests).
 const reopenSpecFormReadsReason = "the reads of the versions a reopen's judgment of each withdrawn approval request it restores names, whose errors the reopen " +
 	"returns: they refuse only a version a request names that no row holds, stored state no write of this server produces; and " + issueDescendantsRow
 
-// issueDescendantsRow is why the read of the issues under a spec's root (refs.IssueDescendants)
-// has no not-found, though no stop table can pin its statement.
 const issueDescendantsRow = "the read of the issues under the spec's root (refs.IssueDescendants) answers one row: its select over the recursive WITH is " +
 	"coalesce(array_agg(key order by key), '{}') with no GROUP BY, an aggregate, which answers one row over no rows too; its text takes the visibility " +
 	"terms VisibleKind builds from stored kinds, which no hash of code holds, so Census.Built cannot pin it, and its not-found stays pinned here"
 
-// specFormParseReason is why the census does not count the parse of The Spec's stored texts
-// (specform.ExtractStoredDocument) on a route that judges them by the form of The Spec.
 const specFormParseReason = "its one error is the UnreadableError of a stored text the parser refuses, or of one that declares a schema version this " +
 	"build does not read (specform.UnreadableError, pmdoc.AdmitDeclared), which each of its callers keeps as a finding or an unread document of " +
 	"the judgment and never returns (specFormJudge.read, SpecForm.approvedSpecTexts, definitionJoins), so no refusal of the parse is an answer"
 
-// issueCreateStops are the entries and rules of POST /api/v2/issues that no input of a step and no
-// row a write of this server stores can make refuse: the nodes the server builds for the issue and
-// its spec, the commit of the empty document of a create with no spec, the existence read of the
-// issue its advances name, which the create inserted before, and the outage route's join, which
-// only the hooks of an outage create reach.
 var issueCreateStops = map[string]RouteStop{
 	"graphstore.QueueNodes":  {Kind: Holds, Reason: issueCreateNodesReason + "; and " + documentNodesReason},
 	"graphstore.QueueCaused": {Kind: Holds, Reason: issueCreateNodesReason},
@@ -377,9 +327,6 @@ var issueCreateStops = map[string]RouteStop{
 
 const issueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"
 
-// commentNodeWrites are the graph writes of a comment: its author node, and its own node, whose
-// visibility the going tool sets no input for (dispatch_comment and dispatch_suggest declare no
-// visibility, though the comment body takes one).
 var commentNodeWrites = map[string]RouteStop{
 	"graphstore.QueueAuthored": {Kind: Holds, Reason: "the author node of a comment, over a node the server builds"},
 	"graphstore.QueueNodes": {Kind: Holds, Reason: "the comment's own node (queueCommentRow), whose visibility the going tool sets no input for; and " +
@@ -389,16 +336,11 @@ var commentNodeWrites = map[string]RouteStop{
 	"graphstore.CheckVisibilityAdmitted": {Kind: Holds, Reason: "commentStored's check of the comment's own node, whose visibility the going tool sets no input for"},
 }
 
-// messageCreateStops are the entries of a message's create that no input of a step and no row a
-// write of this server stores can make refuse: the message's own node.
 var messageCreateStops = map[string]RouteStop{
 	"graphstore.QueueNodes":  {Kind: Holds, Reason: messageNodeReason},
 	"graphstore.QueueCaused": {Kind: Holds, Reason: messageNodeReason},
 }
 
-// messageReplyStops are the entries and rules of a delivery reply that no input of a step and no
-// row a write of this server stores can make refuse: the reply's own node, the node of the session
-// the answered attempt reached, and the answer to a definition's side question.
 var messageReplyStops = map[string]RouteStop{
 	"graphstore.QueueNodes":           {Kind: Holds, Reason: messageNodeReason},
 	"graphstore.QueueCaused":          {Kind: Holds, Reason: messageNodeReason},
@@ -408,15 +350,11 @@ var messageReplyStops = map[string]RouteStop{
 		"this route's path names a message (requireMessageV2), and no definition's id names one"},
 }
 
-// messageCorrectionStops are the rules of an edit and a delete of a message that only stored state
-// no write of this server produces can make refuse: the read of the thread its event names.
 var messageCorrectionStops = map[string]RouteStop{
 	"api.loadMessageReplyParent": {Kind: Holds, Reason: "the thread of a stored issue message, read for its correction's event: its in_reply_to " +
 		"names a message of its own issue, which its create held it to, and no write of this server moves or removes a message"},
 }
 
-// messageDeleteStops are the entries of a message's delete that no input of a step can make
-// refuse: the index of the body the delete clears.
 var messageDeleteStops = map[string]RouteStop{
 	"refs.PlanItemIndex": {Kind: Holds, Reason: "the delete indexes the body it clears, an empty text, which no plan of an index refuses"},
 }
@@ -430,9 +368,6 @@ const (
 
 const askTransitionReason = "a graph write of the ask transition (QueueCaused over the held facts, the asks' node writes), over a node and words the server builds"
 
-// askCreateStops are the entries of an ask create that no input of a step and no row a write of
-// this server stores can make refuse: the ask's node and the asker's follow, which the server
-// builds.
 var askCreateStops = map[string]RouteStop{
 	"graphstore.QueueNodes":  {Kind: Holds, Reason: askCreateNodesReason + "; and " + documentNodesReason},
 	"graphstore.QueueCaused": {Kind: Holds, Reason: askCreateNodesReason + "; and " + answerFactsReason},
@@ -450,10 +385,6 @@ const (
 	askFollowReason = "the follower's node and the followed_by the follow states on the ask's node, which the server builds from the path's ask and session; the route's body sets no value of either"
 )
 
-// uploadStops are the entries of an upload (storeArtifact) that no input of a step can make
-// refuse, on each of its three routes: the new artifact's node, which the server builds; the
-// commit of an empty document's seed; and the answer's read of the row, which reads no text and no
-// blocks.
 var uploadStops = map[string]RouteStop{
 	"docs.QueueNewArtifact": {Kind: Holds, Reason: "the new artifact's node, which the server builds from the owner the path names, the slug it mints and the writer it resolves: " +
 		"dispatch_artifact sets no visibility"},
@@ -471,9 +402,4 @@ var uploadStops = map[string]RouteStop{
 
 const uploadAnswerReason = "the upload's answer reads its row with no include (answerUploadV2), so it reads no document text and no blocks"
 
-// artifactVersionDeleters are the holders of the module's deletes of artifact_versions: the
-// constant versions.DeleteVersionsOf at its declaration, named by its package's path so no other
-// package named versions holds it, and artifactRemovalClears, which sends it. The fold reads each
-// use of the constant as a statement of the function that uses it, so a function other than
-// artifactRemovalClears that sends it still breaks the claim.
 var artifactVersionDeleters = []string{"api.artifactRemovalClears", "github.com/sjawhar/envoy/internal/dispatch/versions.DeleteVersionsOf"}

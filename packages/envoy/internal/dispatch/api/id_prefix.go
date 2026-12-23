@@ -131,7 +131,6 @@ func (s *server) resolveShortIDs(
 	if blockID == "" {
 		return nil, nil
 	}
-	// A block prefix must reveal nothing about a document the caller cannot read.
 	document, err := documentRefKey(ctx, q, path.PathValue("id"), viewer.Projects)
 	if err != nil || document == "" {
 		return nil, err

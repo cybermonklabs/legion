@@ -49,9 +49,6 @@ var origins = &analysis.Analyzer{
 	},
 }
 
-// TestACallOfAnotherPackageKeepsItsErrorAsACallOfItsOwnPackageDoes: a call of a function of another
-// package that answers a plain error is kept with the translation its check makes, as a call of an
-// equal function of the caller's own package is.
 func TestACallOfAnotherPackageKeepsItsErrorAsACallOfItsOwnPackageDoes(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), keptCalls, "github.com/sjawhar/envoy/internal/offsets")

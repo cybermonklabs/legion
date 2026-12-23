@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The capability census decides its module-wide conditions in the test pass of package api over
-// the packages that pass loads, so internal/dispatch/api/served_test.go blank-imports each package
-// the served binary links that package api does not. These tests hold that list to the binary as
-// packages/envoy/docker/Dockerfile builds it, the one build of ./cmd/dispatch whose output the
-// image copies: its GOOS, cgo setting and tags, for each architecture the image is built for
-// (servedArches). The Dockerfile's other builds of ./cmd/dispatch, such as the acceptance stage's
-// test-hooks server, serve no deployment.
-
 const (
 	servedModule   = "github.com/sjawhar/envoy"
 	servedAPI      = servedModule + "/internal/dispatch/api"
@@ -32,12 +24,8 @@ const (
 	servedTestFile = "internal/dispatch/api/served_test.go"
 )
 
-// servedArches are the architectures the binary is read for: the Dockerfile takes GOARCH from the
-// builder (`$(go env GOARCH)`), and the image is built on builders of each.
 var servedArches = []string{"amd64", "arm64"}
 
-// servedBuild is how the Dockerfile builds ./cmd/dispatch: its GOOS, its cgo setting, its build
-// tags and the file it writes (-o).
 type servedBuild struct {
 	goos   string
 	cgo    bool
@@ -45,12 +33,6 @@ type servedBuild struct {
 	output string
 }
 
-// readServedBuild reads the one go build of ./cmd/dispatch in dockerfile whose output a COPY
-// --from of the Dockerfile copies, a RUN command whose continued lines it joins and whose &&
-// steps it splits: the settings before go (CGO_ENABLED and GOOS, which must be literal, and
-// GOARCH, which servedArches stand for) and its flags (-ldflags, whose value names no package, -o,
-// -tags, literal, and -trimpath). It fails on no such build, on more than one, and on a setting, a
-// flag or a variable of any build of ./cmd/dispatch it cannot read.
 func readServedBuild(dockerfile string) (servedBuild, error) {
 	copied := copiedPaths(dockerfile)
 	var found []servedBuild
@@ -79,7 +61,6 @@ func readServedBuild(dockerfile string) (servedBuild, error) {
 	return servedBuild{}, fmt.Errorf("the Dockerfile copies the output of %d go builds of ./cmd/dispatch, and the served configuration is the one build's", len(found))
 }
 
-// copiedPaths is each source path a COPY --from instruction of dockerfile copies.
 func copiedPaths(dockerfile string) map[string]bool {
 	copied := map[string]bool{}
 	for _, line := range strings.Split(dockerfile, "\n") {
@@ -152,7 +133,6 @@ func readBuildStep(words []string, at int) (servedBuild, error) {
 	return each, nil
 }
 
-// runCommands is each RUN instruction of dockerfile, its continued lines joined.
 func runCommands(dockerfile string) []string {
 	var commands []string
 	var current strings.Builder
@@ -177,7 +157,6 @@ func runCommands(dockerfile string) []string {
 	return commands
 }
 
-// splitSteps splits command at each && outside quotes and command substitutions.
 func splitSteps(command string) []string {
 	var steps []string
 	depth, quoted, start := 0, byte(0), 0
@@ -202,8 +181,6 @@ func splitSteps(command string) []string {
 	return append(steps, command[start:])
 }
 
-// shellWords splits step at spaces outside quotes and command substitutions, keeping quotes off
-// a word that is quoted whole.
 func shellWords(step string) []string {
 	var words []string
 	var word strings.Builder
@@ -239,9 +216,6 @@ func shellWords(step string) []string {
 	return words
 }
 
-// servedPackages is each package of the module the package at command links under build for
-// arch, read from the module's files at root with go/build, and for each the module's packages it
-// imports.
 func servedPackages(root, command string, configured servedBuild, arch string) (map[string][]string, error) {
 	context := build.Default
 	context.GOOS, context.GOARCH, context.CgoEnabled, context.BuildTags = configured.goos, arch, configured.cgo, configured.tags
@@ -268,13 +242,11 @@ func servedPackages(root, command string, configured servedBuild, arch string) (
 	return linked, nil
 }
 
-// servedImport is one import of served_test.go and its line.
 type servedImport struct {
 	path string
 	line int
 }
 
-// readServedImports reads the imports of served_test.go's text.
 func readServedImports(text string) ([]servedImport, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, servedTestFile, text, parser.ImportsOnly)
@@ -292,12 +264,6 @@ func readServedImports(text string) ([]servedImport, error) {
 	return imports, nil
 }
 
-// servedLinkFaults is each difference between the packages the binary links (linked, each with
-// the module's packages it imports) and served_test.go's imports: a package the binary links that
-// package api does not link and that does not import package api, which served_test.go must
-// import, and an import of served_test.go that is no such package. A package that imports package
-// api is read by the census's pass of cmd/dispatch instead, since no file of package api can
-// import it.
 func servedLinkFaults(linked, apiLinked map[string][]string, imports []servedImport, configuration string) []string {
 	reaches := map[string]bool{}
 	var reachesAPI func(path string, seen map[string]bool) bool
@@ -342,8 +308,6 @@ func servedLinkFaults(linked, apiLinked map[string][]string, imports []servedImp
 	return faults
 }
 
-// TestServedTestFileListsTheServedPackages holds served_test.go to the served binary, for each
-// architecture of the image.
 func TestServedTestFileListsTheServedPackages(t *testing.T) {
 	t.Parallel()
 	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "..", ".."))
@@ -379,8 +343,6 @@ func TestServedTestFileListsTheServedPackages(t *testing.T) {
 	}
 }
 
-// TestTheServedBuildIsReadOrRefused drives readServedBuild and servedLinkFaults with each case
-// that must fail and the cases that pass.
 func TestTheServedBuildIsReadOrRefused(t *testing.T) {
 	t.Parallel()
 	const good = "RUN build=x \\\n    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \\\n    go build -ldflags \"-X main.c=${C} $build\" -o /out/envoy-dispatch ./cmd/dispatch \\\n    && CGO_ENABLED=0 GOOS=linux go build -o /out/l ./cmd/listener\n"

@@ -118,8 +118,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	actor := caller.actor
 	warnOfALoneCR(r, "labels", input.Labels...)
-	// A server built with no store, as the router's tests build one, answers a create that its
-	// checks refuse before any read.
 	var pool queryer
 	if s.deps.Store != nil {
 		pool = s.deps.Store.Pool
@@ -578,8 +576,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
 }
 
-// possibleDuplicateError is the refusal of an unforced create whose near-copy gate found issues it
-// nearly copies: the candidates its 409 POSSIBLE_DUPLICATE names (issueDuplicateError).
 type possibleDuplicateError struct {
 	candidates []model.DuplicateCandidate
 }
@@ -588,14 +584,10 @@ func (e *possibleDuplicateError) Error() string {
 	return fmt.Sprintf("possible duplicate of %s: %s", e.candidates[0].Key, e.candidates[0].Title)
 }
 
-// body is the refusal's answer, with code its version's name of POSSIBLE_DUPLICATE.
 func (e *possibleDuplicateError) body(code string) issueDuplicateError {
 	return issueDuplicateError{Candidates: e.candidates, Code: code, Error: e.Error()}
 }
 
-// nearCopyRefusal is the refusal outcome, a near-copy gate's settled answer, makes: a
-// *possibleDuplicateError holding the candidates it refuses, and nil for an outcome that refuses
-// none, which is every forced create's and an external create's.
 func nearCopyRefusal(outcome nearCopyOutcome) error {
 	if len(outcome.Refuse) == 0 {
 		return nil
@@ -603,13 +595,6 @@ func nearCopyRefusal(outcome nearCopyOutcome) error {
 	return &possibleDuplicateError{candidates: outcome.Refuse}
 }
 
-// readCreateParent reads the parent that a create names, on q: the project of that issue and its
-// assignee. A parent may be an issue of any project. caller is the one project the request's
-// credential names, empty for a credential that names none. A parent that no issue holds answers
-// parentNotFound. A credential that names one project is asked about the parent again here, as
-// the lock step asked before (lockIssueDependencyWrite): the write reads it under its locks, and
-// this read is the final check. A parent of a private project that the credential does not name
-// answers parentNotFound too, as a parent that does not exist.
 func readCreateParent(ctx context.Context, q queryer, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string
@@ -632,11 +617,6 @@ func readCreateParent(ctx context.Context, q queryer, caller, parent string) (st
 	return project, assignee, nil
 }
 
-// createParentStatusConflict is the parent-status rule's refusal, as rule holds it, of a create
-// under parentKey: the parent and the issues above it read on q (readRuleChain), against the new
-// issue (createParentConflict). The write reads them under the deployment dependency lock it took
-// first, and a capability check of the create reads them as they stand, as it takes no lock. With
-// the rule off it reads nothing.
 func createParentStatusConflict(ctx context.Context, q queryer, rule ParentStatusRule, parentKey string) error {
 	if !rule.On() {
 		return nil

@@ -123,6 +123,7 @@ type requestBody struct {
 	Optional    bool
 	Opaque      string
 	TextChecked bool
+	Sensitive   bool
 }
 
 type routeBodyLimit struct {
@@ -229,6 +230,7 @@ type routeRow struct {
 	BodyLimit            routeBodyLimit
 	RefusesClosedOwner   bool
 	NoRequestKey         bool
+	NoSession            bool
 	ProjectScopedCallers bool
 	Replay               keyedReplay
 	Reread               keyedReread

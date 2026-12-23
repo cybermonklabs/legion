@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// keepingSource plants the forms the carry rule admits besides a returned refusal itself: a refusal a
-// function returns in a field of a composite literal (a layer judge's layerJudgement), which the
-// caller's census table names as a part; a check whose return follows a cleanup that names no
-// error (rows.Close()); and a context's Value, which the rule judges where the context is derived
-// (Function.Derives). A composite literal the function keeps instead of returning carries
-// nothing, and neither does a check that hands the error to anything before its return.
 const keepingSource = `package planted
 
 import (
@@ -77,10 +71,6 @@ func valueOf(ctx context.Context) any {
 }
 `
 
-// TestACompositeLiteralTheFunctionReturnsCarriesARefusal: a refusal returned in a composite
-// literal's field, directly or checked first, is carried, and so is one a check returns after a
-// cleanup; one kept in a composite literal that is not returned is not, nor one a check hands to a
-// call before its return; and a context's Value is no result the rule reads.
 func TestACompositeLiteralTheFunctionReturnsCarriesARefusal(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()
@@ -121,10 +111,6 @@ func TestACompositeLiteralTheFunctionReturnsCarriesARefusal(t *testing.T) {
 	}
 }
 
-// orTestSource plants, in package api's path so that its at-call is api's ruleAtCall, a check that
-// tests the call's error and then its at-call (err != nil || atCall != nil) and returns both, as
-// reopenAboveAskStatesAtCall makes it in the body of a range over a function's sequence, and the
-// same check in a plain body; and that check returning the error alone, which drops the at-call.
 const orTestSource = `package api
 
 import "errors"
@@ -177,10 +163,6 @@ func errorAlone(keys []string) (*ruleAtCall, error) {
 }
 `
 
-// TestAnOrTestOfEachLocalItsReturnAnswersCarriesThem: a check whose condition tests the error and
-// then the at-call, and whose return answers both, carries both, in a range over a function's
-// sequence as in a plain body; the same check returning the error alone carries the error and
-// drops the at-call.
 func TestAnOrTestOfEachLocalItsReturnAnswersCarriesThem(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()
@@ -224,12 +206,6 @@ func TestAnOrTestOfEachLocalItsReturnAnswersCarriesThem(t *testing.T) {
 	}
 }
 
-// heldSource plants an error a function holds from its call to a check further on that returns
-// it, as judgeIssueWrite holds planBoardMove's answer until the write's position: past a failure
-// of the call returned at once (split splits it as deferredRefusal does) and an earlier refusal,
-// past an earlier refusal alone, and bound in a block whose enclosing block holds the check. And
-// the forms that drop it: the held local assigned before its check, held to no check, checked in
-// a branch, and held past a return of no error or past a continue.
 const heldSource = `package planted
 
 import "errors"
@@ -350,11 +326,6 @@ func heldPastContinue(keys []string) error {
 }
 `
 
-// TestAnErrorHeldToItsCheckIsCarried: an error bound from a call and returned by a check further
-// on, in its block or one enclosing it, with only a failure returned at once and earlier refusals
-// between, is carried and needs no entry of the census table; assigned before its check, held to
-// no check, checked in a branch, or held past a return of no error or a continue, it is not
-// carried without one.
 func TestAnErrorHeldToItsCheckIsCarried(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()
@@ -396,11 +367,6 @@ func TestAnErrorHeldToItsCheckIsCarried(t *testing.T) {
 	}
 }
 
-// heldAtCallSource plants, in package api's path so that its at-call is api's ruleAtCall, an
-// at-call a function holds from its call to a check further on that returns it, as
-// judgeIssueWrite holds closeMoveAtCall's until the write plans the move: past an earlier refusal,
-// with a return of no refusal after the check, which every-later-return holding (held) refuses.
-// And the forms that drop it: held past a return of no refusal, and checked in a branch.
 const heldAtCallSource = `package api
 
 import "errors"
@@ -459,10 +425,6 @@ func heldInBranch(key string) (*ruleAtCall, error) {
 }
 `
 
-// TestAnAtCallHeldToItsCheckIsCarried: an at-call bound from a call and returned by a check
-// further on, with earlier refusals alone between, is carried and needs no entry of the census
-// table, whatever the returns after the check answer; held past a return of no refusal, or
-// checked in a branch, it is not.
 func TestAnAtCallHeldToItsCheckIsCarried(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()
@@ -502,11 +464,6 @@ func TestAnAtCallHeldToItsCheckIsCarried(t *testing.T) {
 	}
 }
 
-// rewritingSource plants a deferred call beside a return: one that names the refusal the function
-// returns, as it stands or converted, which can change it after the return; one that names a
-// local whose method answers the result, which the rule keeps silent (`defer rows.Close()`); and
-// two deferred calls of one function given a named result's address, each a rewrite at its own
-// defer statement's site.
 const rewritingSource = `package planted
 
 import "errors"
@@ -545,10 +502,6 @@ func guarded() (err error) {
 }
 `
 
-// TestADeferredCallChangesOnlyALocalTheReturnNames: a deferred call that names the local a return
-// statement answers, as it stands or converted, is a rewrite; one that names a local whose method
-// the return calls is none; and each rewrite a defer statement holds keeps that statement's site,
-// the deferred call's form and its ordinal among the body's defer statements of that form.
 func TestADeferredCallChangesOnlyALocalTheReturnNames(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()

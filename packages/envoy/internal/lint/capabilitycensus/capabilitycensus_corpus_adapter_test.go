@@ -5,9 +5,6 @@ import (
 	"strings"
 )
 
-// census maps a corpus tree's table to the census's Census, with pins, the tree's stops_held.txt.
-// It maps the stops, the sink's table, the lists of the writes walk, the named mappings, the
-// not-found reads and the views.
 func (table corpusTable) census(pins string) Census {
 	census := Census{
 		Walk:            map[string]WalkStop{},
@@ -106,7 +103,6 @@ func (table corpusTable) census(pins string) Census {
 	return census
 }
 
-// entries is a corpus table's pinned entries by name as Census keys them.
 func entries(named map[string]corpusResult) map[string]CarryEntry {
 	keyed := make(map[string]CarryEntry, len(named))
 	for name, entry := range named {
@@ -115,7 +111,6 @@ func entries(named map[string]corpusResult) map[string]CarryEntry {
 	return keyed
 }
 
-// siteEntries is a corpus table's pinned entries by site as Census keys them.
 func siteEntries(sites map[corpusSite]corpusResult) map[SiteKey]CarryEntry {
 	keyed := make(map[SiteKey]CarryEntry, len(sites))
 	for site, entry := range sites {
@@ -124,8 +119,6 @@ func siteEntries(sites map[corpusSite]corpusResult) map[SiteKey]CarryEntry {
 	return keyed
 }
 
-// statusReaderOf reads how, a corpus table's word for how a function reads its status: "argument
-// <index>", or the statuses it writes itself ("404", "412 416").
 func statusReaderOf(how string) StatusReader {
 	if index, ok := strings.CutPrefix(how, "argument "); ok {
 		argument, _ := strconv.Atoi(index)

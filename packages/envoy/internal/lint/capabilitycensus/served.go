@@ -22,14 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// serverPath is the Dispatch server's main package. The packages it links are the served
-// program, whose every non-test package the module-wide checks read.
 const serverPath = report.ModulePath + "/cmd/dispatch"
 
-// servedHere reports whether the module-wide checks run in pass, a pass of the server's main
-// package: go vet vets a package that has test files of its own package only as its test variant,
-// so they run in that variant, and in the package's own pass where it has no such file. Where the
-// package's directory cannot be read they run in the package's own pass too.
 func servedHere(pass *analysis.Pass) bool {
 	if len(pass.Files) == 0 || slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return isTestFile(pass, file) }) {
 		return len(pass.Files) > 0
@@ -38,28 +32,10 @@ func servedHere(pass *analysis.Pass) bool {
 	return err != nil || len(found.TestGoFiles) == 0
 }
 
-// isTestFile reports whether file is a _test.go file of pass.
 func isTestFile(pass *analysis.Pass, file *ast.File) bool {
 	return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go")
 }
 
-// servedPass holds, in the pass of the server's main package, the module-wide checks of the forms
-// that carry no mapped error to the packages the server links besides package api's program,
-// which the test pass of package api reads itself (sinkFaults, readOutside): no function of one
-// changes a package-level variable of a package outside the module where it can hand it code of
-// the module, or assigns a package-level error of the module after its declaration, and no type
-// of one implements context.Context with an Err of its own unless a type of package api's program
-// does too, since package api's pass reads ctx.Err by its own program alone. Package api's pass
-// follows a call of an interface's method, and a func value a variable or a field holds, by its
-// own program alone too (outsideInterface, storedFuncs), so no such package converts a value to an
-// interface that pass follows, writes a variable or a field it follows, or calls a function whose
-// parameter is written there or that declares a literal written there, where a walk of the census
-// meets the interface's call or the variable's read and the value can run something a rule reads
-// (servedFollows). Each package the server links, followed through the imports of the summaries,
-// must load (a summary of it in the program). Each entry of Census.DepsFields pins the functions
-// of main that store its field (mainStores), and each entry of Census.Implementers lists the types
-// of the server's whole program that implement its interface with a method that runs something
-// (servedImplementers).
 func servedPass(pass *analysis.Pass, table Census) error {
 	prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
 	byPath := map[string]*program.Package{}
@@ -138,11 +114,6 @@ func servedPass(pass *analysis.Pass, table Census) error {
 	return nil
 }
 
-// servedImplementers reports, in the pass of the server's main package, each entry of
-// Census.Implementers whose list is not every type of the server's program (the packages it
-// links, served) that implements the entry's interface with a method that runs something a rule
-// reads (a method of program.Package's Types the summary keeps): a type the list misses, a type it
-// names that is no such type, and an entry that names no interface the program holds.
 func servedImplementers(pass *analysis.Pass, prog *program.Program, served map[string]bool, table Census) {
 	for _, name := range slices.Sorted(maps.Keys(table.Implementers)) {
 		methods := interfaceMethods(prog, name)
@@ -178,8 +149,6 @@ func servedImplementers(pass *analysis.Pass, prog *program.Program, served map[s
 	}
 }
 
-// interfaceMethods is the method set of the interface the program holds by name ("<package
-// name>.<type>"), each method's Id to its signature; nil where it holds none.
 func interfaceMethods(prog *program.Program, name string) map[string]string {
 	for _, pkg := range prog.Packages {
 		for _, each := range pkg.Interfaces {
@@ -196,8 +165,6 @@ func interfaceMethods(prog *program.Program, name string) map[string]string {
 	return nil
 }
 
-// runsMethodOf reports whether t, a type of pkg, has every method of methods (interfaceMethods),
-// and the summary keeps one of them as running something a rule reads (Method's Func).
 func runsMethodOf(pkg *program.Package, t program.Type, methods map[string]string) bool {
 	matched, runs := 0, false
 	for _, method := range t.Methods {
@@ -209,12 +176,6 @@ func runsMethodOf(pkg *program.Package, t program.Type, methods map[string]strin
 	return matched == len(methods) && runs
 }
 
-// mainStores reports, in the pass of the server's main package, each entry of Census.DepsFields
-// whose field main's functions store otherwise than Census.MainHashes pins: the functions of main's
-// non-test files whose bodies store the field, in an assignment or a keyed literal (for a field of
-// package api's Deps, DepsInput's field of its name, which main fills), or store a field the
-// server's program copies into it (program.StoredCopies: routes.AppContextOptions' field, which
-// routes.BuildAppContext copies into DepsInput's), hashed together (mainStoresHash).
 func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 	keyer := program.NewKeyer()
 	copied := map[string]string{}
@@ -291,9 +252,6 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 	}
 }
 
-// depsFieldKeys is each key (program.Keyer) of the field an entry of Census.DepsFields names,
-// "<package name>.<type>.<field>", in each package of the program of that name: for a field of
-// package api's Deps, DepsInput's field of its name too, which main fills.
 func depsFieldKeys(prog *program.Program, name string) []string {
 	pkgName, rest, _ := strings.Cut(name, ".")
 	var keys []string
@@ -309,8 +267,6 @@ func depsFieldKeys(prog *program.Program, name string) []string {
 	return keys
 }
 
-// mainStoresHash is the hash of decls, functions of main, by their names and their text in sorted
-// order: its first 16 hex digits of SHA-256, "" for none.
 func mainStoresHash(fset *token.FileSet, decls []*ast.FuncDecl) string {
 	if len(decls) == 0 {
 		return ""
@@ -326,7 +282,6 @@ func mainStoresHash(fset *token.FileSet, decls []*ast.FuncDecl) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// mainStoresNames names the functions of decls, sorted, "none" for none.
 func mainStoresNames(decls map[*ast.FuncDecl]bool) string {
 	var names []string
 	for decl := range decls {
@@ -339,7 +294,6 @@ func mainStoresNames(decls map[*ast.FuncDecl]bool) string {
 	return strings.Join(names, ", ")
 }
 
-// funcDeclName is decl's name, "Recv.Name" for a method.
 func funcDeclName(decl *ast.FuncDecl) string {
 	if decl.Recv == nil || len(decl.Recv.List) == 0 {
 		return decl.Name.Name
@@ -347,21 +301,6 @@ func funcDeclName(decl *ast.FuncDecl) string {
 	return types.ExprString(decl.Recv.List[0].Type) + "." + decl.Name.Name
 }
 
-// servedFollows reports, in the pass of the server's main package, each package the server links
-// besides package api's program that converts a value to an interface whose calls package api's
-// pass follows into the types of its own program, writes a variable or a field that program
-// writes and reads, or calls a function of that program that writes a parameter there, declares a
-// literal written there, or hands a parameter or such a literal on to a function that does
-// (servedPass, keyWriters). A call or a read counts where a function of package api's program that a
-// walk of the census reaches makes it (walkRoots, apiReach). A conversion of a type that runs
-// nothing a rule reads through the interface (keptMethods), a write of functions the summary keeps
-// none of, a setter's call that passes such functions alone (keptValues, keptArgument), and a call
-// of a function whose literal runs no func value it captures from the call (runsCaptured) do not
-// count: the walk would enter nothing there that its own program does not hold. Nor does a write
-// of a field Census.DepsFields names, whose writes in main Census.MainHashes pins (mainStores). A
-// function of that program that no run of it reaches, whose parameters package api's pass reads as
-// holding nothing (neverRuns), is checked so too: what main hands it lives past its call only where
-// it lands in a variable or a field a walk reads.
 func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table, census Census) {
 	others := func(yield func(*program.Package) bool) {
 		for _, pkg := range prog.Packages {
@@ -458,18 +397,11 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 	}
 }
 
-// setter is a variable or a field key a function writes what a call of it hands parameter param,
-// -1 for any parameter (a literal it declares that runs a func value it captures).
 type setter struct {
 	key   string
 	param int
 }
 
-// keyWriters is, for each function of pkgs, package api's program, each variable or field of read,
-// the keys a walk reads, that a call of it can write a func value it is handed into: a parameter
-// its body writes there (program.Store.Params), a literal it declares written there that runs a
-// func value it captures (runsCaptured), and, until nothing changes, a parameter it hands on to a
-// setter's parameter (program.ParameterUse.Hands) and such a literal it hands to one.
 func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[string]bool, held map[*program.Func][]*program.Func) map[*program.Func][]setter {
 	writers := map[*program.Func][]setter{}
 	add := func(fn *program.Func, each setter) bool {
@@ -541,11 +473,6 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 	return writers
 }
 
-// walkRoots is where the census's walks start in the server's program: the handler of each route
-// of api's table but an unbound GET, which no walk of the census runs (checker.rows),
-// routeLayers and judgeStep, whose calls through a layer's fields run the table's rows,
-// and each judge and body-target read a declareCapabilityJudge call names; every API
-// function when route, judge, or extracted going-catalogue discovery is unreadable.
 func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
 	var roots []*program.Func
 	unread := func(d routes.Declaration) bool {
@@ -577,14 +504,6 @@ func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
 	return roots
 }
 
-// keptMethods reports whether from, a type a package converts to the interface to (conversion,
-// by its keys), can run something a rule reads through a method of to: a named type of the module
-// one of whose methods of to the summary keeps (runsMethodOf), but for one that runs only what it
-// is handed (paramsAlone), a generic one, one an embedded interface answers a method of to for
-// (program.Conversion's Promoted), and a value of an interface or of an unnamed type, whose
-// dynamic type the census cannot name. A named type of the module none of whose methods the
-// summary keeps (program.Package's Types holds none of it), and a named type outside the module,
-// run nothing the census reads.
 func keptMethods(prog *program.Program, conversion program.Conversion, from, to string, held map[*program.Func][]*program.Func, census Census) bool {
 	if conversion.Promoted {
 		return true
@@ -619,15 +538,6 @@ func keptMethods(prog *program.Program, conversion program.Conversion, from, to 
 	return false
 }
 
-// paramsAlone reports whether method, a method the summary keeps, runs only what its caller hands
-// it, read from its body and the literals that body holds (held): each call runs a parameter of
-// the method, itself or as a literal captures it, or a literal the body holds, and names no
-// function of the module nor a method of an interface; each call outside the module is made in
-// the body itself and is one the census table names as computing only its result or as a read
-// (Census.ResultOnly, Census.ThirdParty, Census.OutboundReads); each error or code it returns is
-// nil, a parameter, or what such a call answers; and the body sends no statement, writes no store
-// and assigns no package-level variable. Such a method runs nothing a rule reads that the walk does
-// not meet at the call that hands it its parameters.
 func paramsAlone(prog *program.Program, method *program.Func, held map[*program.Func][]*program.Func, census Census) bool {
 	var fromParams func(frame *program.Func, reads []program.Read) bool
 	fromParams = func(frame *program.Func, reads []program.Read) bool {
@@ -678,8 +588,6 @@ func paramsAlone(prog *program.Program, method *program.Func, held map[*program.
 			len(body.RawQueries)+len(body.Builds)+len(body.Projections) > 0 {
 			return false
 		}
-		// own reports whether value, what a call names or passes, is one of fn's literals or a
-		// function outside the module, whose calls body.Outside judges.
 		own := func(value program.Value) bool {
 			switch {
 			case value.Interface > 0:
@@ -711,9 +619,6 @@ func paramsAlone(prog *program.Program, method *program.Func, held map[*program.
 	return alone(method)
 }
 
-// admitted reports whether the census table names call, a call outside the module, as computing
-// only its result (Census.ResultOnly, the standard library's) or as a read (Census.ThirdParty,
-// Census.OutboundReads).
 func admitted(census Census, call outsideCall) bool {
 	if standardLibrary(call.path) && slices.ContainsFunc(call.keys(), func(key string) bool { _, named := census.ResultOnly[key]; return named }) {
 		return true
@@ -723,8 +628,6 @@ func admitted(census Census, call outsideCall) bool {
 	return third || read
 }
 
-// fieldName is key, a variable's or a field's key ("<package path>.<name>"), as the census names
-// it: by its package's name.
 func fieldName(prog *program.Program, key string) string {
 	for _, pkg := range prog.Packages {
 		if rest, ok := strings.CutPrefix(key, pkg.Path+"."); ok && !strings.Contains(rest, "/") {
@@ -734,7 +637,6 @@ func fieldName(prog *program.Program, key string) string {
 	return key
 }
 
-// interfaceMethodsOf is interfaceMethods by the interface's key ("<package path>.<type>").
 func interfaceMethodsOf(prog *program.Program, key string) map[string]string {
 	for _, pkg := range prog.Packages {
 		for _, each := range pkg.Interfaces {
@@ -750,19 +652,12 @@ func interfaceMethodsOf(prog *program.Program, key string) map[string]string {
 	return nil
 }
 
-// keptValues reports whether a function of values, func values pkg writes into a variable or a
-// field (program.Store's Values), is one the summary keeps, or an interface's method: one that
-// can run something a rule reads.
 func keptValues(prog *program.Program, pkg *program.Package, values []program.Value) bool {
 	return slices.ContainsFunc(values, func(value program.Value) bool {
 		return value.Interface > 0 || prog.Function(pkg, value.Func) != nil
 	})
 }
 
-// keptArgument reports whether c, a call of pkg's, can pass its argument param a function that
-// runs something a rule reads: one the summary keeps, an interface's method value, the result of
-// a call outside the module given an argument that can run code of the module, or any value but
-// nil, a function the summary keeps none of and such a result given none (program.Call.Funcs).
 func keptArgument(prog *program.Program, pkg *program.Package, c *program.Call, param int) bool {
 	at := slices.IndexFunc(c.Funcs, func(each program.ArgFrom) bool { return each.Index == param })
 	if at < 0 {
@@ -781,12 +676,6 @@ func keptArgument(prog *program.Program, pkg *program.Package, c *program.Call, 
 	})
 }
 
-// runsCaptured reports whether literal, a function literal written into a variable or a field, or
-// a literal it holds (held), calls or passes on a func value it captures (program.ReadCapture)
-// that can be more than a function the program names, nil or inert: a value its declaring
-// function was handed, the result of a call, or one the census cannot read. Only such a value
-// can come from what a call of the declaring function passes, so only then does a caller outside
-// package api's program change what the literal runs.
 func runsCaptured(literal *program.Func, held map[*program.Func][]*program.Func) bool {
 	var fromCaller func(reads []program.Read, captured bool) bool
 	fromCaller = func(reads []program.Read, captured bool) bool {
@@ -817,10 +706,6 @@ func runsCaptured(literal *program.Func, held map[*program.Func][]*program.Func)
 	return slices.ContainsFunc(held[literal], func(fn *program.Func) bool { return runsCaptured(fn, held) })
 }
 
-// apiReach is each function of the server's program the walks reach from roots: what each call of
-// a reached function can run (CallSite.Targets and Handed, which in the server's program hold
-// every type and every store it links), and each literal a reached function holds (held), which
-// only a run of that function makes.
 func apiReach(prog *program.Program, roots []*program.Func, held map[*program.Func][]*program.Func) map[*program.Func]bool {
 	reached := map[*program.Func]bool{}
 	var queue []*program.Func
@@ -851,11 +736,6 @@ func apiReach(prog *program.Program, roots []*program.Func, held map[*program.Fu
 	return reached
 }
 
-// walkedKeys is each variable or field whose func values a walk of package api's pass can read:
-// those walked, functions of package api's program a walk can reach, read through, pass on or
-// return (program.ReadStored among their reads), each one a variable or a field it reads copies
-// (program.StoredCopies), and each one a call of a function of that program passes to a setter
-// whose parameter is stored in one of them, which the walk follows to the setter's callers.
 func walkedKeys(prog *program.Program, walked []*program.Func, api map[string]bool) map[string]bool {
 	keys := map[string]bool{}
 	var queue []string

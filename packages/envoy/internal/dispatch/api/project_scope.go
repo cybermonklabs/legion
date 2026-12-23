@@ -313,8 +313,6 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 	if route.Scope != scopeProject && route.Scope != scopeDeployment {
 		return handler
 	}
-	// The closure holds this copy rather than the parameter, which, held, would be moved to the
-	// heap on every call.
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		covers, scoped := s.callerProject(r)

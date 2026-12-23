@@ -345,10 +345,6 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-// lensInvocationRefusal is every refusal a lens invocation's own fields earn, before anything is
-// read: no kind, no on, a finding with no text. A nil kind or on is one the request leaves out,
-// which a capability check passes; the call itself always names both, the empty string where its
-// body holds neither.
 func lensInvocationRefusal(kind, on *string, findings []string, version apiVersion) error {
 	if kind != nil && blankText(*kind) {
 		return errorf(apicode.LensKindRequired,
@@ -366,10 +362,6 @@ func lensInvocationRefusal(kind, on *string, findings []string, version apiVersi
 	return nil
 }
 
-// lensInvocation is what a lens's write reads before it writes: the node it is invoked on, its
-// kind, the id and the address the lens takes, its visibility and its verdict, the trigger it
-// names, and the lens and its findings as the write states them, with the far end it reads again
-// under the issue's lock.
 type lensInvocation struct {
 	on           model.GraphNode
 	kind         model.GraphNode
@@ -382,10 +374,6 @@ type lensInvocation struct {
 	farEnds      []namedEnd
 }
 
-// readLensInvocation reads, on q for reader, the node input invokes a lens on under the issue key,
-// its kind and its trigger, and states the lens and its findings under a new id: the reads
-// invokeLensFrom makes in its transaction before it writes, which a capability check makes on its
-// own.
 func readLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor, key string, input lensInvocationInput) (lensInvocation, error) {
 	on, onEnd, err := findWrittenNode(ctx, q, reader, key, input.On)
 	if err != nil {

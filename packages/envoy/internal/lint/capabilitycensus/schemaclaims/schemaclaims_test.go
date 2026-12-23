@@ -1,11 +1,3 @@
-// Package schemaclaims proves, over the migrated test database, what the capability census's
-// one-row stops claim of the schema. An INSERT ... RETURNING of one VALUES row into a table of
-// capabilitycensus.OneRowInsertTables returns its row, since no trigger or rule of that table can
-// drop it; an INSERT ... ON CONFLICT DO UPDATE into a table of capabilitycensus.OneRowUpsertTables
-// also returns the row it updates on a conflict, since no BEFORE UPDATE row trigger or UPDATE rule
-// can drop that one. A BEFORE row trigger drops the row by returning null, and a rule by doing
-// instead something else, so a migration that adds either fails this package until its stop is
-// read again.
 package schemaclaims
 
 import (
@@ -29,13 +21,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// keptRowTrigger is an enabled BEFORE row trigger, on an event a one-row stop's statement runs on
-// its table, whose function returns the row it is given on every path, so it drops none: the
-// trigger by its table and name, when it fires (triggerFires), the function it executes by its
-// qualified name, and the md5 of that function's body (pg_proc.prosrc) as the migrated schema
-// holds it, with why it keeps the row. A migration that replaces the function or points the
-// trigger at another one changes what the pin names, and fails the check until the new body is
-// read.
 type keptRowTrigger struct {
 	Table, Trigger, Fires, Function, BodyMD5, Reason string
 }
@@ -61,10 +46,6 @@ func TestNoTriggerOrRuleDropsTheRowOfAOneRowInsert(t *testing.T) {
 	}
 }
 
-// TestEachControlFailsTheOneRowInsertCheck runs the check on clones of the migrated schema, each
-// changed in a way that can drop the row a one-row INSERT or upsert returns or that leaves a
-// pinned trigger unread, or given a claim the database cannot hold. Each must fail with the fault
-// it makes, and each that changes the clone must pass on it before its change.
 func TestEachControlFailsTheOneRowInsertCheck(t *testing.T) {
 	t.Parallel()
 	inserts, upserts := capabilitycensus.OneRowInsertTables(), capabilitycensus.OneRowUpsertTables()
@@ -171,9 +152,6 @@ func TestEachControlFailsTheOneRowInsertCheck(t *testing.T) {
 	}
 }
 
-// rowEvent is an event a one-row stop's statement runs on its table, by which a BEFORE row trigger
-// (tgtype's bit) or a rule (pg_rewrite.ev_type) of the table can drop the row the statement
-// returns, and the claim the stop makes of the table, a format of the table's name.
 type rowEvent struct {
 	name    string
 	trigger int16
@@ -184,17 +162,10 @@ type rowEvent struct {
 var (
 	insertEvent = rowEvent{name: "INSERT", trigger: triggerInsert, rule: "3",
 		claim: "one-row INSERT table public.%s: an INSERT ... RETURNING of one VALUES row returns its row only where no BEFORE INSERT row trigger or INSERT rule of the table can drop it"}
-	// An INSERT ... ON CONFLICT DO UPDATE that meets a conflict runs the table's BEFORE UPDATE row
-	// triggers on the row it updates, and one that returns null leaves RETURNING no row.
 	upsertEvent = rowEvent{name: "UPDATE", trigger: triggerUpdate, rule: "2",
 		claim: "one-row upsert table public.%s: an INSERT ... ON CONFLICT DO UPDATE ... RETURNING returns the row it updates on a conflict only where no BEFORE UPDATE row trigger or UPDATE rule of the table can drop it"}
 )
 
-// oneRowFaults is each way a table can drop the row a one-row stop's statement returns, as the
-// database q reads holds it: for a table of inserts, on INSERT, and for a table of upserts, on
-// UPDATE, a table it does not hold, an enabled BEFORE row trigger on that event that no pin of
-// kept names as it is, and a rule on that event. It also names each pin of kept that matches no
-// such trigger, which would outlive what it was read for.
 func oneRowFaults(ctx context.Context, q store.Queryer, inserts, upserts []string, kept []keptRowTrigger) ([]string, error) {
 	var faults []string
 	matched := make([]bool, len(kept))
@@ -258,9 +229,6 @@ type heldTrigger struct {
 	name, fires, function, bodyMD5, definition string
 }
 
-// beforeRowTriggers reads the enabled BEFORE row triggers on event of public.table that the user
-// made, not those Postgres makes for its own constraints (tgisinternal). A disabled trigger fires
-// on no write; any other tgenabled fires on some.
 func beforeRowTriggers(ctx context.Context, q store.Queryer, table string, event rowEvent) ([]heldTrigger, error) {
 	rows, err := q.Query(ctx, `
 		select tg.tgname::text, tg.tgtype, format('%s.%s', pn.nspname, p.proname), md5(p.prosrc), pg_get_triggerdef(tg.oid)
@@ -290,8 +258,6 @@ func beforeRowTriggers(ctx context.Context, q store.Queryer, table string, event
 	return triggers, nil
 }
 
-// The bits of pg_trigger.tgtype (PostgreSQL's catalog/pg_trigger.h, TRIGGER_TYPE_*). A trigger
-// with neither timing bit fires after.
 const (
 	triggerRow      int16 = 1 << 0
 	triggerBefore   int16 = 1 << 1
@@ -302,7 +268,6 @@ const (
 	triggerInstead  int16 = 1 << 6
 )
 
-// triggerFires is when a trigger of type tgtype fires, in the words of CREATE TRIGGER.
 func triggerFires(tgtype int16) string {
 	timing := "AFTER"
 	switch {
@@ -331,8 +296,6 @@ type heldRule struct {
 	name, definition string
 }
 
-// eventRules reads the rules on event of public.table, each of which can rewrite the write into
-// something that returns no row. A view's _RETURN rule is a SELECT rule, never one of them.
 func eventRules(ctx context.Context, q store.Queryer, table string, event rowEvent) ([]heldRule, error) {
 	rows, err := q.Query(ctx, `
 		select r.rulename::text, pg_get_ruledef(r.oid)

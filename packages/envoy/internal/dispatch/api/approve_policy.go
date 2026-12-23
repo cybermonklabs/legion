@@ -128,8 +128,6 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 	if len(route.ApproveStates) == 0 {
 		return next
 	}
-	// The closure holds this copy rather than the parameter, which, held, would be moved to the
-	// heap on every call.
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, _ := decodedV2(r)
@@ -162,8 +160,6 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 	if len(route.CreatesCredentialStates) == 0 {
 		return next
 	}
-	// The closure holds this copy rather than the parameter, which, held, would be moved to the
-	// heap on every call.
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, _ := decodedV2(r)
@@ -207,8 +203,6 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	if !route.ApproveApprovalAsks {
 		return next
 	}
-	// The closure holds this copy rather than the parameter, which, held, would be moved to the
-	// heap on every call.
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		credential := resolvedCredential(r.Context())
@@ -263,8 +257,6 @@ func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, cal
 	kind, err := askKind(ctx, q, id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
-		// The route's own 404, as the handler answers it. On /api/v1 writeHandlerError answers
-		// pgx.ErrNoRows as the handler does.
 		return true, askNotFoundV2(id)
 	case err == nil:
 		return true, approveOnlyAnswerRefusal(true, kind)

@@ -12,40 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// A statement sent on the check's transaction runs a method of a type the transaction can be,
-// and a row's Scan, or a method of a batch's results, runs the row type of the module the
-// statement that answered the receiver can answer, and no other. Every walk reads what a
-// statement is sent on (statementReceiver), and which statement answered a row (rowOrigin): where
-// each reading is the check's own transaction, the call runs only the types the transaction can
-// be (txTypes) or a statement of its method on it can answer (txAnswered); anywhere else, and
-// where the census cannot tell, it runs every type the walk admits, as any call of an interface
-// method does.
-
-// rowReadMethods are the methods of pgx's rows and batch results whose call runs a row type of
-// the module that the statement that answered the receiver can answer.
 var rowReadMethods = []string{"Row.Scan", "CollectableRow.Scan", "BatchResults.Exec", "BatchResults.Query", "BatchResults.QueryRow", "BatchResults.Close"}
 
-// rowStatementMethods are the statement methods whose result a rowReadCall reads.
 var rowStatementMethods = []string{"QueryRow", "Query", "SendBatch"}
 
-// rowReadCall reports whether site is a call of one of rowReadMethods.
 func rowReadCall(site *program.CallSite) bool {
 	return site != nil && site.Callee.Path == pgxPath && slices.Contains(rowReadMethods, site.Callee.Name)
 }
 
-// sentOn is a parameter of a function a statement is sent on.
 type sentOn struct {
 	fn    *node
 	param int
 }
 
-// rowFacts is what every walk of a run reads rows by, once: tx, the variable the capability
-// route's handler begins its read-only transaction into, and begin, the function of the module
-// that begins it, nil where another module's does (outsideBegin) or the census holds no body of
-// it; made, the types of the program's the transaction can be (readTxMade), substitutes, the
-// types a reading of it can be instead (readSubstitutes), by key, and types, txTypes', once
-// typesRead; answers, by statement method, txAnswered's; and origins, each parameter of a judge
-// and of a body read that holds the transaction on every run of it (readOriginsOnTx).
 type rowFacts struct {
 	tx           *types.Var
 	begin        *node
@@ -58,7 +37,6 @@ type rowFacts struct {
 	origins      map[sentOn]bool
 }
 
-// rowFacts reads r's rowFacts once.
 func (r *run) rowFacts() *rowFacts {
 	if r.rows != nil {
 		return r.rows
@@ -85,11 +63,6 @@ func (r *run) rowFacts() *rowFacts {
 	return facts
 }
 
-// readSubstitutes reads rowFacts.substitutes: each type a function of package api stores in one
-// of its parameters (substitutes), which a reading of that parameter as the transaction counts
-// with it (judgeStep's q holds the transaction or unreadTargetQueryer). A type stored in a
-// parameter no transaction can be handed to counts too, but has no statement method a call on
-// the transaction runs, so it adds nothing a walk enters.
 func (r *run) readSubstitutes(facts *rowFacts) {
 	facts.substitutes = map[string]*types.Named{}
 	add := func(n *node) {
@@ -112,10 +85,6 @@ func (r *run) readSubstitutes(facts *rowFacts) {
 	}
 }
 
-// substitutes is each type of the module body stores in variable, a parameter, as a composite
-// literal (T{...} or &T{...}); ok is false where body stores anything else in it or takes its
-// address. A parameter that body stores only such literals in holds, at each reading, what its
-// caller hands it or one of those types.
 func substitutes(info *types.Info, body *ast.BlockStmt, variable *types.Var) ([]*types.Named, bool) {
 	is := func(expression ast.Expr) bool {
 		ident, ok := ast.Unparen(expression).(*ast.Ident)
@@ -149,8 +118,6 @@ func substitutes(info *types.Info, body *ast.BlockStmt, variable *types.Var) ([]
 	return stored, ok
 }
 
-// moduleLiteral is the named type of the module that expression, a composite literal or its
-// address, makes; nil for any other expression.
 func moduleLiteral(info *types.Info, expression ast.Expr) *types.Named {
 	expression = ast.Unparen(expression)
 	if unary, ok := expression.(*ast.UnaryExpr); ok && unary.Op == token.AND {
@@ -166,29 +133,21 @@ func moduleLiteral(info *types.Info, expression ast.Expr) *types.Named {
 	return named
 }
 
-// typeKey is named's key, "<path>.<name>", as the program summary writes a type's.
 func typeKey(named *types.Named) string {
 	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
 }
 
-// hasMethod reports whether named, or a pointer to it, has a method of that name.
 func hasMethod(named *types.Named, name string) bool {
 	held, _, _ := types.LookupFieldOrMethod(types.NewPointer(named), true, named.Obj().Pkg(), name)
 	_, method := held.(*types.Func)
 	return method
 }
 
-// heldParam reports whether body's readings of variable, a parameter, are what its caller hands
-// it, or a type it stores in it (substitutes).
 func heldParam(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool {
 	_, ok := substitutes(info, body, variable)
 	return ok
 }
 
-// readOriginsOnTx reads rowFacts.origins: each parameter of judgeStep that every call of it hands
-// the transaction, which a walk from judgeStep starts with; and, as judgeStep runs each judge and
-// each body read through a value of their func types (judgeFuncType, bodyReadType), handing it one
-// of those parameters at an argument, the judges' or the reads' parameter at that argument.
 func (r *run) readOriginsOnTx(facts *rowFacts) {
 	step := r.c.apiNode(judgeStepName)
 	if step == nil {
@@ -231,7 +190,6 @@ func (r *run) readOriginsOnTx(facts *rowFacts) {
 	}
 }
 
-// handsTx reports whether every call of fn the program holds hands its parameter param tx.
 func (r *run) handsTx(fn *node, param int, tx *types.Var) bool {
 	callers := r.c.callersOf(fn)
 	if len(callers) == 0 {
@@ -245,8 +203,6 @@ func (r *run) handsTx(fn *node, param int, tx *types.Var) bool {
 	return true
 }
 
-// argumentShift is 1 where a call of arity arguments runs fn, a method, through a method
-// expression's value, which takes its receiver as the first argument, and 0 otherwise.
 func argumentShift(fn *node, arity int) int {
 	if fn.object != nil && fn.object.Signature().Recv() != nil && len(fn.params) == arity-1 {
 		return 1
@@ -254,9 +210,6 @@ func argumentShift(fn *node, arity int) int {
 	return 0
 }
 
-// sentValue reads expression, a value n's body hands on, as what a statement can be sent on: onTx
-// for tx; a parameter n holds (heldParam), or, where n is a literal, one the function that
-// declares it holds, whose value the literal reads; and onOther for any other.
 func (c *checker) sentValue(n *node, expression ast.Expr, tx *types.Var) sentOn {
 	if ident, ok := ast.Unparen(expression).(*ast.Ident); ok {
 		if variable, ok := c.pass.TypesInfo.Uses[ident].(*types.Var); ok {
@@ -276,8 +229,6 @@ func (c *checker) sentValue(n *node, expression ast.Expr, tx *types.Var) sentOn 
 	return sentOn{n, onOther}
 }
 
-// sentAt is what e's call hands e's callee's parameter index, as sentValue reads it; ok is false
-// where the census reads no argument there.
 func (c *checker) sentAt(e edge, index int, tx *types.Var) (sentOn, bool) {
 	arity := 0
 	switch {
@@ -305,10 +256,6 @@ func (c *checker) sentAt(e edge, index int, tx *types.Var) (sentOn, bool) {
 	return sentOn{e.caller, onOther}, true
 }
 
-// rowOrigin is the statement whose result the receiver of a rowReadCall of n's is, read from x,
-// the call in package api's syntax (program.ResultOrigin), or from site, its summary (Call.From):
-// its method, and what it is sent on, as sentValue reads it; ok is false where the census cannot
-// tell.
 func (c *checker) rowOrigin(n *node, x *ast.CallExpr, site *program.CallSite, tx *types.Var) (string, sentOn, bool) {
 	if n.api && x != nil {
 		origin := program.ResultOrigin(c.pass.TypesInfo, n.body, x)
@@ -350,9 +297,6 @@ func (c *checker) rowOrigin(n *node, x *ast.CallExpr, site *program.CallSite, tx
 	return "", sentOn{}, false
 }
 
-// txAnswered is each type of the module a statement of method on the check's transaction can
-// answer, nil where the census cannot tell (readTxAnswers), read once a method; nil too while the
-// run reads which functions no route walks, when every type counts.
 func (r *run) txAnswered(method string) map[string]bool {
 	facts := r.rowFacts()
 	if facts.tx == nil || r.startupTypes == nil {
@@ -367,13 +311,6 @@ func (r *run) txAnswered(method string) map[string]bool {
 	return answered
 }
 
-// txTypes is each type of the module a statement sent on the check's transaction can run a method
-// of, nil where the census cannot tell, read once: a type of the program's that the walk from the
-// function the handler begins the transaction with converts and whose method set holds every
-// method of the transaction's interface (program.Type), which txMade keeps; each type a reading of
-// it can be instead (rowFacts.substitutes); and each type a function no summary keeps, or a
-// package-level declaration, converts, since the census cannot tell where it goes. It is nil too
-// while the run reads which functions no route walks, when every type counts.
 func (r *run) txTypes() map[string]bool {
 	facts := r.rowFacts()
 	if facts.tx == nil || r.startupTypes == nil {
@@ -392,8 +329,6 @@ func (r *run) txTypes() map[string]bool {
 	return facts.types
 }
 
-// readTxMade reads rowFacts.made: empty where another module's function begins the transaction,
-// whose own type it is.
 func (r *run) readTxMade(facts *rowFacts) map[string]bool {
 	iface, ok := facts.tx.Type().Underlying().(*types.Interface)
 	if !ok || !facts.outsideBegin && facts.begin == nil {
@@ -418,8 +353,6 @@ func (r *run) readTxMade(facts *rowFacts) map[string]bool {
 	return made
 }
 
-// declaredTypes is each production type a function no summary keeps, or a package-level
-// declaration, converts (checker.declared).
 func (r *run) declaredTypes() map[string]bool {
 	declared := map[string]bool{}
 	for path, keys := range r.c.declared {
@@ -432,8 +365,6 @@ func (r *run) declaredTypes() map[string]bool {
 	return declared
 }
 
-// programType is the program's Type key names ("<path>.<name>"), with its package; nil where no
-// summary holds it.
 func (r *run) programType(key string) (*program.Type, *program.Package) {
 	dot := strings.LastIndex(key, ".")
 	pkg := r.c.prog.Package(key[:dot])
@@ -448,19 +379,10 @@ func (r *run) programType(key string) (*program.Type, *program.Package) {
 	return nil, nil
 }
 
-// methodOf is the index of typ's method name, -1 where it holds none.
 func methodOf(typ *program.Type, name string) int {
 	return slices.IndexFunc(typ.Methods, func(each program.Method) bool { return each.ID == name })
 }
 
-// readTxAnswers reads txAnswered: the types each method of that name of a type the transaction
-// can be (rowFacts.made) or a reading of it can be instead (rowFacts.substitutes) converts, walked
-// from it, and the declaredTypes, which hold what a method no summary keeps converts. A type with
-// no method of that name never answers it: no statement of that method is sent on its values; for
-// a substitute no summary holds, go/types says whether it has one (hasMethod). One that the type's
-// embedded field of the transaction's interface answers runs on another value of the interface,
-// one the transaction can be or another module's; one another embedded interface answers, or a
-// method of a type no summary holds, leaves the census unable to tell.
 func (r *run) readTxAnswers(facts *rowFacts, method string) map[string]bool {
 	if r.txTypes() == nil {
 		return nil
@@ -499,8 +421,6 @@ func (r *run) readTxAnswers(facts *rowFacts, method string) map[string]bool {
 	return answered
 }
 
-// statementSite reports whether site is a call of a statement method of an interface of
-// program.DatabaseReceivers, which a transaction can be.
 func statementSite(site *program.CallSite) bool {
 	if site == nil || site.Call.Names.Interface == 0 {
 		return false
@@ -510,9 +430,6 @@ func statementSite(site *program.CallSite) bool {
 	return dot >= 0 && slices.Contains(statementMethods, name[dot+1:]) && slices.Contains(program.DatabaseReceivers, site.Callee.Path+"."+name[:dot])
 }
 
-// statementReceiver is what a statementSite call of n's is sent on, as sentValue reads it: from
-// x, the call in package api's syntax, or from site, its summary (the InterfaceStatement or the
-// OutsideCall at its place); ok is false where the census cannot tell.
 func (c *checker) statementReceiver(n *node, x *ast.CallExpr, site *program.CallSite, tx *types.Var) (sentOn, bool) {
 	if n.api && x != nil {
 		selector, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
@@ -537,9 +454,6 @@ func (c *checker) statementReceiver(n *node, x *ast.CallExpr, site *program.Call
 	return sentOn{}, false
 }
 
-// rowHold is what a call c of n's sent on a parameter of n runs beyond what the check's
-// transaction can be or answer: the callees a walk holds until a reading of that parameter is no
-// transaction of the check's, or one the census cannot tell, when it enters them (releaseRows).
 type rowHold struct {
 	n        *node
 	c        *call
@@ -547,19 +461,11 @@ type rowHold struct {
 	released bool
 }
 
-// rowWatch is a parameter of a function whose readings a rowHold waits on.
 type rowWatch struct {
 	param int
 	hold  *rowHold
 }
 
-// txCallees is, of callees, what c, a call of n's, runs where the walk meets it, by what it is
-// sent on: a rowReadCall by the statement that answered its receiver (rowOrigin), and a
-// statementSite call by its own receiver (statementReceiver). Where that is the check's
-// transaction, the call runs only the callees of a type the transaction answers there
-// (txAnswered) or can be (txTypes); on a parameter, those now, and the rest once a reading of the
-// parameter is no transaction of the check's (watch); and all of them anywhere else, as any other
-// call does.
 func (w *walk) txCallees(n *node, c *call, callees []*node) []*node {
 	facts := w.run.rowFacts()
 	var allowed map[string]bool
@@ -599,9 +505,6 @@ func (w *walk) txCallees(n *node, c *call, callees []*node) []*node {
 	return now
 }
 
-// watch holds hold while every reading of fn's parameter param is the check's transaction: at
-// each call the walk came into fn through (callsInto), and, where it came through none, at a
-// walk's origin whose parameter holds the transaction (rowFacts.origins).
 func (w *walk) watch(fn *node, param int, hold *rowHold) {
 	watched := rowWatch{param: param, hold: hold}
 	if hold.released || slices.Contains(w.rowWatches[fn], watched) {
@@ -623,9 +526,6 @@ func (w *walk) watch(fn *node, param int, hold *rowHold) {
 	}
 }
 
-// callsInto is each edge the walk came into fn through whose call runs fn with its arguments:
-// one that runs it itself (walkArgs.incoming), and one through a value that does not pass fn as
-// an argument (valueCall).
 func (w *walk) callsInto(fn *node) []edge {
 	calls := slices.Clone(w.arguments().incoming[fn])
 	for _, e := range w.edges {
@@ -636,9 +536,6 @@ func (w *walk) callsInto(fn *node) []edge {
 	return calls
 }
 
-// valueCall reports whether e's call runs e's callee through a func value (a parameter, a
-// variable, a field or a map element of e's caller's, reader.throughValue) and passes it as none of
-// its arguments, where the call runs it no other way (run.runs).
 func (w *walk) valueCall(e edge) bool {
 	if w.run.runs(e.caller, e.call, e.callee) {
 		return false
@@ -649,15 +546,12 @@ func (w *walk) valueCall(e edge) bool {
 	return !w.run.runsOf(e.caller, e.call).argued[e.callee]
 }
 
-// watchIncoming reads e, an edge the walk came into a function through, for each rowWatch of it.
 func (w *walk) watchIncoming(e edge) {
 	for _, watched := range slices.Clone(w.rowWatches[e.callee]) {
 		w.readIncoming(e, watched)
 	}
 }
 
-// readIncoming reads what e hands the parameter watched waits on: the transaction holds it, a
-// parameter is watched in turn, and anything else releases it.
 func (w *walk) readIncoming(e edge, watched rowWatch) {
 	switch sent, ok := w.run.c.sentAt(e, watched.param, w.run.rowFacts().tx); {
 	case !ok || sent.param == onOther:
@@ -668,7 +562,6 @@ func (w *walk) readIncoming(e edge, watched rowWatch) {
 	}
 }
 
-// releaseRows enters each callee hold held.
 func (w *walk) releaseRows(hold *rowHold) {
 	if hold.released {
 		return
@@ -679,8 +572,6 @@ func (w *walk) releaseRows(hold *rowHold) {
 	}
 }
 
-// passedOnTx proves each invocation of fn, passed at site, receives the transaction at recv.
-// Missing summaries and callback escapes leave the invocation's arguments unknown.
 func (w *writesWalk) passedOnTx(fn *node, recv int, site writeSite, seen map[sentOn]bool) bool {
 	c := writeCall(site)
 	if c == nil {
@@ -711,7 +602,6 @@ func (w *writesWalk) passedOnTx(fn *node, recv int, site writeSite, seen map[sen
 	return found
 }
 
-// writeCall connects a writes walk's site to the reader's call and its resolved arguments.
 func writeCall(site writeSite) *call {
 	if site.expr != nil {
 		return site.caller.callAt(site.expr)
@@ -726,8 +616,6 @@ func writeCall(site writeSite) *call {
 	return nil
 }
 
-// callbackOnTx follows every use of holder's parameter param, which holds fn. Only calls and
-// forwarding whose summaries account for every use can establish the callback's arguments.
 func (w *writesWalk) callbackOnTx(fn *node, recv int, holder *node, param int, seen map[sentOn]bool, following map[paramKey]bool) bool {
 	key := paramKey{holder, param}
 	if holder.fn == nil || following[key] {
@@ -775,7 +663,6 @@ func (w *writesWalk) callbackOnTx(fn *node, recv int, holder *node, param int, s
 	return false
 }
 
-// callbackCall is a recorded call of holder's, retaining its syntax where the reader has it.
 func callbackCall(holder *node, index int) *call {
 	if holder.fn == nil || index < 0 || index >= len(holder.fn.Calls) {
 		return nil

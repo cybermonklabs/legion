@@ -11,15 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The projects of the uploads family's states: matrixUploads, public, and matrixUploadsPrivate,
-// private and owned by brokerTestPerson, which holds one issue.
 const (
 	matrixUploads        = "MXUPL"
 	matrixUploadsPrivate = "MXUPLP"
 )
 
-// The issues the uploads family's fill files in matrixUploads, by their number there, each the
-// owner one upload state is asked on.
 const (
 	matrixUploadEmpty = iota + 1
 	matrixUploadText
@@ -38,15 +34,10 @@ const (
 	matrixUploadActor
 )
 
-// matrixUpload is the key of the issue numbered number in matrixUploads.
 func matrixUpload(number int) string {
 	return matrixUploads + "-" + strconv.Itoa(number)
 }
 
-// The names of the artifacts the uploads family's fill writes: the document each of
-// matrixUploadBlank, matrixUploadReplaced and matrixUploadReplacedNamingAToken holds, the deleted
-// document of matrixUploadDeleted, the retired one of matrixUploadRetired, and the text file of
-// matrixUploadOverAFile.
 const (
 	matrixStandingDocument = "standing-notes.md"
 	matrixDeletedDocument  = "deleted-notes.md"
@@ -54,7 +45,6 @@ const (
 	matrixUploadedFile     = "matrix-file.txt"
 )
 
-// matrixStaleToken is a document token no version the fixture holds carries.
 var matrixStaleToken = "sha256:" + strings.Repeat("0", 64)
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
@@ -70,10 +60,6 @@ func TestCapabilityMatrixUploads(t *testing.T) {
 	runCapabilityMatrix(t, "uploads")
 }
 
-// fillCapabilityMatrixUploads files the uploads family's states: matrixUploads' issues in the
-// order of their constants and the private project's one issue, the documents and the file they
-// hold, the deleted and the retired document, the closed issue, and then matrixUploadsPrivate made
-// private.
 func fillCapabilityMatrixUploads(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixUploads, matrixUploadsPrivate} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -116,21 +102,12 @@ func fillCapabilityMatrixUploads(t *testing.T, fill capabilityMatrixFill) error 
 	return tx.Commit(fill.ctx)
 }
 
-// matrixUploadsPrivateReaders is the want of each class that a private project's upload does not
-// answer as a target the class cannot read: its owner at a browser, whose upload is taken, and the
-// token that names one project, which the project scope refuses before any read.
 var matrixUploadsPrivateReaders = map[string]matrixWant{
 	"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE"),
 }
 
-// matrixProjectScoped is the denial of a project the token naming one project does not name, a
-// missing one among them, which the project scope refuses before the path's project is read.
 var matrixProjectScoped = map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")}
 
-// matrixAgentUploadWant is the want of an upload to the caller's own conversation: a class whose
-// credential proves no session fills no route of dispatch_artifact (a ROUTE_NOT_CHOSEN gap), a
-// layer's denial where one refuses the class, and otherwise the conversation's refusal of the
-// markdown document every JSON upload stores (uploadKind).
 func matrixAgentUploadWant(class credentialClass) matrixWant {
 	if class.session == "" {
 		return wantGap("ROUTE_NOT_CHOSEN")
@@ -138,11 +115,6 @@ func matrixAgentUploadWant(class credentialClass) matrixWant {
 	return matrixIssuesWant(wantDenied("ARTIFACT_INPUT"), nil)(class)
 }
 
-// capabilityMatrixUploadsCases are the uploads family's cases: dispatch_artifact on each of its
-// three routes, on the states the census's rules of the uploads refuse on. A case that sends a
-// blank content sends it in policy, since a document the upload makes from nothing is the write a
-// check can judge whole; one whose text the check leaves out sends it only in added, as a client
-// sends no prose to a check.
 var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 	{tool: "dispatch_artifact", state: "new-empty-document",
 		targets: map[string]string{"issue": matrixUpload(matrixUploadEmpty)}, policy: map[string]any{"name": "matrix-notes.md", "content": ""},
@@ -193,10 +165,8 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("ARTIFACT_KIND_MISMATCH"), nil)},
 	{tool: "dispatch_artifact", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixUpload(matrixUploadActor)}, policy: map[string]any{"name": "matrix-notes.md", "content": "", "actor": matrixOtherSession},
-		added: map[string]any{"actor": matrixOtherSession},
-		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession),
-		// The upload reads its issue before its actor, and answers an issue its caller does not see
-		// 404 ISSUE_NOT_FOUND.
+		added:      map[string]any{"actor": matrixOtherSession},
+		want:       matrixIssuesWant(wantAllowed(), matrixProvingSession),
 		restricted: new(wantTargetNotReadable())},
 	{tool: "dispatch_artifact", state: "private-issue",
 		targets: map[string]string{"issue": matrixUploadsPrivate + "-1"}, policy: map[string]any{"name": "matrix-notes.md", "content": ""},
@@ -211,10 +181,8 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		targets: map[string]string{"project": matrixUploadsPrivate}, policy: map[string]any{"name": "matrix-project-notes.md", "content": ""},
 		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders), unseen: &matrixUnseenTarget},
 	{tool: "dispatch_artifact", state: "agent-conversation",
-		policy: map[string]any{"name": "matrix-agent-notes.md", "content": ""},
-		want:   matrixAgentUploadWant,
-		// An agent's conversation is no project's, so no project's reads decide it: the
-		// conversation refuses the markdown document, as it refuses every class with a session.
+		policy:     map[string]any{"name": "matrix-agent-notes.md", "content": ""},
+		want:       matrixAgentUploadWant,
 		restricted: new(wantDenied("ARTIFACT_INPUT"))},
 }
 

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// capabilityCheckAnswer is what POST /api/v2/me/capability-checks answers: the command asked
-// about, the decision its steps and gaps make, each step's verdict and each gap.
 type capabilityCheckAnswer struct {
 	Command  string                 `json:"command"`
 	Decision string                 `json:"decision" enum:"allowed,denied,at-call"`
@@ -18,8 +16,6 @@ type capabilityCheckAnswer struct {
 	Gaps     []capabilityGapAnswer  `json:"gaps"`
 }
 
-// capabilityStepAnswer is one step's verdict: the route its call takes and the path it fills, but
-// for a target the caller cannot read, whose step names no path, code or message.
 type capabilityStepAnswer struct {
 	Method  string     `json:"method"`
 	Route   string     `json:"route"`
@@ -31,18 +27,12 @@ type capabilityStepAnswer struct {
 	Message string     `json:"message,omitempty"`
 }
 
-// capabilityGapAnswer is one gap: a part of the call no step covers, the input it names, and why.
 type capabilityGapAnswer struct {
 	Reason  gapReason `json:"reason" enum:"NO_DECLARATION,INPUT_NOT_DECLARED,ROUTE_NOT_CHOSEN"`
 	Input   string    `json:"input,omitempty"`
 	Message string    `json:"message"`
 }
 
-// postCapabilityCheck answers POST /api/v2/me/capability-checks. It resolves the caller as every
-// route does, then plans the call's steps and judges each on one read-only repeatable-read
-// transaction, so each step reads the same stored state and nothing is written. A going run the
-// run layer admitted for the check itself is taken off the context the steps are judged on, so
-// each is judged as the call made for no run.
 func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -96,8 +86,6 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// stepAnswerOf is verdict, a step's answer as a constructor of judgeStep made it, with the route
-// its call takes and the path it fills: a step whose target the caller cannot read names no path.
 func stepAnswerOf(step plannedStep, verdict capabilityStepAnswer) capabilityStepAnswer {
 	verdict.Method, verdict.Route = step.route.Method, step.route.Pattern
 	if verdict.Reason != reasonTargetNotReadable {
@@ -106,8 +94,6 @@ func stepAnswerOf(step plannedStep, verdict capabilityStepAnswer) capabilityStep
 	return verdict
 }
 
-// capabilityDecision is the command's decision: denied if a step is denied, else at-call if a step
-// is at-call or a part of the call has no step, else allowed.
 func capabilityDecision(steps []capabilityStepAnswer, gapped bool) string {
 	decision := verdictAllowed
 	if gapped {

@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// mapped is the census of the mappings module: a site stop of handleUnique's refusal; its named
-// mappings, pgx.ErrNoRows' and two that name a mapping the module does not make; and its not-found
-// reads, batchRow.Scan's and two that name no such read.
 var mapped = Census{
 	StatusAnswerers: answerers,
 	Sites: map[string]map[string]SiteStop{
@@ -40,23 +37,6 @@ const (
 	mappingsStore   = "internal/dispatch/store/store.go"
 )
 
-// The census reads writeHandlerError's mappings (testdata/mappings) by a switch on the error, a
-// type assertion, and a helper that tests the error its call passes, so each error they map makes
-// a refusal where it is made (goneRow, lockedRow, retiredRow); and it reports each branch whose
-// test it cannot read: a case that names no package-level error, an assertion to an interface, an
-// error the helper tests that its call does not name, and a function outside the module that
-// decides. A package-level error that holds pgx.ErrNoRows is a not-found where it is used as a
-// value, an alias declared before what it aliases (aliasedRow) and one of another package
-// (store.Lookup) among them, and so is pgx.ErrNoRows itself (store.Missing), but where the census
-// table names the function a read's own not-found (store.batchRow.Scan, beneath ReadBatch). A
-// unique violation whose constraint the table does not name, and each entry that names a mapping
-// or a not-found read the census does not read, are reported. A call of a method an interface
-// literal declares (the writer's Timeout, leasedRow's refuse) is the call the summary keeps at its
-// place, and runs each type of the module that implements the literal: rowLease's refusal is the
-// route's rule. A read store.LockOwnerAndRead runs behind its lock is a read of one row of the
-// statement its call gives, at that call (guardedRow), whose not-found is the caller's rule, and
-// whose statement a same-read stop pins as a QueryRow's where the judge read the row first
-// (guardedAgain, which reports nothing).
 func TestAMappingTheCensusCannotReadOrNameIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "mappings"), newAnalyzer(held(t, mapped, "mappings")), linttest.Unmatched, apiTree),

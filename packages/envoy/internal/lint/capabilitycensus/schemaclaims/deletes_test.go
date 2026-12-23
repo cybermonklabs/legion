@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestNoSchemaDeletesARowOfATableTheStopsLeanOn holds the migrated schema to each table Stops says
-// which statements may delete the rows of (capabilitycensus.DeletedTables): no foreign key of the
-// table deletes its row with the row it references, and no trigger function or rule deletes or
-// truncates its rows, so a row goes only by a statement of the module, which the census reads.
 func TestNoSchemaDeletesARowOfATableTheStopsLeanOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -30,10 +26,6 @@ func TestNoSchemaDeletesARowOfATableTheStopsLeanOn(t *testing.T) {
 	}
 }
 
-// TestEachControlFailsTheSchemaDeleteCheck runs the check on clones of the migrated schema given a
-// foreign key that cascades a delete into asks, a trigger whose function deletes from it, and a
-// rule that does: each must pass on its clone before its change and fail after it with the fault
-// it makes.
 func TestEachControlFailsTheSchemaDeleteCheck(t *testing.T) {
 	t.Parallel()
 	tables := capabilitycensus.DeletedTables()
@@ -98,8 +90,6 @@ func TestEachControlFailsTheSchemaDeleteCheck(t *testing.T) {
 	}
 }
 
-// cascadeRead reads each foreign key of public.<$1> that deletes its row with the row it
-// references (pg_constraint.confdeltype 'c'), by its name and the table it references.
 const cascadeRead = `
 	select c.conname, r.relname
 	from pg_constraint c
@@ -109,8 +99,6 @@ const cascadeRead = `
 	where c.contype = 'f' and c.confdeltype = 'c' and n.nspname = 'public' and t.relname = $1
 	order by c.conname`
 
-// triggerRead reads each trigger of a table of schema public that is no constraint's own, with its
-// table, its function and that function's source.
 const triggerRead = `
 	select tg.tgname, tc.relname, pn.nspname || '.' || p.proname, p.prosrc
 	from pg_trigger tg
@@ -121,20 +109,14 @@ const triggerRead = `
 	where not tg.tgisinternal and tn.nspname = 'public'
 	order by tc.relname, tg.tgname`
 
-// ruleRead reads each rule of a table of schema public with its definition.
 const ruleRead = `select rulename, tablename, definition from pg_rules where schemaname = 'public' order by tablename, rulename`
 
-// deletes is a pattern of SQL that deletes or truncates rows of table: a delete from it, or a
-// truncate whose list holds it, bare, under schema public, quoted or not.
 func deletes(table string) *regexp.Regexp {
 	name := regexp.QuoteMeta(table)
 	return regexp.MustCompile(`(?i)\b(?:delete\s+from\s+(?:only\s+)?|truncate\s+(?:table\s+)?(?:only\s+)?(?:[\w."]+\s*(?:\*\s*)?,\s*)*)` +
 		`(?:"?public"?\s*\.\s*)?(?:"` + name + `"|` + name + `\b)`)
 }
 
-// schemaDeleteFaults is each way the database q reads deletes a row of a table of tables itself:
-// a foreign key of the table that cascades the delete of the row it references, and a trigger
-// function or a rule whose SQL deletes or truncates its rows.
 func schemaDeleteFaults(ctx context.Context, q store.Queryer, tables []string) ([]string, error) {
 	var faults []string
 	claim := func(table string) string {

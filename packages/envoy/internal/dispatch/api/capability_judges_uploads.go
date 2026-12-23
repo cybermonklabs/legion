@@ -1,9 +1,5 @@
 package api
 
-// capability_judges_uploads.go holds the judges of the uploads a capability check judges, the three
-// routes of dispatch_artifact: each runs the rules uploadArtifactV2, storeUpload and storeArtifact
-// run, in their order, on the check's read-only transaction, with the predicates the write calls.
-
 import (
 	"context"
 
@@ -16,21 +12,15 @@ var (
 	_ = declareCapabilityJudge("POST /api/v2/agents/{session_id}/artifacts", (*server).judgeAgentUpload)
 )
 
-// judgeIssueUpload judges a step of POST /api/v2/issues/{key}/artifacts as uploadIssueArtifactV2
-// answers it: the issue's closed state was judged before the body (closedOwnerRefusal).
 func (s *server) judgeIssueUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	key := step.path.PathValue("key")
 	return s.judgeUpload(ctx, q, caller, step, artifactTarget{IssueKey: &key})
 }
 
-// judgeProjectUpload judges a step of POST /api/v2/projects/{key}/artifacts as
-// uploadProjectArtifactV2 answers it, once judgeStep has read the path's project.
 func (s *server) judgeProjectUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	return s.judgeUpload(ctx, q, caller, step, artifactTarget{Project: step.path.PathValue("key")})
 }
 
-// judgeAgentUpload judges a step of POST /api/v2/agents/{session_id}/artifacts as
-// uploadAgentArtifactV2 answers it: the path's session id, then the upload.
 func (s *server) judgeAgentUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	session, err := requestSessionID(step.path)
 	if err != nil {
@@ -39,16 +29,6 @@ func (s *server) judgeAgentUpload(ctx context.Context, q queryer, caller ruleCal
 	return s.judgeUpload(ctx, q, caller, step, artifactTarget{Session: session})
 }
 
-// judgeUpload judges the upload to target of the JSON body step carries, in the order
-// uploadArtifactV2, storeUpload and storeArtifact run their rules, reading on q with no lock what
-// storeArtifact reads under the owner's lock. A JSON body is a markdown document, whose text only
-// the document service writes into the live document (docs.WriteDocumentText), so a step that
-// sends text, or replaces a document, is at-call there, with the move and the carry of a replaced
-// document's approval and its form of The Spec after it; the seed of a new document from blank
-// content cannot refuse. A client sends no prose to a check, so a rule the content decides is
-// at-call where the check leaves the content out. The write re-reads a project document's
-// retirement under its owner's lock (refuseRetiredUnderOwnerLock) for one that committed between
-// its two reads, which q's one snapshot already read in uploadDestinationOf.
 func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
 	input, err := jsonUploadInput(step.decoded.body.(jsonArtifactUpload))
 	if err != nil {
@@ -112,8 +92,6 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 		"the document service replaces the live document's text, which only the call itself writes"), nil
 }
 
-// blankUploadAtCall is the rule of an upload with no content at destination
-// (blankUploadRefusal), for a check that does not send the content, which alone decides it.
 func blankUploadAtCall(destination uploadDestination) *ruleAtCall {
 	const detail = "an upload with no content is refused where its name lands, and the check does not send the content"
 	switch {

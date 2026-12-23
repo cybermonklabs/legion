@@ -13,57 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// No silent skip. Each call a walk enters that the census cannot follow reports (unread:) at its
-// place, on every walk the census runs, the pin walks beneath its stops among them:
-//
-//   - a call of a function of the module, or of a method of an interface the module declares, or
-//     one that passes a function of the module, where no call the summary keeps matches its place:
-//     a summary keeps every call that can run something the census reads (program.Function.Calls),
-//     so a call of a function it keeps that no site matches is one the census misreads;
-//   - a call of a method of an interface of the module whose implementations the program cannot
-//     list, but for an interface no value of which the program makes, which only main wires in;
-//   - a call of a method of a type parameter, which each instantiation runs on its own type
-//     argument (package api's syntax alone keeps the type parameter);
-//   - a call through a func value the census cannot follow. The write's own walk (a route's
-//     handler's, routeLayers', a layer row's wrap's) follows a func value by the census's closed
-//     rules (funcsOf), since an over-count there errs on the safe side, and reports one they cannot
-//     follow or that names no function; a judge's walk and a stop's pin walk follow only a function
-//     literal they can name there, and report every other. A call through the enclosing function's
-//     own func parameter, or one a literal captures, is an edge to the functions the argument at
-//     that index passes at each call the current walk came through, never at another walk's, and
-//     reports where that argument names no function, a local variable among them. A variable or
-//     a field, or an element of one, that a parameter of another function stored is followed, on
-//     every walk, to what each call of that function passes there (a parameter passed on followed
-//     the same way) and to each function another store of it names, by name, and reports where
-//     one such argument is a value the census cannot follow. A judge's walk reaches nothing
-//     through a function a call is passed alone (no argument edge), and through an
-//     errgroup.Group's Go only where the group's Wait result is carried.
-//
-// A func value that names a function the census holds none of (program.ReadInert) calls nothing
-// the census reads. One a call outside the module gives (a context's cancel function), directly,
-// through a func value or stored, runs that code, and of the module what the code can run through
-// the call's arguments: each function an argument of a func type can be, and the methods of each
-// type of the production closure that implements an argument's interface, or of an argument's
-// named type of the module, each followed by its name on every walk; an argument the census cannot
-// follow, or whose implementations it cannot list, reports, named. An interface's method value
-// runs the method of each such type that implements it, so one whose module implementations the
-// summary keeps none of calls nothing. A call through a value of the type of the declared body
-// reads (stepBodyTargetRead) reaches every read a readsBodyTargets option of declareCapabilityJudge
-// gives, as a declared judge is reached; judgeStep's call of its judge parameter, routeLayerTable's
-// settled calls, a call of a next-layer parameter and an at-call report nothing. A func-typed
-// variable or field that no non-test file stores is a test seam, which calls nothing where
-// Census.Seams names it, and a func-typed field of Deps that only the copy from DepsInput stores
-// calls nothing where Census.DepsFields names it. A module error type's own Is or As method whose
-// form the census cannot read (program.Matches) reports too: errors.Is and errors.As could find a
-// refusal a writer maps through it unseen.
-
 const (
 	unreadAdvice = "call the function itself, or store only functions the program names where it calls through"
 	paramAdvice  = "pass the function itself, or a variable or a field whose every store names one"
 )
 
-// because is reasons, each why a func value is one the census cannot follow (funcs.reasons), as
-// a report gives them; "" for none.
 func because(reasons []string) string {
 	if len(reasons) == 0 {
 		return ""
@@ -71,48 +25,26 @@ func because(reasons []string) string {
 	return " (" + strings.Join(reasons, "; ") + ")"
 }
 
-// shape is what the census reads of one call that decides how a walk follows it.
 type shape struct {
-	// through marks a call through a func value: fns are the functions it names, params the
-	// parameters it is, of the enclosing function or of the function that declares a capture,
-	// stored what each call of a function passes the parameter that function wrote into a variable
-	// or a field the value reads, and unkept each function it can be that the census holds none of
-	// (funcs.unkept), which the walk of the capability route's writes judges.
-	through bool
-	fns     []*node
-	params  []paramKey
-	stored  []*node
-	unkept  []string
-	// settled marks a call routeLayerTable or a next-layer parameter settles (readLayers), an
-	// at-call, and judgeStep's call of its judge parameter; bodyReads a call through a value of
-	// the declared body reads' type; quiet a call of a test seam or a Deps field, which calls
-	// nothing.
+	through                   bool
+	fns                       []*node
+	params                    []paramKey
+	stored                    []*node
+	unkept                    []string
 	settled, bodyReads, quiet bool
-	// faults are what the call reports on every walk that enters it, strict what it reports
-	// besides on a judge's walk and a pin walk.
-	faults []callFault
-	strict string
-	// group marks an errgroup.Group's Go, whose functions a judge's walk enters only where the
-	// group's Wait result is carried.
-	group, carried bool
+	faults                    []callFault
+	strict                    string
+	group, carried            bool
 }
 
-// callFault is what a call reports on a walk that enters it: fault, what the walk meets there, and
-// advice, what to change.
 type callFault struct {
 	fault, advice string
 }
 
-// message is f as a finding words it, its fault and then its advice after ": ".
 func (f callFault) message() string {
 	return f.fault + ": " + f.advice
 }
 
-// unreading is the run's reading of the calls a walk cannot follow: the table's Deps fields, each
-// call's shape, read once, the findings the walks made, the calls through a parameter whose
-// report waits for the run's end (unresolved), the Deps fields a call met, and the declared body
-// reads with the types of the declared judges and body reads. The test seams are the reader's
-// (reader.seams), since a stored value that copies one is read there (storedFuncs).
 type unreading struct {
 	depsFields map[string]string
 	shapes     map[*call]*shape
@@ -132,7 +64,6 @@ func (r *run) readUnread(table Census) {
 	}
 }
 
-// unreadAt reports message at c, a call of n's, once.
 func (r *run) unreadAt(n *node, c *call, message string) {
 	found := finding{check: checkUnread, subject: n.function(), message: message}
 	switch {
@@ -144,7 +75,6 @@ func (r *run) unreadAt(n *node, c *call, message string) {
 	r.unread.findings[found] = true
 }
 
-// shapeOf is c's shape, a call of n's, read once.
 func (r *run) shapeOf(n *node, c *call) *shape {
 	if s, ok := r.unread.shapes[c]; ok {
 		return s
@@ -230,7 +160,6 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 		}
 	}
 	for _, name := range got.seams {
-		// Only an unstored input uses main's pinned dependency contract; module stores stay followed.
 		if field, input := strings.CutPrefix(name, "api.DepsInput."); input {
 			canonical := "api." + depsType + "." + field
 			if _, named := r.unread.depsFields[canonical]; named {
@@ -262,11 +191,6 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 	return s
 }
 
-// tableStores reads each part of through, the value a call of expression runs, that the census
-// settles by its table without following it: a func-typed field of Deps, whose stores the program
-// cannot read, of which one the census table names calls nothing and one it does not name reports
-// (s.faults). It answers the rest of through, and whether through held any such part. A test seam
-// is read where its value is (storedFuncs), so one a variable or a field copies is read too.
 func (r *run) tableStores(through value, expression string, s *shape) (value, bool) {
 	rest := value{kind: program.ReadEither}
 	stored := false
@@ -287,8 +211,6 @@ func (r *run) tableStores(through value, expression string, s *shape) (value, bo
 	return rest, stored
 }
 
-// storedName is key, a variable's or a field's (program.Keyer), as the census names it:
-// "<package name>.<name>", or "<package name>.<type>.<field>".
 func (r *reader) storedName(key string) string {
 	if name, ok := r.storedNames[key]; ok {
 		return name
@@ -303,7 +225,6 @@ func (r *reader) storedName(key string) string {
 	return name
 }
 
-// callText is c, a call of n's, as its source writes its function.
 func callText(n *node, c *call) string {
 	switch {
 	case c.expr != nil:
@@ -316,9 +237,6 @@ func callText(n *node, c *call) string {
 	return "a call of " + n.name
 }
 
-// unmatched is the report of c, a call of n's syntax in package api, where no call the summary
-// keeps matches it though it names a function of the module the summary keeps, a method of an
-// interface of the module, or passes a function the summary keeps; none for any other call.
 func (r *reader) unmatched(n *node, c *call) callFault {
 	if !n.api || c.expr == nil || c.site != nil || r.typeParamCall(n, c).fault != "" {
 		return callFault{}
@@ -337,15 +255,10 @@ func (r *reader) unmatched(n *node, c *call) callFault {
 		"what it runs", "call the function or the method by its name"}
 }
 
-// live reports whether a call of fn can run something the census reads, so that the summary keeps
-// each call of it: fn holds a call or an effect (program.Holds), or a literal it holds does.
 func (r *reader) live(fn *program.Func) bool {
 	return program.Holds(fn.Function) || slices.ContainsFunc(r.held[fn], r.live)
 }
 
-// typeParamCall is the report of c, a call of n's syntax in package api, where it calls a method of
-// a type parameter: each instantiation runs its own type argument's method, which the generic body
-// names no function of; none for any other call.
 func (r *reader) typeParamCall(n *node, c *call) callFault {
 	if !n.api || c.expr == nil || c.called != nil && program.Rendering(c.called) {
 		return callFault{}
@@ -368,18 +281,6 @@ func (r *reader) typeParamCall(n *node, c *call) callFault {
 		"and the generic body names no function of, so the walk cannot tell what it runs", "take the function as a parameter, or call it by its name"}
 }
 
-// unlisted is the report of c where it calls a method of an interface of the module whose
-// implementations the program cannot list, and the program makes a value of the interface, or of
-// a module interface it takes values of (program.Conversion's Via), of a type that is neither a
-// named type of the module nor one outside it (a type assertion of any among them); none for any
-// other call. The summary keeps the method of each named type of the module that can run
-// something a rule reads (CallSite.Named), so where it keeps none, theirs run nothing the census
-// reads. An interface only main wires in has no conversion in the program, and one whose values
-// are all outside types (a pgx.Tx as a queryer) runs code outside the module. A method of an
-// unexported name (its Id qualified by its package) only types of the interface's own package
-// implement, which are named types of the module. An interface Census.Implementers names runs the
-// types it lists, which the summary keeps as it keeps any other, so it is read where the program
-// holds each of them; the pass of cmd/dispatch checks the list (servedImplementers).
 func (r *reader) unlisted(c *call) callFault {
 	if c.site == nil || c.site.Call.Names.Interface == 0 || len(c.site.Named) > 0 {
 		return callFault{}
@@ -405,9 +306,6 @@ func (r *reader) unlisted(c *call) callFault {
 		"Census.Implementers with the types whose method runs something a rule reads"}
 }
 
-// unknownValues reports whether the program makes a value of the interface key, or of a module
-// interface whose values it takes (program.Conversion's Via), of a type that is neither a named
-// type of the module nor one outside it (a type assertion of any among them).
 func (r *reader) unknownValues(key string) bool {
 	if r.interfaces == nil {
 		r.interfaces = newInterfaceValues(r.prog.Packages)
@@ -426,10 +324,6 @@ func (r *reader) unknownValues(key string) bool {
 	return unknown(key)
 }
 
-// unlistedValues is why the census cannot list what can be a value of key, a named interface of
-// the module (name, "<package name>.<type>"), as unlisted reads a call of its method: the program
-// makes a value of it of a type it cannot name (unknownValues), and Census.Implementers names none
-// of it, or lists a type package api's program does not hold; "" for any other interface.
 func (r *reader) unlistedValues(key, name string) string {
 	path, _, _ := strings.Cut(key, "[")
 	if name == "" || !report.InModule(path[:max(0, strings.LastIndex(path, "."))]) || !r.unknownValues(key) {
@@ -445,22 +339,15 @@ func (r *reader) unlistedValues(key, name string) string {
 	return name + ", an interface of the module whose implementations the program cannot list"
 }
 
-// unexportedMethod reports whether held's method at index has an unexported name (its Id qualified
-// by its package), which only types of the interface's own package implement.
 func unexportedMethod(held program.Interface, index int) bool {
 	return strings.Contains(held.Methods[index].ID, ".")
 }
 
-// outsideNamed reports whether each converts a named type outside the module, which runs code
-// outside the module: neither a type of the module, nor one the conversion cannot name (an
-// interface literal, any, a type parameter).
 func outsideNamed(each conversion) bool {
 	from := strings.TrimLeft(each.from, "*")
 	return strings.Contains(from, ".") && !strings.HasPrefix(from, "interface{") && !strings.HasPrefix(from, report.ModulePath)
 }
 
-// holdsType reports whether the program holds name, "<package name>.<type>", among the types the
-// summary keeps a method of (program.Package's Types).
 func (r *reader) holdsType(name string) bool {
 	for _, pkg := range r.prog.Packages {
 		for _, each := range pkg.Types {
@@ -472,10 +359,6 @@ func (r *reader) holdsType(name string) bool {
 	return false
 }
 
-// waitCarried reports whether n, whose call c runs an errgroup.Group's Go, carries the result of
-// that group's Wait: returns it, or binds it to a local the next statement tests for nil and
-// returns, or tests it in an if's init so; a function read from its summary carries none the
-// census can tell.
 func (r *reader) waitCarried(n *node, c *call) bool {
 	if !n.api || c.expr == nil {
 		return false
@@ -544,17 +427,12 @@ func (r *reader) waitCarried(n *node, c *call) bool {
 	return carried
 }
 
-// matcher is what an error type's own Is or As method makes errors.Is or errors.As find a value of
-// its type as (program.Matches): of is the type, matches each package-level error or type, and read
-// whether the census reads its form.
 type matcher struct {
 	of      string
 	matches []tested
 	read    bool
 }
 
-// readMatchers reads each error type's own Is and As method: package api's from its syntax, any
-// other's from its summary.
 func (r *reader) readMatchers() {
 	r.matchers = map[*node]*matcher{}
 	for _, n := range r.all {
@@ -593,8 +471,6 @@ func (r *reader) readMatchers() {
 	}
 }
 
-// mapMatches maps each type an Is or an As makes match a mapped error as that error, as an Unwrap
-// that returns a refusal maps its type (readRefusals), and reports whether a type took a code.
 func (r *reader) mapMatches() bool {
 	changed := false
 	for _, n := range slices.SortedFunc(maps.Keys(r.matchers), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
@@ -618,14 +494,6 @@ func (r *reader) mapMatches() bool {
 	return changed
 }
 
-// unreadFaults is each report the walks made of a call they cannot follow, a call through a
-// parameter whose function its walk never ran (unresolved) among them, each Is or As method of the
-// production closure whose form the census cannot read, each entry of Census.Seams no call met,
-// that a non-test file stores, or that a function the program calls sets (a setter a non-test
-// caller runs), each entry of Census.DepsFields no call met, each Deps field the table names
-// that a file of package api stores but as the copy from DepsInput, each entry of
-// Census.Implementers that names no interface a call the walks met cannot list, and each function
-// an entry of Census.Callbacks names that the program does not hold.
 func (r *run) unreadFaults() []finding {
 	for _, each := range r.unread.unresolved {
 		if len(each.w.arguments().incoming[each.key.fn]) > 0 {
@@ -701,9 +569,6 @@ func (r *run) unreadFaults() []finding {
 	return faults
 }
 
-// depsStore is where a file of package api stores Deps' field of name otherwise than as the copy
-// of DepsInput's field of that name, in a keyed literal of Deps or an assignment; NoPos where it
-// stores it only so.
 func (c *checker) depsStore(name string) token.Pos {
 	info := c.pass.TypesInfo
 	copied := func(value ast.Expr) bool {
@@ -739,7 +604,6 @@ func (c *checker) depsStore(name string) token.Pos {
 	return at
 }
 
-// depsFieldOf reports whether field is a field of package api's Deps.
 func (c *checker) depsFieldOf(field *types.Var) bool {
 	name, ok := c.pass.Pkg.Scope().Lookup(depsType).(*types.TypeName)
 	if !ok {
@@ -749,7 +613,6 @@ func (c *checker) depsFieldOf(field *types.Var) bool {
 	return ok && slices.Contains(slices.Collect(fields.Fields()), field)
 }
 
-// identOf is the identifier expression is, or the name a selector selects; nil for any other.
 func identOf(expression ast.Expr) *ast.Ident {
 	switch e := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -760,8 +623,6 @@ func identOf(expression ast.Expr) *ast.Ident {
 	return nil
 }
 
-// methodCall reports whether c, a call of package api's syntax, calls a method selected off a
-// value (an interface's among them), which its summary site, not a func value, says what it runs.
 func (r *reader) methodCall(c *call) bool {
 	if c.expr == nil {
 		return false
@@ -774,15 +635,10 @@ func (r *reader) methodCall(c *call) bool {
 	return ok && selection.Kind() == types.MethodVal
 }
 
-// paramsOnly reports whether every value through reads is a parameter of its function.
 func paramsOnly(through value) bool {
 	return len(through.of) > 0 && !slices.ContainsFunc(through.of, func(each value) bool { return each.kind != program.ReadParam })
 }
 
-// layerParam reports whether key is a parameter of type http.HandlerFunc that each call of its
-// function passes the next layer in, which every walk enters from the route table: a next-layer
-// parameter routeLayerTable's rows settle (nextLayer), or one routeLayers passes, itself or
-// through the caller's own such parameter. A call through one reports nothing and enters nothing.
 func (r *reader) layerParam(key paramKey, seen map[paramKey]bool) bool {
 	fn := key.fn
 	if seen[key] || !fn.api || key.param < 0 || key.param >= len(fn.params) || !handlerFunc(fn.params[key.param].Type()) {
@@ -813,8 +669,6 @@ func (r *reader) layerParam(key paramKey, seen map[paramKey]bool) bool {
 	return true
 }
 
-// layerCall reports whether c calls a parameter of type http.HandlerFunc each call of its function
-// passes the next layer in (passesLayer), whose call the layer rule judges (readNextLayers).
 func (r *reader) layerCall(c *call) bool {
 	if c.expr == nil {
 		return false

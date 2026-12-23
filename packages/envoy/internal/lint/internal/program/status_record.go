@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The summary's record of what each function hands a sink: its WritesStatus sites, where each
-// result it returns comes from and the package-level variables it changes, the package's contexts,
-// rows and sentinels, and the text a WritesStatus site and a returned result are written as.
-
-// readStatus reads n's WritesStatus sites, where each result it returns that is an error, a code
-// or a func value comes from, and the package-level variables it changes; recordCalls reads its
-// calls' error and func arguments through the same sink.
 func (b *builder) readStatus(n *node) {
 	n.sink = NewSink(b.pass.TypesInfo, n.body, n.sig)
 	n.sink.ReadBodies(b.bodyOf)
@@ -29,7 +22,6 @@ func (b *builder) readStatus(n *node) {
 	n.assigns = n.sink.Assigned()
 }
 
-// bodyOf is the body of fn, a declared function of the package; nil for any other.
 func (b *builder) bodyOf(fn *types.Func) *ast.BlockStmt {
 	if n := b.declared[fn]; n != nil {
 		return n.body
@@ -106,8 +98,6 @@ func (s *Sink) Assigned() []*types.Var {
 	return assigned
 }
 
-// rootVar is the package-level variable expression reaches through fields, elements, pointees,
-// slices and type assertions; nil where it roots at anything else.
 func (s *Sink) rootVar(expression ast.Expr) *types.Var {
 	for {
 		switch x := ast.Unparen(expression).(type) {
@@ -137,8 +127,6 @@ func (s *Sink) rootVar(expression ast.Expr) *types.Var {
 	}
 }
 
-// recordContexts writes each type the package's files declare that implements context.Context
-// with an Err of its own (declaresErr).
 func (b *builder) recordContexts() {
 	for _, file := range b.sources {
 		for _, declared := range file.Decls {
@@ -156,9 +144,6 @@ func (b *builder) recordContexts() {
 	}
 }
 
-// recordRows writes each type of the module whose value the package's files hand on as a pgx.Row
-// or a pgx.CollectableRow: as an argument, a result, a value assigned or declared, an element or
-// a field of a composite literal, or the operand of a conversion.
 func (b *builder) recordRows() {
 	info := b.pass.TypesInfo
 	recorded := map[string]bool{}
@@ -262,9 +247,6 @@ func (b *builder) recordRows() {
 	}
 }
 
-// declaresErr reports whether the type object names declares an Err method itself, on the type or
-// its pointer: a type that only embeds a context takes that context's Err, which answers
-// context.Canceled or context.DeadlineExceeded.
 func declaresErr(object *types.TypeName) bool {
 	named, ok := object.Type().(*types.Named)
 	if !ok {
@@ -278,8 +260,6 @@ func declaresErr(object *types.TypeName) bool {
 	return false
 }
 
-// implementsContext reports whether t or its pointer has context.Context's methods, by their
-// names and the number of their parameters and results.
 func implementsContext(t types.Type) bool {
 	set := types.NewMethodSet(types.NewPointer(t))
 	for name, arity := range map[string][2]int{"Deadline": {0, 2}, "Done": {0, 1}, "Err": {0, 1}, "Value": {1, 1}} {
@@ -295,8 +275,6 @@ func implementsContext(t types.Type) bool {
 	return true
 }
 
-// recordSentinels writes each package-level variable of type error that the package's files
-// declare with a value, and where that value comes from by the declaration alone.
 func (b *builder) recordSentinels() {
 	sink := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
 	for _, file := range b.sources {
@@ -322,8 +300,6 @@ func (b *builder) recordSentinels() {
 	}
 }
 
-// declaredReads writes origins read off a declaration, where a result of a call is unread, named
-// by its call.
 func (b *builder) declaredReads(origins []Origin) []Read {
 	reads := make([]Read, len(origins))
 	for index, origin := range origins {
@@ -339,11 +315,6 @@ func (b *builder) declaredReads(origins []Origin) []Read {
 	return reads
 }
 
-// recordStatus writes n's WritesStatus sites beside census, its other census sites, in the order of
-// the body's source, and where each result it returns comes from, each name in Strings and each
-// call by its place in n's recorded calls. A result whose every origin is nil is left out; an
-// unread origin is kept by its name, which a Holds stop's holdings name (the capability census's
-// "<function> returns <origin> <type>").
 func (b *builder) recordStatus(n *node, census []CensusSite) ([]CensusSite, []Returned) {
 	if len(n.statuses) > 0 {
 		for _, site := range n.statuses {
@@ -362,9 +333,6 @@ func (b *builder) recordStatus(n *node, census []CensusSite) ([]CensusSite, []Re
 	return census, returned
 }
 
-// reads writes origins as the summary keeps them: a result of an error or a code read off a call
-// the summary keeps none of is unread, named by its call, since nothing names the function the
-// call runs.
 func (b *builder) reads(n *node, origins []Origin) []Read {
 	if len(origins) == 0 {
 		return nil
@@ -442,9 +410,6 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 	return reads
 }
 
-// heldCall is expression, a call one of the function literals n holds makes, as the summary keeps
-// it, with that literal; nil where n's own body makes it, where no literal n holds makes it, and
-// where the summary keeps neither the literal nor the call.
 func (b *builder) heldCall(n *node, expression *ast.CallExpr) (*node, *call) {
 	if n.body == nil || expression.Pos() < n.body.Pos() || expression.End() > n.body.End() {
 		return nil, nil
@@ -469,10 +434,6 @@ func (b *builder) heldCall(n *node, expression *ast.CallExpr) (*node, *call) {
 	return nil, nil
 }
 
-// capture is variable, which the function literal n captures, read in the frame of the function
-// that declares it: as a func value (Sink.Captured), with elements as the elements it holds
-// (Sink.CapturedElements), or as an error (Sink.CapturedError), by its type; unread where that
-// function is not kept, or where it cannot read the variable there.
 func (b *builder) capture(n *node, variable *types.Var, elements bool) Read {
 	unread := Read{Kind: ReadUnread, Name: b.str("capture " + variable.Name())}
 	declaring := n.within
@@ -498,8 +459,6 @@ func (b *builder) capture(n *node, variable *types.Var, elements bool) Read {
 	return Read{Kind: ReadCapture, Value: declaring.index + 1, Of: b.reads(declaring, origins)}
 }
 
-// declares reports whether variable is a local of body or a parameter, a result or the receiver of
-// sig.
 func declares(body *ast.BlockStmt, sig *types.Signature, variable *types.Var) bool {
 	if body != nil && body.Pos() <= variable.Pos() && variable.Pos() < body.End() {
 		return true

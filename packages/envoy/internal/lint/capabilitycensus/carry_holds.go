@@ -14,20 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// What a write runs between its call of a translation's function and the later call it leaves
-// the dropped error to (Translation.Later): the functions it hands a value the later call's
-// operands can share memory with, which Translation.Holds pins (writeHolds), and the tables its
-// statements write, which decide whether a judge may hold the later call's answer or must answer
-// it at call time (laterAtCall).
-
-// laterPair is a call of a translation's function (first) and the first call of its later function
-// after it (second), both made by one function of package api.
 type laterPair struct {
 	first, second *call
 }
 
-// laterPairs is each function of package api that makes a call of function and after it a call of
-// later, with each such pair.
 func (r *run) laterPairs(function, later string) map[*node][]laterPair {
 	pairs := map[*node][]laterPair{}
 	for _, n := range r.c.all {
@@ -53,7 +43,6 @@ func (r *run) laterPairs(function, later string) map[*node][]laterPair {
 	return pairs
 }
 
-// writeWalks is each write walk of the run: each route's, by its route, and routeLayers'.
 func (r *run) writeWalks() []*walk {
 	var walks []*walk
 	for _, route := range slices.Sorted(maps.Keys(r.walks)) {
@@ -65,17 +54,6 @@ func (r *run) writeWalks() []*walk {
 	return walks
 }
 
-// writeHolds is, on each write walk of the run, each function of package api the walk runs that
-// makes a call of function and after it a call of later (laterPairs), and each function it runs
-// from the calls it makes between the two, later's arguments included, that is handed a value that
-// can share memory with later's operands there (holdTypes). A function of package api so handed is
-// followed into each call of its own body that hands such a value, its receiver included, and into
-// each function literal of its own that names one. A call of package api's runs what the walk ran
-// at it and, read from the syntax, the function it names, which the program's summary keeps only
-// where it holds an effect a rule reads, though it can write through what it is handed. The
-// summary does not keep what a call of another package's body hands, so a function of another
-// package so handed is followed into each function the walk reaches from it, as far as the walk
-// goes, a function it stops at included.
 func (r *run) writeHolds(function, later string) map[*node]bool {
 	held := map[*node]bool{}
 	pairs := r.laterPairs(function, later)
@@ -149,8 +127,6 @@ func (r *run) writeHolds(function, later string) map[*node]bool {
 	return held
 }
 
-// ownCalls is each call of n's own body, a function of package api's, outside its function
-// literals.
 func (r *run) ownCalls(n *node) []*ast.CallExpr {
 	var calls []*ast.CallExpr
 	ast.Inspect(n.body, func(visited ast.Node) bool {
@@ -165,8 +141,6 @@ func (r *run) ownCalls(n *node) []*ast.CallExpr {
 	return calls
 }
 
-// calleesAt is each function at, a call of n's, runs: each the walk ran there (edges, the walk's
-// edges from n), and the function or method it names.
 func (r *run) calleesAt(n *node, at *ast.CallExpr, edges []edge) []*node {
 	var callees []*node
 	for _, each := range edges {
@@ -182,28 +156,20 @@ func (r *run) calleesAt(n *node, at *ast.CallExpr, edges []edge) []*node {
 	return callees
 }
 
-// holdTypes is what a later call's operands can share memory with: the referents of their types
-// (referentsOf), each read type's answer kept.
 type holdTypes struct {
 	operands referents
 	reached  map[string]bool
 }
 
-// referents is what a value of a type can hold a reference to, through which a function handed it
-// can write: the type a pointer or a slice of it points into, and a map or a channel of it, each by
-// its type's text; dynamic marks a func value or an interface, which can hold a reference to any
-// type (a closure's captured variables, an interface's dynamic value).
 type referents struct {
 	types   map[string]bool
 	dynamic bool
 }
 
-// empty reports whether a value of the type holds no reference at all.
 func (held referents) empty() bool {
 	return len(held.types) == 0 && !held.dynamic
 }
 
-// holdTypesOf is the holdTypes of later, a call of a translation's later function.
 func (r *run) holdTypesOf(later *ast.CallExpr) *holdTypes {
 	info := r.c.pass.TypesInfo
 	reach := &holdTypes{operands: referents{types: map[string]bool{}}, reached: map[string]bool{}}
@@ -215,10 +181,6 @@ func (r *run) holdTypesOf(later *ast.CallExpr) *holdTypes {
 	return reach
 }
 
-// referentsOf is the referents of t, read through its fields, its elements and its named types'
-// underlying types. Strings, numbers and booleans hold none, and nor do a context.Context, whose
-// values context.WithValue holds, and a database handle (program.DatabaseReceivers), whose
-// writes reach the database, which laterAtCall reads instead.
 func referentsOf(t types.Type) referents {
 	held := referents{types: map[string]bool{}}
 	seen := map[string]bool{}
@@ -262,7 +224,6 @@ func referentsOf(t types.Type) referents {
 	return held
 }
 
-// noHold reports whether t, or what it points to, is a context.Context or a database handle.
 func noHold(t types.Type) bool {
 	if pointer, ok := t.(*types.Pointer); ok {
 		t = pointer.Elem()
@@ -271,9 +232,6 @@ func noHold(t types.Type) bool {
 	return key == "context.Context" || slices.Contains(program.DatabaseReceivers, key)
 }
 
-// reaches reports whether a value of t can share memory with the later call's operands: both hold
-// a reference, one of them through a func value or an interface, or both a reference into one
-// type.
 func (reach *holdTypes) reaches(t types.Type) bool {
 	if t == nil {
 		return false
@@ -289,14 +247,10 @@ func (reach *holdTypes) reaches(t types.Type) bool {
 	return reached
 }
 
-// hands reports whether call hands its callee a value that reaches the later call's operands: its
-// receiver, where it calls a method of a value, or an argument.
 func (reach *holdTypes) hands(info *types.Info, call *ast.CallExpr) bool {
 	return slices.ContainsFunc(operands(info, call), func(operand ast.Expr) bool { return reach.reaches(info.TypeOf(operand)) })
 }
 
-// captures reports whether literal names a variable declared outside it whose type reaches the
-// later call's operands.
 func (reach *holdTypes) captures(info *types.Info, literal *node) bool {
 	captured := false
 	ast.Inspect(literal.body, func(visited ast.Node) bool {
@@ -310,11 +264,6 @@ func (reach *holdTypes) captures(info *types.Info, literal *node) bool {
 	return captured
 }
 
-// statementTables is what a walk of the tables (tablesOf) reads of one statement, or of one place
-// the walk of the capability route's writes would report: the function that sends it and where,
-// the relations it writes and each writing SQL function it calls, the relations it reads
-// (sqlRelations), and, said after where it is, why the census cannot read what it writes
-// (unwritten) or what it reads (unreadable), "" where it can.
 type statementTables struct {
 	name                  string
 	at                    place
@@ -322,10 +271,6 @@ type statementTables struct {
 	unwritten, unreadable string
 }
 
-// statementTables is what a walk of the tables reads of at, one reading of statement. A begin, a
-// commit, a rollback and a batch's send read and write no table: a batch's statements are read
-// at each of its Queues. A statement whose text Postgres's parser does not read, and in which the
-// scanner reads a write's keyword (scannedWrite), writes what the census cannot read.
 func (w *writesWalk) statementTables(statement writeStatement, at reading) []statementTables {
 	const unreadSQL = "sends a statement whose SQL the census cannot read"
 	switch statement.kind {
@@ -369,11 +314,6 @@ func (w *writesWalk) statementTables(statement writeStatement, at reading) []sta
 	return tables
 }
 
-// readTables is each relation a statement's SQL, which the scanner read as read and the parser as
-// relations, reads; unreadable says why the census cannot read them all: the parser does not read
-// the text, it reads a view (Census.Views names each view the migrations leave), which reads
-// tables its text does not name, or it calls a function other than a built-in readOnlyBuiltins
-// names, which can read any table.
 func (w *writesWalk) readTables(read sqlRead, relations sqlRelations) (reads []string, unreadable string) {
 	for _, name := range read.calls {
 		if _, builtin := readOnlyBuiltins[name]; !builtin {
@@ -391,14 +331,6 @@ func (w *writesWalk) readTables(read sqlRead, relations sqlRelations) (reads []s
 	return relations.reads, ""
 }
 
-// laterAtCall is why the judges must answer the later call of the translation at key at call time
-// rather than hold its answer: a write that makes a call of the entry's function and then one of
-// its later function (laterPairs) sends between the two, on any walk of its body and its callees
-// (tablesOf, which enters every stop), a statement that writes a relation a statement the later
-// function sends reads, or makes a call or sends a statement whose writes the census cannot read
-// while the later function sends a statement or makes such a call, or any write while the census
-// cannot read the relations the later function reads. It names each such statement or call, sorted
-// and joined by "; "; "" where no write sends one. It is read once for each entry.
 func (r *run) laterAtCall(key SiteKey) string {
 	if why, read := r.carry.atCall[key]; read {
 		return why
@@ -425,10 +357,6 @@ func (r *run) laterAtCall(key SiteKey) string {
 	return why
 }
 
-// tablesOf is what a walk of the tables from nodes reads of each statement it reaches, and of each
-// place it reaches that the walk of the capability route's writes would report, which the census
-// reads as a statement whose writes and reads it cannot read; it walks only the calls and literals
-// of windowed's own body that lie between from and to.
 func (r *run) tablesOf(windowed *node, from, to token.Pos, nodes ...*node) []statementTables {
 	w := r.c.newWritesWalk(r, r.carry.table, tablesWalk)
 	w.windowed, w.from, w.to, w.scanned = windowed, from, to, r.carry.scanned
@@ -449,10 +377,6 @@ func (r *run) tablesOf(windowed *node, from, to token.Pos, nodes ...*node) []sta
 	return tables
 }
 
-// tablesMeet is, for each statement of between that writes what a statement of reads, the later
-// function's, reads, or that the census cannot read, why the judges answer the later call at call
-// time; between's statements are those a write sends between its two calls, and reads is never
-// empty.
 func (r *run) tablesMeet(between, reads []statementTables) []string {
 	where := func(statement statementTables) string {
 		if statement.at.at.IsValid() {
@@ -493,9 +417,6 @@ func (r *run) tablesMeet(between, reads []statementTables) []string {
 	return found
 }
 
-// answersAtCall reports whether n, a function of package api, makes in its own body a
-// ruleAtCallOf call whose entry of Census.AtCalls names later, or a function later's calls run,
-// at any depth: the rule whose own body makes later's refusal.
 func (r *run) answersAtCall(n *node, later string) bool {
 	if !n.api || n.body == nil {
 		return false

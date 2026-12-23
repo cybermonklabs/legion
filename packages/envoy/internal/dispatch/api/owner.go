@@ -61,10 +61,6 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 	return s.documentOwnerOf(ctx, q, r.PathValue("id"), requestAPIVersion(r), deleted)
 }
 
-// documentOwnerOf is the project document id names and the owner its asks, comments, events and
-// subscribers hang from, read on q, a deleted document answered as deleted says: an issue's
-// document is 400 ARTIFACT_LINKED, since what hangs on it is the issue's, and a file of an agent's
-// conversation 400 ARTIFACT_AGENT_OWNED, each worded for version (refuseNoProjectDocument).
 func (s *server) documentOwnerOf(ctx context.Context, q queryer, id string, version apiVersion, deleted deletedDocument) (model.Artifact, owner, error) {
 	artifact, err := s.loadArtifact(ctx, q, id)
 	if err != nil {
@@ -227,11 +223,6 @@ func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, wr
 	return openOwnerRefusal(ctx, s.deps.Store.Pool, owner, write)
 }
 
-// openOwnerRefusal is the refusal lockOwnerForWrite makes of owner for write, read on q with no
-// lock (pooledOwnerRead): an owner ownerStatus refuses, a deleted project document among them,
-// and a closed issue where write is refusedWhenClosed (refuseClosed). refuseOwnerBeforeResolving
-// asks it on the pool, and a capability check of a write that takes the owner's lock on the
-// check's transaction.
 func openOwnerRefusal(ctx context.Context, q queryer, owner owner, write closedWrite) error {
 	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(q), refusesDeleted)
 	if err != nil {

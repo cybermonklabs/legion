@@ -7,17 +7,6 @@ import (
 	"slices"
 )
 
-// A result bound to a local of the body's own is carried by the statements after the binding
-// (keepReader.bind): the tests that return it (checks), for an error or an at-call alone, a check
-// further on that returns it while nothing before it uses it or answers no error (heldError), or,
-// for an at-call, every later return that answers no refusal (held). An error those statements
-// only test and log is dropped as logged (DropLogged).
-
-// bind reads results bound by stmt, an assignment or a var declaration of lhs from rhs, where
-// value is the call's expression among rhs: each must be bound to a local of the body's own,
-// tested by the statements after stmt (checks), for an error or an at-call alone, held to a check
-// further on (heldError), or, for an at-call, returned by every later return that answers no
-// refusal (held).
 func (k *keepReader) bind(stmt ast.Node, lhs, rhs []ast.Expr, value ast.Expr, results []*keptResult) {
 	targets := lhs
 	if len(rhs) > 1 {
@@ -107,8 +96,6 @@ func (k *keepReader) bind(stmt ast.Node, lhs, rhs []ast.Expr, value ast.Expr, re
 	}
 }
 
-// following is the statements stmt's tests come in: an if or a switch whose init stmt is, then
-// the statements after that; or the statements after stmt in its block or clause.
 func (k *keepReader) following(stmt ast.Node) ([]ast.Stmt, bool) {
 	parent := k.parents[stmt]
 	switch p := parent.(type) {
@@ -143,28 +130,18 @@ func (k *keepReader) following(stmt ast.Node) ([]ast.Stmt, bool) {
 	return list[at+1:], true
 }
 
-// resolution is how the tests after a binding settle one local: carried (ok), with needs, or
-// why not.
 type resolution struct {
 	ok    bool
 	needs []NeedRead
 	why   string
 }
 
-// checkClause is one clause of an if or a switch: its site, its condition (nil for else and
-// default) and its statements.
 type checkClause struct {
 	node ast.Node
 	cond ast.Expr
 	body []ast.Stmt
 }
 
-// checks reads how sequence, the statements a binding's tests come in, settles each of pending,
-// where primary is the local of the call's error, which no test may answer past while it is
-// pending: each statement is an if or a tagless switch whose clauses test a local for nil and
-// return it (directly, wrapped, joined or handed to a carry helper), or return something else (a
-// translation the table names), or a return of the locals; anything else, or a clause that uses
-// a pending local and returns nothing, leaves the rest uncarried.
 func (k *keepReader) checks(sequence []ast.Stmt, pending []*types.Var, primary *types.Var) map[*types.Var]resolution {
 	outcome := map[*types.Var]resolution{}
 	acc := map[*types.Var][]NeedRead{}
@@ -296,7 +273,6 @@ func (k *keepReader) checks(sequence []ast.Stmt, pending []*types.Var, primary *
 	return outcome
 }
 
-// leftmost is the first operand of a || chain, cond itself where it is none.
 func leftmost(cond ast.Expr) ast.Expr {
 	for {
 		binary, ok := ast.Unparen(cond).(*ast.BinaryExpr)
@@ -307,9 +283,6 @@ func leftmost(cond ast.Expr) ast.Expr {
 	}
 }
 
-// claimOrTests claims each operand of cond's || chain past the leftmost that tests one of carried
-// for a value (nilTest): the clause's return answers each of them, so that test is one of its
-// tests.
 func (k *keepReader) claimOrTests(cond ast.Expr, carried []*types.Var) {
 	for {
 		binary, ok := ast.Unparen(cond).(*ast.BinaryExpr)
@@ -323,14 +296,6 @@ func (k *keepReader) claimOrTests(cond ast.Expr, carried []*types.Var) {
 	}
 }
 
-// heldError reads variable, an error or an at-call bound at statement that the statements right
-// after it do not carry by themselves, as held to a check further on: a statement `if variable !=
-// nil { return variable }` (heldCheck) of the statement list that holds statement, or of one that
-// holds that list through an if, a block or a switch's case (heldEnclosing), that returns it.
-// Before that check variable has no use but an if right after statement that returns at once the
-// failure a call splits off it (failsAtOnce), no assignment and no check in a branch, every return
-// answers an error, and no jump can go past the check (leavesBefore). It claims the identifiers of
-// variable it reads, and answers the needs of the check's return; why says what fails.
 func (k *keepReader) heldError(statement ast.Node, variable *types.Var) ([]NeedRead, string) {
 	open := []*types.Var{variable}
 	rest, ok := k.heldAfter(statement)
@@ -374,8 +339,6 @@ func (k *keepReader) heldError(statement ast.Node, variable *types.Var) ([]NeedR
 	}
 }
 
-// checkedWithin reports whether statement holds, inside a branch of its own, a check that returns
-// variable (heldCheck).
 func (k *keepReader) checkedWithin(statement ast.Stmt, variable *types.Var) bool {
 	found := false
 	ast.Inspect(statement, func(visited ast.Node) bool {
@@ -392,8 +355,6 @@ func (k *keepReader) checkedWithin(statement ast.Stmt, variable *types.Var) bool
 	return found
 }
 
-// heldAfter is the statements after stmt in the block or the clause whose statement it is; false
-// where it is no statement of one, as an if's init is not.
 func (k *keepReader) heldAfter(stmt ast.Node) ([]ast.Stmt, bool) {
 	switch k.parents[stmt].(type) {
 	case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
@@ -402,10 +363,6 @@ func (k *keepReader) heldAfter(stmt ast.Node) ([]ast.Stmt, bool) {
 	return nil, false
 }
 
-// heldEnclosing is the statement of an enclosing statement list that holds the list stmt is a
-// statement of, where that list is an if's body or else (the outermost if of an else-if chain), a
-// block of its own, or a switch's case; nil where it is the body's own, a loop's, a select's or a
-// function literal's.
 func (k *keepReader) heldEnclosing(stmt ast.Node) ast.Node {
 	switch list := k.parents[stmt].(type) {
 	case *ast.CaseClause:
@@ -433,9 +390,6 @@ func (k *keepReader) heldEnclosing(stmt ast.Node) ast.Node {
 	return nil
 }
 
-// heldCheck is statement where it is the check that returns a held error: an if with no init and
-// no else whose condition is "variable != nil" and whose body ends in the return it answers
-// (finalReturn); nil otherwise.
 func (k *keepReader) heldCheck(statement ast.Stmt, variable *types.Var) (*ast.IfStmt, *ast.ReturnStmt) {
 	check, ok := statement.(*ast.IfStmt)
 	if !ok || check.Init != nil || check.Else != nil || k.nilTest(check.Cond, []*types.Var{variable}) != variable {
@@ -448,10 +402,6 @@ func (k *keepReader) heldCheck(statement ast.Stmt, variable *types.Var) (*ast.If
 	return check, ret
 }
 
-// failsAtOnce is the identifiers of variable in at, an if right after the binding of variable that
-// returns at once the failure a call splits off it: at's init binds, from one call whose arguments
-// variable is among, a local its condition tests for a value and its final return answers, and at
-// names variable nowhere else; nil where at is no such if.
 func (k *keepReader) failsAtOnce(at *ast.IfStmt, variable *types.Var) []*ast.Ident {
 	assign, ok := at.Init.(*ast.AssignStmt)
 	if !ok || at.Else != nil || assign.Tok != token.DEFINE || len(assign.Rhs) != 1 {
@@ -490,10 +440,6 @@ func (k *keepReader) failsAtOnce(at *ast.IfStmt, variable *types.Var) []*ast.Ide
 	return idents
 }
 
-// leavesBefore says how statement, which comes before a held error's check, can leave without
-// answering an error or go past that check: a return of no error, a goto, a labelled break or
-// continue, or a break or a continue that no loop, switch or select inside statement holds; ""
-// for none.
 func (k *keepReader) leavesBefore(statement ast.Stmt) string {
 	why := ""
 	loops, breaks := 0, 0
@@ -538,8 +484,6 @@ func (k *keepReader) leavesBefore(statement ast.Stmt) string {
 	return why
 }
 
-// finalReturn is the return that ends body, where each statement before it names no local of open
-// and cannot leave body (a cleanup such as rows.Close()), so that return alone answers for them.
 func (k *keepReader) finalReturn(body []ast.Stmt, open []*types.Var) (*ast.ReturnStmt, bool) {
 	if len(body) == 0 {
 		return nil, false
@@ -551,8 +495,6 @@ func (k *keepReader) finalReturn(body []ast.Stmt, open []*types.Var) (*ast.Retur
 	return ret, true
 }
 
-// nilTest is the local of open that test tests for a value, test being "v != nil", "nil != v" or,
-// for a code, "!v.IsZero()".
 func (k *keepReader) nilTest(test ast.Expr, open []*types.Var) *types.Var {
 	var operand ast.Expr
 	switch x := ast.Unparen(test).(type) {
@@ -595,7 +537,6 @@ func (k *keepReader) isNil(expression ast.Expr) bool {
 	return isNil
 }
 
-// claimTest claims the identifier test tests.
 func (k *keepReader) claimTest(test ast.Expr) {
 	ast.Inspect(test, func(visited ast.Node) bool {
 		if ident, ok := visited.(*ast.Ident); ok && k.variable(ident) != nil {
@@ -605,7 +546,6 @@ func (k *keepReader) claimTest(test ast.Expr) {
 	})
 }
 
-// claimIn claims each identifier under root that names one of open.
 func (k *keepReader) claimIn(root ast.Node, open []*types.Var) {
 	if root == nil {
 		return
@@ -618,9 +558,6 @@ func (k *keepReader) claimIn(root ast.Node, open []*types.Var) {
 	})
 }
 
-// returned reports whether one of results carries variable out (carried), and what it needs: a
-// carry helper it is handed to, or the clause's site in its place where site is set, and a join's
-// site. It claims the identifiers that carry it.
 func (k *keepReader) returned(results []ast.Expr, variable *types.Var, site *NeedRead) (bool, []NeedRead) {
 	for _, result := range results {
 		var helpers []string
@@ -644,10 +581,6 @@ func (k *keepReader) returned(results []ast.Expr, variable *types.Var, site *Nee
 	return false, nil
 }
 
-// carried reports whether expression carries variable out: it is variable, fmt.Errorf's one %w
-// operand that carries it, an argument of errors.Join that does, an argument of a call a carry
-// helper can be that does, or an element of a composite literal (or its address) that does, which
-// puts it in a part of a result whose site the caller's census table names (KeptPart).
 func (k *keepReader) carried(expression ast.Expr, variable *types.Var, helpers *[]string, needs *[]NeedRead, idents *[]*ast.Ident) bool {
 	switch x := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -700,8 +633,6 @@ func (k *keepReader) carried(expression ast.Expr, variable *types.Var, helpers *
 	return false
 }
 
-// exits reports whether body can leave its clause other than at its end: a return, a branch
-// statement or a panic, outside its function literals.
 func (k *keepReader) exits(body []ast.Stmt) bool {
 	exits := false
 	for _, statement := range body {
@@ -724,7 +655,6 @@ func (k *keepReader) exits(body []ast.Stmt) bool {
 	return exits
 }
 
-// uses reports whether root names one of open.
 func (k *keepReader) uses(root ast.Node, open []*types.Var) bool {
 	if root == nil {
 		return false
@@ -743,9 +673,6 @@ func (k *keepReader) usesAll(body []ast.Stmt, open []*types.Var) bool {
 	return slices.ContainsFunc(body, func(statement ast.Stmt) bool { return k.uses(statement, open) })
 }
 
-// held reports whether variable, an at-call bound at stmt, is held: every return of the body's own
-// after stmt returns it or answers a refusal (an error position that is not nil). It claims the
-// identifiers of those returns that return it; why says which return answers neither.
 func (k *keepReader) held(stmt ast.Node, variable *types.Var) (string, bool) {
 	why := ""
 	var idents []*ast.Ident
@@ -779,9 +706,6 @@ func (k *keepReader) held(stmt ast.Node, variable *types.Var) (string, bool) {
 	return "", true
 }
 
-// logged reports whether sequence begins with the test "variable != nil" of an if with no else
-// and no init but the binding's, whose block leaves nowhere and uses variable only as an argument
-// of a log call; it claims nothing, since the result is not carried.
 func (k *keepReader) logged(sequence []ast.Stmt, variable *types.Var) bool {
 	if len(sequence) == 0 {
 		return false

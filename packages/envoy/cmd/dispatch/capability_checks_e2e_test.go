@@ -29,13 +29,9 @@ const (
 	liveOpenAPIAudience   = "dispatch-openapi-document-e2e"
 	liveOpenAPISubject    = "system:serviceaccount:openapi-proof:reader"
 	e2eCanonicalHost      = "a.example.test"
-	// capabilityLiveProject is the project seed makes, the one the project-scoped token names.
 	capabilityLiveProject = "SRV"
 )
 
-// capabilityLiveWant is the verdict, and for a denial the code, that a credential class must get.
-// An empty verdict is a class held to its PATCH's answer alone, and an empty code on a denial one
-// whose code only that answer decides: every class is held to that answer too.
 type capabilityLiveWant struct{ verdict, code string }
 
 var capabilityLiveWants = map[string]capabilityLiveWant{
@@ -56,13 +52,10 @@ var capabilityLiveWants = map[string]capabilityLiveWant{
 	"service-token":      {"allowed", ""},
 }
 
-// capabilityLiveActing are the classes whose credential proves no session, so their call names
-// the acting session in its body and their check names it in its policy.
 var capabilityLiveActing = map[string]bool{
 	"read-only-personal": true, "writing-personal": true, "shared-agent": true, "service-token": true,
 }
 
-// capabilityLiveAnswer keeps gaps raw, so a null list is told apart from an empty one.
 type capabilityLiveAnswer struct {
 	Command  string               `json:"command"`
 	Decision string               `json:"decision"`
@@ -85,9 +78,6 @@ type capabilityLiveRefusal struct {
 	Error string `json:"error"`
 }
 
-// TestCapabilityChecksLive holds each credential class's capability check to the answer of the
-// call it judges on the real head server, and holds the base build to answering no such route. A
-// missing input fails the proof rather than skipping a subtest.
 func TestCapabilityChecksLive(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
@@ -98,8 +88,6 @@ func TestCapabilityChecksLive(t *testing.T) {
 	t.Setenv(e2eDispatchBinEnv, head)
 	dispatchSlots.reserve(t, 2)
 	rig := newE2ERig(t)
-	// No DISPATCH_PROJECT_REPOSITORY_READERS: while it lists a subject, the server refuses a
-	// service-account token 401 on every route but the repository read, this one included.
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = liveOpenAPIAudience
@@ -186,7 +174,6 @@ func TestCapabilityChecksLive(t *testing.T) {
 	})
 }
 
-// capabilityLiveProjectScoped is a person's broker token held to the one project seed makes.
 func capabilityLiveProjectScoped(rig *e2eRig) openAPILiveCredential {
 	const token = "capability-project-scoped"
 	rig.broker.Says(token, ciphertoken.Introspection{
@@ -199,9 +186,6 @@ func capabilityLiveProjectScoped(rig *e2eRig) openAPILiveCredential {
 	}}
 }
 
-// capabilityLivePersonPod is a token the broker minted for a person's pod: the person's broker
-// token, marked as its pod's, which acts for its person but is refused the person's own decisions.
-// A title change is none of them, so it answers as the person's broker token does.
 func capabilityLivePersonPod(rig *e2eRig) openAPILiveCredential {
 	const token = "capability-person-pod"
 	rig.broker.Says(token, ciphertoken.Introspection{
@@ -214,9 +198,6 @@ func capabilityLivePersonPod(rig *e2eRig) openAPILiveCredential {
 	}}
 }
 
-// capabilityLiveDelegated is the broker's registered-session delegation: a token whose subject is
-// the session it proves and whose act is the Legion daemon of the one project seed makes. It may
-// write only text answers in that project, so a title change is refused it.
 func capabilityLiveDelegated(rig *e2eRig) openAPILiveCredential {
 	const token, session = "capability-delegated", "capability-checks-delegated-session"
 	rig.broker.Says(token, ciphertoken.Introspection{
@@ -230,9 +211,6 @@ func capabilityLiveDelegated(rig *e2eRig) openAPILiveCredential {
 	}}
 }
 
-// proveCapabilityVerdict asks the capability route about one title change of checked, then makes
-// that call on twin, which has checked's project, status and priority, so the call changes
-// nothing the check reads.
 func proveCapabilityVerdict(t *testing.T, client *http.Client, process *dispatchProcess, credential openAPILiveCredential, checked, twin string) {
 	t.Helper()
 	want, named := capabilityLiveWants[credential.name]
@@ -272,8 +250,6 @@ func proveCapabilityVerdict(t *testing.T, client *http.Client, process *dispatch
 	}
 }
 
-// capabilityLiveCall is one dispatch_issue_update's arguments: the PATCH's body, and its check's
-// policy. The acting session is the value the body takes, which the route copies into the step.
 func capabilityLiveCall(title string, acting bool) map[string]any {
 	call := map[string]any{"title": title}
 	if acting {
@@ -298,8 +274,6 @@ func capabilityLiveJSON(t *testing.T, value any) string {
 	return string(body)
 }
 
-// capabilityLiveSend sends one request as credential, with the Origin a browser's write carries
-// and, where key is set, the Idempotency-Key an /api/v2 write takes.
 func capabilityLiveSend(t *testing.T, client *http.Client, process *dispatchProcess, credential openAPILiveCredential, method, path, key, body string) serviceDescReply {
 	t.Helper()
 	headers := credential.headers(t, method, path)
@@ -312,8 +286,6 @@ func capabilityLiveSend(t *testing.T, client *http.Client, process *dispatchProc
 	return readOpenAPILive(t, client, method, process.url(path), e2eCanonicalHost, headers, body)
 }
 
-// capabilityLiveReadOnly sends a read-only credential to a write on /api/v2, a write on /api/v1
-// and GET /ws/live, and answers each refusal once it is 403 READ_ONLY_TOKEN.
 func capabilityLiveReadOnly(t *testing.T, client *http.Client, process *dispatchProcess, credential openAPILiveCredential) []serviceDescReply {
 	t.Helper()
 	call := capabilityLiveCall("Must not run", capabilityLiveActing[credential.name])

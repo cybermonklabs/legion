@@ -19,40 +19,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The check's projects, people and rows. The private project is capabilityLiveProject, the project
-// server.seed makes and the tokens of capabilityLiveProjectScoped and capabilityLiveDelegated name:
-// unreadableLiveOwner owns it and its access list names nobody, so e2ePerson, for whom every caller
-// but the restricted member's acts, reads none of it.
 const (
-	unreadableLivePublic = "PUB"
-	unreadableLiveOwner  = "grace@example.test"
-	// unreadableLiveRestricted is a restricted member whom no access list names, so it reads no
-	// project, public ones included. unreadableLiveOther is the second person of the thread between
-	// two people, to which no caller is a party.
-	unreadableLiveRestricted = "heidi@example.test"
-	unreadableLiveOther      = "ivan@example.test"
-	unreadableLiveMissing    = "0195d1a0-5491-7000-8000-0000000dead0"
-	unreadableLiveCommit     = "0123456789abcdef0123456789abcdef01234567"
-	// unreadableLiveActing is the session a personal token names as its writer where a route takes
-	// one from the body: no author of any row here.
-	unreadableLiveActing = "0195d1a0-5491-7000-8000-0000000ac7ed"
-	// unreadableLiveStranger is a session no proved write ties to anybody; unreadableLiveSweep is
-	// the session of the sweep fixture, whose credential names the private project alone and acts
-	// for its owner. No caller is a party to either one's conversation.
-	unreadableLiveStranger     = "0195d1a0-5491-7000-8000-0000005e55e0"
-	unreadableLiveFileComment  = "0195d1a0-5491-7000-8000-00000000c0de"
-	unreadableLiveFileAsk      = "0195d1a0-5491-7000-8000-000000000a5c"
-	unreadableLiveSweep        = "0195d1a0-5491-7000-8000-000000005eef"
-	unreadableLiveSweepComment = "0195d1a0-5491-7000-8000-00000005c0de"
-	unreadableLiveSweepAsk     = "0195d1a0-5491-7000-8000-00000005a5c0"
-	// The sessions the owner's direct messages go to before noPartyRows restates their parties.
+	unreadableLivePublic        = "PUB"
+	unreadableLiveOwner         = "grace@example.test"
+	unreadableLiveRestricted    = "heidi@example.test"
+	unreadableLiveOther         = "ivan@example.test"
+	unreadableLiveMissing       = "0195d1a0-5491-7000-8000-0000000dead0"
+	unreadableLiveCommit        = "0123456789abcdef0123456789abcdef01234567"
+	unreadableLiveActing        = "0195d1a0-5491-7000-8000-0000000ac7ed"
+	unreadableLiveStranger      = "0195d1a0-5491-7000-8000-0000005e55e0"
+	unreadableLiveFileComment   = "0195d1a0-5491-7000-8000-00000000c0de"
+	unreadableLiveFileAsk       = "0195d1a0-5491-7000-8000-000000000a5c"
+	unreadableLiveSweep         = "0195d1a0-5491-7000-8000-000000005eef"
+	unreadableLiveSweepComment  = "0195d1a0-5491-7000-8000-00000005c0de"
+	unreadableLiveSweepAsk      = "0195d1a0-5491-7000-8000-00000005a5c0"
 	unreadableLivePeopleSeed    = "0195d1a0-5491-7000-8000-0000000be0e1"
 	unreadableLivePartylessSeed = "0195d1a0-5491-7000-8000-00000000a0a0"
 	unreadableLiveSpec          = "# Spec\n\n:::requirement{#kept}\nThe row is kept.\n:::\n"
-	// A child issue with no Verification document of its own records its results against its
-	// parent's check c1, so the check's issue can be of another project than the result's.
-	unreadableLiveVerification = ":::check{#c1 negative_control=\"A row that is not kept.\"}\nThe row is kept.\n:::\n"
-	unreadableLiveETag         = `"unreadable-rows"`
+	unreadableLiveVerification  = ":::check{#c1 negative_control=\"A row that is not kept.\"}\nThe row is kept.\n:::\n"
+	unreadableLiveETag          = `"unreadable-rows"`
 )
 
 type unreadableLiveKind string
@@ -65,25 +50,13 @@ const (
 	unreadableLiveApproval unreadableLiveKind = "approval request"
 )
 
-// unreadableLiveConversationKinds are the kinds of row that a conversation of no project holds.
 var unreadableLiveConversationKinds = []unreadableLiveKind{unreadableLiveMessage, unreadableLiveComment, unreadableLiveAsk}
 
-// The rows of no project that no session is a party to, by their index in noParty: the thread
-// between two people, which access's conversation rule admits a full member to and refuses a
-// restricted one, and the message whose parties are absent, which the head's rule judges as it
-// stands (partylessRefused).
 const (
 	unreadableLivePeopleThread = iota
 	unreadableLivePartylessMessage
 )
 
-// unreadableLiveRoute is one request the check sends, its path naming the row at {id}, with body,
-// the body a caller that may write the row sends, and refused, one the route's decoder refuses.
-// person is a /api/v1 route whose row declares the person scope, which no project-scoped token
-// holds: a broker token naming one project carries no scope (brokerTokenActor). acting is a route
-// that takes the writer of a credential proving no session from its body's actor, which a personal
-// token must name there. answer is a route that answers an ask, the two an approve-only token may
-// call.
 type unreadableLiveRoute struct {
 	label, method, path     string
 	kind                    unreadableLiveKind
@@ -99,8 +72,6 @@ func (r unreadableLiveRoute) version() string {
 	return "/api/v2"
 }
 
-// bodyFor is the route's body as caller sends it: a caller that is acting names the session it acts
-// as where the route takes one.
 func (r unreadableLiveRoute) bodyFor(caller unreadableLiveCaller) string {
 	if !r.acting || !caller.acting {
 		return r.body
@@ -112,15 +83,10 @@ func (r unreadableLiveRoute) bodyFor(caller unreadableLiveCaller) string {
 	return "{" + actor + "," + strings.TrimPrefix(r.body, "{")
 }
 
-// unreadableLiveRoutes are the write routes whose worker /api/v1 and /api/v2 share and hides a
-// row of a project the caller may not read, on both versions: each comment state, each ask arm and
-// each kind of ask a route treats apart is a request of its own.
 func unreadableLiveRoutes() []unreadableLiveRoute {
 	const (
-		body   = `{"body":"Edited by the unreadable rows check."}`
-		reason = `"reason":"Closed by the unreadable rows check."`
-		// What the decoders refuse: a member of the wrong JSON type, and on a /api/v2 state route a
-		// state it declares no arm for.
+		body      = `{"body":"Edited by the unreadable rows check."}`
+		reason    = `"reason":"Closed by the unreadable rows check."`
 		badBody   = `{"body":7}`
 		badActor  = `{"actor":7}`
 		badReason = `{"reason":7}`
@@ -187,15 +153,6 @@ func unreadableLiveRoutes() []unreadableLiveRoute {
 	return routes
 }
 
-// unreadableLiveCaller is one of the check's callers on one server. scoped is a broker token naming
-// one project and delegated the broker's delegation of one: the project gate, or the limited-token
-// gate outside it, answers either for a row before any read of the row, so each is also sent a body
-// the decoder refuses, and each is refused every row of no project there. acting proves no session
-// and is no browser, so it names the session it acts as in an acting route's body. approveOnly is
-// sent the answer routes alone, each under an Idempotency-Key, /api/v1's too. restricted is a
-// restricted member's credential, which reads no project its member's access list does not name,
-// public ones included. reads is a caller of the readable half, whose person reads the public
-// project.
 type unreadableLiveCaller struct {
 	name                                                      string
 	credential                                                openAPILiveCredential
@@ -208,12 +165,8 @@ func (c unreadableLiveCaller) sends(route unreadableLiveRoute) bool {
 	return !c.approveOnly || route.answer
 }
 
-// unreadableLiveRow is a row of the check, and what a refusal would name of it if it told a caller
-// more than an id no row holds: its author, and an ordinary ask's kind, which the approve-only
-// token's refusal of an ask that is no approval request names.
 type unreadableLiveRow struct{ name, id, author, askKind string }
 
-// leaks names what answer tells of the row past an id no row holds.
 func (r unreadableLiveRow) leaks(answer unreadableLiveAnswer) string {
 	var told []string
 	if r.author != "" && strings.Contains(answer.body, r.author) {
@@ -228,13 +181,6 @@ func (r unreadableLiveRow) leaks(answer unreadableLiveAnswer) string {
 	return "; it names " + strings.Join(told, " and ")
 }
 
-// unreadableLiveServer is one server of the check: its callers there, in one order on every
-// server; the rows no caller may read, by kind (the private project's, and the conversations' of no
-// project, which conversation holds apart); the rows of a public issue, which a restricted member
-// may not read; the rows of no project no session is a party to (noParty); and the public issue
-// that every fresh row but an approval request is made on. partylessRefused is, at the head, for
-// each caller access's conversation rule judges, whether it refuses that caller the message whose
-// parties are absent.
 type unreadableLiveServer struct {
 	name                             string
 	server                           *e2eServer
@@ -246,9 +192,6 @@ type unreadableLiveServer struct {
 	readable                         string
 }
 
-// admits is whether access's conversation rule admits caller to the row of no party noParty holds
-// at which, though it is no party to it. The project gate refuses a credential naming a project,
-// and its delegation, every row of no project first.
 func (l *unreadableLiveServer) admits(caller unreadableLiveCaller, which int) bool {
 	switch {
 	case caller.gated():
@@ -259,7 +202,6 @@ func (l *unreadableLiveServer) admits(caller unreadableLiveCaller, which int) bo
 	return !l.partylessRefused[caller.name]
 }
 
-// hiddenFor are the rows of kind that caller may not read.
 func (l *unreadableLiveServer) hiddenFor(caller unreadableLiveCaller, kind unreadableLiveKind) []unreadableLiveRow {
 	rows := append([]unreadableLiveRow{}, l.hidden[kind]...)
 	if caller.restricted {
@@ -275,9 +217,6 @@ func (l *unreadableLiveServer) hiddenFor(caller unreadableLiveCaller, kind unrea
 	return rows
 }
 
-// unreadableLiveAnswer is an answer as the check compares two: its status, its code for a
-// refusal, and its body with the request's own row id written {id}, since a /api/v2 refusal of a
-// missing row names the id asked for.
 type unreadableLiveAnswer struct {
 	status     int
 	code, body string
@@ -287,20 +226,8 @@ func (a unreadableLiveAnswer) String() string {
 	return fmt.Sprintf("%d %q %.600s", a.status, a.code, strings.TrimSpace(a.body))
 }
 
-// unreadableLiveMergeBaseBinEnv names the envoy-dispatch built at the head's merge base with main,
-// whose readable-row answers and GET /api/v1 bytes hold the head's to.
 const unreadableLiveMergeBaseBinEnv = "SERVED_ADDRESSES_E2E_MERGE_BASE_BIN"
 
-// TestUnreadableRowsLive holds real head and base processes to this: a caller who may not read a
-// row, one of a project its credential does not read or one of no project whose conversation rule
-// refuses it, gets from each write route whose worker /api/v1 and /api/v2 share the answer of an id
-// no row holds, with the body the route takes and, for a credential that names a project or is its
-// delegation, with one its decoder refuses; a caller the conversation rule admits to a row of no
-// project it is no party to, and a caller who may read the row, gets the base's answer; and GET
-// /api/v1 is the bytes a server built at the head's merge base with main answers. The conversation
-// rule is asked first, through the head's capability route, whether it refuses each caller it
-// judges every conversation row the pairs name. A missing input fails the proof rather than
-// skipping a subtest.
 func TestUnreadableRowsLive(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
@@ -313,8 +240,6 @@ func TestUnreadableRowsLive(t *testing.T) {
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
 	client := openAPILiveClient(t, "127.0.0.1")
-	// Each other build migrates a database of its own: one the head's migrations made can record a
-	// migration's text that an older build refuses to start on.
 	servers := [2]*unreadableLiveServer{
 		unreadableLiveFixtures(t, rig, client, "head", rig.start(t, head, settings)),
 		unreadableLiveFixtures(t, rig, client, "merge base", rig.startOn(t, mergeBase, storetest.Empty(t), settings)),
@@ -357,8 +282,6 @@ func TestUnreadableRowsLive(t *testing.T) {
 	})
 }
 
-// unreadableLiveIndexChanges names each route whose entry of GET /api/v1 the head and the merge
-// base answer apart, or that one of them alone lists.
 func unreadableLiveIndexChanges(t *testing.T, head, mergeBase []byte) {
 	t.Helper()
 	entries := func(body []byte) map[string]string {
@@ -403,14 +326,6 @@ func unreadableLiveIndexChanges(t *testing.T, head, mergeBase []byte) {
 	}
 }
 
-// proveConversationRule asks the head's capability route, which writes nothing, how access's
-// conversation rule judges each caller it decides for, before any pair is sent: the edit of each
-// conversation row must be judged as the edit of an id no row holds, at-call TARGET_NOT_READABLE,
-// the judgement of a target its caller may not read (readStepTargets reads the rule the write's
-// read check reads, rowOfNoProjectReadable); and it records how the rule judges the message whose
-// parties are absent. A credential that names a project, or its delegation, is refused every row
-// of no project at the project gate. The approve-only token reads as its person, as the browser
-// does, and no command the capability route judges answers an ask.
 func proveConversationRule(t *testing.T, head *unreadableLiveServer) {
 	for _, caller := range head.callers {
 		if caller.gated() || caller.approveOnly {
@@ -436,8 +351,6 @@ func proveConversationRule(t *testing.T, head *unreadableLiveServer) {
 	}
 }
 
-// readRefused asks the capability route whether caller may edit the row of kind that id names,
-// and answers true where it judges the edit at-call TARGET_NOT_READABLE, with what it said.
 func (l *unreadableLiveServer) readRefused(t *testing.T, caller unreadableLiveCaller, kind unreadableLiveKind, id string) (bool, string) {
 	t.Helper()
 	command, target, policy := "dispatch_edit_ask", "ask", map[string]any{"question": "Is the row kept, reworded?"}
@@ -462,8 +375,6 @@ func (l *unreadableLiveServer) readRefused(t *testing.T, caller unreadableLiveCa
 		fmt.Sprintf("%s %q (reason %q)", step.Verdict, step.Code, step.Reason)
 }
 
-// send sends route as caller with body, naming the row id, under an Idempotency-Key of its own on
-// /api/v2, and on /api/v1 too for an approve-only token.
 func (l *unreadableLiveServer) send(t *testing.T, caller unreadableLiveCaller, route unreadableLiveRoute, id, body string) unreadableLiveAnswer {
 	t.Helper()
 	credential := caller.credential
@@ -486,12 +397,6 @@ func (l *unreadableLiveServer) send(t *testing.T, caller unreadableLiveCaller, r
 	return answer
 }
 
-// unreadableLiveWant is the answer an id no row holds must get: the version's own missing-row
-// answer; for a project-scoped token the project gate's 403 PROJECT_SCOPE, but on a /api/v1 route
-// that declares the person scope, which refuses such a token 403 OAUTH_SCOPE_REQUIRED before the
-// project gate (gateRouteScopes), whatever its id names; and for the delegation the 403
-// DELEGATION_ONLY_TOKEN of the limited-token gate, or of the project gate on a route the
-// delegation admits.
 func unreadableLiveWant(route unreadableLiveRoute, caller unreadableLiveCaller) (status int, code string) {
 	v1 := route.version() == "/api/v1"
 	switch {
@@ -512,10 +417,6 @@ func unreadableLiveWant(route unreadableLiveRoute, caller unreadableLiveCaller) 
 	}[route.kind]
 }
 
-// proveUnreadableRows sends route, as each caller, to the head for an id no row holds and for each
-// row of its kind that the caller may not read (hiddenFor), and holds each pair to one status, code
-// and body; a credential that names a project, and the delegation, send each pair a second time
-// with a body the decoder refuses. On /api/v1 the answer for the id no row holds is also the base's.
 func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route unreadableLiveRoute) {
 	for i, caller := range head.callers {
 		if !caller.sends(route) {
@@ -552,10 +453,6 @@ func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route u
 	}
 }
 
-// proveAdmittedRows sends route, as each caller access's conversation rule admits to a row of no
-// project it is no party to, to that row at the head and at the base, the same row on each in the
-// same order, and holds the head to the base's answer (requireBaseAnswer): today's answer,
-// NOT_AUTHOR among them.
 func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) {
 	head, base := servers[0], servers[1]
 	for i, caller := range head.callers {
@@ -573,10 +470,6 @@ func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unr
 	}
 }
 
-// proveReadableRows sends route, as each caller whose person reads the public project, to the head
-// and to the base, each time for a public row made for that request alone on each server, so no
-// request meets a row an earlier one changed, and holds the head to the base's answer
-// (requireBaseAnswer).
 func proveReadableRows(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) {
 	for i, caller := range servers[0].callers {
 		if !caller.reads || !caller.sends(route) {
@@ -590,8 +483,6 @@ func proveReadableRows(t *testing.T, servers [2]*unreadableLiveServer, route unr
 	}
 }
 
-// requireBaseAnswer holds the head's answer to the base's status, a refusal's code and, on /api/v1,
-// a refusal's body.
 func requireBaseAnswer(t *testing.T, route unreadableLiveRoute, caller unreadableLiveCaller, what string, head, base unreadableLiveAnswer) {
 	t.Helper()
 	t.Logf("%s, %s: head %s; base %s", caller.name, what, head, base)
@@ -602,10 +493,6 @@ func requireBaseAnswer(t *testing.T, route unreadableLiveRoute, caller unreadabl
 	}
 }
 
-// unreadableLiveFixtures signs e2ePerson in at server, takes the callers' credentials there and
-// makes the check's rows. Every server makes the same rows in the same order, so an issue takes the
-// same key on each. The private project's rows are made while it is still public, by the agent
-// session, which reads only public projects once it is private.
 func unreadableLiveFixtures(t *testing.T, rig *e2eRig, client *http.Client, name string, server *e2eServer) *unreadableLiveServer {
 	t.Helper()
 	signIn := server.signIn(t, e2eCanonicalHost)
@@ -649,10 +536,6 @@ func unreadableLiveFixtures(t *testing.T, rig *e2eRig, client *http.Client, name
 	return live
 }
 
-// unreadableLiveCallers are the check's callers on one server: e2ePerson's browser sign-in,
-// personal token, broker token naming the private project, the broker's delegation of that project
-// and approve-only token; and the restricted member's broker token naming the public project and
-// broker token naming none.
 func unreadableLiveCallers(t *testing.T, rig *e2eRig, credentials []openAPILiveCredential) []unreadableLiveCaller {
 	t.Helper()
 	return []unreadableLiveCaller{
@@ -669,8 +552,6 @@ func unreadableLiveCallers(t *testing.T, rig *e2eRig, credentials []openAPILiveC
 	}
 }
 
-// unreadableLiveBroker is the broker token named token of person's session, under projectScope
-// and, for a named token, the one project project, bound to the agent's key.
 func unreadableLiveBroker(rig *e2eRig, token, session, person, projectScope, project string) openAPILiveCredential {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: session, Person: person, ProjectScope: projectScope, Scope: "dispatch.write",
@@ -685,14 +566,10 @@ func unreadableLiveBroker(rig *e2eRig, token, session, person, projectScope, pro
 	}}
 }
 
-// unreadableLiveOwnerToken is the owner's broker token, scoped to its person, a person no caller
-// acts for.
 func unreadableLiveOwnerToken(rig *e2eRig) openAPILiveCredential {
 	return unreadableLiveBroker(rig, "unreadable-rows-owner", "unreadable-rows-owner-session", unreadableLiveOwner, ciphertoken.ProjectScopePerson, "")
 }
 
-// issueRows makes, as the agent session, a comment, a message, a question and the approval
-// request of its spec on issue, into rows by kind.
 func (l *unreadableLiveServer) issueRows(t *testing.T, rows map[unreadableLiveKind][]unreadableLiveRow, issue, spec string) {
 	t.Helper()
 	for _, kind := range []unreadableLiveKind{unreadableLiveComment, unreadableLiveMessage, unreadableLiveAsk, unreadableLiveApproval} {
@@ -704,14 +581,6 @@ func (l *unreadableLiveServer) issueRows(t *testing.T, rows map[unreadableLiveKi
 	}
 }
 
-// conversationRows makes the rows of two conversations of no project, each of a session no caller
-// is a party to: a direct message the private project's owner sends the session, and a comment
-// and a question of the session on a file of its own conversation. One session is
-// unreadableLiveStranger, whose file the agent session uploads as it, so no proved write ties it to
-// anybody. The other is the sweep fixture's, unreadableLiveSweep, which uploads its file on its own
-// credential, which names the private project and acts for its owner, who sends it the message.
-// No route writes a comment or an ask on a conversation's file (ARTIFACT_AGENT_OWNED); a row an
-// older build left is what the write routes are held to, so the two are stored as it left them.
 func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[unreadableLiveKind][]unreadableLiveRow {
 	t.Helper()
 	agent := openAPILiveCredential{name: "shared agent", headers: func(*testing.T, string, string) http.Header {
@@ -746,12 +615,6 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 	return rows
 }
 
-// noPartyRows makes the two rows of no project that no session is a party to, by their index: a
-// thread between the owner and unreadableLiveOther, and a message whose parties are absent, which
-// passes no viewer but the server's while a project is private (access.PartyClause). No route
-// writes a message between two people, nor one whose node names no party, so each is a direct
-// message the owner sends whose target and node parties are then restated as an older build left
-// them.
 func (l *unreadableLiveServer) noPartyRows(t *testing.T, rig *e2eRig) [2]unreadableLiveRow {
 	t.Helper()
 	people := l.direct(t, rig, unreadableLivePeopleSeed)
@@ -771,7 +634,6 @@ func (l *unreadableLiveServer) noPartyRows(t *testing.T, rig *e2eRig) [2]unreada
 	return rows
 }
 
-// direct sends a direct message from the owner to session's conversation and answers its id.
 func (l *unreadableLiveServer) direct(t *testing.T, rig *e2eRig, session string) string {
 	t.Helper()
 	sent := capabilityLiveSend(t, l.client, l.server.process, unreadableLiveOwnerToken(rig), http.MethodPost, "/api/v1/agents/"+session+"/messages", "",
@@ -784,9 +646,6 @@ func (l *unreadableLiveServer) direct(t *testing.T, rig *e2eRig, session string)
 	return message.ID
 }
 
-// conversationFile uploads a text file to session's conversation as uploader, a multipart upload,
-// since a conversation takes no document, and answers the file's id. An uploader that proves no
-// session names session as its actor.
 func (l *unreadableLiveServer) conversationFile(t *testing.T, session string, uploader openAPILiveCredential, namesActor bool) string {
 	t.Helper()
 	var form bytes.Buffer
@@ -820,8 +679,6 @@ func (l *unreadableLiveServer) conversationFile(t *testing.T, session string, up
 	return uploaded.Artifact.ID
 }
 
-// unreadableLiveChange runs statement with args on server's database and fails unless it changed
-// exactly one row: a row the server wrote, restated as no route writes it.
 func unreadableLiveChange(t *testing.T, server *e2eServer, what, statement string, args ...any) {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), server.process.databaseURL)
@@ -838,8 +695,6 @@ func unreadableLiveChange(t *testing.T, server *e2eServer, what, statement strin
 	}
 }
 
-// write makes a row as the agent session on the shared agent token and decodes its 201 answer
-// into out, where out is not nil.
 func (l *unreadableLiveServer) write(t *testing.T, what, path string, fields map[string]any, out any) {
 	t.Helper()
 	answer := l.server.api(t, http.MethodPost, path, e2eWrite(fields))
@@ -853,8 +708,6 @@ func (l *unreadableLiveServer) write(t *testing.T, what, path string, fields map
 	}
 }
 
-// issue makes an issue of project with a spec, under parent where it is not empty, gives it the
-// Verification document of check c1 where checked, and answers its key and its spec's id.
 func (l *unreadableLiveServer) issue(t *testing.T, project, title, parent string, checked bool) (string, string) {
 	t.Helper()
 	fields := map[string]any{"project": project, "title": title, "spec": unreadableLiveSpec, "force": true}
@@ -876,8 +729,6 @@ func (l *unreadableLiveServer) issue(t *testing.T, project, title, parent string
 	return issue.Key, issue.Spec
 }
 
-// row makes a row of kind on issue as the agent session and answers its id: an approval request
-// is the request of the spec whose id spec holds.
 func (l *unreadableLiveServer) row(t *testing.T, kind unreadableLiveKind, issue, spec string) string {
 	t.Helper()
 	what := "a " + string(kind) + " of " + issue
@@ -908,8 +759,6 @@ func (l *unreadableLiveServer) row(t *testing.T, kind unreadableLiveKind, issue,
 	return made.ID
 }
 
-// result records a failing result of check c1 on issue as the agent session and answers its id
-// and the key of the check's issue.
 func (l *unreadableLiveServer) result(t *testing.T, issue string) (string, string) {
 	t.Helper()
 	var recorded struct {
@@ -927,8 +776,6 @@ func (l *unreadableLiveServer) result(t *testing.T, issue string) (string, strin
 	return recorded.Result.ID, recorded.Result.CheckIssueKey
 }
 
-// fresh makes a public row of kind for one request: on the public issue, or, for an approval
-// request, which asks about a spec, of the spec of a new public issue.
 func (l *unreadableLiveServer) fresh(t *testing.T, kind unreadableLiveKind) string {
 	t.Helper()
 	if kind == unreadableLiveApproval {

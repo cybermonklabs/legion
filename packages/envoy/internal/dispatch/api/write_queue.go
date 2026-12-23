@@ -210,19 +210,10 @@ func appendedEvents(events ...*model.Event) []model.Event {
 	return appended
 }
 
-// discardLedger ends the request's use of ledger (docs.Ledger.Discard), which each route that
-// joins one defers. The one work beneath the discard that can fail is the document settlement it
-// may arm, which runs on the document service's timer goroutine after the request has answered and
-// logs its own failure, so the census holds it here as a Drops stop, on a function of package api
-// whose signature it reads (capabilitycensus.Stops).
 func discardLedger(ledger *docs.Ledger) {
 	ledger.Discard()
 }
 
-// scheduleSettlement queues the settlement of artifactID's document after the request's
-// transaction has committed (docs.API.ScheduleSettlement). The settlement runs on the document
-// service's timer goroutine after the request has answered and logs its own failure, so the census
-// holds it here as a Drops stop, as it holds discardLedger.
 func (s *server) scheduleSettlement(artifactID string) {
 	s.deps.Docs.ScheduleSettlement(artifactID)
 }

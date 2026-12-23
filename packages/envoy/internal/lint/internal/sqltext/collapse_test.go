@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Collapse lower-cases a statement but for what Postgres reads by its case: a double-quoted
-// identifier and a dollar quote's tag, found as Postgres's scanner finds them, past comments and
-// string literals, so a quote within those starts no identifier.
 func TestCollapseKeepsTheCaseOfQuotedNames(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ text, want string }{

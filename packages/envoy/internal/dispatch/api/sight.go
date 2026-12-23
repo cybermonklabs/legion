@@ -29,6 +29,7 @@ const (
 	sightOpenOnly
 	sightOwn
 	sightDeployment
+	sightProjectSettings
 )
 
 func (class sightClass) String() string {
@@ -45,11 +46,17 @@ func (class sightClass) String() string {
 		return "sightOwn"
 	case sightDeployment:
 		return "sightDeployment"
+	case sightProjectSettings:
+		return "sightProjectSettings"
 	}
 	return "sightUnset"
 }
 
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
+	return cachedViewerFrom(ctx, true)
+}
+
+func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || !lazy.read.Load() {
 		return model.Viewer{}, false
@@ -57,8 +64,10 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	if lazy.err != nil {
 		return model.Viewer{}, true
 	}
-	if hold := lazy.hold.Load(); hold != nil {
-		return *hold, true
+	if includeWriteScope {
+		if hold := lazy.hold.Load(); hold != nil {
+			return *hold, true
+		}
 	}
 	return lazy.viewer, true
 }
@@ -406,9 +415,9 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			}
 			next(w, r)
 		}
-	case sightPath:
+	case sightPath, sightProjectSettings:
 		if s.heldByTheHiddenTargetCheck(route) {
-			// A second refusal here would change the hidden-target layer's missing-row answer.
+			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		if _, addressed := sightStatements[route.ProjectOf]; !addressed {
@@ -453,26 +462,14 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 	return next
 }
 
-// The sight gate of a sightPath route (holdToSightClass) and the capability judge of its layer
-// (judgeSight) decide by the three functions below, in this order, so a step and its call cannot be
-// told apart by the gate.
-
-// sightLeavesToTheHandler reports whether the gate serves a sign-in credential on a bearer-only
-// route without reading anything: its handler refuses it itself (requireBearerCaller).
 func sightLeavesToTheHandler(route apiRoute, signIn bool) bool {
 	return route.Auth == authBearer && signIn
 }
 
-// sightServesUnread reports whether the gate serves a resolved viewer without reading the row its
-// path names: one that sees every row, an admin on a route that lets one reach a project it does not
-// see (AdminsReach), and an access account on a route that lets one reach it (AccessAccountsReach).
 func sightServesUnread(route apiRoute, viewer model.Viewer, adminReaches, accessAccount bool) bool {
 	return viewerSeesEveryRow(viewer) || route.AdminsReach && adminReaches || route.AccessAccountsReach && accessAccount
 }
 
-// sightRowRefusal is the route's not-found refusal (sightNotFound) where viewer, as the hidden-row
-// check reads the caller, does not see the row the path names, or no row holds it; err is a read
-// that failed.
 func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathValues, viewer model.Viewer) (refusal, err error) {
 	found, sees, err := readSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
 	if err != nil || found && sees {
@@ -480,6 +477,10 @@ func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathVa
 	}
 	code, noun := sightNotFound(route)
 	return errorf(code, "%s not found", noun), nil
+}
+
+func (s *server) holdOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
+	return s.holdForFullMembers(message, s.requestViewerOf, s.writeAuthenticationError, next)
 }
 
 func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
@@ -495,13 +496,18 @@ func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
 	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
+	return s.holdForFullMembers(sightUntilPrivateMessage(what), viewerOf, refuse, next)
+}
+
+func (s *server) holdForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
+	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r, viewer, resolved, err := viewerOf(r)
 		if err != nil {
 			refuse(w, r, err)
 			return
 		}
-		if err := sightUntilPrivateRefusal(what, viewer); resolved && err != nil {
+		if err := fullMemberRefusal(message, viewer); resolved && err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -514,30 +520,33 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	if !judged || s.deps.Store == nil {
 		return r, model.Viewer{}, false, nil
 	}
+	epoch := s.socketAccess.Epoch()
 	r = requestWithViewer(r, reader)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
-	return r, viewer, true, nil
+	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer})), viewer, true, nil
 }
 
 func sightClassRefusal(route apiRoute, viewer model.Viewer) error {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
 	case sightUntilPrivate:
-		return sightUntilPrivateRefusal(name, viewer)
+		return fullMemberRefusal(sightUntilPrivateMessage(name), viewer)
 	case sightOpenOnly:
-		if viewer.Restricted {
-			return errorf(apicode.RestrictedMember, "%s is served to no restricted member", name)
-		}
+		return fullMemberRefusal(name+" is served to no restricted member", viewer)
 	}
 	return nil
 }
 
-func sightUntilPrivateRefusal(what string, viewer model.Viewer) error {
+func sightUntilPrivateMessage(what string) string {
+	return what + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member"
+}
+
+func fullMemberRefusal(message string, viewer model.Viewer) error {
 	if viewer.Restricted {
-		return errorf(apicode.RestrictedMember, "%s does not yet hold what it answers to the projects its caller sees, so it answers no restricted member", what)
+		return &apiError{code: apicode.RestrictedMember, message: message}
 	}
 	return nil
 }
@@ -597,7 +606,6 @@ func readSightRow(ctx context.Context, q queryer, of projectPath, path pathValue
 	}
 	value := path.PathValue(read.value)
 	if read.value == "id" {
-		// An invalid uuid would abort the capability check's read-only transaction.
 		var valid bool
 		value, valid = postgresUUID(value)
 		if !valid || hidesID(ctx, value) {
@@ -634,15 +642,18 @@ func sightClassRefusals(routes []apiRoute) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		_, addressed := sightStatements[route.ProjectOf]
+		pathHeld := route.Sight == sightPath || route.Sight == sightProjectSettings
 		switch {
 		case route.Sight == sightUnset:
 			refused = append(refused, name+": no sight class (its declaration's Sight)")
-		case route.Sight == sightPath && !addressed:
-			refused = append(refused, name+": classed sightPath, and its path names no row whose sight is read (ProjectOf)")
+		case route.Sight == sightProjectSettings && (route.Method == http.MethodGet || route.ProjectOf != projectPathProject):
+			refused = append(refused, name+": classed sightProjectSettings, but is not a write addressed to a project")
+		case pathHeld && !addressed:
+			refused = append(refused, name+": classed "+route.Sight.String()+", and its path names no row whose sight is read (ProjectOf)")
 		case route.Auth == authPublic && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
-		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath:
+		case route.Method != http.MethodGet && route.Scope == scopeProject && !pathHeld:
 			refused = append(refused, name+": a project's write states "+route.Sight.String()+
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):

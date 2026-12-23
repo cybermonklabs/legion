@@ -1,10 +1,3 @@
-// unreadable_states_test.go holds the routes that answer a row of a project its caller may not
-// read as an id no row holds (routeRow.HidesRow), and the capability route's answer about their
-// calls, to that answer in every state the verdict matrix gives a census rule of theirs and in the
-// no-op their descriptions name. The rules and their states are not chosen here: they are the cases
-// each family's capabilityMatrixStates literal lists on those routes, read from the families' files
-// as the census reads them, and each case's row and request are the family's case's own, built as
-// the matrix builds its call (capability_matrix_test.go).
 package api
 
 import (
@@ -33,18 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// unreadableStateSources are the families' files of the verdict matrix. Each family's census states
-// are a var _ = capabilityMatrixStates{...} literal there, which the census reads from source
-// (capabilitycensus's matrixSource) and nothing holds at run time, so the test reads the same
-// literals from the same files.
-//
 //go:embed capability_matrix_*_test.go
 var unreadableStateSources embed.FS
 
-// unreadableCensusStates is each rule's cases, "<tool>/<state>", as the families' literals list
-// them, merged by rule as the census merges them: a rule two literals name takes the cases of both.
-// A literal written in any form the test cannot read as a string fails t, as the census refuses one
-// it cannot read as a constant.
 func unreadableCensusStates(t *testing.T) map[string][]string {
 	t.Helper()
 	names, err := fs.Glob(unreadableStateSources, "*.go")
@@ -114,7 +98,6 @@ func unreadableCensusStates(t *testing.T) map[string][]string {
 	return states
 }
 
-// unreadableStateString is the value of expression where it is a string literal or a sum of them.
 func unreadableStateString(expression ast.Expr) (string, bool) {
 	switch expression := ast.Unparen(expression).(type) {
 	case *ast.BasicLit:
@@ -131,15 +114,10 @@ func unreadableStateString(expression ast.Expr) (string, bool) {
 	return "", false
 }
 
-// unreadableStateOnTheRoutes is whether each's call takes a route that answers a hidden row as a
-// missing one, as matrixWantOf reads it: a tool whose routes hold a write to the rows its caller
-// reads (matrixRowsHiddenAtTheGate), or dispatch_result's retraction, a case that names no issue.
 func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
 	return matrixRowsHiddenAtTheGate[each.tool] || each.tool == "dispatch_result" && each.targets["issue"] == ""
 }
 
-// unreadableStateCase is one case a census state lists on a route that answers a hidden row as a
-// missing one, with every rule whose state lists it.
 type unreadableStateCase struct {
 	rules []string
 	each  capabilityMatrixCase
@@ -149,10 +127,6 @@ func (state *unreadableStateCase) name() string {
 	return state.each.tool + "/" + state.each.state
 }
 
-// unreadableStateCases is each census state's case on such a route, by the family that declares it,
-// in the order of the rules' names and then of each rule's cases. A case a state lists on a tool of
-// those routes that no family declares, or that two declare, fails t, and so does such a tool whose
-// rules no state reaches, since then the walk holds none of them.
 func unreadableStateCases(t *testing.T, states map[string][]string) map[string][]*unreadableStateCase {
 	t.Helper()
 	families := slices.Sorted(maps.Keys(capabilityMatrixFamilies))
@@ -199,13 +173,11 @@ func unreadableStateCases(t *testing.T, states map[string][]string) map[string][
 	return byFamily
 }
 
-// unreadableStateRequest is a request GoingCaller builds: its method, its path and its body.
 type unreadableStateRequest struct {
 	method, path string
 	body         map[string]any
 }
 
-// unreadableStateDoer keeps the request GoingCaller builds in sent and sends it nowhere.
 type unreadableStateDoer struct {
 	sent *unreadableStateRequest
 }
@@ -227,7 +199,6 @@ func (doer unreadableStateDoer) Do(request *http.Request) (*http.Response, error
 	return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: request}, nil
 }
 
-// unreadableStateRequestOf is the request GoingCaller builds from catalogue for tool with arguments.
 func unreadableStateRequestOf(ctx context.Context, catalogue GoingCatalogue, tool string, arguments map[string]any) (unreadableStateRequest, error) {
 	var sent unreadableStateRequest
 	response, err := GoingCaller{Catalogue: catalogue, BaseURL: testServerURL, Doer: unreadableStateDoer{sent: &sent}}.Do(ctx, tool, arguments)
@@ -238,10 +209,6 @@ func unreadableStateRequestOf(ctx context.Context, catalogue GoingCatalogue, too
 	return sent, nil
 }
 
-// unreadableStateCall is one case's call at one version: the route it takes, the argument its
-// {id} takes, whether that route keys a write (keyedMethod), whether it admits an approve-only
-// token to the request's state (apiRoute.ApproveOnly, ApproveStates), and the requests GoingCaller
-// builds for the row and for the id no row holds.
 type unreadableStateCall struct {
 	route        apiRoute
 	argument     string
@@ -250,9 +217,6 @@ type unreadableStateCall struct {
 	row, missing unreadableStateRequest
 }
 
-// unreadableStateCallAt is the call catalogue's row of tool takes with arguments, and the row it
-// names: the whole id the route's {id} takes. A call whose route names its row otherwise, or is no
-// route that answers a hidden row as a missing one, is an error.
 func unreadableStateCallAt(ctx context.Context, catalogue GoingCatalogue, routes map[string]apiRoute, tool string, arguments map[string]any,
 	missing string) (unreadableStateCall, string, error) {
 	entry, held := catalogue.Lookup(tool)
@@ -293,10 +257,6 @@ func unreadableStateCallAt(ctx context.Context, catalogue GoingCatalogue, routes
 	return call, row, nil
 }
 
-// unreadableStateBuilt is one case built on a family's server: the targets its check names, with
-// each lookup read, the row its call names, a whole random uuid no row holds, its call at /api/v2
-// and at the /api/v1 twin the /api/v1 catalogue's row of its tool takes, and the projects its row
-// belongs to, read through the /api/v2 route's own resolvers, with the ones still public.
 type unreadableStateBuilt struct {
 	*unreadableStateCase
 	targets          map[string]string
@@ -305,9 +265,6 @@ type unreadableStateBuilt struct {
 	projects, public []string
 }
 
-// buildUnreadableState builds state on rig as the matrix builds its call (capabilityMatrixRig.run):
-// its targets with each lookup read on rig's clone, and its arguments its targets and policy but
-// for policy's actor, with what it withholds from its check.
 func buildUnreadableState(t *testing.T, rig *brokerTokenRig, routes map[string]apiRoute, state *unreadableStateCase) (unreadableStateBuilt, error) {
 	t.Helper()
 	ctx := t.Context()
@@ -336,8 +293,6 @@ func buildUnreadableState(t *testing.T, rig *brokerTokenRig, routes map[string]a
 		built.calls = append(built.calls, call)
 	}
 	route := built.calls[0].route
-	// The check names the row among its targets, as the matrix's check of the case does, so the
-	// check of an id no row holds is the same check with that target alone changed.
 	if targets[built.calls[0].argument] != built.row {
 		return built, fmt.Errorf("its row %s is no target its check names", built.row)
 	}
@@ -365,10 +320,6 @@ func buildUnreadableState(t *testing.T, rig *brokerTokenRig, routes map[string]a
 	return built, nil
 }
 
-// unreadableStateCaller is one credential a request is sent under. actor is the actor its body
-// names, as a credential that proves no session names the one it acts as (credentialClass.actor),
-// and nil for one that names none. approveOnly is whether it is an approve-only token, which a route
-// takes only where the approve list names the request.
 type unreadableStateCaller struct {
 	name        string
 	actor       any
@@ -376,10 +327,6 @@ type unreadableStateCaller struct {
 	request     func(t *testing.T, method, path string, body any) *http.Request
 }
 
-// unreadableStateCallers are the callers on rig, each acting for unlistedPerson, a full member whom
-// no access list names, or for no person: at a browser; by a personal token that lists no project
-// and names in actor capabilityActingSession, as the matrix's personal classes do; by the shared
-// agent token naming that session; and by an approve-only token.
 func unreadableStateCallers(t *testing.T, rig *brokerTokenRig) []unreadableStateCaller {
 	t.Helper()
 	personal := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
@@ -406,8 +353,6 @@ func unreadableStateCallers(t *testing.T, rig *brokerTokenRig) []unreadableState
 	}
 }
 
-// send is caller's request sent with the case's added members, as the matrix's call adds them
-// over the caller's own actor (capabilityCallDoer), under key where it is not "".
 func (caller unreadableStateCaller) send(t *testing.T, rig *brokerTokenRig, sent unreadableStateRequest, added map[string]any, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := maps.Clone(sent.body)
@@ -422,7 +367,6 @@ func (caller unreadableStateCaller) send(t *testing.T, rig *brokerTokenRig, sent
 	return rig.serve(request)
 }
 
-// describe names caller's request of call on state, keyed or not, for a failure.
 func (state unreadableStateBuilt) describe(caller unreadableStateCaller, call unreadableStateCall, keyed bool) string {
 	key := "with no Idempotency-Key"
 	if keyed {
@@ -432,17 +376,12 @@ func (state unreadableStateBuilt) describe(caller unreadableStateCaller, call un
 		strings.Join(state.rules, ", "))
 }
 
-// unreadableStateHolds fails t unless hidden, the request of the row its caller may not read,
-// answers what absent, the same request of the id missing, answers, once missing is read as row in
-// absent's body.
 func unreadableStateHolds(t *testing.T, what, row, missing string, hidden, absent *httptest.ResponseRecorder) {
 	t.Helper()
 	if want := strings.ReplaceAll(absent.Body.String(), missing, row); hidden.Code != absent.Code || hidden.Body.String() != want {
 		t.Errorf("%s: the row %s answers %d %s, and an id no row holds %d %s, want one answer",
 			what, row, hidden.Code, strings.TrimSpace(hidden.Body.String()), absent.Code, strings.TrimSpace(absent.Body.String()))
 	}
-	// Each request carries a key of its own, so the echoed key's value differs; whether it is echoed,
-	// and whether the answer is a replay, must not.
 	for _, name := range []string{"Idempotency-Key", "Idempotency-Replayed"} {
 		got, want := hidden.Header().Get(name), absent.Header().Get(name)
 		if name == "Idempotency-Key" {
@@ -454,10 +393,6 @@ func unreadableStateHolds(t *testing.T, what, row, missing string, hidden, absen
 	}
 }
 
-// unreadableStatePairs sends, as each of callers the route takes, state's call of the row and of
-// the id no row holds, on each version, and fails t unless the two answer alike
-// (unreadableStateHolds). Each request is under an Idempotency-Key of its own where the route keys
-// a write, and the approve-only token sends each also with none.
 func unreadableStatePairs(t *testing.T, rig *brokerTokenRig, state unreadableStateBuilt, callers []unreadableStateCaller) {
 	t.Helper()
 	for _, call := range state.calls {
@@ -481,13 +416,6 @@ func unreadableStatePairs(t *testing.T, rig *brokerTokenRig, state unreadableSta
 	}
 }
 
-// unreadableStateChecks asks the capability route, as each of callers, about state's call of the
-// row and about the same call naming the id no row holds in the row's target, as the matrix asks
-// about a case (capabilityRequest, capabilityRig.send), and fails t unless both answer 200 with
-// one answer, its steps, routes, verdicts, codes and messages, once the missing id is read as the
-// row's. The capability route plans its steps from the /api/v2 catalogue, which every state of
-// the walk is built from. An approve-only token's check of a resolve of an ask that is no approval
-// request is denied APPROVE_ONLY_TOKEN for both, by the route's state gate, before any row is read.
 func unreadableStateChecks(t *testing.T, rig *brokerTokenRig, state unreadableStateBuilt, callers []unreadableStateCaller) {
 	t.Helper()
 	asking := capabilityRig{check: rig}
@@ -528,26 +456,13 @@ func unreadableStateChecks(t *testing.T, rig *brokerTokenRig, state unreadableSt
 	}
 }
 
-// unreadableStateNoOpProject is the public project each family's first clone files the no-op
-// rows in, which turns private with the census rows' projects.
 const unreadableStateNoOpProject = "MXNOOP"
 
-// unreadableStateNoOp is a state route whose description names a no-op that a call through its
-// tool's catalogue binding meets: a body equal to the row's present state, from the caller who set
-// it, which answers 200 and writes nothing. seed files a row of the route on issue, as
-// brokerTestPerson or as a session no caller proves, its text naming setter, and answers the targets
-// and the rest of the arguments whose call sets the state the no-op repeats.
 type unreadableStateNoOp struct {
 	tool, route string
 	seed        func(t *testing.T, rig *brokerTokenRig, issue, setter string) (map[string]string, map[string]any)
 }
 
-// unreadableStateNoOps are the no-ops of the comment's, the ask's and the result's state routes: a
-// resolve of a comment, a resolve of a question with its reason, and a retraction of a result with
-// its reason, each repeated by its setter. The families' own setter repeats (the asks family's
-// setter-repeat, the records family's setters-repeat, the comments family's accepted-suggestion)
-// are brokerTestPerson's, the matrix's browser class, which owns the hidden rows' projects and is
-// no caller of the walk, so to its callers each is another caller's repeat.
 var unreadableStateNoOps = []unreadableStateNoOp{
 	{tool: "dispatch_resolve_comment", route: "PUT /api/v2/comments/{id}/state",
 		seed: func(t *testing.T, rig *brokerTokenRig, issue, setter string) (map[string]string, map[string]any) {
@@ -561,9 +476,6 @@ var unreadableStateNoOps = []unreadableStateNoOp{
 				"question": "Which way, as " + setter + " resolves it twice?",
 			})}, map[string]any{"kind": "resolved", "reason": "Settled twice by " + setter + "."}
 		}},
-	// The result is recorded by capabilityActingSession, the session the shared agent token names,
-	// so that token is its recorder, whom a retraction admits; a caller that carries a person is
-	// admitted for its person.
 	{tool: "dispatch_result", route: "PUT /api/v2/results/{id}/state",
 		seed: func(t *testing.T, rig *brokerTokenRig, issue, setter string) (map[string]string, map[string]any) {
 			recorded := recordResultAsSession(t, rig.handler, issue, capabilityActingSession, resultBody("k1", "pass", headCommit, nil))
@@ -571,17 +483,11 @@ var unreadableStateNoOps = []unreadableStateNoOp{
 		}},
 }
 
-// unreadableStateSetter is a no-op state built on a row its caller set.
 type unreadableStateSetter struct {
 	state  unreadableStateBuilt
 	caller unreadableStateCaller
 }
 
-// unreadableStateSetNoOps files, on rig, a row of each no-op route whose tool family's cases call,
-// in unreadableStateNoOpProject, for each of callers its call admits: the caller sets the row's
-// state through its tool's /api/v2 binding while it reads the project, and sends the same call
-// again, which must be taken, since it is the no-op. A row whose state its caller cannot set, or
-// whose repeat is not taken, fails t: the no-op cannot be built on it.
 func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[string]apiRoute, family capabilityMatrixFamily, callers []unreadableStateCaller) []unreadableStateSetter {
 	t.Helper()
 	var held []unreadableStateNoOp
@@ -605,7 +511,6 @@ func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[strin
 	for _, noOp := range held {
 		for _, caller := range callers {
 			targets, policy := noOp.seed(t, rig, issue, caller.name)
-			// No capabilityMatrixCase literal: the census reads each as a case the families declare.
 			var each capabilityMatrixCase
 			each.tool, each.state, each.targets, each.policy = noOp.tool, "a body equal to its present state, from the caller who set it", targets, policy
 			state, err := buildUnreadableState(t, rig, routes, &unreadableStateCase{rules: []string{"the no-op of " + noOp.route}, each: each})
@@ -619,7 +524,6 @@ func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[strin
 				continue
 			}
 			if caller.approveOnly && !call.approveOnly {
-				// The approve list admits the token to no state this binding sends, so it sets none.
 				continue
 			}
 			set := caller.send(t, rig, call.row, nil, "")
@@ -635,8 +539,6 @@ func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[strin
 	return setters
 }
 
-// newUnreadableStateRig is a server on a clone of fill built with family's options, as the matrix's
-// call twin is but with the test's header sign-in, on which unlistedPerson is a full member.
 func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilityMatrixFamily) *brokerTokenRig {
 	t.Helper()
 	var options testServerOptions
@@ -649,8 +551,6 @@ func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilit
 	return rig
 }
 
-// unreadableStateHide makes each of projects private on rig, owned by brokerTestPerson, whom no
-// caller acts for, in one transaction.
 func unreadableStateHide(t *testing.T, rig *brokerTokenRig, projects []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -673,17 +573,12 @@ func unreadableStateHide(t *testing.T, rig *brokerTokenRig, projects []string) {
 	}
 }
 
-// unreadableStateKept is a keyed request a caller sent while it read the row's project, kept under
-// key, and the same request for an id no row holds, kept under missingKey.
 type unreadableStateKept struct {
 	call            unreadableStateCall
 	caller          unreadableStateCaller
 	key, missingKey string
 }
 
-// unreadableStateKeep sends, on rig, each caller's keyed request of each state whose row belongs to
-// projects that are all public still, so its caller reads it, and answers those kept, by state. A
-// row of no project, or of a project private already, no caller read before it was hidden.
 func unreadableStateKeep(t *testing.T, rig *brokerTokenRig, built []unreadableStateBuilt) [][]unreadableStateKept {
 	t.Helper()
 	callers := unreadableStateCallers(t, rig)
@@ -701,8 +596,6 @@ func unreadableStateKeep(t *testing.T, rig *brokerTokenRig, built []unreadableSt
 				if caller.approveOnly && !call.approveOnly {
 					continue
 				}
-				// The keyed layer replays a kept answer that a refusal reading no row gave as it is, so
-				// the hidden row's repeat is held to the missing id's own repeat under its own key.
 				key, missingKey := uuid.NewString(), uuid.NewString()
 				if first := caller.send(t, rig, call.row, state.each.added, key); first.Code >= http.StatusInternalServerError {
 					t.Errorf("%s, while the caller reads the project: %d %s", state.describe(caller, call, true), first.Code, strings.TrimSpace(first.Body.String()))
@@ -719,47 +612,6 @@ func unreadableStateKeep(t *testing.T, rig *brokerTokenRig, built []unreadableSt
 	return kept
 }
 
-// TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRoute: on each route that
-// answers a row of a project its caller may not read as an id no row holds (routeRow.HidesRow),
-// each census rule, in each state the verdict matrix gives it there, answers such a caller for such a
-// row exactly as for an id no row holds, on /api/v2 and on the route's /api/v1 twin. The states are
-// the cases each family's capabilityMatrixStates literal lists, read from the families' files
-// (unreadableCensusStates) and merged by rule as the census merges them, whose call takes such a
-// route: a tool the matrix holds to the rows its caller reads at the project gate
-// (matrixRowsHiddenAtTheGate), or dispatch_result's retraction, which names no issue
-// (unreadableStateOnTheRoutes). Each is built as the matrix builds its call, on a server on a clone of
-// the matrix's fixture with its family's options: its lookups read there, and its request the one
-// GoingCaller builds from the /api/v2 catalogue and, for the twin, from the /api/v1 catalogue, each
-// naming its row by its whole id, which the server's own resolvers place in its projects. A listed
-// state the test cannot build fails it.
-//
-// Each row is hidden from the callers: its projects turn private, owned by brokerTestPerson, whom no
-// caller acts for (access.SetOwner, access.SetVisibility), and a row of no project, a direct message
-// that names no party, is one the conversation rule shows to no caller while a project is private
-// (access.MessageClause). The callers are the unlisted person, a full member on no access list, at a
-// browser and by a personal token that lists no project; the shared agent token; and the unlisted
-// person's approve-only token, on a route and state the approve list admits (apiRoute.ApproveOnly,
-// ApproveStates), with no Idempotency-Key and under one. A caller that proves no session names
-// capabilityActingSession in actor, as the matrix's personal classes do. Each sends the row's request
-// and the same request naming a whole random uuid no row holds, with the case's added members as the
-// matrix's call adds them, each under an Idempotency-Key of its own where the route keys a write
-// (keyedMethod), and the two answer the same status and body once the missing id is read as the
-// row's.
-//
-// Each caller also asks the capability route, as the matrix asks about a case, about the row's
-// call and the same call naming the id no row holds (unreadableStateChecks): the two answers are
-// one, but for the id, and an approve-only token's check of a resolve of an ask that is no approval
-// request is denied APPROVE_ONLY_TOKEN for both. On the comment's, the ask's and the result's state
-// routes, each caller the route takes also sets the state of a row of a project of the test's own
-// while it reads it, and sends the same call again, the no-op the route's description names
-// (unreadableStateNoOps): once that project is private, the setter's no-op of the row answers, on
-// the call and on the capability route, as the same no-op of an id no row holds does.
-//
-// On a second clone, each caller first sends each case's keyed request while the row's projects are
-// still public and the caller reads them, and the request is kept under its key, taken or refused;
-// once they are private, the same request under the same key answers as the request of an id no row
-// holds does, never the answer the key kept. The first clone takes no request of a census row
-// before its switch, so each such row stands in its census state when its pairs are sent.
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRoute(t *testing.T) {
 	t.Parallel()
 	byFamily := unreadableStateCases(t, unreadableCensusStates(t))
@@ -790,7 +642,6 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRou
 			}
 			callers := unreadableStateCallers(t, rig)
 			setters := unreadableStateSetNoOps(t, rig, routes, family, callers)
-			// The no-op rows are the first clone's alone, so their project turns private there alone.
 			hidden := slices.Clone(public)
 			for _, setter := range setters {
 				for _, project := range setter.state.public {
@@ -805,9 +656,6 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRou
 			unreadableStateHide(t, replay, public)
 			for index, state := range built {
 				t.Run(state.name(), func(t *testing.T) {
-					// Making projects private hides only a row of a project. Whether a row of no
-					// project, such as a direct message, is read is the conversation rule's, which
-					// differs by caller and is held in unreadable_rows_test.go.
 					if len(state.projects) == 0 {
 						t.Logf("%s: its row belongs to no project, so hiding the projects hides nothing of it", state.name())
 						return

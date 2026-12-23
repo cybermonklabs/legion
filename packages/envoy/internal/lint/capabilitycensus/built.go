@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// builtCode is the program's code that a built-statement stop pins (Census.Built): each declared
-// function's text by its program.TextName, each package-level constant or variable by name, the
-// package-level variables a function of the module assigns, each call that hands a function
-// text, by the function called; how the module's composite literals set each string field and
-// the fields it stores into; each package-level map of strings and the maps it writes; each
-// exported function the module calls or takes as a value; and the code hash of each declared
-// function that keeps no text (program.Package.Hashes), which a stop's code pin reads (Facts.Code).
-// It keeps, once read, what the walk of the writes reads of each statement built at run time:
-// its code (writesWalk.builder), by its site and the functions its entry pins; the texts it
-// builds (builtTexts), and past maxBuiltTexts what it joins (builtJoins), by the text the
-// statement sends; and whether each string literal of that code reads as a write, a lock or a
-// transaction's begin or end.
 type builtCode struct {
 	funcs     map[string]*program.TextFunc
 	decls     map[string]*program.TextDeclaration
@@ -41,10 +29,6 @@ type builtCode struct {
 	takes     map[string]bool
 }
 
-// textCall is a call that hands a function text: the code that makes it, its line in a closure
-// ("func <name> <code>", or "decl <name> <code>" for a package-level declaration's value), the
-// function that makes it (a stand-in holding the declaration's name for a declaration's value,
-// whose text reads no parameter), and the call.
 type textCall struct {
 	line   string
 	caller *program.TextFunc
@@ -110,8 +94,6 @@ func newBuiltCode(prog *program.Program) *builtCode {
 	return code
 }
 
-// textName is n's name as program.TextName gives it, "<path>.F" or "<path>.Recv.M" (a summary's
-// Function.Name holds the receiver already); "" for a function literal.
 func textName(n *node) string {
 	switch {
 	case n.object != nil:
@@ -122,9 +104,6 @@ func textName(n *node) string {
 	return ""
 }
 
-// statements is the hash of the code that builds each statement of n's QueryRows that is no
-// constant (program.TextFunc.Built), in the body's order, with the leaves of its text that no
-// hash holds (closure).
 func (code *builtCode) statements(n *node) (hashes []string, others [][]string) {
 	fn := code.funcs[textName(n)]
 	if fn == nil {
@@ -137,20 +116,12 @@ func (code *builtCode) statements(n *node) (hashes []string, others [][]string) 
 	return hashes, others
 }
 
-// closure is the hash of the code that builds text, a statement of in's: the first 16
-// hexadecimal digits of the SHA-256 of the sorted lines "func <name> <code>" and "decl <name>
-// <code>" of in and of what follow reaches from text; and each leaf of the text no hash holds,
-// which makes the statement unpinnable.
 func (code *builtCode) closure(in *program.TextFunc, text program.Text) (string, []string) {
 	lines := map[string]bool{"func " + in.Name + " " + in.Code: true}
 	others := code.follow(in, text, lines)
 	return linesHash(lines), others
 }
 
-// functionCode is the hash a stop's code pin reads the declared function name by, its
-// program.TextName: its code and the code that builds each statement its QueryRows build at run
-// time (funcCode), its code alone where the program keeps no text of it; "" where the program
-// holds no such function.
 func (code *builtCode) functionCode(name string) string {
 	if fn := code.funcs[name]; fn != nil {
 		return code.funcCode(fn)
@@ -161,8 +132,6 @@ func (code *builtCode) functionCode(name string) string {
 	return ""
 }
 
-// funcCode is the hash of fn's code and of the code that builds each statement its QueryRows
-// build at run time, as closure hashes it, whatever leaves their text takes.
 func (code *builtCode) funcCode(fn *program.TextFunc) string {
 	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 	for _, text := range fn.Built {
@@ -171,10 +140,6 @@ func (code *builtCode) funcCode(fn *program.TextFunc) string {
 	return linesHash(lines)
 }
 
-// pinned is the hash a stop's code pin (Facts.Code) reads name by, the census's name of a
-// function or a package-level declaration: a function's as functionCode hashes it, and a
-// declaration's code and the code its value's text is built from, as closure hashes a statement's.
-// found is false unless exactly one function or declaration of the program goes by name.
 func (code *builtCode) pinned(name string) (hash string, found bool) {
 	var hashes []string
 	for full := range code.funcs {
@@ -200,26 +165,14 @@ func (code *builtCode) pinned(name string) (hash string, found bool) {
 	return hashes[0], true
 }
 
-// linesHash is the first 16 hexadecimal digits of the SHA-256 of lines, sorted.
 func linesHash(lines map[string]bool) string {
 	sum := sha256.Sum256([]byte(strings.Join(slices.Sorted(maps.Keys(lines)), "\n")))
 	return hex.EncodeToString(sum[:8])
 }
 
-// follow adds to lines the line of each function and package-level declaration text's value, a
-// statement of in's, is followed into, of each function a followed function's string result
-// takes, and of each caller that hands a followed parameter its value; and answers each leaf of
-// the text no hash holds. A parameter of a function no call of the module names feeds no value,
-// since the closure is read again on each run and a test's call serves nothing; one of a function
-// the module takes as a value (Package.Taken) is unpinnable. A package-level variable is admitted
-// only while no function of the module assigns it, a string field and an element of a
-// package-level map as field and element say.
 func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map[string]bool) []string {
 	var others []string
 	seen := map[string]bool{}
-	// frame is the function a text is read in and, for a builder the follow entered through a
-	// call, that call's arguments, read in the caller's frame; the stopped function's frame has
-	// none, so its parameters go to every call site of it.
 	type frame struct {
 		fn     *program.TextFunc
 		args   []program.Text
@@ -305,9 +258,6 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 	return slices.Compact(others)
 }
 
-// field adds to lines the values the module's composite literals set name, a string field, to,
-// where no function stores into it and each sets it to a constant; and answers why it cannot
-// otherwise.
 func (code *builtCode) field(name string, lines map[string]bool) string {
 	if code.stored[name] {
 		return "the field " + name + ", which a function of the module stores into"
@@ -324,9 +274,6 @@ func (code *builtCode) field(name string, lines map[string]bool) string {
 	return ""
 }
 
-// element adds to lines the declaration of name, a package-level map of strings, where its
-// literal holds only constants and no function writes it or hands it on; and answers why it
-// cannot otherwise.
 func (code *builtCode) element(name string, lines map[string]bool) string {
 	declared := code.maps[name]
 	switch {
@@ -341,10 +288,6 @@ func (code *builtCode) element(name string, lines map[string]bool) string {
 	return ""
 }
 
-// builtHash is the hash of the code that builds the statement of v, a read of one row whose
-// statement n's QueryRow builds at run time ("built <index>"), where a built-statement or a
-// same-read stop of n can pin it: no leaf of its text is one no hash holds. ok is false for any
-// other read, and where n has no such stop.
 func (r *reader) builtHash(n *node, v value) (hash string, ok bool) {
 	index, built := strings.CutPrefix(v.name, "built ")
 	if !built || len(r.built[n.name]) == 0 && len(r.sameRead[n.name]) == 0 {
@@ -364,10 +307,6 @@ func (r *reader) builtHash(n *node, v value) (hash string, ok bool) {
 	return hashes[at], true
 }
 
-// staleBuilt is the fault of each built-statement stop that holds none of its function's
-// statements built at run time, at the function: where a statement's text takes a leaf no hash
-// holds, the stop cannot pin it; where the code that builds it hashes otherwise, it was edited
-// after its pin and must be read again.
 func (c *checker) staleBuilt(built map[string]map[string]string) []finding {
 	if len(built) == 0 {
 		return nil
@@ -413,11 +352,6 @@ func (c *checker) staleBuilt(built map[string]map[string]string) []finding {
 	return faults
 }
 
-// staleSiteCode is the fault of each site stop that pins the code that builds its function's
-// statements (SiteStop.Code) where that code now hashes otherwise (codesOf), at the function: its
-// reason leans on how the function builds them, so an edit of that code fails the stop until it
-// is read again. A site stop keyed by a function literal pins the literal's own code, and one that
-// pins none is a fault too.
 func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding {
 	var faults []finding
 	for _, name := range slices.Sorted(maps.Keys(sites)) {
@@ -447,10 +381,6 @@ func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding 
 	return faults
 }
 
-// codesOf is the hash of the code of each function the census names name, once each, as a site
-// stop (SiteStop.Code), a same-read stop (SameReadStop.Code), an entry of Census.Callbacks
-// (Callback.Code) and an UnreadWrites pin hold it: a literal's own code (literalCode), and a
-// declared function's as a stop's code pin reads it (builtCode.functionCode).
 func (c *checker) codesOf(name string) []string {
 	var hashes []string
 	for _, n := range c.named[name] {
@@ -468,13 +398,6 @@ func (c *checker) codesOf(name string) []string {
 	return hashes
 }
 
-// literalStops is the fault of each same-read stop keyed by a function literal whose code pin
-// (SameReadStop.Code) the literal at that place does not hash to, of each that pins code and is
-// keyed by a declared function, of each walk, route, one-row and built-statement stop keyed by a
-// literal, which has no pin of the literal's code, and of each literal an entry of Census.Callbacks
-// runs whose code pin (Callback.Code) it does not hash to, or each pin of a literal the entry does
-// not run: a literal's name is its place in its function (literalName), so where an edit moves
-// another literal to that place, an unpinned entry would hand that literal its reason.
 func (c *checker) literalStops(table Census) []finding {
 	var faults []finding
 	fault := func(name, message string) {
@@ -531,9 +454,6 @@ func (c *checker) literalStops(table Census) []finding {
 	return faults
 }
 
-// literalPinFault ends the fault of an entry that names a function literal whose code pin, pin (""
-// for none), the literal at its place, which hashes to now, does not match; field is where the pin
-// is written.
 func literalPinFault(pin string, now []string, field string) string {
 	if len(now) == 0 {
 		return " names a function literal by its place, and the census holds no code of it to pin: name the function that declares it, or " +
@@ -548,9 +468,6 @@ func literalPinFault(pin string, now []string, field string) string {
 		"where the entry's reason holds for it, or take the entry off"
 }
 
-// literalCode is the hash of n's code where n is a function literal (program.LiteralCode), which an
-// entry keyed by the literal pins: a literal of package api's from its syntax, any other's from its
-// summary (program.Function.Code); "" for a declared function.
 func (c *checker) literalCode(n *node) string {
 	switch {
 	case n.lit != nil:

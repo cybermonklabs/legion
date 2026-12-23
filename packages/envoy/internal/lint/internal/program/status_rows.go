@@ -10,21 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The database's errors as the sink reads them: a pgx read of one row, whose not-found is
-// pgx.ErrNoRows, with the tests of pgx.ErrNoRows that leave it on a path (endsNoRows); the
-// database's own error (ReadDatabase); and the destinations of a Scan, of which any but inert ones
-// leave the read unread.
-
-// endsNoRows reports whether use, a read of variable, follows on every path a test
-// errors.Is(variable, pgx.ErrNoRows), alone in its if's condition, whose body leaves (a return, a
-// branch, a panic) and that has no else, or lies in the else of such a test, or in the body of an
-// if whose condition is, or holds as a conjunct of &&, !errors.Is(variable, pgx.ErrNoRows): the
-// value there is no not-found. A case of a switch with no tag reads as such an if: its one
-// expression as the condition, and each case before it as an if it lies in the else of. variable
-// must hold the value the test read: it holds one value alone (a parameter the body never assigns,
-// or a local it assigns once), or nothing after the test assigns it or takes its address: no
-// statement after the test in its block, nor the else, nor the guarded body before the use. A
-// shadow is another variable. An == test excludes nothing, since it does not unwrap.
 func (s *Sink) endsNoRows(variable *types.Var, use ast.Node) bool {
 	held := s.assignmentsOf(variable)
 	if held.unread {
@@ -85,9 +70,6 @@ func (s *Sink) endsNoRows(variable *types.Var, use ast.Node) bool {
 	return false
 }
 
-// caseExcludesNoRows reports whether clause, a case of statement, holds no not-found of variable:
-// statement is a switch with no tag, and clause's one expression excludes it (excludesNoRows), or
-// a case before clause tests it alone (testsNoRows), so clause runs only where that test failed.
 func (s *Sink) caseExcludesNoRows(statement ast.Node, clause *ast.CaseClause, variable *types.Var) bool {
 	switched, ok := statement.(*ast.SwitchStmt)
 	if !ok || switched.Tag != nil {
@@ -108,8 +90,6 @@ func (s *Sink) caseExcludesNoRows(statement ast.Node, clause *ast.CaseClause, va
 	return false
 }
 
-// assignedBefore reports whether body assigns variable, or takes its address, before the place
-// before.
 func (s *Sink) assignedBefore(variable *types.Var, body ast.Node, before token.Pos) bool {
 	found := false
 	target := func(expression ast.Expr) {
@@ -142,8 +122,6 @@ func (s *Sink) assignedBefore(variable *types.Var, body ast.Node, before token.P
 	return found
 }
 
-// leavesOnNoRows reports whether statement is an if with no else whose condition is
-// errors.Is(variable, pgx.ErrNoRows) alone and whose body leaves.
 func (s *Sink) leavesOnNoRows(statement ast.Stmt, variable *types.Var) bool {
 	branch, ok := statement.(*ast.IfStmt)
 	if !ok || branch.Else != nil || len(branch.Body.List) == 0 || !s.testsNoRows(branch.Cond, variable) {
@@ -162,10 +140,6 @@ func (s *Sink) leavesOnNoRows(statement ast.Stmt, variable *types.Var) bool {
 	return false
 }
 
-// testsNoRows reports whether condition holds wherever variable is pgx.ErrNoRows by errors.Is:
-// errors.Is(variable, pgx.ErrNoRows); a disjunction (||) one of whose operands does; or a call
-// of a function of the package (ReadBodies) whose body is one return of such a test of the
-// parameter the call hands variable to.
 func (s *Sink) testsNoRows(condition ast.Expr, variable *types.Var) bool {
 	return s.testsNoRowsIn(condition, variable, map[*types.Func]bool{})
 }
@@ -214,8 +188,6 @@ func (s *Sink) ReadBodies(body func(*types.Func) *ast.BlockStmt) {
 	s.bodies = body
 }
 
-// excludesNoRows reports whether condition is !errors.Is(variable, pgx.ErrNoRows), or a
-// conjunction of && that holds it as a conjunct, true only where variable is no not-found.
 func (s *Sink) excludesNoRows(condition ast.Expr, variable *types.Var) bool {
 	switch x := ast.Unparen(condition).(type) {
 	case *ast.UnaryExpr:
@@ -226,17 +198,11 @@ func (s *Sink) excludesNoRows(condition ast.Expr, variable *types.Var) bool {
 	return false
 }
 
-// pgxType reports whether t is one of pgx's types names names.
 func pgxType(t types.Type, names ...string) bool {
 	name, found := strings.CutPrefix(namedName(t), pgxPath+".")
 	return found && slices.Contains(names, name)
 }
 
-// collected is the error of c, a call of fn, where fn is one of pgx's collectors or
-// pgx.BeginTxFunc: the database's own (pgx.CollectRows, pgx.BeginTxFunc, and pgx.ForEachRow where
-// its destinations are a literal of inert ones), or a read of one row (pgx.CollectOneRow,
-// pgx.CollectExactlyOneRow), either way with the error of the function it calls back (callback);
-// ok is false for any other call.
 func (s *Sink) collected(c *ast.CallExpr, fn *types.Func) (Origin, bool) {
 	if fn.Pkg().Path() != pgxPath || fn.Signature().Recv() != nil || len(c.Args) < 2 {
 		return Origin{}, false
@@ -257,32 +223,17 @@ func (s *Sink) collected(c *ast.CallExpr, fn *types.Func) (Origin, bool) {
 	return either([]Origin{own, s.callback(c, len(c.Args)-1)}), true
 }
 
-// guardedReads are the functions of the module that run the statement their caller gives them
-// behind an owner lock they take first, and scan its one row into the destinations their caller
-// gives them, answering Scan's error as it is: by FullName, the index of the statement parameter
-// and of the variadic destinations (store/ownerlock.go). The row is scanned by a method of a
-// guardedScanners type, whose Scan is the database's own error, since each call reads it.
 var guardedReads = map[string]guardedParams{
 	report.ModulePath + "/internal/dispatch/store.LockOwnerAndRead":  {statement: 3, dest: 5},
 	report.ModulePath + "/internal/dispatch/store.LockOwnersAndRead": {statement: 3, dest: 5},
 }
 
-// guardedScanners are the types whose method scans the row of the statement one of guardedReads
-// runs into the destinations its caller gave (store's guardedRead.scan).
 var guardedScanners = map[string]bool{report.ModulePath + "/internal/dispatch/store.guardedRead": true}
 
-// guardedParams are where a function of guardedReads takes its statement and its destinations.
 type guardedParams struct {
 	statement, dest int
 }
 
-// guardedRead is where result index of c, a call of a function of guardedReads, comes from: the
-// function's own error (ReadResult), and the read of one row of the statement c gives it, read as
-// a QueryRow's Scan is (readOf): the database's own where the statement answers exactly one row,
-// and otherwise a read of one row (ReadNotFound) whose Name is what a stop pins the statement by
-// (rowPin), at c. A call that hands on its own function's statement parameter (handsOn) leaves the
-// row's not-found to that function's callers. Destinations of any but an inert type, as
-// scanDestinations reads them, leave the read unread.
 func (s *Sink) guardedRead(c *ast.CallExpr, fn *types.Func, read guardedParams, index int) Origin {
 	own := Origin{Kind: ReadResult, Value: index, Call: c}
 	if s.handsOn(c, fn, read) {
@@ -299,9 +250,6 @@ func (s *Sink) guardedRead(c *ast.CallExpr, fn *types.Func, read guardedParams, 
 	return own
 }
 
-// handsOn reports whether c, a call of fn, a function of guardedReads, hands it the statement
-// parameter of the body's own function, itself one of guardedReads, which never assigns it: the
-// read is of the statement that function's callers give it.
 func (s *Sink) handsOn(c *ast.CallExpr, fn *types.Func, read guardedParams) bool {
 	if read.statement >= len(c.Args) {
 		return false
@@ -321,9 +269,6 @@ func (s *Sink) handsOn(c *ast.CallExpr, fn *types.Func, read guardedParams) bool
 	return false
 }
 
-// guardedStatement reports whether c is a read guardedRead reads as one of one row whose statement
-// is c's own: a call of a function of guardedReads that hands on no statement parameter (handsOn).
-// A stop pins its statement as a QueryRow's (RowStatements, Built).
 func (s *Sink) guardedStatement(c *ast.CallExpr) bool {
 	fn := calledFunc(s.info, c)
 	if fn == nil {
@@ -333,15 +278,6 @@ func (s *Sink) guardedStatement(c *ast.CallExpr) bool {
 	return ok && !s.handsOn(c, fn, read)
 }
 
-// oneRow is the error of c, a call of fn, where c is the Scan into inert destinations of a row
-// (scanDestinations; a destination's own Scan error comes back wrapped): the database's own where
-// a QueryRow on a DatabaseReceivers type or a pgx.BatchResults answers the row (rowRead) with a
-// statement that answers exactly one row, and otherwise there a read of one row (ReadNotFound)
-// whose Name is what a one-row stop pins its statement by (rowPin); for a local the body gives
-// such a row on each path, the read of each (ReadEither), each pinned on its own; ReadRowParam where
-// it is the function's own pgx.Row parameter, with the variadic parameter its destinations take
-// from its callers; and unread for a pgx.Row of any other origin; ok is false for any other call,
-// and for destinations of the function's variadic parameter where the row is not its parameter.
 func (s *Sink) oneRow(c *ast.CallExpr, fn *types.Func, index int) (Origin, bool) {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok || fn.Name() != "Scan" || fn.Signature().Recv() == nil {
@@ -377,9 +313,6 @@ func (s *Sink) oneRow(c *ast.CallExpr, fn *types.Func, index int) (Origin, bool)
 	return Origin{Kind: ReadUnread, Name: "row " + types.ExprString(selector.X)}, true
 }
 
-// readOf is the error of scan, a Scan of row, a row a QueryRow rowRead reads answers: the
-// database's own where its statement answers exactly one row, and otherwise a read of one row
-// (ReadNotFound) whose Name is what a stop pins its statement by (rowPin).
 func (s *Sink) readOf(row ast.Expr, scan *ast.CallExpr) Origin {
 	if one, pin := s.rowPin(row); !one {
 		return Origin{Kind: ReadNotFound, Name: pin, At: scan.Pos()}
@@ -387,9 +320,6 @@ func (s *Sink) readOf(row ast.Expr, scan *ast.CallExpr) Origin {
 	return Origin{Kind: ReadDatabase}
 }
 
-// rowReadsOf is each call that gives expression, a local of the body, its row where the body
-// gives it no value but a row of a QueryRow rowRead reads, two of them at least, on its paths, and
-// otherwise none: a declaration with no value leaves a nil row, whose Scan answers no error.
 func (s *Sink) rowReadsOf(expression ast.Expr) []ast.Expr {
 	variable := s.localOf(expression)
 	if variable == nil {
@@ -415,8 +345,6 @@ func (s *Sink) rowReadsOf(expression ast.Expr) []ast.Expr {
 	return reads
 }
 
-// rowRead reports whether expression is a row a QueryRow on a DatabaseReceivers type or a
-// pgx.BatchResults answers: the call itself, or a local the body gives that row alone.
 func (s *Sink) rowRead(expression ast.Expr) bool {
 	read := s.answeredBy(expression)
 	if read == nil || read.Name() != "QueryRow" || read.Signature().Recv() == nil {
@@ -426,8 +354,6 @@ func (s *Sink) rowRead(expression ast.Expr) bool {
 	return query != nil && (s.onDatabase(query.X, read) || pgxType(s.info.TypeOf(query.X), "BatchResults"))
 }
 
-// rowParam is the index of the function's own pgx.Row parameter expression names, which the body
-// never assigns; -1 for any other expression.
 func (s *Sink) rowParam(expression ast.Expr) int {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok {
@@ -460,9 +386,6 @@ func (s *Sink) RowOrigin(expression ast.Expr) (read, always bool, param int, has
 	return read, always, s.rowParam(expression), hash
 }
 
-// rowPin is rowStatement's reading of the statement of the QueryRow that answers expression, with
-// pin the statement's hash, or "built <index>" for a statement that is no constant (Built), which
-// a built-statement stop pins by the code that builds it.
 func (s *Sink) rowPin(expression ast.Expr) (one bool, pin string) {
 	one, statement := s.rowStatement(expression)
 	pin = statement.Hash
@@ -474,20 +397,11 @@ func (s *Sink) rowPin(expression ast.Expr) (one bool, pin string) {
 	return one, pin
 }
 
-// inertDestinations reports whether each destination of c, a Scan, is inert, taking none of its
-// function's variadic parameter's arguments (scanDestinations).
 func (s *Sink) inertDestinations(c *ast.CallExpr) bool {
 	inert, variadic := s.scanDestinations(c)
 	return inert && variadic == 0
 }
 
-// scanDestinations reads the destinations of c, a Scan: inert where each argument is of an inert
-// type; where c spreads the function's own variadic parameter, as the module's implementations of
-// pgx's rows do, since those are the destinations of the Scan that calls the implementation, which
-// that Scan's own reading holds to inert ones; and where c spreads a slice the body builds
-// (builtDestinations). variadic is the index+1 of the function's variadic parameter whose
-// arguments that slice takes, inert only where each call gives inert ones, and 0 where it takes
-// none.
 func (s *Sink) scanDestinations(c *ast.CallExpr) (inert bool, variadic int) {
 	if !c.Ellipsis.IsValid() {
 		return !slices.ContainsFunc(c.Args, func(destination ast.Expr) bool { return !Inert(s.info.TypeOf(destination)) }), 0
@@ -501,13 +415,6 @@ func (s *Sink) scanDestinations(c *ast.CallExpr) (inert bool, variadic int) {
 	return s.builtDestinations(c.Args[0], map[*types.Var]bool{})
 }
 
-// builtDestinations reads a slice of Scan destinations the body builds: a slice literal of the
-// addresses of locals of inert types, or of their fields (localAddress); make's empty slice; an
-// append of such addresses to such a slice, or of a spread of such a slice or of the function's own
-// variadic parameter (variadic, its index+1); a local the body gives only such slices; and a call
-// of a method of the package on a local receiver whose every return is a slice literal of the
-// addresses of the receiver's fields of inert types (methodDestinations). Any other slice is not
-// read.
 func (s *Sink) builtDestinations(expression ast.Expr, seen map[*types.Var]bool) (inert bool, variadic int) {
 	expression = ast.Unparen(expression)
 	if elements, ok := s.literalElements(expression); ok {
@@ -565,7 +472,6 @@ func (s *Sink) builtDestinations(expression ast.Expr, seen map[*types.Var]bool) 
 	return s.methodDestinations(c), 0
 }
 
-// builtin is the name of the builtin function c calls; "" for any other call.
 func (s *Sink) builtin(c *ast.CallExpr) string {
 	ident, ok := ast.Unparen(c.Fun).(*ast.Ident)
 	if !ok {
@@ -577,15 +483,11 @@ func (s *Sink) builtin(c *ast.CallExpr) string {
 	return ""
 }
 
-// localAddress reports whether element is the address of a local of the body of an inert type,
-// or of a field of one.
 func (s *Sink) localAddress(element ast.Expr) bool {
 	root, ok := s.addressRoot(element)
 	return ok && s.localOf(root) != nil
 }
 
-// addressRoot is the variable element, the address of a variable or of a field of one, takes the
-// address in, where element's type is inert.
 func (s *Sink) addressRoot(element ast.Expr) (*ast.Ident, bool) {
 	unary, ok := ast.Unparen(element).(*ast.UnaryExpr)
 	if !ok || unary.Op != token.AND || !Inert(s.info.TypeOf(element)) {
@@ -606,9 +508,6 @@ func (s *Sink) addressRoot(element ast.Expr) (*ast.Ident, bool) {
 	return ident, ok
 }
 
-// methodDestinations reports whether c calls, with no argument, a method of the package on a
-// local receiver or the address of one, whose every return is a slice literal of the addresses of
-// its receiver's fields of inert types.
 func (s *Sink) methodDestinations(c *ast.CallExpr) bool {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok || s.bodies == nil || len(c.Args) > 0 {
@@ -674,10 +573,6 @@ func (s *Sink) InertVariadic(c *ast.CallExpr) (inert bool, forwards int) {
 	return !slices.ContainsFunc(rest, func(argument ast.Expr) bool { return !Inert(s.info.TypeOf(argument)) }), 0
 }
 
-// databaseError reports whether c, a call of fn, answers the database's own error (ReadDatabase):
-// a statement method on a DatabaseReceivers type; a pgx.BatchResults' Exec, Query and Close; and
-// the Err, or the Scan into inert destinations, of a pgx.Rows, of a pgx.CollectableRow, or of the
-// rows a Query on a DatabaseReceivers type answers. None of them answers pgx.ErrNoRows.
 func (s *Sink) databaseError(c *ast.CallExpr, fn *types.Func) bool {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok || fn.Signature().Recv() == nil {
@@ -699,15 +594,11 @@ func (s *Sink) databaseError(c *ast.CallExpr, fn *types.Func) bool {
 	return read != nil && read.Name() == "Query" && s.onDatabase(ast.Unparen(query.Fun).(*ast.SelectorExpr).X, read)
 }
 
-// onDatabase reports whether x, the receiver of a call of fn, is a DatabaseReceivers type's, by its
-// own type or by the type that declares fn.
 func (s *Sink) onDatabase(x ast.Expr, fn *types.Func) bool {
 	return slices.Contains(DatabaseReceivers, namedName(fn.Signature().Recv().Type())) ||
 		slices.Contains(DatabaseReceivers, namedName(s.info.TypeOf(x)))
 }
 
-// answeredBy is the method whose result expression is, called in place or held in a local the body
-// gives that result alone; nil for any other expression.
 func (s *Sink) answeredBy(expression ast.Expr) *types.Func {
 	c := s.statementOf(expression)
 	if c == nil {
@@ -719,8 +610,6 @@ func (s *Sink) answeredBy(expression ast.Expr) *types.Func {
 	return calledFunc(s.info, c)
 }
 
-// statementOf is the call expression is, or the call whose result a local the body gives one
-// value alone holds.
 func (s *Sink) statementOf(expression ast.Expr) *ast.CallExpr {
 	expression = ast.Unparen(expression)
 	if ident, ok := expression.(*ast.Ident); ok {
@@ -751,8 +640,6 @@ var DatabaseReceivers = []string{
 	pgxPath + ".Tx", pgxPath + ".Conn", pgxPath + "/pgxpool.Pool", pgxPath + "/pgxpool.Conn", pgxPath + "/pgxpool.Tx",
 }
 
-// databaseStatements are the methods of a DatabaseReceivers type whose error is the database's own.
 var databaseStatements = []string{"Begin", "BeginCurrent", "BeginTx", "Commit", "CopyFrom", "Exec", "Query", "Rollback", "SendBatch"}
 
-// pgxPath is the path of pgx, whose reads of one row answer pgx.ErrNoRows where no row is found.
 const pgxPath = "github.com/jackc/pgx/v5"

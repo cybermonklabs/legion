@@ -15,25 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// How the walk of the writes reads a statement whose text is built at run time, where its entry
-// of Census.BuiltReads passes the code that builds it: as each text that code can give
-// (builtTexts), whole, by the rules of any statement (judgeBuilt), each part built at run time
-// standing as builtPart.
-
-// builtPart stands for each part of a built text that is built at run time: a parameter, one
-// token, which no statement binds, since Postgres numbers a statement's parameters from 1. It
-// stands between spaces, as the fold stands such a part, so no word of the text welds to it.
 const builtPart = " $0 "
 
-// maxBuiltTexts is the most texts the census reads of one built statement.
 const maxBuiltTexts = 1024
 
-// unread judges a reading of statement whose SQL the census cannot read: only an entry of
-// Census.BuiltReads passes it, while the code that builds its text hashes as the entry pins it, no
-// leaf of that text is one no hash holds but those the entry names, no string literal of that
-// code reads as a write, a lock or a transaction's begin or end, no non-test file calls a
-// function the entry holds uncalled, and each text that code builds passes as a whole statement
-// does (judgeBuilt).
 func (w *writesWalk) unread(statement writeStatement, at reading) {
 	const unread = "it sends a statement whose SQL the census cannot read, so it cannot tell it from a write"
 	entry, named := w.table.BuiltReads[statement.key]
@@ -75,14 +60,6 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	}
 }
 
-// judgeBuilt judges each text the code that builds statement's text gives (builtTexts): the calls
-// of them all that provenCall cannot prove, in one report, and then each text by the other rules
-// of a statement the census reads, up to the first that reports. A string literal of that code
-// that no text holds, one behind a leaf the entry names, is still read alone (pieceTakes). Where
-// that code can give more texts than maxBuiltTexts, which the census does not read, the one report
-// names each call that provenCall cannot prove that its string literals make, read alone and as
-// the code joins them (unprovenPieces, builtJoins), before the report of the texts it does not
-// read.
 func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built builtText) {
 	texts, more := w.c.code.builtTexts(built.in, built.text)
 	if more {
@@ -125,12 +102,6 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 	}
 }
 
-// builtText is the code that builds a statement's text at run time, as Census.BuiltReads pins it:
-// its hash (builtCode.closure), each leaf of the text no hash holds, each string literal of that
-// code, once, and each that reads as a write, a lock or a transaction's begin or end, quoted, and
-// the function that sends the statement and the text it sends, which judgeBuilt reads; read is
-// false where the census holds no text of the statement (program.TextFunc.Sent), and missing is
-// each function an entry pins besides that the census holds no text of.
 type builtText struct {
 	read    bool
 	hash    string
@@ -142,15 +113,11 @@ type builtText struct {
 	text    *program.Text
 }
 
-// builtKey is a statement built at run time, as builtCode keeps its code: its site, and the
-// functions its entry of Census.BuiltReads pins besides, one to a line.
 type builtKey struct {
 	site      SiteKey
 	functions string
 }
 
-// builder is the code that builds statement's text, with the code of each of functions besides,
-// once for each.
 func (w *writesWalk) builder(statement writeStatement, functions []string) builtText {
 	if w.c.code == nil {
 		w.c.code = newBuiltCode(w.c.prog)
@@ -165,7 +132,6 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 	return built
 }
 
-// build is what builder reads of statement's code.
 func (w *writesWalk) build(code *builtCode, statement writeStatement, functions []string) builtText {
 	fn := code.funcs[textName(statement.fn)]
 	if fn == nil || statement.fn.fn == nil {
@@ -227,10 +193,6 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 	return builtText{}
 }
 
-// pieceTakes reports whether piece, a string literal of the code that builds a statement's text,
-// begins or ends a transaction, takes a lock, notifies or calls a function of lockingFunctions, as
-// Postgres's scanner reads it: where any of its readings (pieceReadings) the scanner reads does,
-// and where the scanner reads none.
 func pieceTakes(piece string) bool {
 	scanned := false
 	for _, reading := range pieceReadings(piece) {
@@ -246,16 +208,10 @@ func pieceTakes(piece string) bool {
 	return !scanned
 }
 
-// pieceReadings are the readings of piece, a string literal of the code that builds a statement's
-// text, which is a part of the statement and can hold one end of a string literal of it: as it
-// stands, as the end of a literal before it, as the start of one after it, and as both.
 func pieceReadings(piece string) []string {
 	return []string{piece, "'" + piece, piece + "'", "'" + piece + "'"}
 }
 
-// unprovenPieces is each call that provenCall cannot prove in any reading (pieceReadings) the
-// scanner reads of each of pieces, parts of a statement's text that the code that builds it holds
-// or joins, once each.
 func (w *writesWalk) unprovenPieces(pieces []string) []string {
 	var unproven []string
 	for _, piece := range pieces {
@@ -270,11 +226,6 @@ func (w *writesWalk) unprovenPieces(pieces []string) []string {
 	return unproven
 }
 
-// builtTexts is each text the code that builds text, a statement of in's, can give, read along
-// the code follow reads, each part built at run time standing as builtPart, less its line comments
-// (lineCommentsCut), collapsed as the fold collapses a statement and less the block comments it
-// starts with, once for each text; more is true where that code can give more than maxBuiltTexts,
-// and then it answers none.
 func (code *builtCode) builtTexts(in *program.TextFunc, text *program.Text) (texts []string, more bool) {
 	if held, ok := code.rendered[text]; ok {
 		return held.texts, held.more
@@ -292,12 +243,6 @@ func (code *builtCode) builtTexts(in *program.TextFunc, text *program.Text) (tex
 	return texts, r.more
 }
 
-// builtJoins is what the census reads in place of the texts the code that builds text, a statement
-// of in's, gives where it can give more than maxBuiltTexts (builtTexts): each two texts that code
-// joins, where both hold text, read together, up to maxBuiltTexts joins, and each text it then
-// gives, in which each join stands as its ends (joinReading); each cut and collapsed as
-// builtTexts cuts and collapses a text, once each, sorted. Each is a part of the statement, as a
-// string literal of that code is (pieceReadings).
 func (code *builtCode) builtJoins(in *program.TextFunc, text *program.Text) []string {
 	if joins, ok := code.joins[text]; ok {
 		return joins
@@ -318,17 +263,11 @@ func (code *builtCode) builtJoins(in *program.TextFunc, text *program.Text) []st
 	return joins
 }
 
-// rendering is what builtTexts read of a statement's text.
 type rendering struct {
 	texts []string
 	more  bool
 }
 
-// lineCommentsCut is text, a built statement's text before the fold collapses it, with each line
-// comment Postgres's scanner reads in it cut, which still ends at its line end, but one that holds
-// a part built at run time, which can hold a line end of its own; text as it is where the scanner
-// does not read it. The collapsed text holds no line end, so a line comment there would run on
-// over what follows it (scanSQL).
 func lineCommentsCut(text string) (cut string) {
 	defer func() {
 		if recover() != nil {
@@ -354,12 +293,6 @@ func lineCommentsCut(text string) (cut string) {
 	return out.String()
 }
 
-// renderer reads what a built statement's code can give of each text, as its reading keeps it,
-// T: the texts of each package-level declaration and of each parameter of a function no frame
-// enters, which no frame changes, once; the parameters and declarations it is within, which a
-// cycle meets as a part built at run time; and whether it met more texts than maxBuiltTexts. T is
-// opaque to the renderer, so a case that compares or parses a text, such as a guard's argument, a
-// repeat's count or a format, reads it through exact, which keeps each text whole.
 type renderer[T any] struct {
 	code          *builtCode
 	read          textReading[T]
@@ -373,33 +306,21 @@ func newRenderer[T any](code *builtCode, read textReading[T]) *renderer[T] {
 	return &renderer[T]{code: code, read: read, decls: map[string]T{}, params: map[string]T{}, active: map[string]bool{}}
 }
 
-// newTextRenderer is the renderer that keeps each text whole (wholeTexts), which is its own exact.
 func newTextRenderer(code *builtCode) *renderer[[]string] {
 	r := newRenderer[[]string](code, wholeTexts{})
 	r.exact = r
 	return r
 }
 
-// A textReading is how a renderer keeps what a part of a built statement's code can give, and how
-// it composes it: wholeTexts keeps each text whole (builtTexts), and joinReading what builtJoins
-// reads past maxBuiltTexts.
 type textReading[T any] interface {
-	// part stands for a part built at run time (builtPart).
 	part() T
-	// of is texts, each a constant.
 	of(texts ...string) T
-	// union is a's and b's, each once; false where they are more than maxBuiltTexts.
 	union(a, b T) (T, bool)
-	// product joins one of each segment, in order, each once; false where they are more than
-	// maxBuiltTexts.
 	product(segments []T) (T, bool)
-	// repeat is each of t repeated as often as each of times says.
 	repeat(t T, times []int) T
-	// quote is each of t quoted, as fmt's %q quotes a string.
 	quote(t T) T
 }
 
-// wholeTexts is the reading that keeps each text whole, sorted.
 type wholeTexts struct{}
 
 func (wholeTexts) part() []string {
@@ -439,8 +360,6 @@ func (wholeTexts) quote(texts []string) []string {
 	return quoted
 }
 
-// productOf is each text that joins one text of each segment, in order, by join, each once,
-// sorted; false where they are more than maxBuiltTexts.
 func productOf(segments [][]string, join func(text, each string) string) ([]string, bool) {
 	texts := []string{""}
 	for _, segment := range segments {
@@ -459,9 +378,6 @@ func productOf(segments [][]string, join func(text, each string) string) ([]stri
 	return texts, true
 }
 
-// joinReading is the reading builtJoins takes past maxBuiltTexts. It keeps texts as wholeTexts
-// does, but it keeps each join of two texts that both hold text in joins, to be read, at most
-// maxBuiltTexts of them (full once it holds that many), and the join stands as its ends.
 type joinReading struct {
 	wholeTexts
 	joins map[string]bool
@@ -486,10 +402,6 @@ func (j *joinReading) join(text, each string) string {
 	return ends(joined)
 }
 
-// ends keeps the scanner's complete qualified names at both ends of joined, including their
-// original spelling and spacing. A later join can complete either name or supply its parenthesis;
-// replacing a schema or part of a quoted name with builtPart would change which call it names.
-// Everything between those ends has already been read, so builtPart can stand for it.
 func ends(joined string) (text string) {
 	defer func() {
 		if recover() != nil {
@@ -549,8 +461,6 @@ func ends(joined string) (text string) {
 	return joined[:lead] + builtPart + joined[trail:]
 }
 
-// renderFrame is the function a text is read in and, for one entered through a call, that call's
-// arguments, read in the caller's frame, as follow's frame is.
 type renderFrame struct {
 	fn     *program.TextFunc
 	args   []program.Text
@@ -558,9 +468,6 @@ type renderFrame struct {
 	depth  int
 }
 
-// render is each text text can give, read in frame at: a value no hash holds, which follow
-// answers as a leaf, is a part built at run time; of a function's returns and of a local's values,
-// only those whose guards its frame's arguments can meet (reached).
 func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 	if r.more {
 		return r.read.part()
@@ -605,11 +512,6 @@ func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 	return r.read.part()
 }
 
-// reached is each of alternatives, a function's returns or a local's values read in frame at,
-// whose guards (program.Text.When) the frame's arguments do not refute: a guard of no parameter
-// refutes, and a guard of one refutes where its argument, read in the caller's frame, gives one
-// text, with no part built at run time, that the guard does not meet. Where every alternative is
-// refuted the census has misread the guards, and it reads them all.
 func (r *renderer[T]) reached(at *renderFrame, alternatives []program.Text) []program.Text {
 	refuted := func(each program.Text) bool {
 		return slices.ContainsFunc(each.When, func(guard program.TextGuard) bool {
@@ -629,8 +531,6 @@ func (r *renderer[T]) reached(at *renderFrame, alternatives []program.Text) []pr
 	return alternatives
 }
 
-// decl is each text the package-level declaration name can give: its declared value's, where no
-// function of the module assigns it.
 func (r *renderer[T]) decl(name string) T {
 	if texts, ok := r.decls[name]; ok {
 		return texts
@@ -647,10 +547,6 @@ func (r *renderer[T]) decl(name string) T {
 	return texts
 }
 
-// param is each text parameter index of the function of frame at can give: its argument's, read
-// in the caller's frame, where the frame was entered through a call, and otherwise the argument of
-// each call of the module that hands it one, and a part built at run time where the module takes
-// the function as a value.
 func (r *renderer[T]) param(at *renderFrame, index int) T {
 	if at.caller != nil {
 		if index >= len(at.args) {
@@ -682,11 +578,6 @@ func (r *renderer[T]) param(at *renderFrame, index int) T {
 	return texts
 }
 
-// pure is each text a call of a pure string function can give: strings.Join's elements joined
-// by its separator, strings.Repeat's text repeated as often as its count says (zero to three
-// times where the census holds no count, which holds each pair of tokens more repeats can hold),
-// fmt.Sprintf's format with each verb's argument where the verb prints a string or an integer as
-// it is (%s, %v, %d) or quotes it (%q), and strconv.Itoa's digits.
 func (r *renderer[T]) pure(at *renderFrame, text program.Text) T {
 	switch {
 	case text.Name == "strings.Join" && len(text.Of) > 0:
@@ -721,8 +612,6 @@ func (r *renderer[T]) pure(at *renderFrame, text program.Text) T {
 	return r.read.part()
 }
 
-// sprintf is each text fmt.Sprintf gives of format and arguments, read in frame at: a verb pure
-// does not read, and a directive fmt prints a complaint for, is a part built at run time.
 func (r *renderer[T]) sprintf(at *renderFrame, format string, arguments []program.Text) T {
 	printf := sqltext.NewPrintf(len(arguments))
 	var segments []T
@@ -749,9 +638,6 @@ func (r *renderer[T]) sprintf(at *renderFrame, format string, arguments []progra
 	return r.product(segments)
 }
 
-// field is each text the string field name can give: each value the module's composite literals
-// set it to, where no function stores into it and each sets it to a constant, "" where none sets
-// it.
 func (r *renderer[T]) field(name string) T {
 	literals := r.code.fields[name]
 	switch {
@@ -770,9 +656,6 @@ func (r *renderer[T]) field(name string) T {
 	return texts
 }
 
-// element is each text an element of the package-level map name can give: each value its literal
-// holds, where it holds only constants and no function writes it or hands it on, and "", which a
-// key it does not hold gives.
 func (r *renderer[T]) element(name string) T {
 	declared := r.code.maps[name]
 	if declared == nil || !declared.Constant || r.code.mapWrites[name] {
@@ -781,8 +664,6 @@ func (r *renderer[T]) element(name string) T {
 	return r.union(r.read.of(""), r.read.of(declared.Values...))
 }
 
-// union is the texts of both, each once (textReading.union); it marks the renderer as having met
-// more than maxBuiltTexts where they are more.
 func (r *renderer[T]) union(a, b T) T {
 	texts, ok := r.read.union(a, b)
 	if !ok {
@@ -792,8 +673,6 @@ func (r *renderer[T]) union(a, b T) T {
 	return texts
 }
 
-// product is each text that joins one text of each segment, in order (textReading.product); it
-// marks the renderer as having met more than maxBuiltTexts where they are more.
 func (r *renderer[T]) product(segments []T) T {
 	texts, ok := r.read.product(segments)
 	if !ok {

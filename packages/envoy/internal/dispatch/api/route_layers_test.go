@@ -8,12 +8,7 @@ import (
 	"testing"
 )
 
-// TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets: for every route of the table, test hooks
-// included, a request served through routeLayers meets the rows of routeLayerTable that apply to
-// the route, in the table's order, and then the route's handler; and judgeStep, for a step of that
-// route, runs the judges of the same rows in the same order, and then the route's judge.
 func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
-	// Not parallel: it replaces routeLayerTable, a package variable that every server's routeLayers and judgeStep read, with rows that record which of them ran.
 	const routesOwn = -1
 	var met, judged []int
 	recording := make([]routeLayer, len(routeLayerTable))

@@ -16,17 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// methodsRun narrows what a call outside the module that the walk passes runs of the values of the
-// module it is handed (runHanded), by the call as Census.ResultOnly names one (outsideCall.keys): a
-// package, a function, a method, or an interface whose methods a value of another package's type
-// runs on the values it wraps. A call with no entry runs every exported method of each value,
-// which holds each method of each interface the value implements, one its callee's package tests
-// it against and does not export among them; one with an entry runs only the methods its entries
-// list. Each entry says why its list is what the standard library's code runs at the Go version
-// go.mod names, a method of an interface the package does not export included, and one that lists
-// none is of a call that runs none. A constructor that keeps a value runs that value's methods
-// where what it answers is used, so the entry of that use lists them. pgx's entries are read
-// against pgxVersion.
 var methodsRun = map[string]runEntry{
 	"encoding/json":    {runs: jsonMethods, reason: jsonReason},
 	"encoding/json/v2": {runs: jsonMethods, reason: jsonReason},
@@ -151,7 +140,6 @@ var methodsRun = map[string]runEntry{
 	"io.ReaderFrom": {runs: slices.Concat(ioRead, ioWriteTo), reason: "the ReadFrom of a writer of the standard library, net/http's response and the connection beneath it, copies the reader " +
 		"through io.CopyBuffer, which runs its WriteTo or its Read (response.ReadFrom, server.go); a ReadFrom of the module the walk enters at the call"},
 
-	// Calls of other modules Census.ThirdParty names, read against the version its entry gives.
 	"github.com/go-jose/go-jose/v4.JSONWebSignature.Verify": {runs: named("VerifyPayload"),
 		reason: "it picks a verifier by the key's type, and runs the VerifyPayload of a key that implements jose.OpaqueVerifier (newVerifier, signing.go)"},
 	"github.com/coreos/go-oidc/v3/oidc.IDToken.Claims":  {runs: jsonDecoding, reason: "it decodes the token's claims into its argument with json.Unmarshal (oidc.go)"},
@@ -253,7 +241,6 @@ var methodsRun = map[string]runEntry{
 	pgxModule + "/pgconn.Timeout": {runs: errorsMethods, reason: "it matches the error it is handed with errors.Is and errors.As, which run each error's Is, As and Unwrap"},
 }
 
-// The reasons of methodsRun's entries that more than one entry gives.
 const (
 	jsonReason = "json's encoding and decoding run a value's own encoding methods at any depth of it: MarshalJSON, MarshalText and, for a field marked omitzero, " +
 		"IsZero (isZeroer, encode.go); UnmarshalJSON and UnmarshalText; and v2's MarshalJSONTo, AppendText and UnmarshalJSONFrom"
@@ -295,21 +282,12 @@ const (
 	goldmarkAttributeReason = "it keeps the value it is handed among the node's attributes, calling no method of it (ast.go)"
 )
 
-// goldmarkLinks are the methods goldmark's tree changes run on the nodes they link; pgxRowsRead and
-// pgxRowRead what pgx's row collectors run on the rows they are handed and the row the function
-// handed to them reads.
 var (
 	goldmarkLinks = named("Parent", "SetParent", "PreviousSibling", "SetPreviousSibling", "NextSibling", "SetNextSibling", "RemoveChild")
 	pgxRowsRead   = through(reflect.TypeFor[pgx.Rows](), "Close", "Next", "Err", "Scan", "Values", "RawValues", "FieldDescriptions")
 	pgxRowRead    = through(reflect.TypeFor[pgx.CollectableRow](), "Scan", "Values", "RawValues", "FieldDescriptions")
 )
 
-// runEntry is an entry of methodsRun: the methods a call runs of the values it is handed, and why.
-// arguments marks a function that runs them of the values it is handed as arguments alone, as fmt
-// formats each value it is handed: a call whose every entry marks it runs them only where an
-// argument can hold a value of the module (argumentsOnly). field is a func-typed field of the
-// call's receiver whose func the call runs, by the key the program names a field by
-// ("sync.Pool.New"), which the walk follows into each func the module stores there (runStored).
 type runEntry struct {
 	runs      []runMethod
 	reason    string
@@ -317,17 +295,6 @@ type runEntry struct {
 	field     string
 }
 
-// scanRuns are what pgx runs on the destinations of a row's scan (pgtype.Map.PlanScan): a lone
-// destination's ScanRow, which scans the whole row (pgx.RowScanner), a sql.Scanner's Scan,
-// pgtype's scanner and setter interfaces' methods, and the JSON and XML codecs' json.Unmarshal and
-// xml.Unmarshal, which run a value's own decoding methods at any depth of it.
-// statementRuns are the methods of the pool's tracer, which pgx and pgxpool run at each statement
-// and at each acquire and release of a connection, by their names: the program's start sets the
-// tracer on the pool's configuration, which the walk does not run. argumentRuns are what pgx runs
-// on a statement's arguments as it encodes them (pgtype.Map.PlanEncode): a first argument's
-// RewriteQuery (pgx.QueryRewriter), a driver.Valuer's Value, pgtype's valuer and getter
-// interfaces' methods, a fmt.Stringer's String, and the JSON and XML codecs' json.Marshal and
-// xml.Marshal, which run a value's own encoding methods at any depth of it.
 var (
 	scanRuns = slices.Concat(named("ScanRow"), asserted(reflect.TypeFor[sql.Scanner](), "Scan"), pgtypeScanners,
 		named("UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText", "UnmarshalXML", "UnmarshalXMLAttr"))
@@ -338,8 +305,6 @@ var (
 		named("MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "MarshalXML", "MarshalXMLAttr"))
 )
 
-// pgtypeScanners and pgtypeValuers are pgtype's interfaces whose methods its codecs run on a scan's
-// destination and on a statement's argument.
 var (
 	pgtypeScanners = slices.Concat(
 		asserted(reflect.TypeFor[pgtype.BitsScanner](), "ScanBits"), asserted(reflect.TypeFor[pgtype.BoolScanner](), "ScanBool"),
@@ -382,15 +347,13 @@ var (
 )
 
 var (
-	jsonEncoding   = named("MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "IsZero")
-	jsonDecoding   = named("UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText")
-	jsonMethods    = slices.Concat(jsonEncoding, jsonDecoding)
-	errorsMethods  = named("Is", "As", "Unwrap")
-	hashMethods    = slices.Concat(ioWrite, through(reflect.TypeFor[hash.Hash](), "Sum", "Reset", "Size", "BlockSize"))
-	sortMethods    = named("Len", "Less", "Swap")
-	contextMethods = through(reflect.TypeFor[context.Context](), "Deadline", "Done", "Err", "Value")
-	// contextPropagates adds the AfterFunc propagateCancel runs through afterFuncer, which package
-	// context does not export, so it is run through an interface of its signature alone.
+	jsonEncoding      = named("MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "IsZero")
+	jsonDecoding      = named("UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText")
+	jsonMethods       = slices.Concat(jsonEncoding, jsonDecoding)
+	errorsMethods     = named("Is", "As", "Unwrap")
+	hashMethods       = slices.Concat(ioWrite, through(reflect.TypeFor[hash.Hash](), "Sum", "Reset", "Size", "BlockSize"))
+	sortMethods       = named("Len", "Less", "Swap")
+	contextMethods    = through(reflect.TypeFor[context.Context](), "Deadline", "Done", "Err", "Value")
 	contextPropagates = slices.Concat(contextMethods, []runMethod{shaped(reflect.TypeFor[func(func()) func() bool](), "AfterFunc")})
 	slogHandler       = through(reflect.TypeFor[slog.Handler](), "Enabled", "Handle", "WithAttrs", "WithGroup")
 	ioRead            = through(reflect.TypeFor[io.Reader](), "Read")
@@ -402,26 +365,12 @@ var (
 	ioReadRune        = through(reflect.TypeFor[io.RuneReader](), "ReadRune")
 )
 
-// runMethod is a method a call of methodsRun runs on the values it is handed: by its name alone,
-// on a value of any type, or, where in names an interface, only on a value of a type that
-// implements it, which some function converted to an interface, so the walk enters it as it
-// follows a call of the interface's method (runTypedMethods); one of another signature, such as
-// refs.ItemRepair's Write of a transaction, is none of these. asserted marks one the call runs on
-// a value it is handed as any, which it tests against in, as pgx tests a destination against
-// sql.Scanner: a conversion to any shows no type to the gate, so the walk enters each method of
-// that name whose signature is in's, converted or not (signed).
 type runMethod struct {
 	name     string
 	in       runSpec
 	asserted bool
 }
 
-// runSpec is an interface through which a call runs a method, as the census is built with it, so
-// the compiler resolves its package and its name: one its package declares (t); where the package
-// tests the value against an interface it does not export, the method of its type t whose
-// signature that interface's one shares (method), as an interface of that method alone; or, where
-// no type of the package declares such a method, the interface of that method alone with the
-// signature t, a func type of no name (shaped). The zero runSpec names none.
 type runSpec struct {
 	t      reflect.Type
 	method string
@@ -431,7 +380,6 @@ func (spec runSpec) path() string { return spec.t.PkgPath() }
 
 func (spec runSpec) typ() string { return spec.t.Name() }
 
-// shape reports whether spec is an interface of one method of the signature t.
 func (spec runSpec) shape() bool {
 	return spec.t != nil && spec.t.Kind() == reflect.Func && spec.t.Name() == ""
 }
@@ -450,7 +398,6 @@ func (spec runSpec) String() string {
 	return name
 }
 
-// named is each of names, run by its name alone.
 func named(names ...string) []runMethod {
 	methods := make([]runMethod, 0, len(names))
 	for _, name := range names {
@@ -459,7 +406,6 @@ func named(names ...string) []runMethod {
 	return methods
 }
 
-// through is each of names, run through the interface t.
 func through(t reflect.Type, names ...string) []runMethod {
 	methods := make([]runMethod, 0, len(names))
 	for _, name := range names {
@@ -468,18 +414,14 @@ func through(t reflect.Type, names ...string) []runMethod {
 	return methods
 }
 
-// alone is name, run through the interface of the one method of the type t whose signature it
-// shares.
 func alone(t reflect.Type, method, name string) runMethod {
 	return runMethod{name: name, in: runSpec{t: t, method: method}}
 }
 
-// shaped is name, run through the interface of that method alone with the signature t.
 func shaped(t reflect.Type, name string) runMethod {
 	return runMethod{name: name, in: runSpec{t: t}}
 }
 
-// asserted is each of names, run on a value handed as any that implements the interface t.
 func asserted(t reflect.Type, names ...string) []runMethod {
 	methods := through(t, names...)
 	for index := range methods {

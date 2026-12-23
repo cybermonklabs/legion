@@ -42,8 +42,6 @@ var _ = declareRow(func(s *server) routeRow {
 	}
 })
 
-// capabilityCheckRequest is the body of POST /api/v2/me/capability-checks: the command, its
-// targets as the caller would name them, and its other arguments.
 type capabilityCheckRequest struct {
 	Command string            `json:"command" required:"true"`
 	Targets map[string]string `json:"targets,omitempty" nullable:"false"`

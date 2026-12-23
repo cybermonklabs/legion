@@ -59,9 +59,6 @@ func DeletedTables() []string {
 	return slices.Compact(tables)
 }
 
-// staleFacts is the fault of each code pin of a route stop (Facts.Code) whose code now hashes
-// otherwise, or that names no one function or declaration of the program, at the stopped
-// function; and of each table of Census.Undeleted that names no stop or state that leans on it.
 func (c *checker) staleFacts(table Census) []finding {
 	var code *builtCode
 	var faults []finding
@@ -101,15 +98,10 @@ func (c *checker) staleFacts(table Census) []finding {
 	return faults
 }
 
-// shortName is the census's name of a function or a declaration TextName names in full
-// ("<path>.<name>"): its package's last path element, the package's name in the module, then the
-// rest.
 func shortName(full string) string {
 	return full[strings.LastIndex(full, "/")+1:]
 }
 
-// tableWrite is a write of a table's rows that Stops limits: its verb, the table, a pattern of a
-// statement that makes it, the functions that may, and whose claim that is.
 type tableWrite struct {
 	verb, table string
 	pattern     *regexp.Regexp
@@ -117,23 +109,16 @@ type tableWrite struct {
 	claim       string
 }
 
-// formatDelete matches a delete or a truncate whose table a format verb stands for.
 var formatDelete = regexp.MustCompile(`\b(?:delete from|truncate(?: table)?) (?:only )?%`)
 
-// deleteHead matches text that ends where a delete's or a truncate's table begins.
 var deleteHead = regexp.MustCompile(`\b(?:delete from|truncate(?: table)?)(?: only)? ?$`)
 
-// tableWord matches literal text that starts with a table's name, bare or quoted.
 var tableWord = regexp.MustCompile(`^\s*"?[a-z_]`)
 
-// deletePattern is the source of a pattern of a delete from table or a truncate whose list holds it.
 func deletePattern(table string) string {
 	return `\b(?:delete from (?:only )?|truncate (?:table )?(?:only )?(?:[a-z0-9_."]+(?: \*)?, ?)*)` + sqltext.TablePattern(table)
 }
 
-// writes is each table write Stops limits: the deletes of a table of Census.Undeleted, and those of
-// the tables a route stop names the deleters or the inserters of (Facts.Deleters,
-// Facts.Inserters).
 func writes(table Census) []tableWrite {
 	var found []tableWrite
 	for _, name := range slices.Sorted(maps.Keys(table.Undeleted)) {
@@ -157,13 +142,6 @@ func writes(table Census) []tableWrite {
 	return found
 }
 
-// factFaults reports, in the pass of every package of the module but a package of test helpers
-// (its name ends in test), which only tests link, each statement of its non-test files that writes
-// the rows of a table Stops limits other than in a function that may (writes), each delete or
-// truncate whose table it names at run time where Stops limits any delete (unreadDeleteFaults),
-// and each call or func value of a function a route stop's facts name the callers of, other than
-// in one of those (Facts.Callers): what Stops claims of the whole module, so every package's pass
-// holds its own files to it.
 func factFaults(pass *analysis.Pass, table Census) {
 	if strings.HasSuffix(pass.Pkg.Name(), "test") {
 		return
@@ -198,8 +176,6 @@ func factFaults(pass *analysis.Pass, table Census) {
 			if statement.Function == "" && statement.Value != "" {
 				holder = name(statement.Value)
 			}
-			// An entry that names its package by path holds only in that package, where another
-			// package of the module can go by the same name.
 			byPath := pass.Pkg.Path() + strings.TrimPrefix(holder, pass.Pkg.Name())
 			for _, limit := range limits {
 				if slices.Contains(limit.allowed, holder) || slices.Contains(limit.allowed, byPath) || !limit.pattern.MatchString(statement.Text) {
@@ -260,12 +236,6 @@ type UnreadDelete struct {
 	Code   map[string]string
 }
 
-// unreadDeleteFaults reports, in pass, each delete or truncate of its non-test files whose table a
-// format verb, or a run-time value that holds no literal of a table's name, stands for, other than
-// in a function unread names (Census.UnreadDeletes); each entry of unread for a function of the
-// package that holds no such statement; and each code pin of the package's entries whose
-// declaration is gone or now hashes otherwise. name is the census's name of a function or a
-// declaration of the package by the name it goes by there.
 func unreadDeleteFaults(pass *analysis.Pass, unread map[string]UnreadDelete, name func(string) string) {
 	fold := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	found := map[string]bool{}
@@ -347,8 +317,6 @@ func unreadDeleteFaults(pass *analysis.Pass, unread map[string]UnreadDelete, nam
 	}
 }
 
-// declarationHash is the first 16 hexadecimal digits of the SHA-256 of node, a declaration,
-// printed with no comments, so an edit of its code changes it and a move or a comment does not.
 func declarationHash(fset *token.FileSet, node ast.Node) string {
 	var text bytes.Buffer
 	if err := printer.Fprint(&text, fset, node); err != nil {
@@ -358,8 +326,6 @@ func declarationHash(fset *token.FileSet, node ast.Node) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// mayDo is who a stop's facts let do what: no function of the module, or only the functions
-// they name.
 func mayDo(what string, allowed []string) string {
 	if len(allowed) == 0 {
 		return "no function of the module may " + what
@@ -367,13 +333,6 @@ func mayDo(what string, allowed []string) string {
 	return "only " + strings.Join(allowed, " and ") + " may " + what
 }
 
-// scopedEscapes reports, in the pass of every package of the module but a package of test
-// helpers, each place of its non-test files where a value of a type Census.RequestScoped names
-// can outlive the run that makes it, which would let a store a run makes into it run in another:
-// the type of a package-level variable, a field of a struct type the table does not name, the
-// element of a channel, and a value a go statement's call is given or its function literal
-// captures (scopedIn). It reports too an entry for this package that names no type of it. A value
-// converted to an interface, a context's among them, is not read.
 func scopedEscapes(pass *analysis.Pass, scoped map[string]string) {
 	if len(scoped) == 0 || strings.HasSuffix(pass.Pkg.Name(), "test") {
 		return
@@ -463,10 +422,6 @@ func scopedEscapes(pass *analysis.Pass, scoped map[string]string) {
 	}
 }
 
-// scopedIn is the census's name of the type Census.RequestScoped names that a value of t holds:
-// itself, or behind a pointer, as an element of a slice, an array, a map or a channel, as a type
-// argument, or as a field of a struct type t spells out; "" where it holds none. A field of a
-// named struct type is read at that type's declaration (scopedEscapes).
 func scopedIn(t types.Type, scoped map[string]string, seen map[types.Type]bool) string {
 	if t == nil || seen[t] {
 		return ""

@@ -16,12 +16,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// rowStatement reads the statement of the QueryRow that answers expression, a row: its first
-// string argument, where that is a constant (a followed constant) that Postgres's own parser reads
-// as one statement. one reports that the statement answers exactly one row whatever the stored
-// rows hold, so its Scan never answers pgx.ErrNoRows (oneRowStatement); pin is what a stop pins it
-// by where it does not (StatementPin). A statement that is no constant or does not parse is
-// neither.
 func (s *Sink) rowStatement(expression ast.Expr) (one bool, pin StatementPin) {
 	c := s.statementOf(expression)
 	if c == nil {
@@ -73,9 +67,6 @@ func (s *Sink) RowStatements() []StatementPin {
 	return pins
 }
 
-// readStatement parses sql as internal/pgmigrate parses a migration, once, into oneRowStatement's
-// answer and, where that is false, the statement's pin. A parse that fails, panics or reads other
-// than one statement answers neither.
 func readStatement(sql string) (one bool, pin StatementPin) {
 	if !utf8.ValidString(sql) {
 		return false, StatementPin{}
@@ -98,12 +89,6 @@ func readStatement(sql string) (one bool, pin StatementPin) {
 	return false, pin
 }
 
-// oneRowStop reports whether a one-row stop can hold statement (capabilitycensus's
-// Census.OneRow), with the table it inserts into: only a SELECT, and an INSERT ... RETURNING with
-// no ON CONFLICT of one VALUES row or of a SELECT of oneRowStatement's aggregate shape
-// (aggregateSelect), whose table is "<schema>.<table>" where it names a schema. An UPDATE or a
-// DELETE can match no row, any other INSERT ... SELECT can select none, and ON CONFLICT can insert
-// none.
 func oneRowStop(statement *pg_query.Node) (bool, string) {
 	into := statement.GetInsertStmt()
 	if into == nil {
@@ -121,11 +106,6 @@ func oneRowStop(statement *pg_query.Node) (bool, string) {
 	return true, insert
 }
 
-// statementHash is what a stop pins a statement by (capabilitycensus's Census.OneRow and
-// Census.SameRead): the first 16 hexadecimal digits of the SHA-256 of its parse tree in protobuf's
-// deterministic encoding, with the parser's version and every location cleared. So an edit of the
-// statement changes it, a constant's among them (limit 1 to limit 0), and its spacing, its
-// comments and the case of its keywords do not.
 func statementHash(tree *pg_query.ParseResult) string {
 	tree.Version = 0
 	clearLocations(tree.ProtoReflect())
@@ -137,8 +117,6 @@ func statementHash(tree *pg_query.ParseResult) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// clearLocations clears each location of message and of the messages it holds: a field named
-// location or ending in _location, and a statement's length.
 func clearLocations(message protoreflect.Message) {
 	message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 		name := string(field.Name())
@@ -156,10 +134,6 @@ func clearLocations(message protoreflect.Message) {
 	})
 }
 
-// oneRowStatement reports whether statement is one with no INTO and no locking clause that answers
-// exactly one row: a SELECT with no FROM, WHERE, GROUP BY, HAVING, LIMIT, OFFSET, set operation or
-// WITH whose select list calls no function but the named scalar ones (scalarFunctions) outside a
-// scalar subselect or an exists; or one of the aggregate shape (aggregateSelect).
 func oneRowStatement(statement *pg_query.Node) bool {
 	selected := statement.GetSelectStmt()
 	if !plainSelect(selected) {
@@ -172,18 +146,12 @@ func oneRowStatement(statement *pg_query.Node) bool {
 	return aggregateSelect(selected)
 }
 
-// plainSelect reports whether selected is a SELECT with a select list and no INTO, locking clause,
-// WITH, set operation, GROUP BY, HAVING, LIMIT, OFFSET or VALUES.
 func plainSelect(selected *pg_query.SelectStmt) bool {
 	return selected != nil && selected.GetIntoClause() == nil && len(selected.GetLockingClause()) == 0 && selected.GetWithClause() == nil &&
 		selected.GetOp() == pg_query.SetOperation_SETOP_NONE && len(selected.GetGroupClause()) == 0 && selected.GetHavingClause() == nil &&
 		selected.GetLimitCount() == nil && selected.GetLimitOffset() == nil && len(selected.GetValuesLists()) == 0 && len(selected.GetTargetList()) > 0
 }
 
-// aggregateSelect reports whether selected answers one row by its aggregates: a plain SELECT
-// (plainSelect) with no window whose select list holds an aggregate (aggregateFunctions,
-// unqualified or pg_catalog's) and no column reference outside one, the aggregates wrapped in no
-// more than the values scalarExpression admits, whose only functions are the named scalar ones.
 func aggregateSelect(selected *pg_query.SelectStmt) bool {
 	aggregates := false
 	return plainSelect(selected) && len(selected.GetWindowClause()) == 0 &&
@@ -193,16 +161,10 @@ func aggregateSelect(selected *pg_query.SelectStmt) bool {
 		aggregates
 }
 
-// scalarFunctions are the functions oneRowStatement admits in a select list with no FROM: each
-// answers one value for one call.
 var scalarFunctions = []string{"clock_timestamp", "gen_random_uuid", "hashtext", "now", "pg_advisory_xact_lock", "statement_timestamp", "transaction_timestamp"}
 
-// aggregateFunctions are the aggregates oneRowStatement admits as a whole select list: each answers
-// one row over any rows, none at all among them, with no GROUP BY.
 var aggregateFunctions = []string{"array_agg", "avg", "bool_and", "bool_or", "count", "every", "json_agg", "jsonb_agg", "jsonb_object_agg", "max", "min", "string_agg", "sum"}
 
-// sqlFunctionName is the name of a function call of a statement, and whether its schema is none
-// or pg_catalog.
 func sqlFunctionName(call *pg_query.FuncCall) (string, bool) {
 	var names []string
 	for _, each := range call.GetFuncname() {
@@ -217,13 +179,6 @@ func sqlFunctionName(call *pg_query.FuncCall) (string, bool) {
 	return "", false
 }
 
-// scalarExpression reports whether node answers one value: a constant, a parameter, a cast, an
-// operator, a CASE, COALESCE, GREATEST or LEAST, a NULL test, a value function such as
-// CURRENT_TIMESTAMP, or a call of a named scalar function (scalarFunctions) on such values. With
-// aggregates nil, in a select list with no FROM, a scalar subselect or an exists (any statement in
-// either) is one too. With aggregates given, over a FROM with no GROUP BY, a call of a named
-// aggregate (aggregateCall) is one too, whatever its arguments, and marks aggregates; a subselect
-// is not, since it may read the FROM's columns outside an aggregate.
 func scalarExpression(node *pg_query.Node, aggregates *bool) bool {
 	if node == nil {
 		return true
@@ -267,8 +222,6 @@ func scalarExpression(node *pg_query.Node, aggregates *bool) bool {
 	return false
 }
 
-// aggregateCall reports whether node is a call of a named aggregate (aggregateFunctions),
-// unqualified or pg_catalog's, with no window.
 func aggregateCall(node *pg_query.Node) bool {
 	call := node.GetFuncCall()
 	if call == nil || call.GetOver() != nil {

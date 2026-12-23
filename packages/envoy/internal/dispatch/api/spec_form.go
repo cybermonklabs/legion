@@ -386,7 +386,6 @@ func (f SpecForm) specFormUnder(ctx context.Context, q queryer, documents []mode
 	return result, nil
 }
 
-// Capability checks must never take the terms lock that approval writes need.
 func (f SpecForm) lockedSpecFormUnder(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	judge, result, read, err := f.readSpecForm(ctx, q, documents, act)
 	if err != nil || judge == nil {
@@ -513,6 +512,13 @@ func approvalDocumentsOf(request *model.AskApproval, document model.AskApprovalD
 }
 
 func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
+	if _, read := cachedViewerFrom(ctx, false); !read && len(f.roots) != 0 {
+		var err error
+		ctx, err = deferredCarryViewer(ctx, tx, request, document)
+		if err != nil {
+			return false, err
+		}
+	}
 	_, err := f.lockedApprovalDocuments(ctx, tx, request, document, "approved")
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {
@@ -522,13 +528,14 @@ func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 }
 
 type specFormJudge struct {
-	form      SpecForm
-	q         queryer
-	skip      map[string]bool
-	base      *specform.Context
-	approved  map[string]approvedSpec
-	defined   map[string][]requestTerm
-	governing map[string][]requestTerm
+	form           SpecForm
+	q              queryer
+	skip           map[string]bool
+	base           *specform.Context
+	namesByProject map[string][]string
+	approved       map[string]approvedSpec
+	defined        map[string][]requestTerm
+	governing      map[string][]requestTerm
 }
 
 type requestTerm struct {
@@ -562,7 +569,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 }
 
 func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, extracted specform.Extracted) error {
-	context, err := j.baseContext(ctx)
+	context, err := j.baseContext(ctx, document.artifact.Project)
 	if err != nil {
 		return err
 	}
@@ -628,23 +635,46 @@ func documentPages(artifact model.Artifact) []string {
 	return text.DocumentPages(owner)
 }
 
-func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, error) {
+func (j *specFormJudge) baseContext(ctx context.Context, project string) (specform.Context, error) {
+	viewer, restricted := restrictedPersonViewer(ctx)
 	if j.base == nil {
-		projects, err := specFormStrings(ctx, j.q, `select key from projects`)
-		if err != nil {
-			return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
-		}
-		people, err := specFormStrings(ctx, j.q, `select email from people`)
-		if err != nil {
-			return specform.Context{}, fmt.Errorf("read the people: %w", err)
+		projects := viewer.Sees
+		if !restricted {
+			var err error
+			projects, err = specFormStrings(ctx, j.q, `select key from projects`)
+			if err != nil {
+				return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
+			}
 		}
 		j.base = &specform.Context{
 			IsProjectKey: func(key string) bool { return slices.Contains(projects, key) },
-			PersonNames:  people,
 			Origins:      j.form.origins,
 		}
+		if !restricted {
+			people, err := specFormStrings(ctx, j.q, `select email from people`)
+			if err != nil {
+				return specform.Context{}, fmt.Errorf("read the people: %w", err)
+			}
+			j.base.PersonNames = people
+		}
 	}
-	return *j.base, nil
+	base := *j.base
+	if restricted {
+		names, read := j.namesByProject[project]
+		if !read {
+			var err error
+			names, err = projectNamedPeople(ctx, j.q, viewer, project, nil)
+			if err != nil {
+				return specform.Context{}, err
+			}
+			if j.namesByProject == nil {
+				j.namesByProject = make(map[string][]string)
+			}
+			j.namesByProject[project] = names
+		}
+		base.PersonNames = names
+	}
+	return base, nil
 }
 
 func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, version int) (string, int, error) {

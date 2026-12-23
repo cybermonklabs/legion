@@ -8,11 +8,6 @@ import (
 	"strings"
 )
 
-// The carry rule's reads of a function as a whole: each place its results can change after a
-// return statement (Function.Rewrites) and each context it derives with a cause or a value
-// (Function.Derives).
-
-// rewrites is each place the body's results can change after a return (Rewrite).
 func (k *keepReader) rewrites() []RewriteRead {
 	named := map[*types.Var]bool{}
 	if k.sig != nil {
@@ -95,13 +90,11 @@ func (k *keepReader) rewrites() []RewriteRead {
 	return rewrites
 }
 
-// reaches reports whether a value of type t can hold a refusal (KeptRefusal or KeptPart).
 func reaches(t types.Type) bool {
 	kind := TypeOfKept(t)
 	return kind == KeptRefusal || kind == KeptPart
 }
 
-// deferredOperands is a deferred call's receiver, where it calls a method, and its arguments.
 func deferredOperands(c *ast.CallExpr) []ast.Node {
 	var operands []ast.Node
 	if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok {
@@ -113,7 +106,6 @@ func deferredOperands(c *ast.CallExpr) []ast.Node {
 	return operands
 }
 
-// names is the first of named that roots name, outside function literals unless literals is set.
 func (k *keepReader) names(roots []ast.Node, named map[*types.Var]bool, literals bool) *types.Var {
 	var found *types.Var
 	for _, root := range roots {
@@ -135,8 +127,6 @@ func (k *keepReader) names(roots []ast.Node, named map[*types.Var]bool, literals
 	return found
 }
 
-// rootOf is the variable expression selects, indexes, slices, dereferences or takes the address
-// of, as an identifier; expression itself where it is none of those.
 func rootOf(expression ast.Expr) ast.Expr {
 	for {
 		switch x := ast.Unparen(expression).(type) {
@@ -159,8 +149,6 @@ func rootOf(expression ast.Expr) ast.Expr {
 	}
 }
 
-// boundByStandard reports whether c is a call through a local that the body binds only from calls
-// of functions of the standard library given no function value (context.WithCancel's cancel).
 func (k *keepReader) boundByStandard(c *ast.CallExpr) bool {
 	variable := k.variable(c.Fun)
 	if variable == nil {
@@ -204,12 +192,6 @@ func (k *keepReader) boundByStandard(c *ast.CallExpr) bool {
 	return bound && standard
 }
 
-// aliases reads the classes of locals the body's own assignments alias (a local assigned another,
-// its address, a field, an element or its pointee), and, by the representative of each class
-// (find), a local of it that a return statement of the body's own names: one whose type can hold
-// a refusal, where the class has one. A local a call takes, but a conversion, is no local the
-// return names, since the call answers a value of its own (`return rows.failed()` beside a
-// `defer rows.Close()`).
 func (k *keepReader) aliases() (map[*types.Var]*types.Var, map[*types.Var]*types.Var) {
 	classes := map[*types.Var]*types.Var{}
 	union := func(x, y *types.Var) {
@@ -269,7 +251,6 @@ func (k *keepReader) aliases() (map[*types.Var]*types.Var, map[*types.Var]*types
 	return classes, returned
 }
 
-// find is the representative of variable's class in classes.
 func find(classes map[*types.Var]*types.Var, variable *types.Var) *types.Var {
 	for {
 		parent, ok := classes[variable]
@@ -280,8 +261,6 @@ func find(classes map[*types.Var]*types.Var, variable *types.Var) *types.Var {
 	}
 }
 
-// derives is each call of the body's own that derives a context with a cause or a value, where the
-// body's function returns a context.Context.
 func (k *keepReader) derives() []*ast.CallExpr {
 	if k.sig == nil {
 		return nil

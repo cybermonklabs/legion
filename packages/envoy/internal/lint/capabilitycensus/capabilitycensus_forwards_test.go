@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// The census over the forwards tree (testdata/forwards) under its table (forwarded): an error a
-// handler hands the writer through a helper, the stops that hold a read's not-found, the facts a
-// route stop leans on, and the server's whole program its pass checks.
-
-// forwarded is the census of the forwards module: a route stop of keep on one route; one-row
-// stops of pinnedRow's statement, of stalePinned's statement before its edit and of
-// updatedPinned's UPDATE (onerow.go), and of the INSERT ... RETURNING a package outside api reads
-// through a scan helper after a read whose not-found a switch answers (indexer/deploys.go);
-// built-statement stops (built.go); same-read stops of a SELECT, of an UPDATE (sameread.go) and
-// of two statements built at run time (built.go); site stops that pin the code that builds an
-// upsert, one of them before its edit (built.go); writeHandlerError's mapping of
-// pgx.ErrNoRows; indexer.Endpoint.Token, a field main wires in and the program writes too, with
-// main's function that stores it pinned (dial); strings, a package whose calls compute only their
-// result; and indexer.Steps, whose values each route's handler and the package's wiring make for
-// their own run.
 var forwarded = Census{
 	StatusAnswerers: answerers,
 	Mappings:        []Mapping{noRowsMapping},
@@ -84,81 +69,17 @@ var forwarded = Census{
 	},
 }
 
-// endpointToken is the forwards module's field main wires in that the program writes too, and
-// dialHash the hash of main's dial, which stores it.
 const (
 	endpointToken = "indexer.Endpoint.Token"
 	dialHash      = "9dae6b392ef96bf2"
 )
 
-// upsertReason is why the forwards module's upsert answers one row.
 const upsertReason = "its one VALUES row is inserted, or on its key's conflict the stored row is updated with no WHERE; either is returned"
 
-// withOneRow is why the forwards module's WITH statement answers one row.
 const withOneRow = "its WITH binds one row, and the select over it has no FROM"
 
-// noRowsMapping is the test trees' named mapping of pgx.ErrNoRows, which their writeHandlerError
-// answers 404 NOT_FOUND.
 var noRowsMapping = Mapping{In: handlerErrorName, Err: notFoundName, Code: "NOT_FOUND", Reason: "a read of a row the request names that no row holds"}
 
-// An error a handler hands a helper that hands it to the writer through its parameter keeps what
-// the path to the writer carries (testdata/forwards): a read's not-found the helper tests and
-// leaves is no 404, and one a route stop returns on the way is that stop's on its route. The 404
-// belongs to the routes whose walk runs the function that hands the writer the read's error, so
-// the read both routes run is a rule only where its error is answered. A sentinel the writer maps
-// only through a helper it decides through (one whose result replaces the error, one whose results
-// it tests) is a refusal with that helper's code; and an error that comes back through func
-// parameters of another package is followed into the function passed there, so a sentinel no
-// writer maps carries no refusal (POST /api/v2/forwards/validate reports nothing). A variable
-// assigned twice carries to a read only the values that reach it, and its test of pgx.ErrNoRows
-// holds where nothing assigns it after the test (claimRow is silent, reclaimRow is not), as does a
-// test through a helper of the package whose one return holds wherever the error is a not-found
-// (scanKey is silent, scanKeyTwice, whose helper needs a second condition, is not). A one-row
-// stop makes its statement's not-found the database's own (pinnedRow), also where the function
-// that runs the QueryRow hands the row to another's Scan (handedRow), and one whose statement was
-// edited after its pin is a fault, with the read's 404 (stalePinned). A read's not-found beneath
-// an entry of another package is a rule only where the walk runs the function that hands the
-// writer the error (indexer.Index logs it and is silent; indexer.ReadTitle is not). A statement
-// built at run time is held by a built-statement stop that pins the code that builds it
-// (builtTitle; fromKey, another caller of its builder, feeds it nothing, since a builder's
-// parameters bind to the arguments of the call the follow enters it by), and one
-// whose text takes a request's value cannot be pinned (builtLimited). A row
-// read again after an earlier read is held by a same-read stop where the route's judge reaches
-// the earlier read (POST /api/v2/forwards/reread), and is a fault where it does not. A same-read
-// stop holds an UPDATE ... RETURNING by its statement's hash (laterClaim), which a one-row stop
-// cannot hold (updatedPinned, a fault, with the read's 404). One of a statement built at run time
-// pins the code that builds it, and leans only on the same read function (builtRow) or on one
-// whose statement the same code builds: an earlier read of another statement is a fault
-// (builtOther). A site stop that pins the code that builds its function's statements holds the
-// read's not-found while that code hashes as pinned (upsertTitle), and is a fault after an edit
-// (upsertStale). judgeStep's own read of a step's target, which runs before every judge, is an
-// earlier read where it is the write's read again (stepRead), and not where it reads the row by
-// another statement (stepOther, a fault). A site stop of a code the census cannot read holds
-// each origin its function hands a writer, pinned once under its kind with a reason for the kind
-// (handleEncoded); an origin whose kind has no reason, and one no pin holds, are faults
-// (handleDecoded). The census follows a row to its QueryRow where it is handed straight from the
-// QueryRow into a helper of another package (indexer.HandedTitle), scanned into a slice its
-// function builds of local addresses and of its variadic parameter (scanInto, unread where a call
-// gives that parameter a destination that is not inert: handleSpreadNoted), also where a wrapper
-// spreads its own variadic parameter on and its caller gives it the destinations (scanWrapped:
-// wrappedRow's are inert, handleWrappedNoted's are not), scanned into the fields a method lists
-// (methodRow), and given by a QueryRow on each of two paths, each read pinned on its own (twoPaths
-// pins one statement, twoPathsPinned both). A field the table names a field main wires in holds
-// what the program writes there too, so indexer.Dial's call of a token the program writes as a
-// value the census cannot follow reports. The cancel function a context.WithTimeout call given a
-// context answers runs the Value of each type of the module that implements context.Context, so
-// the refusal answeringContext's Value writes is a rule of the route whose handler defers that
-// cancel (POST /api/v2/forwards/cancel). A stop holds a read's not-found only where it reaches a
-// writer through the stop: walk stop api.peek holds readCount's, which it returns, and not
-// readTitle's, which it drops and which handleAnswered alone hands a writer. A step a route hands
-// a setter is entered on every route that calls through what holds it where the setter stores it
-// into a value of a type Census.RequestScoped does not name (hookList, a field of the server:
-// hooks-run reaches the HookB that hooks-add stores), and only on the route that makes the call
-// where it stores into a value of a type the table names, whoever else makes such a call
-// (later-both, through AddBoth, and the package's wiring, bootBoth, each store LaterBoth into a
-// Steps of their own: steps-other, which runs a Steps of its own, does not reach LaterBoth). Later is
-// no such type (Startup, a package-level Later, outlives any run), so each later-* route's run of a
-// Later reaches every step a route or the wiring gives a Later.
 func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	t.Parallel()
 	rows, decides, onerow := "internal/dispatch/api/rows.go", "internal/dispatch/api/decides.go", "internal/dispatch/api/onerow.go"
@@ -257,18 +178,6 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	)
 }
 
-// A route stop's facts hold the module to what its reason reads of the code (testdata/forwards,
-// facts.go): a code pin holds while the code hashes as pinned (addKept, and titleColumn, a
-// declaration), and is a fault after an edit (dropKept) or where the program holds no one function
-// or declaration by its name (noSuchCode); a write of a table the facts name the deleters or the
-// inserters of is a fault outside them (strayKept's insert and its truncate), as is a call of a
-// function they name the callers of (strayKept's keepGate); a delete of a table of
-// Census.Undeleted is a fault anywhere (dropAsk); and a delete of a table named at run time is a
-// fault but in a function Census.UnreadDeletes lists (sweepAny; sweepKept is listed), whose entry
-// pins the code of the function and of what gives the table's name as a code pin does (sweepKept's
-// own holds, sweptTables' is stale). Only the test pass's lines are held here: the plain pass of
-// package api reads the same files. The rest of the tree reports what
-// TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt holds it to.
 func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 	t.Parallel()
 	facts, rows := "internal/dispatch/api/facts.go", "internal/dispatch/api/rows.go"
@@ -308,10 +217,6 @@ func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 	)
 }
 
-// A deleter a stop's facts name by its package's path holds only in that package
-// (testdata/forwards' two packages named versions): the declaration of DeleteKeptOf in the package
-// of that path passes, and the same declaration in the other package is a fault, once for its
-// name and once for its value, each a statement of the declaration.
 func TestADeleterNamedByItsPathHoldsOnlyInItsPackage(t *testing.T) {
 	t.Parallel()
 	claimed, other := "github.com/sjawhar/envoy/internal/dispatch/versions", "github.com/sjawhar/envoy/internal/dispatch/kept/versions"
@@ -331,44 +236,12 @@ func TestADeleterNamedByItsPathHoldsOnlyInItsPackage(t *testing.T) {
 	linttest.Expect(t, got, fault, fault)
 }
 
-// The module-wide checks read every package the server links (testdata/forwards' cmd/dispatch):
-// in a package that package api's program does not hold, the server's pass reports a change to a
-// package-level variable of a package outside the module that can hand it code of the module, but
-// not a lock's, an assignment of a package-level error of the module after its declaration, a
-// type that implements context.Context with an Err of its own while no type of package api's
-// program does (a type that only embeds a context is none), a conversion to an interface whose
-// calls package api's pass follows, a write of a variable that program writes func values into
-// and reads (OnTitle, which indexer.KindStep calls), a call of a function of that program that
-// writes its parameter there, one of a function that writes there a literal running a func
-// value it captures from what the call passes (notes' indexer.NewNotes), and one of a function
-// that hands its parameter on to such a function (gates' first indexer.Gate, which no run of
-// that program reaches, and which hands it to keepGated, which writes indexer.gated). A call or
-// a read counts only where a walk of the census reaches it, from the handler of a route but a
-// GET no row of goingToolRoutesV2 binds, routeLayers, judgeStep or a judge: served's conversion to
-// indexer.Pager and write of indexer.OnPage, which no function of package api reaches, its
-// conversion to indexer.Bell, which only ringUnwalked reaches, a function of package api no walk
-// reaches, and its conversion to indexer.Chime, which only the handler of the unbound GET
-// /api/v2/forwards/chime reaches, are not reported, and its conversion to indexer.Gong, which
-// judgeTitler alone reaches, is. A type none of whose methods of the interface runs
-// something a rule reads (quietTitler), or whose method runs only what it is handed and calls the
-// table names as computing only their result (paramSigner), a write of a function that runs
-// nothing (indexer.OnQuiet), a write of a field the table names a field main wires in
-// (indexer.Endpoint.Token, which main's dial writes), a setter's call that passes only such a
-// function (rings' Queue.Add), a call of a function whose literal runs nothing the call hands it
-// (notes' indexer.KeyNotes), and a func value that runs nothing handed on to a setter (gates'
-// second indexer.Gate) are not reported either, while a type whose method of the interface an
-// interface it embeds answers (wrappedTitler), and one whose method also runs a function of the
-// module (loudSigner) or a call outside it the table does not name (fileSigner), is. The server
-// has test files of its own package, as the real one does, so the checks run once, in its test
-// variant, which go vet vets in its place.
 func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(forwarded), linttest.Unmatched, serverTree),
 		servedReports...)
 }
 
-// servedReports are the reports of the forwards tree's server under its table (forwarded), all in
-// the server's test variant.
 var servedReports = []string{
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: internal/dispatch/served.erringContext implements context.Context with an Err of its own",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.fileSigner to internal/dispatch/indexer.Signer",
@@ -384,14 +257,8 @@ var servedReports = []string{
 	servedVariant + "internal/dispatch/served/served.go:50: capabilitycensus: rule: served.install: it calls indexer.Queue.Add, which writes internal/dispatch/indexer.Queue.steps",
 }
 
-// servedVariant is how a report of the server's test variant begins.
 const servedVariant = "cmd/dispatch [cmd/dispatch.test]: "
 
-// Each interface Census.Implementers names lists every type of the server's whole program whose
-// method of it runs something a rule reads: the server's pass reports a type the list misses
-// (served.pinger, an indexer.Pinger in a package package api's program does not hold), a type it
-// names that is no such type (served.titler), and an entry that names no interface the program
-// holds (served.Absent); it is silent where the list is whole.
 func TestEachInterfaceTheTableNamesListsTheServersWholeProgram(t *testing.T) {
 	t.Parallel()
 	whole := forwarded
@@ -410,12 +277,6 @@ func TestEachInterfaceTheTableNamesListsTheServersWholeProgram(t *testing.T) {
 	}, servedReports[7:])...)
 }
 
-// Each field the table names a field main wires in pins main's functions that store it
-// (Census.MainHashes): the server's pass is silent where they hash as pinned (served.Options.Now,
-// which wire stores, and which a test file stores too, which the pin leaves out; and
-// served.Options.Later, which later stores through served.Wiring's field, which served.Wire copies
-// into it), and reports an entry whose functions hash otherwise, naming them and their hash
-// (served.Options.Then, pinned before wire changed).
 func TestMainsStoresOfAFieldItWiresInArePinned(t *testing.T) {
 	t.Parallel()
 	wired := forwarded

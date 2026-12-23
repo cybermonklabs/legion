@@ -1,10 +1,5 @@
 package api
 
-// capability_steps.go plans a capability check's steps: the bindings the call takes, from the
-// declarations the server holds (the going catalogue's /api/v2 bindings of a tool, or a mounted
-// route's command binding), each with the path and the body the call sends, and the gaps, the
-// parts of the call no declared step covers.
-
 import (
 	"context"
 	"encoding/json"
@@ -22,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-// gapReason is why a part of a call has no step the check can judge: no declaration holds the
-// command or covers the step's route, no declared step reads one of its inputs, or its arguments
-// fill no route.
 type gapReason string
 
 const (
@@ -33,31 +25,19 @@ const (
 	gapRouteNotChosen   gapReason = "ROUTE_NOT_CHOSEN"
 )
 
-// noDeclarationGap is a command, or a step's route, that no declaration covers, and why.
 func noDeclarationGap(command, why string) capabilityGapAnswer {
 	return capabilityGapAnswer{Reason: gapNoDeclaration, Input: command, Message: why}
 }
 
-// inputNotDeclaredGap is an input of the call that no declared step reads.
 func inputNotDeclaredGap(input string) capabilityGapAnswer {
 	return capabilityGapAnswer{Reason: gapInputNotDeclared, Input: input,
 		Message: input + " is an input no declared step of the call reads, so no verdict here says what the call does with it"}
 }
 
-// routeNotChosenGap is a call whose arguments fill no route of its command, and what each route
-// wanted.
 func routeNotChosenGap(wanted string) capabilityGapAnswer {
 	return capabilityGapAnswer{Reason: gapRouteNotChosen, Message: wanted}
 }
 
-// planCapabilitySteps plans the steps of request's call for caller: actor, taken out of the
-// policy first, is the acting session a step's body takes, and the rest of the policy and the
-// targets are the call's arguments, a name in both refused 400 INVALID_BODY. A command with a
-// space is a route's command binding path (cliBindingSteps), any other a tool of the going
-// catalogue (goingSteps), and one neither holds is a NO_DECLARATION gap saying why. A step of a
-// route no judge covers (declareCapabilityJudge) is no step but a NO_DECLARATION gap naming the
-// route. actor goes into each step whose body declares it, and into no other; an actor in targets
-// is refused 400 INVALID_BODY, so the acting session has one source.
 func (s *server) planCapabilitySteps(ctx context.Context, q queryer, caller ruleCaller, request capabilityCheckRequest) ([]plannedStep, []capabilityGapAnswer, error) {
 	if _, named := request.Targets["actor"]; named {
 		return nil, nil, errorf(apicode.InvalidBody, "actor is named in targets: the acting session is policy.actor, so name it there alone")
@@ -112,8 +92,6 @@ func (s *server) planCapabilitySteps(ctx context.Context, q queryer, caller rule
 	return judged, gaps, nil
 }
 
-// noDeclarationReason says why no declaration holds command: the going catalogue leaves the tool
-// out, with its reason, the tool waits for an /api/v2 route, it is a read, or nothing names it.
 func noDeclarationReason(command string) string {
 	for _, left := range goingToolsLeftOut {
 		if left.Tool == command {
@@ -129,16 +107,6 @@ func noDeclarationReason(command string) string {
 	return "no tool spec and no command binding of a mounted route is named " + strconv.Quote(command) + ", so no declaration covers it"
 }
 
-// goingSteps is the step a call of entry, the going catalogue's action, with arguments takes, as
-// GoingCaller.Do sends it for a caller acting as session ("" for none): each argument the tool
-// spec does not declare is an INPUT_NOT_DECLARED gap, and so is an argument only the command line
-// performs (goingCLIOnly); a value the spec refuses, and a call checkGoingOneOf refuses, are 400
-// INVALID_BODY, as Do refuses them before it sends anything; a required argument left out is no
-// refusal, since a client sends no prose and no file bytes to a check. The arguments that fill no
-// row are a ROUTE_NOT_CHOSEN gap. The step's body is goingRequestBody's; each argument it leaves
-// out, one the row sends nowhere (goingtools.Member.Unsent) or one that joins an object no other
-// argument of the call started (goingtools.Member.Joins), is an INPUT_NOT_DECLARED gap, and so is each member of
-// the body the step's decoder does not declare.
 func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, session string) ([]plannedStep, []capabilityGapAnswer, error) {
 	declared := make(map[string]toolspec.ToolField, len(entry.Request))
 	for _, field := range entry.Request {
@@ -194,8 +162,6 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 	return []plannedStep{{route: mounted, path: path, values: values, body: encoded}}, gaps, nil
 }
 
-// routeMountedAt is the route of routes mounted at method and pattern. The going catalogue names
-// only rows the table mounts (buildGoingCatalogue), so a binding always finds its route.
 func routeMountedAt(routes []apiRoute, method, pattern string) *apiRoute {
 	for index := range routes {
 		if routes[index].Method == method && routes[index].Pattern == pattern {
@@ -205,9 +171,6 @@ func routeMountedAt(routes []apiRoute, method, pattern string) *apiRoute {
 	panic("api: no mounted route " + method + " " + pattern)
 }
 
-// stepBodyMembers is the members route's decoder declares for a body of data, the arm its
-// discriminating member names on a union, and none for a route that reads no body; read is false
-// where the decoder names no arm for data, which judgeStep answers INPUT_REFUSED.
 func stepBodyMembers(route *apiRoute, path pathValues, data []byte) (map[string]struct{}, bool) {
 	switch route.Body.Kind {
 	case bodyNone:
@@ -222,8 +185,6 @@ func stepBodyMembers(route *apiRoute, path pathValues, data []byte) (map[string]
 	return membersDeclaredBy(typ), true
 }
 
-// withStepActor is step's body with actor, policy's acting session, as its actor member where
-// the step's decoder declares one, and the body as it is otherwise.
 func withStepActor(step plannedStep, actor any) ([]byte, error) {
 	members, read := stepBodyMembers(step.route, step.values, step.body)
 	if !read || !declaresMember(members, "actor") {
@@ -243,14 +204,6 @@ func withStepActor(step plannedStep, actor any) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-// cliBindingSteps is the step a call of command, a route's command binding path, with arguments
-// takes, and whether a mounted /api/v2 route of routes holds a binding of that path at all. Each
-// argument is keyed by the input its bind fills (cliInput.Name: the wildcard, the query key or the
-// body member), never by its flag. A path that bindings of several routes share is told apart by
-// the variant whose target flag the arguments name, through the bind whose flag it is; none or
-// more than one is a ROUTE_NOT_CHOSEN gap, and so is a wildcard no argument fills. The step takes
-// the binding's fixed inputs and the inputs its binds name; each other argument is an
-// INPUT_NOT_DECLARED gap. A binding of a GET is a read, which no step judges: a NO_DECLARATION gap.
 func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any) ([]plannedStep, []capabilityGapAnswer, bool) {
 	type binding struct {
 		route *apiRoute
@@ -345,8 +298,6 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 	if taken.route.Body.Kind != bodyNone {
 		var err error
 		if encoded, err = json.Marshal(body); err != nil {
-			// Every argument came out of a decoded JSON body, so only a fixed value of the
-			// table's own binding can fail to encode.
 			panic(fmt.Sprintf("api: the binding %q of %s %s fixes a value JSON cannot hold: %v", command, taken.route.Method, taken.route.Pattern, err))
 		}
 	}

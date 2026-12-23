@@ -7,10 +7,6 @@ import (
 	"slices"
 )
 
-// Where a func value comes from as the sink reads it (FuncOrigins): a function literal or a
-// function, through the pointers and the slices, arrays and maps of func values that hold it, and
-// the variables a function literal captures, read in the function that declares them.
-
 // FuncValue is the function expression names, a func value passed to a call: a function literal
 // (lit), a named function or a method of a concrete type (fn), either read through a local the
 // body assigns once; both nil for any other func value.
@@ -51,7 +47,6 @@ func (s *Sink) FuncValue(expression ast.Expr) (lit *ast.FuncLit, fn *types.Func)
 	return nil, nil
 }
 
-// funcValues is where expression, a func value of the body, comes from (FuncOrigins).
 func (s *Sink) funcValues(expression ast.Expr, seen map[*types.Var]bool) []Origin {
 	unread := []Origin{s.unreadOf(expression)}
 	switch x := ast.Unparen(expression).(type) {
@@ -121,11 +116,6 @@ func (s *Sink) funcValues(expression ast.Expr, seen map[*types.Var]bool) []Origi
 	return unread
 }
 
-// pointees is what expression, a pointer to a func value, points at, where every value the body
-// gives it is a Load of a package-level variable or a field of a sync/atomic.Pointer (atomicLoad):
-// what that variable or field holds (ReadStored), which the writes of its Store, Swap and
-// CompareAndSwap give it (readStores); through a local the body gives such pointers alone, a nil
-// pointer among them, whose dereference answers nothing. It is nil where any value is another.
 func (s *Sink) pointees(expression ast.Expr, seen map[*types.Var]bool) []Origin {
 	switch x := ast.Unparen(expression).(type) {
 	case *ast.CallExpr:
@@ -165,11 +155,6 @@ func (s *Sink) pointees(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 	return nil
 }
 
-// elements is where each element of expression, a slice, an array or a map of func values of the
-// body, comes from: each element of a literal, an append or a slicing; none of a make's, whose
-// elements are nil until an append; through a variable (elementsOf); a field or a package-level
-// variable, or an element of one of a nested slice or map type (ReadStored); and what slices.Clone
-// or slices.Clip copies (copiedSlice). Any other is unread.
 func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin {
 	unread := []Origin{s.unreadOf(expression)}
 	switch x := ast.Unparen(expression).(type) {
@@ -229,11 +214,6 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 	return unread
 }
 
-// elementsOf is where each element of variable comes from (elements): a package-level variable
-// (ReadStored), the function's own variadic parameter, which the body never assigns
-// (ReadVariadic), a variable a function literal captures, read in the function that declares it
-// (ReadCapture, CapturedElements), and each value the body gives a local; unread, as unread names
-// it, for any other parameter, and for a local the body writes an element of by its index.
 func (s *Sink) elementsOf(variable *types.Var, unread []Origin, seen map[*types.Var]bool) []Origin {
 	last := len(s.params) - 1
 	switch {
@@ -273,8 +253,6 @@ func (s *Sink) SpreadFuncs(expression ast.Expr) []Origin {
 	return s.elements(expression, map[*types.Var]bool{})
 }
 
-// copiedSlice is the slice c copies, a call of slices.Clone or slices.Clip, which holds the
-// elements its argument does; nil for any other call.
 func copiedSlice(info *types.Info, c *ast.CallExpr) ast.Expr {
 	fun := ast.Unparen(c.Fun)
 	if instance, ok := fun.(*ast.IndexExpr); ok {
@@ -335,7 +313,6 @@ func (s *Sink) Captured(variable *types.Var, at token.Pos) ([]Origin, bool) {
 	return origins, true
 }
 
-// inFuncLit reports whether at, a place in root, is inside a function literal root holds.
 func inFuncLit(root ast.Node, at token.Pos) bool {
 	inside := false
 	ast.Inspect(root, func(visited ast.Node) bool {
@@ -396,7 +373,6 @@ func FuncReceiver(info *types.Info, c *ast.CallExpr) ast.Expr {
 	return selector.X
 }
 
-// generic reports whether expression names a generic function an index instantiates.
 func (s *Sink) generic(expression ast.Expr) bool {
 	var ident *ast.Ident
 	switch x := ast.Unparen(expression).(type) {
@@ -411,7 +387,6 @@ func (s *Sink) generic(expression ast.Expr) bool {
 	return instantiated
 }
 
-// localOf is the local of the body expression names, nil for any other expression.
 func (s *Sink) localOf(expression ast.Expr) *types.Var {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok {
@@ -424,7 +399,6 @@ func (s *Sink) localOf(expression ast.Expr) *types.Var {
 	return variable
 }
 
-// literalElements is each element of expression where it is a slice or an array literal.
 func (s *Sink) literalElements(expression ast.Expr) ([]ast.Expr, bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {

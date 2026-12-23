@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// The capability census's carry rule reads, in each package's own pass, how a function keeps each
-// result of a call that can hold a refusal (Call.Kept), each place its results can change after a
-// return statement (Function.Rewrites), and each context it derives with a cause or a value
-// (Function.Derives). Package api's functions are read the same way from the census's own pass
-// (ReadKeeping).
-
 // KeptType is what a result of a call is to the carry rule.
 type KeptType uint8
 
@@ -179,7 +173,6 @@ func (p *Package) KeptReads(kept []Kept) []KeptRead {
 	return reads
 }
 
-// needRead is need with the names of p's Strings read.
 func (p *Package) needRead(need Need) NeedRead {
 	read := NeedRead{Kind: need.Kind, Ordinal: need.Ordinal}
 	if need.Kind != 0 {
@@ -191,7 +184,6 @@ func (p *Package) needRead(need Need) NeedRead {
 	return read
 }
 
-// kept writes reads as the summary keeps them, each name in Strings.
 func (b *builder) kept(reads []KeptRead) []Kept {
 	if len(reads) == 0 {
 		return nil
@@ -210,7 +202,6 @@ func (b *builder) kept(reads []KeptRead) []Kept {
 	return kept
 }
 
-// need writes read as the summary keeps it, each name in Strings.
 func (b *builder) need(read NeedRead) Need {
 	need := Need{Kind: read.Kind, Ordinal: read.Ordinal}
 	if read.Kind != 0 {
@@ -222,8 +213,6 @@ func (b *builder) need(read NeedRead) Need {
 	return need
 }
 
-// keptOwner is the name the carry rule gives the declared function whose body holds n, as
-// ReadKeeping's owner, and that function's body.
 func (b *builder) keptOwner(n *node) (string, *ast.BlockStmt) {
 	switch {
 	case n.object != nil:
@@ -234,7 +223,6 @@ func (b *builder) keptOwner(n *node) (string, *ast.BlockStmt) {
 	return "package " + b.pass.Pkg.Name(), n.body
 }
 
-// ruleAtCallType is api's ruleAtCall, an at-call, which the carry rule reads as a refusal.
 var ruleAtCallType = routes.APIPackage + ".ruleAtCall"
 
 // TypeOfKept is what a result of type t is to the carry rule, 0 for none of KeptType. An
@@ -256,8 +244,6 @@ func TypeOfKept(t types.Type) KeptType {
 	return 0
 }
 
-// refusalType reports whether t is error, a type that implements it, CodePackage's Code, or a
-// pointer to api's ruleAtCall.
 func refusalType(t types.Type) bool {
 	t = types.Unalias(t)
 	if _, parameter := t.(*types.TypeParam); parameter {
@@ -277,8 +263,6 @@ func refusalType(t types.Type) bool {
 	return ok && named.Obj().Pkg() != nil && objectName(named.Obj()) == ruleAtCallType
 }
 
-// reachesRefusal reports whether t holds a refusalType in a pointer's target, an element, a map's
-// key or value, a func's result or a struct field, other than through an interface.
 func reachesRefusal(t types.Type, seen map[types.Type]bool) bool {
 	t = types.Unalias(t)
 	if seen[t] {
@@ -314,40 +298,27 @@ func reachesRefusal(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// keepReader reads one body for ReadKeeping.
 type keepReader struct {
-	info    *types.Info
-	body    *ast.BlockStmt
-	sig     *types.Signature
-	owner   string
-	parents map[ast.Node]ast.Node
-	// nested marks each identifier inside a function literal of the body; refs is each
-	// identifier that names each variable in the body, its literals' included, but the name of
-	// a var declaration that gives it no value.
-	nested map[*ast.Ident]bool
-	refs   map[*types.Var][]*ast.Ident
-	// calls is each call of the body's own, outside its literals, in source order; clauses the
-	// site of each if, else block and case clause of its own; results the site of each call
-	// (ResultSite); joins the ordinal of each errors.Join call.
-	calls   []*ast.CallExpr
-	clauses map[ast.Node]NeedRead
-	results map[*ast.CallExpr]NeedRead
-	joins   map[*ast.CallExpr]int
-	// bound is how often each local of the declared function's body is assigned, and literals
-	// how often a function literal.
+	info            *types.Info
+	body            *ast.BlockStmt
+	sig             *types.Signature
+	owner           string
+	parents         map[ast.Node]ast.Node
+	nested          map[*ast.Ident]bool
+	refs            map[*types.Var][]*ast.Ident
+	calls           []*ast.CallExpr
+	clauses         map[ast.Node]NeedRead
+	results         map[*ast.CallExpr]NeedRead
+	joins           map[*ast.CallExpr]int
 	bound, literals map[*types.Var]int
 	kept            map[*ast.CallExpr]*callKeep
 	claimed         map[*ast.Ident]bool
 }
 
-// callKeep is how the body keeps each result of one call that can hold a refusal.
 type callKeep struct {
 	results []*keptResult
 }
 
-// keptResult is one result as the forms read it, before each local it is bound to is checked for
-// other uses (bound) and each call it is handed to is read (inner): its type, and whether it is
-// its call's last result.
 type keptResult struct {
 	read  KeptRead
 	typ   types.Type
@@ -403,8 +374,6 @@ func ReadKeeping(info *types.Info, body *ast.BlockStmt, sig *types.Signature, ow
 	return keeping
 }
 
-// read reads the body's parents, identifiers, own calls, clauses and the sites of its calls, and
-// what the declared function's body, outer, binds to each local.
 func (k *keepReader) read(outer *ast.BlockStmt) {
 	var stack []ast.Node
 	depth := 0
@@ -512,7 +481,6 @@ func (k *keepReader) read(outer *ast.BlockStmt) {
 	})
 }
 
-// caseForm is a case clause's site form: its expressions' text, or "default".
 func caseForm(c *ast.CaseClause) string {
 	if c.List == nil {
 		return "default"
@@ -524,7 +492,6 @@ func caseForm(c *ast.CaseClause) string {
 	return strings.Join(texts, ", ")
 }
 
-// variable is the variable, no field, that an identifier names.
 func (k *keepReader) variable(expression ast.Expr) *types.Var {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok {
@@ -541,14 +508,11 @@ func (k *keepReader) variable(expression ast.Expr) *types.Var {
 	return variable
 }
 
-// declaredEmpty reports whether ident names a variable a var declaration gives no value.
 func (k *keepReader) declaredEmpty(ident *ast.Ident) bool {
 	spec, ok := k.parents[ident].(*ast.ValueSpec)
 	return ok && len(spec.Values) == 0 && slices.Contains(spec.Names, ident)
 }
 
-// local reports whether variable is a variable of the body's own: declared in it, or a parameter
-// or a result of its signature.
 func (k *keepReader) local(variable *types.Var) bool {
 	if variable.Pos() >= k.body.Pos() && variable.Pos() < k.body.End() {
 		return !k.inLiteral(variable.Pos())
@@ -566,18 +530,14 @@ func (k *keepReader) local(variable *types.Var) bool {
 	return false
 }
 
-// inLiteral reports whether at is inside a function literal of the body.
 func (k *keepReader) inLiteral(at token.Pos) bool {
 	return inFuncLit(k.body, at)
 }
 
-// isFunc reports whether fn is the function name of the package at path.
 func isFunc(fn *types.Func, path, name string) bool {
 	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == path && fn.Name() == name && fn.Signature().Recv() == nil
 }
 
-// callForm is c's site form (ResultSite): the function it names, as guardName names it, or its
-// function expression; "" for a conversion or a builtin.
 func (k *keepReader) callForm(c *ast.CallExpr) string {
 	if fn := calledFunc(k.info, c); fn != nil {
 		if fn.Pkg() == nil {
@@ -591,9 +551,6 @@ func (k *keepReader) callForm(c *ast.CallExpr) string {
 	return types.ExprString(withoutInstance(c.Fun))
 }
 
-// helperName is the name a census table names c's function by as a carry helper: the function it
-// names, or "<owner>.<local>" for a local of the declared function bound once, to a function
-// literal; "" for any other.
 func (k *keepReader) helperName(c *ast.CallExpr) string {
 	if fn := calledFunc(k.info, c); fn != nil {
 		if fn.Pkg() == nil {
@@ -608,7 +565,6 @@ func (k *keepReader) helperName(c *ast.CallExpr) string {
 	return k.owner + "." + variable.Name()
 }
 
-// resultTypes is each result type of c, none for a conversion or a builtin.
 func (k *keepReader) resultTypes(c *ast.CallExpr) []types.Type {
 	if value, ok := k.info.Types[c.Fun]; ok && (value.IsType() || value.IsBuiltin()) {
 		return nil
@@ -627,9 +583,6 @@ func (k *keepReader) resultTypes(c *ast.CallExpr) []types.Type {
 	}
 }
 
-// keepCall reads how the body keeps each result of c that can hold a refusal, once. A context's
-// Value answers what a context.WithValue put there, which the carry rule judges at the function
-// that derives the context (Function.Derives), so its result is no part of the rule here.
 func (k *keepReader) keepCall(c *ast.CallExpr) *callKeep {
 	if held, ok := k.kept[c]; ok {
 		return held
@@ -666,7 +619,6 @@ func (k *keepReader) keepCall(c *ast.CallExpr) *callKeep {
 	return keep
 }
 
-// fail marks each of results carried by no form, for why.
 func fail(results []*keptResult, why string, drop DropKind) {
 	for _, result := range results {
 		if result.read.Carried {
@@ -675,7 +627,6 @@ func fail(results []*keptResult, why string, drop DropKind) {
 	}
 }
 
-// flow reads the form the use of c's results takes, for each of results.
 func (k *keepReader) flow(c *ast.CallExpr, results []*keptResult) {
 	var expression ast.Node = c
 	parent := k.parents[expression]
@@ -734,9 +685,6 @@ climb:
 	}
 }
 
-// handedTo reads results handed to p as its argument argument: carried where fmt.Errorf wraps it
-// as its one %w operand, errors.Join joins it (a site the table names), or a carry helper takes
-// it, and p's own results are carried.
 func (k *keepReader) handedTo(p *ast.CallExpr, argument ast.Expr, results []*keptResult) {
 	fn := calledFunc(k.info, p)
 	var need *NeedRead
@@ -773,21 +721,16 @@ func (k *keepReader) handedTo(p *ast.CallExpr, argument ast.Expr, results []*kep
 	}
 }
 
-// wrapsAlone reports whether p, a call of fmt.Errorf, has a format wrapOperands reads with one %w
-// verb, and that verb's operand is argument.
 func (k *keepReader) wrapsAlone(p *ast.CallExpr, argument ast.Expr) bool {
 	wraps, ok := wrapOperands(k.info, p)
 	return ok && len(wraps) == 1 && wraps[0]+1 < len(p.Args) && p.Args[wraps[0]+1] == argument
 }
 
-// logCall reports whether c calls a function or method of log/slog or log.
 func (k *keepReader) logCall(c *ast.CallExpr) bool {
 	fn := calledFunc(k.info, c)
 	return fn != nil && fn.Pkg() != nil && (fn.Pkg().Path() == "log/slog" || fn.Pkg().Path() == "log")
 }
 
-// final is how the body keeps each result of c, its bound locals checked for any use no form
-// claims, and each call it is handed to read: carried only where every one of those is.
 func (k *keepReader) final(c *ast.CallExpr, seen map[*ast.CallExpr]bool) []KeptRead {
 	keep := k.kept[c]
 	if keep == nil {

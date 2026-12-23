@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Run the real-process proofs of the rows a caller may not read on a loopback PostgreSQL server
-# with pgvector:
-#   LEGION_TEST_PG_DSN=... bash scripts/e2e/dispatch-unreadable-rows.sh
-# DISPATCH_BIN and ISSUER_BIN replace this checkout's builds. It builds the checkout's merge base
-# with main, which it reads from origin, as the base the readers' answers and GET /api/v1 are
-# compared with, so HEAD must
-# be on origin and must not be its own merge base with main. Needs Go, Python 3, libpq, Git and
-# tar. No container or credential is needed. The last line is the verdict.
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -23,10 +15,8 @@ work=''
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
-# fail names the step and its refusal before the trap writes the final verdict.
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 
-# finish removes the builds and keeps the test logs and the answer files on a failure.
 finish() {
   local status=$1
   trap - EXIT
@@ -49,21 +39,13 @@ dispatch_bin=${DISPATCH_BIN:-}
 issuer_bin=${ISSUER_BIN:-}
 
 tester=TestUnreadableRowsLiveTester
-# The merge base's tree holds no copy of the tester's test, so its runs there take this checkout's:
-# every file of it, since it spans several.
 tester_files=()
 for file in "$root"/packages/envoy/cmd/dispatch/unreadable_rows_tester*_e2e_test.go; do
   if [ -f "$file" ]; then tester_files+=("${file#"$root"/}"); fi
 done
 [ "${#tester_files[@]}" -gt 0 ] || fail "found no unreadable_rows_tester*_e2e_test.go in $root/packages/envoy/cmd/dispatch"
-# The tester's subtests that write a reader's answers, and index, GET /api/v1's body. Run alone
-# they send no request for a row its caller may not read, so the head's merge base with main must
-# answer them as the head does.
 readers=(reader result-readers kept-readers approve-readers short-readers index)
 
-# The child test gets only its own Dispatch, Envoy and NATS settings, and runs the mounted chain:
-# no inherited UNREADABLE_ROWS_ setting reaches it. The loopback check must also see the same
-# libpq host inputs as the test that connects to it.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -71,7 +53,6 @@ for name in "${inherited[@]}"; do
   esac
 done
 
-# require_executable fails unless the override named $1, when set to $2, is an executable file.
 require_executable() {
   if [ -n "$2" ] && { [ ! -f "$2" ] || [ ! -x "$2" ]; }; then
     fail "$1 names $2, which is not an executable file"
@@ -86,7 +67,6 @@ done
 db_host=''
 require_loopback_dsn db_host LEGION_TEST_PG_DSN "$dsn" 'the test makes and drops databases there' || fail "$db_host"
 
-# absolute_bin resolves a validated override before go -C changes the test's directory.
 absolute_bin() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd)" "$(basename -- "$1")"; }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-unreadable-rows.XXXXXXXX")
@@ -100,8 +80,6 @@ merge_base=$(merge_base_with_main "$root" "$head" "$work") ||
 fetch_base_commit "$root" "$merge_base" || fail "could not fetch $merge_base from origin"
 printf 'Merge base with main: %s\n' "$merge_base"
 
-# take_tree DIR SHA writes commit SHA's tree into DIR, with this checkout's copy of the tester's
-# test.
 take_tree() {
   mkdir -p "$1"
   (set -o pipefail; git -C "$root" archive "$2" | tar -x -C "$1") || fail "could not take the tree of $2"
@@ -128,12 +106,6 @@ take_tree "$work/merge-base" "$merge_base"
 merge_base_bin=$work/bin/envoy-dispatch-merge-base
 go -C "$work/merge-base/packages/envoy" build -tags testhooks -o "$merge_base_bin" ./cmd/dispatch || fail "the merge base's ./cmd/dispatch did not build"
 
-# live NAME TREE BIN RUN TEST... runs go test's -run RUN in TREE's packages/envoy against the
-# envoy-dispatch BIN, logs it to $work/NAME.log, and has the tester's test write its reader and
-# index files to $work/out/NAME.jsonl and $work/out/NAME-index.json. It fails unless each TEST
-# printed its own --- PASS line: a test through go_tests_passed, and a subtest, named by its whole
-# path, on the line go test -v indents under its test's. go test passes a -run whose subtest
-# pattern matches no subtest, having run none.
 live() {
   local name=$1 tree=$2 bin=$3 run=$4 test missing status=0 tests=()
   shift 4
@@ -159,7 +131,6 @@ live() {
   [ "$status" -eq 0 ] || fail "go test or its log writer exited $status"
 }
 
-# One go test runs both tests, so a build that fails one still runs the other.
 stage="the head's tests"
 live head "$root" "$dispatch_bin" "^(TestUnreadableRowsLive|$tester)\$" TestUnreadableRowsLive "$tester"
 

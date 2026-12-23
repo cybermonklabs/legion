@@ -314,10 +314,6 @@ var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + `
 var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
 	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
 
-// recordedWriteRecipients is each recipient event's write recorded: its comment's or message's
-// delivery attempts, the people its thread's Inbox holds (humanWriteRecipients), and the person an
-// ask is asked of, where that person may see the ask. On an error it answers what it read before
-// it, with the error.
 func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event) ([]model.WriteRecipient, error) {
 	var items []model.WriteRecipient
 	payload, _ := event.Payload.(map[string]any)
@@ -577,9 +573,6 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	return s.writeRecipients(ctx, []int64{eventID})
 }
 
-// humanWriteRecipients is each person the Inbox of the thread of a comment, an answer or a message
-// holds, and the person a session's message to them reaches. On an error it answers what it read
-// before it, with the error.
 func (s *server) humanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any) ([]model.WriteRecipient, error) {
 	var items []model.WriteRecipient
 	id, _ := payload["id"].(string)

@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/capabilitycensus"
 )
 
-// TestTheCensusNamesTheLayersThatWrapTheCapabilityCheck holds capabilitycensus.Stops.CheckLayers to
-// the rows of routeLayerTable whose applies holds for the mounted capability route, by each row's
-// wrap function. The census admits, on the walk of the route's writes, only the types those rows'
-// wrappers convert: a row that wraps the route and is not named would hide a writer its wrapper
-// hands the handler, and a named row that does not wrap it would let the walk enter one no request
-// of the route meets.
 func TestTheCensusNamesTheLayersThatWrapTheCapabilityCheck(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()
@@ -34,7 +28,6 @@ func TestTheCensusNamesTheLayersThatWrapTheCapabilityCheck(t *testing.T) {
 	}
 }
 
-// censusName is fn's name as the census writes it: a method of server "api.server.<name>".
 func censusName(fn any) string {
 	name := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
 	name = name[strings.LastIndex(name, "/")+1:]

@@ -7,9 +7,6 @@ import (
 	"slices"
 )
 
-// callValues is what readArguments holds the arguments of n's calls of its rows' fields and of its
-// route's judge to: n's receiver, and the route n judges or wraps (routeOf) with its words, or
-// unheld, the fault of a function that names no one route the census can hold.
 type callValues struct {
 	n                      *node
 	receiver, param, field *types.Var
@@ -38,10 +35,6 @@ func (r *reader) callValuesOf(n *node) callValues {
 	return values
 }
 
-// readRowArguments holds each call through row's fields in loop, n's table loop, to the values of
-// the one call n judges or wraps (readArguments), the same for every row, and a wrap's handler to
-// the local the wrap's result replaces. So a row's guard, judge or wrap handed another receiver,
-// route, step or handler is a fault.
 func (r *reader) readRowArguments(n *node, loop ast.Node, row types.Object) {
 	values := r.callValuesOf(n)
 	calls := map[*ast.CallExpr]*call{}
@@ -62,9 +55,6 @@ func (r *reader) readRowArguments(n *node, loop ast.Node, row types.Object) {
 	})
 }
 
-// readJudgeArguments holds each call judgeStep, n, makes of its route's judge (a parameter of n of
-// package api's capabilityJudge type) to the values of the one call n judges (readArguments), the
-// step its rows' judges are handed among them.
 func (r *reader) readJudgeArguments(n *node) {
 	info := r.pass.TypesInfo
 	judgeType, _ := r.pass.Pkg.Scope().Lookup(judgeFuncType).(*types.TypeName)
@@ -85,12 +75,6 @@ func (r *reader) readJudgeArguments(n *node) {
 	})
 }
 
-// readArguments holds each argument of x, n's call of callee, to the values of the one call n
-// judges or wraps, by the type of the parameter that takes it: an argument of the type of n's
-// receiver is the receiver; one of package api's apiRoute type, or a pointer to it, the route n
-// judges or wraps (routeExpr); one of a step type, a struct of package api that names its route
-// (stepRoute), the one step n judges (stepExpr); and, where x calls a row's wrap, its handler is
-// handler, the local the wrap's result replaces. Each other argument is not held.
 func (r *reader) readArguments(values callValues, x *ast.CallExpr, callee string, wrap bool, handler *types.Var) {
 	info := r.pass.TypesInfo
 	n := values.n
@@ -133,9 +117,6 @@ func (r *reader) readArguments(values callValues, x *ast.CallExpr, callee string
 	}
 }
 
-// routeOf is the route n judges or wraps: its one parameter of package api's apiRoute type or a
-// pointer to it (field nil), or the route field of its one parameter of a step type (stepRoute),
-// as judgeStep's planned step; nil where n has no one such parameter.
 func (r *reader) routeOf(n *node) (param, field *types.Var) {
 	found := 0
 	for _, each := range n.params {
@@ -155,9 +136,6 @@ func (r *reader) routeOf(n *node) (param, field *types.Var) {
 	return param, field
 }
 
-// stepRoute is the one field of package api's apiRoute type, or a pointer to it, of t, or of what
-// t points to, where that is a struct of package api: a step, which names its route. It is nil
-// for any other type.
 func (r *reader) stepRoute(t types.Type) *types.Var {
 	named := namedOf(t)
 	if named == nil || named.Obj().Pkg() != r.pass.Pkg {
@@ -179,10 +157,6 @@ func (r *reader) stepRoute(t types.Type) *types.Var {
 	return route
 }
 
-// routeExpr reports whether expression reads the route n judges or wraps, by value, by its address
-// or through its pointer: param, the parameter that names it, which n never assigns; param's field
-// where the parameter is a step; or a local of n whose one write is its declaration from such an
-// expression. seen holds the locals being read.
 func (r *reader) routeExpr(n *node, expression ast.Expr, param, field *types.Var, seen map[*types.Var]bool) bool {
 	info := r.pass.TypesInfo
 	value := ast.Unparen(expression)
@@ -214,10 +188,6 @@ func (r *reader) routeExpr(n *node, expression ast.Expr, param, field *types.Var
 	return false
 }
 
-// stepExpr reports whether expression is the one step n judges, by value or by its address: the
-// one variable of n of its type, which n assigns nothing but its declaration, and which is param,
-// the parameter that names the route n judges, or a local declared from a keyed composite literal
-// whose route field (stepRoute) is that route (routeExpr).
 func (r *reader) stepExpr(n *node, expression ast.Expr, param, field *types.Var) bool {
 	info := r.pass.TypesInfo
 	value := ast.Unparen(expression)
@@ -283,7 +253,6 @@ func (r *reader) stepExpr(n *node, expression ast.Expr, param, field *types.Var)
 	return false
 }
 
-// localOf reports whether variable is declared in n's body.
 func localOf(n *node, variable *types.Var) bool {
 	return n.body.Pos() <= variable.Pos() && variable.Pos() < n.body.End()
 }

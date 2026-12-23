@@ -62,14 +62,8 @@ type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
 	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
-	// readsRow is the hidden-row check (requireCallerReads) of a route whose handler answers a row
-	// its caller may not read as an id no row has (routeRow.HidesRow), which keyedWrites sets:
-	// answerHeldKey asks it before every answer from a key that shows the row or reads it again - a
-	// kept answer made after that check passed, a recovery point, a committed write - so a caller
-	// that may no longer read the row gets the answer of an id no row has, never the answer of a
-	// write it made while it could, nor the row as it stands. Nil for every other route.
+	refuse   func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread   keyedReread
 	readsRow func(w http.ResponseWriter, r *http.Request) bool
 }
 

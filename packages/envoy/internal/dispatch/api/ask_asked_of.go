@@ -44,8 +44,13 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	// Resolve the login before opening the transaction to avoid a nested pool acquisition.
-	askedOf, err := allowedLogin(r.Context(), s.deps.Store.Pool, named)
+	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, func() (string, error) {
+		if hidesID(r.Context(), askID) {
+			return "", nil
+		}
+		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
+		return project, err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

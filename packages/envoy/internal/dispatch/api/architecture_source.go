@@ -325,38 +325,20 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	return sources, true
 }
 
-// architectureImport is how an import of an architecture source ended, as a sync answers it. It
-// holds no error, so no refusal beneath the import can reach a sync's answer: a failure the
-// import recorded is answered by its row, and one it could not record is judged and logged where
-// the import is called (unrecordedImport).
 type architectureImport int
 
 const (
-	// importRecorded is an import whose row records how it ended, imported or failed with the
-	// failure on last_error, which a sync answers 200 with the row.
 	importRecorded architectureImport = iota
-	// importNoSource is an import that found no source to import: 404 SOURCE_NOT_FOUND.
 	importNoSource
-	// importCanceled is an import a cancel ended before it recorded anything.
 	importCanceled
-	// importFailed is an import that failed otherwise and recorded nothing.
 	importFailed
 )
 
-// importArchitectureSource imports the project key's source from repo
-// (architecture.Importer.Sync) and answers its row as the import left it, beside how the import
-// ended (importEnded).
 func (s *server) importArchitectureSource(ctx context.Context, key, repo string) (model.ArchitectureSource, architectureImport) {
 	source, err := s.deps.Architecture.Sync(ctx, key, repo)
 	return source, s.importEnded(ctx, key, source, err)
 }
 
-// importProjectSources imports every source of the project key
-// (architecture.Importer.SyncProject) and answers, in id order, each one's row as its import left
-// it, beside how the project's import ended: importNoSource where the project holds no source, or
-// none is left once each is imported; where the listing of its sources or the import of one of
-// them recorded nothing, how the first to record nothing ended (unrecordedImport), which is all a
-// sync answers, so no later one is logged; and importRecorded otherwise.
 func (s *server) importProjectSources(ctx context.Context, key string) ([]model.ArchitectureSource, architectureImport) {
 	results, err := s.deps.Architecture.SyncProject(ctx, key)
 	switch {
@@ -375,10 +357,6 @@ func (s *server) importProjectSources(ctx context.Context, key string) ([]model.
 	return sources, importRecorded
 }
 
-// importEnded is how an import of a source of the project key that answered source and err
-// ended: importNoSource where it found no source (architecture.ErrNoSource); where it answered
-// no row, having failed to record its failure, how it failed (unrecordedImport); and else
-// importRecorded.
 func (s *server) importEnded(ctx context.Context, key string, source model.ArchitectureSource, err error) architectureImport {
 	switch {
 	case err == nil:
@@ -391,10 +369,6 @@ func (s *server) importEnded(ctx context.Context, key string, source model.Archi
 	return importRecorded
 }
 
-// unrecordedImport is how an import of the project key's sources that failed with err and
-// recorded nothing ended: importCanceled where err is a cancel, and importFailed otherwise, whose
-// cause it logs (logUnrecordedImport). It reads err and not whether ctx has ended since: a failure
-// that lands as the client leaves is still that failure (accesslog.ClosedByClient).
 func (s *server) unrecordedImport(ctx context.Context, key string, err error) architectureImport {
 	if errors.Is(err, context.Canceled) {
 		return importCanceled
@@ -403,10 +377,6 @@ func (s *server) unrecordedImport(ctx context.Context, key string, err error) ar
 	return importFailed
 }
 
-// logUnrecordedImport writes the ERROR line writeHandlerError writes for a server fault
-// (logHandlerError), naming the project key beside err, the failure of an import of its sources
-// that recorded nothing: the sync answers that failure without err (writeUnrecordedImport), so
-// this line is the only one that names its cause.
 func (s *server) logUnrecordedImport(ctx context.Context, key string, err error) {
 	args := []any{"project", key, "error", docs.LoggedFault(err)}
 	if route := accesslog.RouteOf(ctx); route != "" {
@@ -415,11 +385,6 @@ func (s *server) logUnrecordedImport(ctx context.Context, key string, err error)
 	s.log().Error("dispatch: API handler failed", args...)
 }
 
-// writeUnrecordedImport answers a sync whose import ended having recorded nothing, and reports
-// whether it did. A cancel is answered as writeHandlerError answers context.Canceled: a request
-// its client closed is logged as closed by its client (accesslog.ClosedByClient), and any other
-// cancel is a server fault. Any other failure is 500 INTERNAL with no ERROR line of its own, since
-// logUnrecordedImport wrote the one that names its cause.
 func (s *server) writeUnrecordedImport(w http.ResponseWriter, r *http.Request, ended architectureImport) bool {
 	switch ended {
 	case importCanceled:
@@ -437,8 +402,6 @@ func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo strin
 	writeError(w, r, err.code, err.message)
 }
 
-// sourceNotFoundError is the 404 SOURCE_NOT_FOUND of a source from repo the project key does not
-// hold.
 func sourceNotFoundError(key, repo string) *apiError {
 	return errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }

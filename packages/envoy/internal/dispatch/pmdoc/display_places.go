@@ -36,7 +36,6 @@ func (r *referenceImageRead) spans(body int, _ []textRange) {
 	r.body = body
 }
 
-// parsed leaves the tree as it is: the images are those of the tree the read draws.
 func (*referenceImageRead) parsed(ast.Node, []byte, int) {}
 
 func (r *referenceImageRead) drawn(root ast.Node, source []byte, offset int) {

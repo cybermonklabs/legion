@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// funcs is what a func value can be: the functions it names, the parameters of the function it is
-// read in that hold it (for a call's path to follow, funcsOf), with hold the parameters of other
-// functions that hold it, a captured one (captured) or one written into a variable or a field
-// (held), and the functions a variable or a field that such a parameter writes names, each a
-// function every walk follows by its name (free, among fns), inert where it can be a value that
-// calls nothing the census reads (nil, a function the census holds none of, the result of a call
-// outside the module, a test seam Census.Seams names), unkept each such function the census holds
-// none of by its Ref ("<path>.<name>": one outside the module, one whose call answers the value, or
-// one of the module that Package.Unkept or Package.Idle lists), which the walk of the capability
-// route's writes judges, seams each variable or field it can be that only test code sets and
-// Census.Seams does not name, and unread where it can be a value the census cannot follow, with
-// reasons each why the census can name.
 type funcs struct {
 	fns      []*node
 	params   []int
@@ -80,28 +68,21 @@ func (f *funcs) add(more funcs) {
 	f.unread = f.unread || more.unread
 }
 
-// paramKey is a parameter of a function followed to every call of the function.
 type paramKey struct {
 	fn    *node
 	param int
 }
 
-// storedKey is a variable or a field whose writes are followed.
 type storedKey string
 
-// funcsKey is a func value of a call of a function, read once: the value it calls through (index
-// throughIndex), or its argument at index (-1 its receiver).
 type funcsKey struct {
 	fn    *node
 	call  *call
 	index int
 }
 
-// throughIndex is the funcsKey index of the value a call runs through.
 const throughIndex = -2
 
-// callFuncs is what v, a ReadFuncCall of n's, calls through can be (funcsOf), read once for its
-// call.
 func (r *reader) callFuncs(n *node, v value) funcs {
 	key := funcsKey{fn: n, call: v.call, index: throughIndex}
 	if held, ok := r.funcsRead[key]; ok && v.call != nil {
@@ -117,8 +98,6 @@ func (r *reader) callFuncs(n *node, v value) funcs {
 	return all
 }
 
-// argumentFuncs is what argument index of c, a call of n's, can be as a func value (funcsOf), read
-// once for the call.
 func (r *reader) argumentFuncs(n *node, c *call, index int) funcs {
 	key := funcsKey{fn: n, call: c, index: index}
 	if held, ok := r.funcsRead[key]; ok && c != nil {
@@ -131,22 +110,6 @@ func (r *reader) argumentFuncs(n *node, c *call, index int) funcs {
 	return all
 }
 
-// funcsOf is what v, a func value read in n, can be, by the rules an error value is followed by: a
-// function literal or a named function, an interface's method value as the methods of the
-// production closure it can run (methodFuncs); nil and a function the census holds none of
-// (program.ReadInert), which call none it reads (inert); the result of a call outside the module
-// (program.ReadOutside, a context's cancel function), which runs that code, inert, and what it can
-// run of the module through the call's arguments (passedFuncs), and, for a call of a method of an
-// interface declared outside the module, what each type of the production closure that implements
-// the method returns there (outsideMethodRuns); the result of a call, followed
-// into the returns of each function the call runs, a parameter of that function read at the call;
-// a parameter of n, or an element of its variadic one, kept for the call's path to follow, or,
-// with sites, followed into its arguments at every call of n (paramFuncs, paramArgument); a
-// capture, read as the variable in the function that declares it, whose parameters are followed
-// at every call of that function; a value a variable or a field holds, through the functions and
-// the parameters the program writes there (storedFuncs). With hold, a parameter of the function
-// that declares a capture (captured), and one written into a variable or a field (held), is kept
-// for the walk to read at the calls that pass it. Any other value is unread.
 func (r *reader) funcsOf(n *node, v value, sites, hold bool, seen map[any]bool) funcs {
 	switch v.kind {
 	case program.ReadFunc:
@@ -202,12 +165,6 @@ func (r *reader) funcsOf(n *node, v value, sites, hold bool, seen map[any]bool) 
 	return funcs{unread: true}
 }
 
-// resultFuncs is what result v.number of v.call, a call of n's, can be as a func value: each func
-// value the returns of each function the call runs give (returnedFuncs), where the call of a
-// function or a concrete method that the program resolves to nothing runs the function its syntax
-// names, as the summary keeps it (staticCallee). A call of a method of an interface that a type
-// outside the module can be the value of, and a call of a function the census does not hold, is
-// unread.
 func (r *reader) resultFuncs(n *node, v value, sites, hold bool, seen map[any]bool) funcs {
 	if strings.HasPrefix(v.name, program.InterfaceResult) && (v.call == nil || r.outsideInterface(strings.TrimPrefix(v.name, program.InterfaceResult))) {
 		return funcs{unread: true}
@@ -222,9 +179,6 @@ func (r *reader) resultFuncs(n *node, v value, sites, hold bool, seen map[any]bo
 	return r.returnedFuncs(n, v.call, v.number, callees, sites, hold, seen)
 }
 
-// staticCallee is the function or the concrete method c, a call of package api's syntax, names, as
-// the summary of its package keeps it (a method of a generic type among them, which the program
-// resolves no call of); nil for any other call.
 func (r *reader) staticCallee(c *call) []*node {
 	if c == nil || c.called == nil || c.called.Pkg() == nil || !report.InModule(c.called.Pkg().Path()) {
 		return nil
@@ -238,14 +192,6 @@ func (r *reader) staticCallee(c *call) []*node {
 	return nil
 }
 
-// funcCallFuncs is what result v.result of v.call, a call of n's through a func value (v.of,
-// program.ReadFuncCall), can be as a func value: what each function the func value names returns
-// there (returnedFuncs), the func value a parameter of n among them, read as what each call of n
-// passes there (paramFuncs), and a value that calls nothing where the func value can be one that
-// calls nothing (a test seam Census.Seams names among them). Where the func value can be a
-// function outside the module, its result runs that code too, and what it can run of the module
-// through the call's arguments (callArguments). It is unread where the func value can be held or
-// captured, or a parameter some call of n passes a value the census cannot follow.
 func (r *reader) funcCallFuncs(n *node, v value, sites, hold bool, seen map[any]bool) funcs {
 	called := r.callFuncs(n, v)
 	if called.unread || len(called.held)+len(called.captured)+len(called.seams) > 0 || v.call == nil {
@@ -269,11 +215,6 @@ func (r *reader) funcCallFuncs(n *node, v value, sites, hold bool, seen map[any]
 	return all
 }
 
-// callArguments is what c, a call of n's through a func value that can be outside, a function
-// outside the module, can run of the module through its arguments, where outside runs it: what
-// each argument whose value can run code of the module can run (program.Call.Arguments, read from
-// package api's syntax in package api; passedFuncs). It is unread where the census reads no
-// arguments of c.
 func (r *reader) callArguments(n *node, c *call, outside string, sites, hold bool, seen map[any]bool) funcs {
 	var arguments []value
 	switch {
@@ -295,12 +236,6 @@ func (r *reader) callArguments(n *node, c *call, outside string, sites, hold boo
 	return all
 }
 
-// passedFuncs is what argument, one a call that runs a function outside the module is given
-// (program.ReadArgument), can run of the module where that code runs it: one of a func type, the
-// func value it is (funcsOf), and one of an interface type or of a named type of the module with
-// methods, the methods it can run (value.methods), each function of either one every walk follows
-// by its name. It is unread, naming the argument by about, where the census cannot follow the func
-// value or list those methods.
 func (r *reader) passedFuncs(n *node, argument value, about string, sites, hold bool, seen map[any]bool) funcs {
 	got := funcs{fns: slices.Clone(argument.methods), free: slices.Clone(argument.methods)}
 	if argument.why != "" {
@@ -318,10 +253,6 @@ func (r *reader) passedFuncs(n *node, argument value, about string, sites, hold 
 	return got
 }
 
-// methodFuncs is what v, an interface's method value (a program.ReadFunc with no target), can
-// be: the method of each type of the production closure that implements it (value.methods), each
-// a function every walk follows by its name, and a type outside the module's, which runs nothing
-// the census reads (inert). It is unread where the census cannot list those methods.
 func methodFuncs(v value) funcs {
 	got := funcs{fns: slices.Clone(v.methods), free: slices.Clone(v.methods), inert: true}
 	if v.why != "" {
@@ -331,9 +262,6 @@ func methodFuncs(v value) funcs {
 	return got
 }
 
-// returnedFuncs is what result index of c, a call of n's that runs callees, can be as a func
-// value: each func value the returns of each callee give, where a parameter of the callee is read
-// at the call. A callee a walk stop holds is unread.
 func (r *reader) returnedFuncs(n *node, c *call, index int, callees []*node, sites, hold bool, seen map[any]bool) funcs {
 	key := followKey{call: c, result: index}
 	if seen[key] {
@@ -358,13 +286,6 @@ func (r *reader) returnedFuncs(n *node, c *call, index int, callees []*node, sit
 	return all
 }
 
-// paramFuncs is what parameter param of n (-1 its receiver) can be as a func value at every call
-// of n the program holds. A function literal its holder passes to a function outside the module
-// that hands it that parameter is read by Census.Callbacks (callbackFuncs), and any other literal
-// at each run of it its holder's summary follows (literalParamFuncs). It is unread where n is a
-// function its program takes as a value, whose calls through the value the census cannot list,
-// and where the program holds no call of n; nothing where no run of the program reaches n at all
-// (neverRuns).
 func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	key := paramKey{n, param}
 	if seen[key] {
@@ -395,9 +316,6 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	return all
 }
 
-// literalParamFuncs is what parameter param of n, a function literal of a package besides api, can
-// be as a func value, read from how the function whose own body holds it uses it (valueParamFuncs);
-// unread for a literal of package api and of a package-level declaration.
 func (r *reader) literalParamFuncs(n *node, param int, seen map[any]bool) funcs {
 	if n.fn == nil || n.fn.Within == nil {
 		return funcs{unread: true}
@@ -409,15 +327,6 @@ func (r *reader) literalParamFuncs(n *node, param int, seen map[any]bool) funcs 
 	return r.valueParamFuncs(n, holder, n.fn.Function.Value, param, seen)
 }
 
-// valueParamFuncs is what parameter param of n, a function literal, is given at each run of the
-// value holder's body makes of it, which use says how the body uses (program.ValueUse): what each
-// call of it passes there, a range statement's call the loop body as its yield; what each call
-// through the parameter of a function it is handed to passes there (handedParamFuncs); and, where
-// holder returns it, what each call of holder the program holds gives there through how its caller
-// uses the result (program.Function.Results). It is unread where use is not every use of the
-// value, where holder returns it and is a literal or a function its program takes as a value, or
-// no call of the program runs holder, and where a call it is handed to runs no function the census
-// holds.
 func (r *reader) valueParamFuncs(n, holder *node, use program.ValueUse, param int, seen map[any]bool) funcs {
 	if !use.Followed {
 		return funcs{unread: true}
@@ -464,16 +373,12 @@ func (r *reader) valueParamFuncs(n, holder *node, use program.ValueUse, param in
 	return all
 }
 
-// resultKey is a result of a call whose use a reading of parameter param of the literal lit
-// follows (valueParamFuncs).
 type resultKey struct {
 	call          *call
 	result, param int
 	lit           *node
 }
 
-// resultUseOf is how each's function uses result of its call (program.Function.Results); false
-// where its summary keeps none, a function of package api among them.
 func resultUseOf(each caller, result int) (program.ValueUse, bool) {
 	if each.fn.fn == nil || each.call.site == nil {
 		return program.ValueUse{}, false
@@ -487,18 +392,11 @@ func resultUseOf(each caller, result int) (program.ValueUse, bool) {
 	return program.ValueUse{}, false
 }
 
-// literalHand is a parameter of a function a reading of parameter param of the literal lit follows
-// the literal into (handedParamFuncs).
 type literalHand struct {
 	callee, lit   *node
 	handed, param int
 }
 
-// handedParamFuncs is what parameter param of n, a function literal callee is handed as its
-// parameter handed, is given by each call through that parameter, and through each parameter it
-// hands it on to in turn, as callee's summary reads them (program.ParameterUse); unread where that
-// summary keeps no reading of every use of the parameter, a variadic one's and a literal's among
-// them.
 func (r *reader) handedParamFuncs(n, callee *node, handed, param int, seen map[any]bool) funcs {
 	key := literalHand{callee: callee, lit: n, handed: handed, param: param}
 	if seen[key] {
@@ -538,30 +436,6 @@ func (r *reader) handedParamFuncs(n, callee *node, handed, param int, seen map[a
 	return funcs{unread: true}
 }
 
-// storedFuncs is what the variable or field key holds as a func value, or as the elements of a
-// slice, an array or a map of them at any depth: each function the program writes there, each
-// parameter it writes there, followed at every call of its function, or, with hold, kept (held),
-// each result of a call it writes there, followed into the returns of what the call runs
-// (resultFuncs, and funcCallFuncs for a call through a func value), what each variable or field it
-// copies there holds (program.StoredCopies), and what each argument of a call outside the module
-// whose result it writes there can run of the module (program.StoredPassed, passedFuncs); inert
-// where a write stores a value that calls nothing the census reads (program.StoredInert). With
-// hold, every function the key holds is free, every one any store of it names: a walk, a judge's
-// and a pin walk among them, follows each by its name (shapeOf); but a map's only where a parameter
-// writes it, since a read of an element finds the one a key names, which the census does not read
-// (program.Store.Map). A key no non-test file writes, and one only a setter no call of the
-// production closure runs writes (its function's parameter), is a test seam: a call from a package
-// only tests import, as a test helper is, runs on no route (inProduction). One Census.Seams names
-// calls nothing, and one it does not name is reported (funcs.seams). A key Census.Seams names that
-// a non-test file writes anything else, or that a setter a call of the production closure runs
-// writes, is reported too (seamStored, seamSetters). A key Census.DepsFields names, a
-// field main wires in, calls nothing where no non-test file of the closure writes it, and
-// otherwise holds what the closure writes there (mainMet either way): main's own writes are pinned
-// (Census.MainHashes), so a closure write of a value the census cannot follow still reports. A
-// context's value under a key type (program.ContextKeySuffix) holds what every context.WithValue
-// of that key the program holds stores, and is unread where none does. It is unread where a write
-// stores any other value, takes the key's address or writes its element type through another
-// slice, and where a function written there is one the census does not hold.
 func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	if seen[storedKey(key)] {
 		return funcs{}
@@ -572,8 +446,6 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	if _, batch := r.batchCallbacks[name]; batch {
 		r.batchMet[name] = true
 		if hold {
-			// A walk meets each callback of its own batch where the queue call that stores it runs;
-			// what every other batch stores there runs in no batch this call closes.
 			return funcs{inert: true}
 		}
 	}
@@ -669,9 +541,6 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	return all
 }
 
-// callbackFuncs is what parameter param of n can be where n is a function literal its holder
-// passes to a function outside the module whose entry of Census.Callbacks names that argument and
-// that parameter: the functions the entry names; ok is false for any other n or parameter.
 func (r *reader) callbackFuncs(n *node, param int) (funcs, bool) {
 	if n.fn == nil || n.fn.Declaring == nil {
 		return funcs{}, false
@@ -698,8 +567,6 @@ func (r *reader) callbackFuncs(n *node, param int) (funcs, bool) {
 	return funcs{}, false
 }
 
-// outsideCallee is the function outside the module c calls, as Census.Callbacks names it
-// ("<import path>.<name>", a method as "<type>.<method>"); "" for a call of the module's own.
 func outsideCallee(c *call) string {
 	switch {
 	case c.site != nil && c.site.Callee.Path != "":
@@ -719,18 +586,11 @@ func outsideCallee(c *call) string {
 	return ""
 }
 
-// passes reports whether c, a call of h's, passes the function literal n as its argument index.
 func (r *reader) passes(h *node, c *call, index int, n *node) bool {
 	v := r.funcArgument(h, c, index)
 	return v.target == n || slices.ContainsFunc(v.of, func(each value) bool { return each.kind == program.ReadFunc && each.target == n })
 }
 
-// funcArgument is where the argument index of c, a call of n's, comes from as a func value, index
-// -1 its receiver, the elements of a slice c spreads at index: read from n's syntax in package
-// api, and from the call's func arguments (program.Call.Funcs) in any other package. A wrap call
-// of routeLayers' loop passes the next layer, which every walk enters from the route table
-// (readLayers), so it brings no function, and a range statement's call (rangeCall) the loop body,
-// whose calls are n's own, so it calls nothing besides.
 func (r *reader) funcArgument(n *node, c *call, index int) value {
 	unread := value{kind: program.ReadUnread, name: "argument the census reads nothing of"}
 	switch {
@@ -781,9 +641,6 @@ func (r *reader) funcArgument(n *node, c *call, index int) value {
 	return unread
 }
 
-// paramArgument is what c, a call of n's that runs callee, passes callee's parameter param, at
-// argument index at, as a func value: that argument, or, for callee's variadic parameter, each
-// argument from at on, a spread slice's elements among them, and nil where it gives none.
 func (r *reader) paramArgument(n *node, c *call, callee *node, param, at int) value {
 	if param < 0 || param != r.variadic(callee) {
 		return r.funcArgument(n, c, at)
@@ -802,7 +659,6 @@ func (r *reader) paramArgument(n *node, c *call, callee *node, param, at int) va
 	return v
 }
 
-// callArity is how many arguments c, a call of n's, passes, -1 where the census reads none of it.
 func (r *reader) callArity(n *node, c *call) int {
 	switch {
 	case c == nil:
@@ -818,7 +674,6 @@ func (r *reader) callArity(n *node, c *call) int {
 	return -1
 }
 
-// variadic is the index of n's variadic parameter, -1 where it has none.
 func (r *reader) variadic(n *node) int {
 	var signature *types.Signature
 	switch {
@@ -835,8 +690,6 @@ func (r *reader) variadic(n *node) int {
 	return signature.Params().Len() - 1
 }
 
-// funcReturnsOf is where n's result index, a func value, comes from at its returns: read from n's
-// syntax in package api, and from its summary (program.Function.FuncReturns) in any other.
 func (r *reader) funcReturnsOf(n *node, index int) []value {
 	var from []value
 	switch {
@@ -862,11 +715,6 @@ func (r *reader) funcReturnsOf(n *node, index int) []value {
 	return from
 }
 
-// captured is variable, a capture of n, a function literal of package api, read in the function of
-// package api that declares it: as a func value (program.Sink.Captured), with elements as the
-// elements it holds (program.Sink.CapturedElements), or as an error (program.Sink.CapturedError),
-// by its type; unread where no function of package api declares it, or where that function cannot
-// read it there.
 func (r *reader) captured(n *node, variable *types.Var, elements bool) value {
 	unread := value{kind: program.ReadUnread, name: "capture " + variable.Name()}
 	if n.lit == nil {

@@ -229,15 +229,6 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 	return trips
 }
 
-// A version write refreshes every open anchor of its document against the version's tree, and
-// each anchor whose quote changed is written back with an event of its own, all while the
-// transaction holds its owner's row lock, which every event writer of that issue waits for
-// (events/broker.go). One after another, each changed anchor costs an update, a reload of its row
-// and an event append: about seven round trips under that lock for each. Written together, one
-// update per table and one batch of events, the round trips the lock is held for do not grow with
-// the number of anchors that changed: two changed anchors, the ask and a comment, so both tables
-// are written, cost what twenty do. And what the version leaves - the rows, the events, their
-// order among the issue's events - is what it was.
 func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *testing.T) {
 	t.Parallel()
 	two := versionAnchorRefreshTrips(t, 2)
@@ -249,12 +240,6 @@ func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *
 	}
 }
 
-// A refresh hands a moved anchor back only for a row its caller registered to give the event of
-// (PendingAnchor.OwnEvent), and its step appends the event that caller gives in that row's place
-// among its events. A stored row's event the refresh builds itself, from the row it reads by id,
-// and hands nothing back; the registered row is handed back once, and once its event is given
-// nothing more is owed. A commit whose refresh no caller gave its event fails, and leaves the
-// rows and the events as they were.
 func TestARefreshHandsBackOnlyARowWhoseCallerGivesItsEvent(t *testing.T) {
 	t.Parallel()
 	const storedID, registeredID = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
@@ -268,8 +253,6 @@ func TestARefreshHandsBackOnlyARowWhoseCallerGivesItsEvent(t *testing.T) {
 			service, _ := newTestServiceInstance(t, database)
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			seedServiceText(t, service, artifactID, "Paragraph storedq here.\n\nParagraph registeredq here.\n")
-			// Both marks go in before either row: a mark's own refresh would otherwise set the
-			// stored row's quote right before the version is written.
 			for _, id := range []string{storedID, registeredID} {
 				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: id, By: alice}, quotes[id], nil); err != nil {
 					t.Fatalf("mark %q: %v", quotes[id], err)
@@ -282,7 +265,6 @@ func TestARefreshHandsBackOnlyARowWhoseCallerGivesItsEvent(t *testing.T) {
 				if err != nil {
 					t.Fatalf("encode the anchor of %s: %v", id, err)
 				}
-				// One statement each, so the stored row is the older and the refresh meets it first.
 				if _, err := database.Pool.Exec(ctx, `
 					insert into comments (id, issue_key, author, body, anchor)
 					values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)

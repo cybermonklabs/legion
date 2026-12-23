@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The summary's record of the package's types: the method set of each named type a call can run
-// something through (recordTypes), each conversion to a named interface of the module
-// (recordConversions), and each named type of the module a declaration converts to an interface or
-// gives as a type argument (recordConverted).
-
-// recordTypes writes the method set of each package-level named type of the non-test files that
-// is no interface and holds a method a call can run something through: in Types for one with no
-// type parameter, and in Generics, by its origin, for one with type parameters, where a method
-// whose signature names a type parameter has no Sig (Strings[Sig] is empty), since an
-// instantiation can give it any.
 func (b *builder) recordTypes() {
 	scope := b.pass.Pkg.Scope()
 	for _, name := range scope.Names() {
@@ -44,7 +34,6 @@ func (b *builder) recordTypes() {
 			}
 			method = method.Origin()
 			if method.Pkg() == b.pass.Pkg && !b.inSource(method.Pos()) {
-				// A method a test file declares is no method of the program.
 				continue
 			}
 			sig := signature(method.Signature())
@@ -72,8 +61,6 @@ func (b *builder) recordTypes() {
 	}
 }
 
-// namesTypeParam reports whether t names a type parameter, in its parameters and results for a
-// signature, through its elements, fields, methods and type arguments for any other type.
 func namesTypeParam(t types.Type, seen map[types.Type]bool) bool {
 	if t == nil || seen[t] {
 		return false
@@ -127,9 +114,6 @@ func namesTypeParam(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// recordConversions writes each conversion the non-test files make to a named interface of the
-// module (Conversion): refactor/satisfy's constraints, and each type assertion and type switch
-// case to one, whose value is the asserted value's.
 func (b *builder) recordConversions() {
 	info := b.pass.TypesInfo
 	finder := satisfy.Finder{Result: map[satisfy.Constraint]bool{}}
@@ -199,8 +183,6 @@ func (b *builder) recordConversions() {
 	})
 }
 
-// promotesInterface reports whether an interface that t, a type that is no interface, embeds
-// answers a method of iface on t.
 func promotesInterface(iface *types.Interface, t types.Type) bool {
 	for method := range iface.Methods() {
 		object, _, _ := types.LookupFieldOrMethod(t, true, method.Pkg(), method.Name())
@@ -213,10 +195,6 @@ func promotesInterface(iface *types.Interface, t types.Type) bool {
 	return false
 }
 
-// recordConverted writes each named type of the module each declaration of the non-test files
-// converts to an interface, the empty interface among them (convertedToAny), or gives a generic
-// function or type as a type argument (Converted), by the declared function that holds it where a
-// summary keeps that function.
 func (b *builder) recordConverted() {
 	info := b.pass.TypesInfo
 	held := map[Converted]bool{}
@@ -264,10 +242,6 @@ func (b *builder) recordConverted() {
 	})
 }
 
-// convertedToAny is the type of each value decl converts to an interface of no method, which
-// refactor/satisfy leaves out: a value given a parameter, a variable, a channel's element, a
-// result, a slice's, an array's or a map's element or key or a struct's field of such an interface,
-// an element append adds to a slice of one, and a value converted to one.
 func convertedToAny(info *types.Info, decl ast.Decl) []types.Type {
 	var held []types.Type
 	to := func(target types.Type, value ast.Expr) {
@@ -321,8 +295,6 @@ func convertedToAny(info *types.Info, decl ast.Decl) []types.Type {
 	return held
 }
 
-// callConverts hands to the target and the value of each argument call gives a parameter, an
-// element append adds, or the value a conversion converts.
 func callConverts(info *types.Info, call *ast.CallExpr, to func(types.Type, ast.Expr)) {
 	fun := info.Types[call.Fun]
 	switch {
@@ -358,8 +330,6 @@ func callConverts(info *types.Info, call *ast.CallExpr, to func(types.Type, ast.
 	}
 }
 
-// literalConverts hands to the target and the value of each element, key and field literal
-// writes.
 func literalConverts(info *types.Info, literal *ast.CompositeLit, to func(types.Type, ast.Expr)) {
 	t := info.TypeOf(literal)
 	if t == nil {
@@ -390,8 +360,6 @@ func literalConverts(info *types.Info, literal *ast.CompositeLit, to func(types.
 	}
 }
 
-// enclosingResults is the results of the innermost function of within, the nodes from a
-// declaration down to a return statement; nil where none is.
 func enclosingResults(info *types.Info, within []ast.Node) *types.Tuple {
 	for index := len(within) - 1; index >= 0; index-- {
 		switch fn := within[index].(type) {
@@ -410,8 +378,6 @@ func enclosingResults(info *types.Info, within []ast.Node) *types.Tuple {
 	return nil
 }
 
-// moduleTypeKey is "<package path>.<type name>" for t, a named type of the module that is no
-// interface, or a pointer to one, by its origin where it has type arguments; "" for any other type.
 func moduleTypeKey(t types.Type) string {
 	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = pointer.Elem()
@@ -423,9 +389,6 @@ func moduleTypeKey(t types.Type) string {
 	return named.Obj().Pkg().Path() + "." + named.Origin().Obj().Name()
 }
 
-// moduleImplementation reports whether t, a type that is no interface, is a named type of the
-// module with no type arguments, or a pointer to one, that declares each method of iface in the
-// module, its own or promoted from a type of the module.
 func moduleImplementation(iface *types.Interface, t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	if pointer, isPointer := types.Unalias(t).(*types.Pointer); isPointer {
@@ -444,8 +407,6 @@ func moduleImplementation(iface *types.Interface, t types.Type) bool {
 	return true
 }
 
-// callSignature is the signature of what c calls: a function, a method or a func value; ok is
-// false for a conversion and a builtin.
 func callSignature(info *types.Info, c *ast.CallExpr) (*types.Signature, bool) {
 	value, ok := info.Types[c.Fun]
 	if !ok || !value.IsValue() || value.IsBuiltin() {

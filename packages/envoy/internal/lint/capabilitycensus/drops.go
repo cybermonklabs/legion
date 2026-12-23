@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// drops is the fault of each walk or route stop with no kind, and of each way the signature of a
-// Drops stop's function can carry an error out (carriesOut): a Drops stop's reason holds only
-// while its function cannot hand a refusal beneath it to its caller, which its signature shows.
 func (r *run) drops(table Census) []finding {
 	var faults []finding
 	for _, name := range slices.Sorted(maps.Keys(table.Walk)) {
@@ -33,8 +30,6 @@ const (
 		"refusals beneath it refuse"
 )
 
-// kindFaults is the fault of a stop of name, named as a finding names it, with no kind, and for a
-// Drops stop each fault of its function's signature.
 func (c *checker) kindFaults(name, named string, kind Kind) []finding {
 	switch {
 	case kind == Holds:
@@ -49,8 +44,6 @@ func (c *checker) kindFaults(name, named string, kind Kind) []finding {
 	return faults
 }
 
-// stopAt is a finding of check about the stop of name: at the declaration of the function it
-// names, or, where the program holds none, where staleAt puts it.
 func (c *checker) stopAt(name, check, message string) finding {
 	if nodes := c.named[name]; len(nodes) > 0 {
 		return c.findingAt(nodes[0], check, message)
@@ -58,11 +51,6 @@ func (c *checker) stopAt(name, check, message string) finding {
 	return c.staleAt(name, check, message)
 }
 
-// carriesOut is the fault of each way the signature of n, the function of a Drops stop named
-// named, can carry an error out (program.CarriesOut): read from its types for a declared function
-// of package api, and from its summary for a function of another package, where the summary read
-// its signature (Function.Signed). A literal of package api, and a function whose signature no
-// summary read, are a fault of their own.
 func (c *checker) carriesOut(n *node, named string) []finding {
 	var ways []string
 	switch {
@@ -82,14 +70,8 @@ func (c *checker) carriesOut(n *node, named string) []finding {
 	return faults
 }
 
-// writesUnread ends the item of a function that sends, beneath a stop, a write the census cannot
-// read ("<function> writes unread").
 const writesUnread = " writes unread"
 
-// unreadWriteFaults is, for a stop that sets UnreadWrites, the fault of each function whose item
-// of items, what the stop holds, ends in writesUnread and whose code the stop does not pin as it
-// hashes now (checker.codesOf), and of each pin that names no such function, each at the stop's
-// function.
 func (r *run) unreadWriteFaults(stop heldStop, items map[string]int) []finding {
 	if stop.unreadWrites == nil {
 		return nil

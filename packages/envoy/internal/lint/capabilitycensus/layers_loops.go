@@ -8,13 +8,6 @@ import (
 	"slices"
 )
 
-// readLoopForm holds n, routeLayers or judgeStep, to one loop over table that visits each row once,
-// in the order a request meets them: judgeStep's `for _, layer := range routeLayerTable`, and
-// routeLayers' `for i := len(routeLayerTable) - 1; i >= 0; i-- { layer := routeLayerTable[i] … }`,
-// whose body writes i nowhere, each a statement of n's own body that no statement before it can
-// branch past. Each other loop of loops, n's loops whose header names table, is a fault. rows is
-// each local readLayerLoop read a row into, by the statement that defines it. The loop's body is
-// held by readRowBody, and the arguments of its calls of the row's fields by readRowArguments.
 func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node, rows map[ast.Node]loopRow) {
 	field, form := "judge", "`for _, layer := range routeLayerTable`"
 	if n.name == routeLayersName {
@@ -47,9 +40,6 @@ func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node, rows 
 	}
 }
 
-// rowLoop is the row local of loop, and the statements of its body after the row's definition,
-// where loop has the form readLoopForm holds the function that calls field to; nil otherwise.
-// rows gives the local a range's value or a statement of the loop's body defines (readLayerLoop).
 func (r *reader) rowLoop(n *node, loop ast.Stmt, table *types.Var, field string, rows map[ast.Node]loopRow) (types.Object, []ast.Stmt) {
 	info := r.pass.TypesInfo
 	names := func(expression ast.Expr, object types.Object) bool {
@@ -96,7 +86,6 @@ func (r *reader) rowLoop(n *node, loop ast.Stmt, table *types.Var, field string,
 	return row.object, x.Body.List[1:]
 }
 
-// measures reports whether expression is len(table).
 func (r *reader) measures(expression ast.Expr, table *types.Var) bool {
 	measure, ok := ast.Unparen(expression).(*ast.CallExpr)
 	if !ok || len(measure.Args) != 1 {
@@ -107,17 +96,11 @@ func (r *reader) measures(expression ast.Expr, table *types.Var) bool {
 	return ok && builtin.Name() == "len" && named && r.pass.TypesInfo.Uses[operand] == table
 }
 
-// intLiteral reports whether expression is the integer literal value.
 func intLiteral(expression ast.Expr, value string) bool {
 	literal, ok := ast.Unparen(expression).(*ast.BasicLit)
 	return ok && literal.Kind == token.INT && literal.Value == value
 }
 
-// readRowBody holds the body of n's table loop, statements after the row's definition, to meeting
-// each row the call meets: before the row's call of field (judge or wrap), nothing branches but
-// the row's own applies guard, `if !layer.applies(…) { continue }` before the call or
-// `if layer.applies(…) { … }` around it, and the call is a statement of the loop's body
-// (rowCall); after it, the loop is left only as readAfterRow allows.
 func (r *reader) readRowBody(n *node, loop ast.Node, row types.Object, field string, statements []ast.Stmt) {
 	guarded := false
 	var trailing []ast.Stmt
@@ -152,9 +135,6 @@ func (r *reader) readRowBody(n *node, loop ast.Node, row types.Object, field str
 		"call it as a statement of its own after the row's applies guard")
 }
 
-// rowCall reports whether statement calls row's field as a statement of its own: an assignment of
-// the call's results, an if whose init is one, or the call alone; and answers each variable the
-// call's results are assigned to.
 func (r *reader) rowCall(statement ast.Stmt, row types.Object, field string) (map[types.Object]bool, bool) {
 	info := r.pass.TypesInfo
 	assign, _ := statement.(*ast.AssignStmt)
@@ -176,7 +156,6 @@ func (r *reader) rowCall(statement ast.Stmt, row types.Object, field string) (ma
 	return results, true
 }
 
-// rowFieldCall reports whether expression calls row's field.
 func (r *reader) rowFieldCall(expression ast.Expr, row types.Object, field string) bool {
 	c, ok := ast.Unparen(expression).(*ast.CallExpr)
 	if !ok {
@@ -190,8 +169,6 @@ func (r *reader) rowFieldCall(expression ast.Expr, row types.Object, field strin
 	return ok && r.pass.TypesInfo.Uses[local] == row
 }
 
-// appliesGuard reports whether statement is row's applies guard: `if !row.applies(…) { continue }`,
-// or `if row.applies(…) { … }` (around), with no init and no else.
 func (r *reader) appliesGuard(statement ast.Stmt, row types.Object) (*ast.IfStmt, bool, bool) {
 	guard, ok := statement.(*ast.IfStmt)
 	if !ok || guard.Init != nil || guard.Else != nil {
@@ -208,14 +185,6 @@ func (r *reader) appliesGuard(statement ast.Stmt, row types.Object) (*ast.IfStmt
 	return guard, false, ok && branch.Tok == token.CONTINUE && branch.Label == nil
 }
 
-// readAfterRow holds statements, those after the row's call of field, to leaving the loop only by
-// a return in a branch the judge's answer decides (answers, read off results), where answered
-// marks statements inside such a branch: a goto, a labeled break or continue, a break of the
-// loop itself, and a return anywhere else are faults, since each skips the rows after this one.
-// A fallthrough is a fault too: the case it reaches runs without its own conditions, so a return
-// there that a verdict seems to decide can run where the judge answered none. A wrap answers
-// nothing that decides a return, so the loop of routeLayers is left at its end alone. nested
-// marks statements in an inner loop, switch or select, whose break leaves that statement alone.
 func (r *reader) readAfterRow(n *node, field string, results map[types.Object]bool, statements []ast.Stmt, answered, nested bool) {
 	for _, statement := range statements {
 		leaves := false
@@ -268,12 +237,6 @@ func (r *reader) readAfterRow(n *node, field string, results map[types.Object]bo
 	}
 }
 
-// answers reports whether condition holds only where the row's judge ended the step, read off
-// results, the variables its call's results are assigned to: the judge's error not nil, or
-// errors.Is or errors.As of it against a target that is not nil; a field of a result that
-// Census.LayerVerdicts names (verdictField) not nil or true; an && of which one side answers, or
-// an || of which both do. Any other field of the judge's answer, one that marks the step for the
-// layers after it among them, lets the step go on, so a return on it skips layers the call meets.
 func (r *reader) answers(condition ast.Expr, results map[types.Object]bool) bool {
 	info := r.pass.TypesInfo
 	switch x := ast.Unparen(condition).(type) {
@@ -302,8 +265,6 @@ func (r *reader) answers(condition ast.Expr, results map[types.Object]bool) bool
 	return false
 }
 
-// judgeError reports whether expression is one of results of the error type: the row judge's
-// error.
 func (r *reader) judgeError(expression ast.Expr, results map[types.Object]bool) bool {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok {
@@ -313,8 +274,6 @@ func (r *reader) judgeError(expression ast.Expr, results map[types.Object]bool) 
 	return results[variable] && types.Identical(variable.Type(), types.Universe.Lookup("error").Type())
 }
 
-// verdictField reports whether expression is a field of one of results that Census.LayerVerdicts
-// names, as "<package>.<type>.<field>".
 func (r *reader) verdictField(expression ast.Expr, results map[types.Object]bool) bool {
 	info := r.pass.TypesInfo
 	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
@@ -330,14 +289,10 @@ func (r *reader) verdictField(expression ast.Expr, results map[types.Object]bool
 	return answer != nil && r.layerTable.verdicts[fieldKey(answer, selector.Sel.Name)] != ""
 }
 
-// fieldKey names field of the named type answer as the census table does,
-// "<package>.<type>.<field>".
 func fieldKey(answer *types.Named, field string) string {
 	return answer.Obj().Pkg().Name() + "." + answer.Obj().Name() + "." + field
 }
 
-// readVerdicts holds Census.LayerVerdicts to the answers of the row judges judgeStep, n, calls: an
-// entry that names no field of a struct of package api such a call answers is a fault at n.
 func (r *reader) readVerdicts(n *node) {
 	info := r.pass.TypesInfo
 	fields := map[string]bool{}
@@ -372,10 +327,6 @@ func (r *reader) readVerdicts(n *node) {
 	}
 }
 
-// readLayerExits reports each defer, recover and panic in the body of n, routeLayers or judgeStep,
-// its literals' among them: a panic leaves routeLayerTable's loop by no statement readRowBody
-// reads, skipping the rows after it, and a deferred call, a recover's among them, runs after any
-// exit and can change what n answers for the rows it skipped.
 func (r *reader) readLayerExits(n *node) {
 	info := r.pass.TypesInfo
 	ast.Inspect(n.body, func(visited ast.Node) bool {
@@ -399,7 +350,6 @@ func (r *reader) readLayerExits(n *node) {
 	})
 }
 
-// isNil reports whether expression is nil.
 func isNil(info *types.Info, expression ast.Expr) bool {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok {
@@ -409,9 +359,6 @@ func isNil(info *types.Info, expression ast.Expr) bool {
 	return isNil
 }
 
-// branchIn is the first statement of node, its function literals' aside, that can skip the
-// statements after it: a branch, a loop, a return, a jump or a label a jump can name; nil where
-// there is none.
 func branchIn(node ast.Node) ast.Node {
 	var found ast.Node
 	ast.Inspect(node, func(visited ast.Node) bool {

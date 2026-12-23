@@ -2,11 +2,6 @@ package program
 
 import "testing"
 
-// TestAStopPinsTheWholeStatement holds readStatement's hash, the pin of a one-row or a same-read
-// stop, to the whole parse tree: an edit of a constant changes it, spacing, comments and the case
-// of keywords do not. Every single statement that parses has one, and a one-row stop can hold only
-// a SELECT and an INSERT ... RETURNING with no ON CONFLICT of one VALUES row or of an aggregate
-// SELECT with no GROUP BY, HAVING, LIMIT or OFFSET.
 func TestAStopPinsTheWholeStatement(t *testing.T) {
 	t.Parallel()
 	_, pinned := readStatement("select title from rows where key = $1 limit 1")

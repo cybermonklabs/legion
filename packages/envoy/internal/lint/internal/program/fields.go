@@ -33,8 +33,6 @@ type TextMap struct {
 	Values     []string
 }
 
-// fieldKey is the string field x selects, "<path>.<type>.<field>", where a struct type of the
-// module declares it itself.
 func fieldKey(info *types.Info, x *ast.SelectorExpr) (string, bool) {
 	selection, ok := info.Selections[x]
 	if !ok || selection.Kind() != types.FieldVal || len(selection.Index()) != 1 || !isString(selection.Obj().Type()) {
@@ -43,8 +41,6 @@ func fieldKey(info *types.Info, x *ast.SelectorExpr) (string, bool) {
 	return structField(selection.Recv(), selection.Obj().Name())
 }
 
-// structField is field of t, a named struct type of the module or a pointer to one, as fieldKey
-// names it.
 func structField(t types.Type, field string) (string, bool) {
 	if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = pointer.Elem()
@@ -57,8 +53,6 @@ func structField(t types.Type, field string) (string, bool) {
 	return named.Obj().Pkg().Path() + "." + named.Obj().Name() + "." + field, true
 }
 
-// mapElement is the package-level map variable, "<path>.<name>", whose element x reads, where it
-// is a variable of the module whose elements are strings.
 func mapElement(info *types.Info, x *ast.IndexExpr) (string, bool) {
 	variable := textMap(info, x.X)
 	if variable == nil {
@@ -67,8 +61,6 @@ func mapElement(info *types.Info, x *ast.IndexExpr) (string, bool) {
 	return objectName(variable), true
 }
 
-// textMap is the package-level map variable of the module expression names, nil where it names no
-// such variable whose elements are strings.
 func textMap(info *types.Info, expression ast.Expr) *types.Var {
 	var ident *ast.Ident
 	switch x := ast.Unparen(expression).(type) {
@@ -92,12 +84,6 @@ func textMap(info *types.Info, expression ast.Expr) *types.Var {
 	return variable
 }
 
-// recordFieldsAndMaps writes, from the package's files, Package.FieldLiterals and
-// Package.FieldStores: how each composite literal sets each string field of a struct type of the
-// module, and each such field an assignment, an increment, a range or an address taken stores
-// into; and Package.Maps and Package.MapWrites: each package-level map of the package whose
-// elements are strings, and each such map of the module the files use other than to read an
-// element, to range over it or to take its length.
 func (b *builder) recordFieldsAndMaps() {
 	info := b.pass.TypesInfo
 	literals := map[FieldLiteral]bool{}
@@ -193,8 +179,6 @@ func boolOrder(x, y bool) int {
 	return -1
 }
 
-// recordLiteralFields adds to literals how x, a composite literal of a struct type of the module,
-// sets each of its string fields.
 func recordLiteralFields(info *types.Info, x *ast.CompositeLit, literals map[FieldLiteral]bool) {
 	t := info.TypeOf(x)
 	if t == nil {
@@ -242,8 +226,6 @@ func recordLiteralFields(info *types.Info, x *ast.CompositeLit, literals map[Fie
 	}
 }
 
-// recordTextMaps adds to Package.Maps each package-level map of declared, a var declaration of the
-// package, whose elements are strings.
 func (b *builder) recordTextMaps(declared *ast.GenDecl) {
 	info := b.pass.TypesInfo
 	for _, spec := range declared.Specs {
@@ -273,8 +255,6 @@ func (b *builder) recordTextMaps(declared *ast.GenDecl) {
 	}
 }
 
-// constantMapLiteral reports whether value is a composite literal whose every key and element is
-// a constant.
 func constantMapLiteral(info *types.Info, value ast.Expr) bool {
 	literal, ok := ast.Unparen(value).(*ast.CompositeLit)
 	if !ok {
@@ -289,8 +269,6 @@ func constantMapLiteral(info *types.Info, value ast.Expr) bool {
 	return true
 }
 
-// mapValues is the value of each element of value, a composite literal whose every element is a
-// constant (constantMapLiteral), once, sorted.
 func mapValues(info *types.Info, value ast.Expr) []string {
 	var values []string
 	for _, element := range ast.Unparen(value).(*ast.CompositeLit).Elts {
@@ -302,8 +280,6 @@ func mapValues(info *types.Info, value ast.Expr) []string {
 	return slices.Compact(values)
 }
 
-// recordCalledExported writes Package.CalledExported: each exported function and method of the
-// module the package's files call, by TextName, once.
 func (b *builder) recordCalledExported() {
 	held := map[string]bool{}
 	for _, file := range b.sources {

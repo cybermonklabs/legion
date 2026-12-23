@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// What the package writes in each variable or struct field of a func type, or of a slice, an array
-// or a map of them at any depth (recordStores, Store), and the func values a context holds under a
-// key type and a sync/atomic.Pointer holds.
-
-// recordStores writes what the non-test files write in each variable or struct field of a func
-// type, or of a slice, an array or a map of them, at any depth, and each function they store in
-// any other (Store): assigned, by one value or one of a multi-value assignment, declared with one,
-// written into a struct literal, or appended, and the func types whose elements they write through
-// a slice or a map that is no variable's or field's (OpenElements). A variable or a field of a
-// nested type is open where a body hands one of its slices or maps on where those writes are not
-// read (readStoreEscapes).
 func (b *builder) recordStores() {
 	table := &storeTable{stores: map[string]*storeWrites{}, open: map[string]bool{}, aliased: map[*types.Var]bool{}}
 	for _, n := range b.nodes {
@@ -62,8 +51,6 @@ func (b *builder) recordStores() {
 	}
 }
 
-// storeWrites is what the package writes in one variable or field (Store), elem the func type of
-// its innermost elements, empty for a func.
 type storeWrites struct {
 	values  []Value
 	params  []StoredParam
@@ -76,10 +63,6 @@ type storeWrites struct {
 	mapped  bool
 }
 
-// storeTable is what recordStores reads the package's writes into: each variable's or field's, by
-// its key, the keys in the order first written, the func types written through a slice or a map
-// that is no variable's or field's (OpenElements), and each local that shares its elements with
-// another variable or field (alias).
 type storeTable struct {
 	stores  map[string]*storeWrites
 	keys    []string
@@ -87,7 +70,6 @@ type storeTable struct {
 	aliased map[*types.Var]bool
 }
 
-// of is the writes of the variable or field key.
 func (t *storeTable) of(key string) *storeWrites {
 	if t.stores[key] == nil {
 		t.stores[key] = &storeWrites{}
@@ -96,11 +78,6 @@ func (t *storeTable) of(key string) *storeWrites {
 	return t.stores[key]
 }
 
-// readStores reads the writes of root, the body of n or a package-level declaration (n nil), but
-// its function literals', each of which is a node of its own (recordStores). A write of an element
-// of a variable or a field of a nested slice or map type, at any depth (m.viewers[id][key] = f,
-// m.viewers[id] = append(m.viewers[id], f)), is one of the variable or the field, as is a range's
-// variable over its elements (alias).
 func (b *builder) readStores(root ast.Node, n *node, table *storeTable) {
 	info := b.pass.TypesInfo
 	writes := func(variable *types.Var) *storeWrites {
@@ -158,9 +135,6 @@ func (b *builder) readStores(root ast.Node, n *node, table *storeTable) {
 			}
 		}
 	}
-	// tuple reads target, the index-th variable of a multi-value assignment of values: the element
-	// a comma-ok index of a map gives a variable of a slice or a map of func values, a result of the
-	// one call values holds (storeResult), or open.
 	tuple := func(target ast.Expr, values []ast.Expr, index int) {
 		call, isCall := ast.Unparen(values[0]).(*ast.CallExpr)
 		_, isElement := ast.Unparen(target).(*ast.IndexExpr)
@@ -273,7 +247,6 @@ func (b *builder) readStores(root ast.Node, n *node, table *storeTable) {
 	})
 }
 
-// writeField reads value written into field by a struct literal of root's (readStores).
 func (b *builder) writeField(field *types.Var, value ast.Expr, n *node, table *storeTable) {
 	_, isFunc := field.Type().Underlying().(*types.Signature)
 	elem := leafFunc(field.Type())
@@ -299,8 +272,6 @@ func (b *builder) writeField(field *types.Var, value ast.Expr, n *node, table *s
 	}
 }
 
-// isMap reports whether a map holds t's func values at some depth (map[string][]func(),
-// []map[string]func()), so that a read of one finds it by a key.
 func isMap(t types.Type) bool {
 	for t != nil && !isFuncType(t) {
 		switch container := t.Underlying().(type) {
@@ -317,11 +288,6 @@ func isMap(t types.Type) bool {
 	return false
 }
 
-// storedParamHolder is the function whose parameter n's own body writes into a variable or a
-// field of a func type, or of a slice, an array or a map of them at any depth, or into an element
-// of one, into a sync/atomic.Pointer of a func type by its address, or under a context key
-// (contextStore), which a Store keeps as one of its Params; nil where its body writes none. Both
-// are kept, since the census follows the parameter at that function's calls.
 func (b *builder) storedParamHolder(n *node) *node {
 	info := b.pass.TypesInfo
 	var holder *node
@@ -390,12 +356,6 @@ func (b *builder) storedParamHolder(n *node) *node {
 	return holder
 }
 
-// storeFunc reads value, a func value n (nil for a package-level declaration) writes into a
-// Store: a function it names, a literal the summary keeps none of by its literalRef, which no
-// summary resolves, so it is inert, nil, a parameter of n or of a function whose body holds n,
-// which that function never assigns, the function a call of sync.OnceFunc, OnceValue or OnceValues
-// is given, whose result runs it (onceRuns), the result of a call of n's (storeResult), and any
-// other value of n's body by where it comes from (storeOrigins); any other value is open.
 func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
 	if targets := b.functionValue(value); len(targets) > 0 {
 		for _, t := range targets {
@@ -444,12 +404,6 @@ func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
 	each.open = true
 }
 
-// storeOrigins adds to each what a func value n's body writes into a Store comes from
-// (Sink.FuncOrigins): a function or a literal it names (storeFunc), nil, the result of a call of
-// a function outside the module (outsideAnswer), the result of a call n keeps, one through a func
-// value among them (storeResult), a parameter of n where the summary keeps n, a capture read in
-// the function that declares it (Sink.Captured), and a func-typed variable or field it copies
-// (Copies); any other origin, an element of a slice, an array or a map among them, is open.
 func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 	for _, origin := range origins {
 		switch origin.Kind {
@@ -494,9 +448,6 @@ func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 			}
 			b.storeOrigins(each, held, declaring)
 		case ReadStored:
-			// An element of a slice, an array or a map stays open: which element a read finds is
-			// not read, and a missing key gives a nil the write did not choose. A context's value
-			// under a key (no Var) holds what the key's stores hold.
 			if origin.Var == nil {
 				each.copies = append(each.copies, origin.Name)
 			} else if _, isFunc := origin.Var.Type().Underlying().(*types.Signature); !isFunc {
@@ -512,11 +463,6 @@ func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 	}
 }
 
-// storeResult adds result index of call, a call of n's body, or with n nil of a package-level
-// declaration, which the package's initialization makes (declareInit), to what each holds
-// (StoredResult), or where call calls a function outside the module, that function
-// (outsideAnswer); false where n is no function the summary keeps, or the call no call it keeps:
-// a conversion, a builtin, or a call of a function that runs nothing a rule reads.
 func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, n *node) bool {
 	if n == nil {
 		n = b.initial
@@ -540,13 +486,6 @@ func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, 
 	return false
 }
 
-// outsideAnswer adds to each, as a Value of its Ref, the function outside the module whose call,
-// one of n's body, answers a stored func value: the value runs that module's code, which runs no
-// function of this one but what the call's arguments can run (Sink.passed): each argument of a
-// func type is stored as the func value it is (a spread slice of them is open), and each of an
-// interface type or of a named type of the module with methods is kept (Passed). The capability
-// census's walk of the writes judges the value as that call (Program.StoredRefs). A call it cannot
-// name marks each inert.
 func (b *builder) outsideAnswer(each *storeWrites, call *ast.CallExpr, n *node) {
 	if call == nil {
 		each.inert = true
@@ -575,12 +514,6 @@ func (b *builder) outsideAnswer(each *storeWrites, call *ast.CallExpr, n *node) 
 	}
 }
 
-// storeElements reads value, a slice, an array or a map of func values, or of such containers at
-// any depth, written into variable (storeElement for each element): a literal, an append to
-// variable itself, to nil or to a literal, variable itself, a slicing of it or of one of its
-// elements, a copy of it (copiedSlice), a make, whose elements are nil, or nil. Another variable
-// or field, or a slice or a map one holds, shares its elements with variable where either is of a
-// nested type (alias); any other value is open.
 func (b *builder) storeElements(each *storeWrites, variable *types.Var, value ast.Expr, n *node, table *storeTable) {
 	info := b.pass.TypesInfo
 	if root := storedRoot(info, value); root != nil {
@@ -638,8 +571,6 @@ func (b *builder) storeElements(each *storeWrites, variable *types.Var, value as
 	each.open = true
 }
 
-// storeElement reads element, one element of a slice, an array or a map written into variable: a
-// func value (storeFunc), or a slice, an array or a map of them in turn (storeElements).
 func (b *builder) storeElement(each *storeWrites, variable *types.Var, element ast.Expr, n *node, table *storeTable) {
 	if isFuncType(b.pass.TypesInfo.TypeOf(element)) {
 		b.storeFunc(each, element, n)
@@ -648,10 +579,6 @@ func (b *builder) storeElement(each *storeWrites, variable *types.Var, element a
 	b.storeElements(each, variable, element, n, table)
 }
 
-// alias records that variable and other, each a slice, an array or a map of func values or of
-// such containers, one of a nested type, share elements from here on, as a local given a map a
-// field holds shares it: each holds what the other holds, and readStoreEscapes holds a local of
-// them to the uses whose writes readStores reads.
 func (b *builder) alias(table *storeTable, variable, other *types.Var) {
 	for _, pair := range [2][2]*types.Var{{variable, other}, {other, variable}} {
 		each := table.of(b.varKey(pair[0].Origin()))
@@ -663,10 +590,6 @@ func (b *builder) alias(table *storeTable, variable, other *types.Var) {
 	}
 }
 
-// readStoreEscapes opens, of the syntax under a body or a package-level declaration (parents),
-// the Store of each variable or field of a nested type (nested) whose value, or a slice or a map
-// one of its elements holds, and of each local that shares elements with another (alias), that
-// the syntax hands on where a write of its elements is not one readStores reads (staysStored).
 func (b *builder) readStoreEscapes(parents map[ast.Node]ast.Node, table *storeTable) {
 	info := b.pass.TypesInfo
 	for visited := range parents {
@@ -693,10 +616,6 @@ func (b *builder) readStoreEscapes(parents map[ast.Node]ast.Node, table *storeTa
 	}
 }
 
-// staysStored reports whether e, a slice or a map of func values or of such containers, is used
-// where readStores reads each write of its elements: indexed, ranged over, sliced, compared, given
-// to len, cap, delete, clear, copy or as the slice of an append whose result stays so, written,
-// or assigned or declared to a variable or a field of such a type.
 func (b *builder) staysStored(e ast.Expr, parents map[ast.Node]ast.Node) bool {
 	info := b.pass.TypesInfo
 	held := func(target ast.Expr) bool {
@@ -757,7 +676,6 @@ func (b *builder) staysStored(e ast.Expr, parents map[ast.Node]ast.Node) bool {
 	return false
 }
 
-// storeVar is the variable or field expression names; nil for any other expression.
 func storeVar(info *types.Info, expression ast.Expr) *types.Var {
 	switch x := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -774,8 +692,6 @@ func storeVar(info *types.Info, expression ast.Expr) *types.Var {
 	return nil
 }
 
-// funcElement is the element type of t, a slice, an array or a map of func values; nil for any
-// other type.
 func funcElement(t types.Type) types.Type {
 	var elem types.Type
 	switch container := t.Underlying().(type) {
@@ -794,8 +710,6 @@ func funcElement(t types.Type) types.Type {
 	return elem
 }
 
-// leafFunc is the func type of the innermost elements of t, a slice, an array or a map of func
-// values or of such containers, at any depth; nil for any other type.
 func leafFunc(t types.Type) types.Type {
 	for t != nil {
 		var elem types.Type
@@ -817,14 +731,10 @@ func leafFunc(t types.Type) types.Type {
 	return nil
 }
 
-// nested reports whether t is a slice, an array or a map of such containers of func values, at
-// any depth (map[string][]func()).
 func nested(t types.Type) bool {
 	return leafFunc(t) != nil && funcElement(t) == nil
 }
 
-// storedRoot is the variable or field expression reaches through indexes and slicings
-// (m.viewers[id] reaches viewers); nil for any other expression.
 func storedRoot(info *types.Info, expression ast.Expr) *types.Var {
 	for {
 		switch x := ast.Unparen(expression).(type) {
@@ -838,7 +748,6 @@ func storedRoot(info *types.Info, expression ast.Expr) *types.Var {
 	}
 }
 
-// isFuncType reports whether t is a func type.
 func isFuncType(t types.Type) bool {
 	if t == nil {
 		return false
@@ -851,10 +760,6 @@ func isFuncType(t types.Type) bool {
 // which no variable's or field's key ends with.
 const ContextKeySuffix = "{}"
 
-// contextKeyOf is the key of the values a context.WithValue stores, and a Context.Value reads,
-// under key, where key is the empty composite literal of a named struct type K (K{}): every value
-// of K is that one key, so each store under K is a store of every read of K. It is "" for any
-// other key, whose stores and reads the census cannot match.
 func contextKeyOf(info *types.Info, key ast.Expr) string {
 	literal, ok := ast.Unparen(key).(*ast.CompositeLit)
 	if !ok || len(literal.Elts) > 0 {
@@ -870,8 +775,6 @@ func contextKeyOf(info *types.Info, key ast.Expr) string {
 	return objectName(named.Obj()) + ContextKeySuffix
 }
 
-// contextStore reads c, a call of context.WithValue: the key contextKeyOf names, "" for any other
-// call or key, and the value it stores there.
 func contextStore(info *types.Info, c *ast.CallExpr) (key string, value ast.Expr) {
 	fn := calledFunc(info, c)
 	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "context" || fn.Name() != "WithValue" || len(c.Args) != 3 {
@@ -880,8 +783,6 @@ func contextStore(info *types.Info, c *ast.CallExpr) (key string, value ast.Expr
 	return contextKeyOf(info, c.Args[1]), c.Args[2]
 }
 
-// contextLoad is the key contextKeyOf names of c, a call of context.Context's Value; "" for any
-// other call or key.
 func contextLoad(info *types.Info, c *ast.CallExpr) string {
 	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !ok || selector.Sel.Name != "Value" || len(c.Args) != 1 {
@@ -893,8 +794,6 @@ func contextLoad(info *types.Info, c *ast.CallExpr) string {
 	return contextKeyOf(info, c.Args[0])
 }
 
-// atomicFunc reports whether t is a sync/atomic.Pointer of a func type, which holds the func value
-// its Store, Swap and CompareAndSwap are handed the address of, and whose Load answers that address.
 func atomicFunc(t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "sync/atomic" || named.Obj().Name() != "Pointer" || named.TypeArgs().Len() != 1 {
@@ -904,10 +803,6 @@ func atomicFunc(t types.Type) bool {
 	return isFunc
 }
 
-// atomicStore reads c, a call that writes a sync/atomic.Pointer of a func type (atomicFunc): the
-// pointer, and the func value it writes where c is handed that value's address, the nil it is
-// handed where it is handed nil, which writes no function, and nil where it is handed any other
-// pointer; ok is false for any other call.
 func atomicStore(info *types.Info, c *ast.CallExpr) (pointer, value ast.Expr, ok bool) {
 	selector, isSelector := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !isSelector || !atomicFunc(info.TypeOf(selector.X)) {
@@ -932,8 +827,6 @@ func atomicStore(info *types.Info, c *ast.CallExpr) (pointer, value ast.Expr, ok
 	return selector.X, nil, true
 }
 
-// atomicLoad is the sync/atomic.Pointer of a func type (atomicFunc) whose Load c is, nil for any
-// other call.
 func atomicLoad(info *types.Info, c *ast.CallExpr) ast.Expr {
 	selector, isSelector := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	if !isSelector || selector.Sel.Name != "Load" || len(c.Args) != 0 || !atomicFunc(info.TypeOf(selector.X)) {

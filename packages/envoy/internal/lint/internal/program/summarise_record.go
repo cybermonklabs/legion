@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// The summary's record of each function the builder keeps (record): its calls in the path walk's
-// order, the values, references, strings and positions they are written with, the interfaces they
-// name, and the keys of variables and struct fields, the same in every pass that can name them
-// (Keyer).
-
-// record writes the summary of every function it keeps, the method sets, the stores, the
-// imports and the copy lock.
 func (b *builder) record() {
 	for _, n := range b.nodes {
 		if n.recorded {
@@ -31,12 +24,9 @@ func (b *builder) record() {
 			b.pkg.Functions = append(b.pkg.Functions, Function{})
 		}
 	}
-	// Every kept call is indexed before any read is written, since a read of a function's local
-	// can name the call of a literal it holds (reads).
 	kept := map[*node][]*call{}
 	for _, n := range b.nodes {
 		if n.recorded {
-			// The path walk's order is read only by the calls the summary keeps.
 			walkPaths(n)
 			kept[n] = b.indexCalls(n)
 		}
@@ -126,8 +116,6 @@ func (b *builder) record() {
 	}
 }
 
-// recordRowStatements is function.RowStatements: each statement of n's QueryRows that a stop can
-// pin (Sink.RowStatements).
 func (b *builder) recordRowStatements(n *node) []RowStatement {
 	if n.sink == nil {
 		return nil
@@ -139,9 +127,6 @@ func (b *builder) recordRowStatements(n *node) []RowStatement {
 	return statements
 }
 
-// indexCalls gives each call of n that can run something a rule reads its place in the path
-// walk's order, the calls it does not read after them, and -1 to every other call; it answers the
-// calls it keeps in that order.
 func (b *builder) indexCalls(n *node) []*call {
 	var kept []*call
 	for _, c := range n.calls {
@@ -167,7 +152,6 @@ func (b *builder) indexCalls(n *node) []*call {
 	return kept
 }
 
-// recordCalls writes each call of n indexCalls keeps, in its order.
 func (b *builder) recordCalls(n *node, kept []*call) []Call {
 	byFirst := map[int]int{}
 	for index, c := range kept {
@@ -305,23 +289,16 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 	return calls
 }
 
-// readsArguments is whether c's string arguments may be the SQL of a statement it runs: a call of
-// a function that carries one of its arguments (Function.Carries), or that is passed such a
-// function, which a rule may take it to run with those arguments; a call of a method of an
-// interface of the module (whose implementations a root resolves); or a call through a variable
-// or field.
 func (b *builder) readsArguments(c *call) bool {
 	return c.variable != nil || b.moduleInterface(c.names) || len(b.carried(c.names)) > 0 ||
 		slices.ContainsFunc(c.passed, func(t target) bool { return len(b.carried(t)) > 0 })
 }
 
-// isString is whether t is a string type.
 func isString(t types.Type) bool {
 	basic, ok := t.Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsString != 0
 }
 
-// runs writes sorted, distinct indices as runs [from, to).
 func runs(indices []int) []int {
 	var out []int
 	for _, index := range indices {
@@ -334,9 +311,6 @@ func runs(indices []int) []int {
 	return out
 }
 
-// value writes t as a Value: a body the summary keeps by its place in Functions, any other
-// function by a Ref, an interface method by its interface and its place there. ok is false for a
-// literal the summary does not keep.
 func (b *builder) value(t target) (Value, bool) {
 	switch {
 	case t.node != nil && t.node.recorded:
@@ -351,7 +325,6 @@ func (b *builder) value(t target) (Value, bool) {
 	return Value{}, false
 }
 
-// ref is the index of ref in Refs, added once.
 func (b *builder) ref(ref Ref) int {
 	if index, ok := b.refs[ref]; ok {
 		return index
@@ -361,7 +334,6 @@ func (b *builder) ref(ref Ref) int {
 	return b.refs[ref]
 }
 
-// str is the index of s in Strings, added once.
 func (b *builder) str(s string) int {
 	if index, ok := b.strs[s]; ok {
 		return index
@@ -371,8 +343,6 @@ func (b *builder) str(s string) int {
 	return b.strs[s]
 }
 
-// pos names p, a position in one of the package's non-test files. A file's place in Files is read
-// once, through report.SiteOf, and every other position in it from its line table.
 func (b *builder) pos(p token.Pos) Pos {
 	file := b.pass.Fset.File(p)
 	if file == nil {
@@ -399,16 +369,11 @@ func (b *builder) pos(p token.Pos) Pos {
 	return Pos{File: index, Line: position.Line, Column: position.Column}
 }
 
-// inSource is whether p is in one of the package's non-test files.
 func (b *builder) inSource(p token.Pos) bool {
 	file := b.pass.Fset.File(p)
 	return file != nil && strings.HasSuffix(file.Name(), ".go") && !strings.HasSuffix(file.Name(), "_test.go")
 }
 
-// hooksOf is each hook of c, a call of a method hookErrors names, as the call records it
-// (Call.Hooks), in hookErrors' order: the key of the field of the receiver's struct that holds
-// it, or the method of the interface of the method's own package; Unread where the receiver's
-// type has no such field or the package no such method. None for any other call.
 func (b *builder) hooksOf(c *ast.CallExpr) []CallHook {
 	fn := calledFunc(b.pass.TypesInfo, c)
 	if fn == nil || len(hookErrors[fn.FullName()]) == 0 {
@@ -443,16 +408,12 @@ func (b *builder) hooksOf(c *ast.CallExpr) []CallHook {
 	return records
 }
 
-// interfaceMethod writes the interface method fn as a Value, adding its interface to Interfaces
-// once for each interface within, an embedding one the call's operand has, nil for none.
 func (b *builder) interfaceMethod(fn *types.Func, within *types.Named) Value {
 	index := b.interfaceIndex(fn.Signature().Recv().Type(), within)
 	method := slices.IndexFunc(b.pkg.Interfaces[index].Methods, func(m Method) bool { return m.ID == fn.Id() })
 	return Value{Interface: index + 1, Method: method}
 }
 
-// interfaceIndex is the place in Interfaces of the interface recv, read within within (nil for
-// none), added once.
 func (b *builder) interfaceIndex(recv types.Type, within *types.Named) int {
 	key := types.TypeString(recv, nil)
 	set := recv.Underlying()
@@ -482,10 +443,6 @@ func (b *builder) interfaceIndex(recv types.Type, within *types.Named) int {
 	return index
 }
 
-// argumentType writes the type of argument, a ReadArgument's (elements, a spread slice's
-// elements), as a Read keeps it: Strings[name] the type, "<path>.<name>" for a named type of the
-// module, and for an interface iface, the index + 1 in Interfaces of that interface. typed is
-// false for an argument of a func type, which a Read keeps as the func value it is.
 func (b *builder) argumentType(argument ast.Expr, elements bool) (name, iface int, typed bool) {
 	t := b.pass.TypesInfo.TypeOf(argument)
 	if slice, ok := t.Underlying().(*types.Slice); ok && elements {
@@ -500,8 +457,6 @@ func (b *builder) argumentType(argument ast.Expr, elements bool) (name, iface in
 	return 0, 0, false
 }
 
-// signature is a method's signature without its receiver and its parameters' names, as
-// types.Identical compares two.
 func signature(sig *types.Signature) string {
 	var text strings.Builder
 	tuple := func(vars *types.Tuple, variadic bool) {
@@ -530,9 +485,6 @@ func signature(sig *types.Signature) string {
 	return text.String()
 }
 
-// varKey names a variable or a struct field the same way in every pass that can name it
-// (Keyer.Key); and a variable no other package can name (a local, a field of a local type) by its
-// package and its place.
 func (b *builder) varKey(v *types.Var) string {
 	if v.Pkg() == nil {
 		return v.Name()
@@ -580,9 +532,6 @@ func (k *Keyer) Key(v *types.Var) string {
 	return ""
 }
 
-// fieldNames names each field of pkg's package-level named struct types, and of its package-level
-// variables of a struct type, by the name of the type or variable and the fields that lead to it
-// through struct types that are no named types.
 func (k *Keyer) fieldNames(pkg *types.Package) map[*types.Var]string {
 	if names, ok := k.fields[pkg]; ok {
 		return names

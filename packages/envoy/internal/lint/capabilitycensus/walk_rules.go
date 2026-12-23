@@ -11,30 +11,14 @@ import (
 	"strings"
 )
 
-// The rules a walk reached (walk.rules): each function of package api it ran whose refusal is a
-// rule (qualifies), and each entry of another package with a refusal beneath it (entryRule,
-// makersBeneath), each refusal less what a site stop or a route stop holds (walk.made,
-// walk.counts), with a code a parameter brings read at the calls the walk reached.
-
-// reached is every function the walk reaches along edges that carry, and every rule it names in an
-// at-call whose result it carries (carry.go).
 func (w *walk) reached() map[string]bool {
 	return w.carried().names
 }
 
-// atCallCodes is every rule the walk names in an at-call it reaches and whose result it carries,
-// with each code the at-calls give it (carry.go).
 func (w *walk) atCallCodes() map[string][]code {
 	return w.carried().atCalls
 }
 
-// rules is every rule the walk reached: each function of package api it ran that makes a refusal
-// that is a rule (a constructor's is its caller's, but where the walk reached it through a call
-// that does not name it, an interface's or a func value's, dispatchedTo), or that makes one inside
-// a field write's value the walk ran (values), each function of a Drops stop it met whose own body
-// makes one at a sink (a Drops stop's reason is that a refusal beneath it never reaches the
-// answer, and a status it writes is the answer), and each entry of another package it called from
-// package api with a refusal beneath it.
 func (w *walk) rules(origin string, handlers []*node) []rule {
 	tainted := map[*node]bool{}
 	for _, each := range w.edges {
@@ -86,9 +70,6 @@ func (w *walk) rules(origin string, handlers []*node) []rule {
 	return rules
 }
 
-// entryRule is the rule an entry of another package counts as: the refusals beneath it that the
-// walk counts (counts), so a read's not-found beneath it is a rule only where the walk runs the
-// function that hands the writer its error, as it is in package api.
 func (w *walk) entryRule(entry *node, origin string) (rule, bool) {
 	found := rule{node: entry, origin: origin}
 	for _, each := range w.run.makersBeneath(w, entry) {
@@ -115,8 +96,6 @@ func (w *walk) entryRule(entry *node, origin string) (rule, bool) {
 	return found, true
 }
 
-// makersBeneath is every function outside package api that the walk reaches from entry without
-// coming back into package api, and that makes a refusal no site stop names.
 func (r *run) makersBeneath(w *walk, entry *node) []maker {
 	for _, read := range r.beneath[entry] {
 		if !slices.ContainsFunc(slices.Collect(maps.Keys(read.admits)), func(key string) bool { return w.admits([]string{key}) != read.admits[key] }) {
@@ -176,20 +155,10 @@ func (r *run) makersBeneath(w *walk, entry *node) []maker {
 	return makers
 }
 
-// counts reports whether the walk counts refusal: not where a route stop of its route holds it
-// (made.cut), nor, on a write's walk, a read's not-found whose writer it does not run (made.by). A
-// writer the write's walk runs through any of its calls counts: a write's rules are what its judge
-// must reach, so a wider reading asks more of the judge and never less.
 func (w *walk) counts(refusal made) bool {
 	return !slices.Contains(refusal.cut, w.route) && (!w.answers || refusal.by == nil || w.visited[refusal.by] || w.dropped[refusal.by])
 }
 
-// made is n's refusals with each code a parameter holds read at the call sites the walk reached,
-// less those a site stop names, those a route stop of the walk's route holds (made.cut), and on a
-// write's walk a read's not-found whose writer it does not run (made.by); and each code n passes,
-// at a call, to the parameter a stopped function makes a refusal of (passed). A site stop holds
-// only refusals whose code n's own body names, the ones its count counts (madeOf), so a code a
-// parameter brings is never held.
 func (w *walk) made(n *node) []made {
 	var refusals []made
 	for _, refusal := range n.refusals {
@@ -213,15 +182,10 @@ func (w *walk) made(n *node) []made {
 	return append(refusals, w.passed(n)...)
 }
 
-// refusing reports whether each refuses on the walk's route: a 4xx or a code whose status the
-// census cannot read, and a 3xx on any route but a GET.
 func (w *walk) refusing(each code) bool {
 	return each.refuses() || each.redirects() && !strings.HasPrefix(w.route, http.MethodGet+" ")
 }
 
-// passed is each refusal a stopped function of package api makes of a code its caller n passes
-// it, at n's call: the walk does not enter the stopped function, so the code is n's refusal, as a
-// writer's code is its caller's. A writer's and a constructor's are n's already (madeIn).
 func (w *walk) passed(n *node) []made {
 	var refusals []made
 	for _, c := range n.calls {
@@ -259,7 +223,6 @@ func (w *walk) passed(n *node) []made {
 	return refusals
 }
 
-// parameterCodes is the codes n's parameter index holds at each call of n the walk reached.
 func (w *walk) parameterCodes(n *node, index int, seen map[*node]bool) []code {
 	if seen[n] {
 		return nil
@@ -295,7 +258,6 @@ func (w *walk) parameterCodes(n *node, index int, seen map[*node]bool) []code {
 	return codes
 }
 
-// qualifies reports whether a refusal n makes at at with each makes n a rule.
 func (r *run) qualifies(n *node, each code, at token.Pos, tainted bool) bool {
 	switch {
 	case each.key() == "" || each.status == 0:
@@ -306,8 +268,6 @@ func (r *run) qualifies(n *node, each code, at token.Pos, tainted bool) bool {
 	return n.takesStore || n.callsAccess || n.takesRow || tainted || n.readBefore(at)
 }
 
-// rowDerived reports whether a call of caller's passes an argument built from a field of a row of
-// package model, or from a local that a call reaching a read assigned earlier in caller's body.
 func (r *reader) rowDerived(caller *node, expr *ast.CallExpr) bool {
 	derived := false
 	for _, argument := range expr.Args {
@@ -332,7 +292,6 @@ func (r *reader) rowDerived(caller *node, expr *ast.CallExpr) bool {
 	return derived
 }
 
-// codesBeneath is every code a refusal makes in what the walk reaches from n.
 func (r *run) codesBeneath(n *node) []code {
 	w := r.walkFrom("", n)
 	var codes []code

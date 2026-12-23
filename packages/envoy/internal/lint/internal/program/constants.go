@@ -38,8 +38,6 @@ func (s *Sink) ConstantTexts(fold *sqltext.Result, expression ast.Expr) (texts, 
 	return slices.Sorted(maps.Keys(read.texts)), slices.Sorted(maps.Keys(read.vars)), true
 }
 
-// constantReader is one reading of ConstantTexts: the texts it found, the package-level variables
-// they came from, and the functions it is inside.
 type constantReader struct {
 	fold    *sqltext.Result
 	texts   map[string]bool
@@ -103,8 +101,6 @@ func (read *constantReader) of(s *Sink, expression ast.Expr, seen map[*types.Var
 	return true
 }
 
-// returned adds each text c, a call of a function of the package with one string result,
-// answers, where each of its returns lists a value ConstantTexts reads.
 func (read *constantReader) returned(s *Sink, c *ast.CallExpr) bool {
 	fn := calledFunc(s.info, c)
 	if fn == nil || s.bodies == nil || read.entered[fn] {
@@ -137,9 +133,6 @@ func (read *constantReader) returned(s *Sink, c *ast.CallExpr) bool {
 	return all
 }
 
-// constantTexts is each text, collapsed, a statement n sends may hold where its SQL, expression,
-// is no constant and Sink.ConstantTexts reads it, with the package-level variables those texts
-// come from; nil otherwise.
 func (b *builder) constantTexts(n *node, expression ast.Expr) (texts, vars []string) {
 	if _, known := b.fold.Text(expression); known {
 		return nil, nil
@@ -178,8 +171,6 @@ func (s *Sink) SentTexts(at func(token.Pos) Pos) []SentText {
 	return sent
 }
 
-// sentSQL is the SQL argument of c where c sends a statement: a method Exec, Query or QueryRow
-// whose parameters start with a context and a string, or the Queue of a pgx batch; nil otherwise.
 func (s *Sink) sentSQL(c *ast.CallExpr) ast.Expr {
 	fn := calledFunc(s.info, c)
 	if fn == nil || fn.Signature().Recv() == nil {
@@ -213,9 +204,6 @@ func Pieces(root ast.Node) []string {
 	return slices.Sorted(maps.Keys(held))
 }
 
-// recordAssignedVars writes Package.AssignedVars from every function and function literal of the
-// package (Sink.Assigned), not only those the summary keeps, and from the address each
-// package-level variable declaration's value takes.
 func (b *builder) recordAssignedVars() {
 	held := map[string]bool{}
 	add := func(variable *types.Var) {

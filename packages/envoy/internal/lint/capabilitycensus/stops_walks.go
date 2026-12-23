@@ -1,13 +1,5 @@
 package capabilitycensus
 
-// The census's tables of what its walks pass in the server's closure: what main wires in
-// (DepsFields, MainHashes, Implementers), the test seams, the batch callbacks and the
-// request-scoped types, the tables no statement deletes from and the deletes of a table named at
-// run time, what the walk of the capability route's writes passes (Resolution, OutboundReads,
-// ResolutionCalls, AtCut, BuiltReads, Calls), and the rules each at-call names (AtCalls).
-
-// depsFields are the func-typed fields whose functions main wires in (Census.DepsFields), each
-// with what the write does with its error and its results, as main's implementation reads.
 var depsFields = map[string]string{
 	"agentloop.Endpoint.Token": "modelGroup.agentloopModel (cmd/dispatch/writing_settings.go) stores the stand-in token, an " +
 		"embed.NewEntraTokenSource's Token or a literal rereading the anthropic group's key file; newDecider (cmd/dispatch/decision.go) " +
@@ -42,7 +34,6 @@ var depsFields = map[string]string{
 		"LISTEN connection; pglisten.Listener logs dial failures and redials after backoff without refusing an API write",
 }
 
-// Pin the startup writers so a changed callback cannot retain an unchecked depsFields reason.
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":               "28c029a555e67594",
 	"api.Deps.ResolveWriteDestinations":      "ef75a7a20d1dcffa",
@@ -53,12 +44,6 @@ var mainHashes = map[string]string{
 	"pglisten.Hub.Dial":                      "ef75a7a20d1dcffa",
 }
 
-// implementers lists, for each interface of the module whose values an assertion of any or of
-// error makes, or only main makes, the types whose method of it runs something a rule reads
-// (Census.Implementers), which the pass of cmd/dispatch checks over the server's whole program:
-// none, for each interface an assertion makes values of; for identity.Refresher, the
-// *oidc.CodeFlow main hands identity.Membership as its SignIn (requestIdentityFor,
-// cmd/dispatch/signin.go), whose Refresh is the resolution's own renewal (Census.ResolutionCalls).
 var implementers = map[string][]string{
 	"events.ownerClosedAtPayload":     nil,
 	"events.ownerLastSeqPayload":      nil,
@@ -69,11 +54,6 @@ var implementers = map[string][]string{
 	"refs.Pending":                    nil,
 }
 
-// testSeams are the server closure's test seams (Census.Seams): each func-typed variable or field
-// that only test code sets, its package's test files or a setter only tests call, directly or
-// through the field a constructor copies it from. The census checks each entry at every head: one
-// that a non-test file of the closure stores, or that a function its program calls sets, is
-// reported.
 var testSeams = map[string]string{
 	"api.deliveryHub.backoff":                      "only test files of internal/dispatch/api set it",
 	"api.deliveryHub.observe":                      "only test files of internal/dispatch/api set it",
@@ -206,15 +186,12 @@ var testSeams = map[string]string{
 	"refs.countStatementKey{}":                     "only WithCountStatement stores it, and only tests call that",
 }
 
-// batchCallbacks are the fields that hold a batch's statement callbacks (Census.BatchCallbacks).
 var batchCallbacks = map[string]string{
 	"store.cutStatement.fn": "bindBatch copies it from the queued query of the batch that SendBatch sends under a cut, so cutBatchResults.Close " +
 		"runs the callbacks that batch's own queue calls stored (pgx.QueuedQuery.Fn: store.Queued.Exec's and Query's literals, store.QueueExec's) " +
 		"and no other batch's",
 }
 
-// requestScoped are the types whose values only the run that makes one holds
-// (Census.RequestScoped).
 var requestScoped = map[string]string{
 	"docs.Ledger": "every Ledger is made for one transaction (queueWrites, Service.Join and joinAtOnce in ledger.go, and the own-transaction " +
 		"writers of service.go and settlement.go) and committed or discarded with it; the two types that hold one, settlement and " +
@@ -223,8 +200,6 @@ var requestScoped = map[string]string{
 	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
 }
 
-// undeletedTables are the tables no statement of the module deletes a row of, with the stops and
-// the verdict-matrix states that lean on it (Census.Undeleted).
 var undeletedTables = map[string][]string{
 	"asks": {"route PATCH /api/v2/issues/{key} api.artifactMetadata", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
 		"route PUT /api/v2/asks/{id}/state docs.Ledger.CommitReading", "route POST /api/v2/artifacts/{id}/approval-requests docs.Ledger.CommitReading",
@@ -239,8 +214,6 @@ var undeletedTables = map[string][]string{
 	"messages": {"state api.scanMessage"},
 }
 
-// unreadDeletes are the functions of the module that delete or truncate rows of a table they name
-// at run time (Census.UnreadDeletes).
 var unreadDeletes = map[string]UnreadDelete{
 	"refs.ItemIndexing.queueBlockRefs": {Reason: "its table is the refs table of an item kind's tables (ItemKind.tables: comment_block_refs, " +
 		"message_block_refs or ask_block_refs), which planItemBlocks gives the indexing",
@@ -270,13 +243,6 @@ var unreadDeletes = map[string]UnreadDelete{
 		}},
 }
 
-// resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
-// package api lists them (callerResolutionWrites, capability_check_test.go): a token's use, a
-// broker caller's spent proof and its session's tie to its person (access.TieSession, whose one
-// statement takes the person's shared owner lock and announces a tie it writes), a signed-in
-// person's own row, and the end of a lapsed sign-in, whose transaction
-// (PgPeopleStore.EndSubject) locks the person's row, advances its sessions' generation and forgets
-// its confirmation.
 var resolutionWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "api.server.lookUpPersonalToken", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
 	{Site: SiteKey{Function: "api.server.lookUpPersonalToken", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
@@ -296,16 +262,12 @@ var resolutionWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Rollback", Ordinal: 1}},
 }
 
-// resolutionTriggers name the triggers, the rules and the child tables the migrations leave that
-// run where a write of resolutionWrites runs (Census.Triggers).
 var resolutionTriggers = map[string]Trigger{
 	"trigger people.people_signin_epoch_advance": {Code: "9240371e4dcd8cac",
 		Reason: "it fires before an update that writes signed_in_at or signin_epoch, which no entry of resolutionWrites writes, and only sets NEW.signin_epoch, " +
 			"a column of the row the update writes, to one past OLD.signin_epoch (20261208222018_browser_principals.up.sql)"},
 }
 
-// outboundReads are the outbound calls the walk of the capability route's writes passes, each with
-// why it changes nothing where it goes (Census.OutboundReads).
 var outboundReads = map[string]string{
 	"ciphertoken.Verifier.introspect": "it reads Dispatch's own projected account token (Options.Account, ciphertoken.AccountToken, a file read; " +
 		"cmd/dispatch/startup_auth.go) and POSTs the presented token to the secrets broker's introspection endpoint (introspect.go), which answers " +
@@ -314,15 +276,11 @@ var outboundReads = map[string]string{
 		"no caller replaces it), and parses the set it answers into the keys Key selects from, changing nothing",
 }
 
-// resolutionCalls are the caller resolution's own calls the walk passes on the walk from the
-// capability route's handler alone (Census.ResolutionCalls).
 var resolutionCalls = map[string]string{
 	"oidc.CodeFlow.Refresh": "the browser sign-in's renewal: identity.Membership.refresh redeems the person's refresh token at the identity " +
 		"provider for new tokens (codeflow.go), which the resolution of every request's caller may do and no judge does",
 }
 
-// atCut are the functions only a context that carries a cut runs, which the walk of the capability
-// route's writes passes (Census.AtCut).
 var atCut = map[string]string{
 	cutEnd: "it rolls back the read-only transaction store.Pool opens of its own for a statement at a cut (BeginTx(ctx, readAtCut), " +
 		"pool_cut.go:73, :96, :109, :128), which Query, QueryRow, Exec and SendBatch open only where asof.CutFrom finds a cut on the " +
@@ -332,8 +290,6 @@ var atCut = map[string]string{
 		"no Read (asOfUnset)",
 }
 
-// builtReads are the statements the walk of the capability route's writes reaches whose SQL is
-// built at run time, each with why every text it builds only reads (Census.BuiltReads).
 var builtReads = map[SiteKey]BuiltRead{
 	{Function: "refs.readItemState", Form: "QueryRow", Ordinal: 1}: {Code: "983d0723d617b1be",
 		Reason: "it reads the item's state row: a select over the item's table and its block state table (itemStateStatement), whose names the fields of " +
@@ -398,8 +354,6 @@ var builtReads = map[SiteKey]BuiltRead{
 		Leaves: []string{"the call sql.String in " + dispatchPath + "/store.overwriteArguments"}},
 }
 
-// The leaves builtReads' entries name, as the census words them, and the reason the two reads of
-// an ask's opening events share.
 const (
 	dispatchPath          = "github.com/sjawhar/envoy/internal/dispatch"
 	sqlListLeaf           = "strings.Join of a slice that is no literal in " + dispatchPath + "/asof.sqlList"
@@ -410,15 +364,11 @@ const (
 		"text is a select whatever the cut"
 )
 
-// parentStatusRuleMethod is why the walk follows a call of a method of ParentStatusRule into it.
 const parentStatusRuleMethod = "ParentStatusRule is a struct of package api (parent_status_rule.go), so the call runs its own method"
 
-// identityCacheMethod is why the walk follows a call of a method of Deps.IdentityCache into it.
 const identityCacheMethod = "IdentityCache is a *identity.Cache, a struct, which main builds on the real clock (identity.NewCache(clock.Real()), " +
 	"cmd/dispatch/startup_services.go) and NewDeps keeps, so the call runs its own method"
 
-// depsCalls are the calls of a Deps field the walk of the capability route's writes passes, each
-// a read or followed into the implementations main wires in (Census.Calls).
 var depsCalls = map[SiteKey]Call{
 	{Function: "api.server.signInLogin", Form: "Login", Ordinal: 1}: {
 		Followed: []string{"identity.CookieIdentity.Login", "identity.HeaderIdentity.Login", "identity.IAPIdentity.Login", "identity.NoBrowserIdentity.Login"},
@@ -478,69 +428,43 @@ var depsCalls = map[SiteKey]Call{
 	},
 }
 
-// atCalls are the rules each ruleAtCallOf call of package api names at-call (Census.AtCalls).
 var atCalls = map[SiteKey][]string{
-	// A block ask's reword commits its block's text, and that version's carry (specFormCarry).
 	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.SetAskBlockText", "docs.Ledger.Commit",
 		"docs.Ledger.CommitReading"}, specFormCarry...),
-	// A transition commits a block ask's block, whose version's carry runs beneath KeepAskBlockInStep.
 	{Function: "api.blockStateAtCall", Form: atCallForm, Ordinal: 1}:            {"docs.Service.KeepAskBlockInStep", "docs.Ledger.Commit", "docs.Ledger.CommitReading"},
 	{Function: "api.server.judgeAskSetterAtCall", Form: atCallForm, Ordinal: 1}: {"api.askStateRefusal"},
 	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 1}:              {"api.refuseClosed"},
 	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 2}:              {"api.artifactDeletedError"},
-	// The version a delete writes once its reject took a pending insert's words out, that version's
-	// carry (specFormCarry), its commit and its block index (commitArtifactVersionEvent).
 	{Function: "api.server.judgeCommentDelete", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.RejectDeletedCommentSuggestion",
 		"docs.Service.SettleVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
-	// The accepted suggestion's named version, its carry (specFormCarry), its block index
-	// (commitArtifactVersionEvent) and its commit; an accept and a reject read the suggestion's kind
-	// from the live document.
 	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.AcceptSuggestion", "docs.Service.NamedVersion",
 		"graphstore.QueueCaused", "docs.Ledger.Commit", "docs.Service.SuggestionKind"}, specFormCarry...),
 	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 2}: {"docs.Service.RejectSuggestion", "docs.Ledger.Commit", "docs.Service.SuggestionKind"},
-	// The margin record's commit, its version's carry (specFormCarry), and its read of the
-	// suggestion's kind (projectThreadMark).
 	{Function: "api.projectMarkAtCall", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ProjectMark", "docs.Ledger.Commit",
 		"docs.Ledger.CommitReading", "docs.Service.SuggestionKind"}, specFormCarry...),
 	{Function: "api.anchorDocumentAtCall", Form: atCallForm, Ordinal: 1}: {"api.commentAnchorDocument"},
-	// An anchor's snapshot follows its quote's mark, and the join of its write and its snapshot
-	// follow the mark it names (resolveAnchor), each with the snapshot's carry (specFormCarry), commit
-	// and block index (commitArtifactVersionEvent); a new comment reads its suggestion's kind past
-	// either, and a suggestion's at-call (suggestionMarkRefusal) is met before that read and the block
-	// index.
 	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.MarkQuote", "docs.Service.SnapshotVersion",
 		"docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"}, specFormCarry...),
 	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 2}: {"api.suggestionMarkRefusal", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
 	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 3}: append([]string{"docs.Service.VerifyMark", "docs.Service.JoinWrite",
 		"docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
 		specFormCarry...),
-	// The edit's named version, its carry (specFormCarry), its snapshot, the commit of its document
-	// writes and the version's block index under its event.
 	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ApplyOps",
 		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: append([]string{"docs.Service.ApplyOps",
 		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.parentWaitPathAtCall", Form: atCallForm, Ordinal: 1}: {"api.assertNoWaitPath"},
 	{Function: "api.closeMoveAtCall", Form: atCallForm, Ordinal: 1}:      {"api.refuseBoardRank"},
-	// A close's and a reopen's ask-state writes, their commit, and the form of The Spec their
-	// version's carry judges that version by (specFormCarry; the rest of it is held on PATCH
-	// /api/v2/issues/{key} by issuePatchStops).
 	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit",
 		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
 	{Function: "api.server.judgeIssueStatusChange", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}:       {"api.nearCopyRefusal"},
-	// The spec's whole-text write (its seed, version, task count and references), its commit, its
-	// block index and the form of The Spec the write's carry judges its version by (specFormCarry).
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: append([]string{"docs.WriteDocumentText", "docs.Ledger.Commit",
 		"graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 2}: {"api.assertNoWaitPath"},
 	{Function: "api.claimAtCall", Form: atCallForm, Ordinal: 1}:                  {"api.claimBlockedBy"},
 	{Function: "api.server.judgeMessageReply", Form: atCallForm, Ordinal: 1}:     {"api.replierRefusal"},
 	{Function: "api.server.judgeResultRetraction", Form: atCallForm, Ordinal: 1}: {"api.resultRetractionRefusal"},
-	// The live read of the check block's attributes the proof judges (checkBlockAttributes, through
-	// the document service's read of the text and its parse), the record's rules, which its
-	// handler runs only after refuseCheckProvedByCI, the negative control's, which it judges under
-	// its locks (recordResultUnderOwnerLocks), and the row's insert.
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 1}: {"api.refuseCheckProvedByCI",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
 		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.indexedCheckBlock", "api.server.recordResultUnderOwnerLocks",
@@ -549,9 +473,6 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 2}: {"api.lensKindNamed"},
-	// The store's write refuses a lens triggered by one not invoked before it, which only the write
-	// decides, and the handler names both lenses at their addresses (refusalNamed): NamedAt's copy is
-	// the refusal graphstore.Write made, which the write meets after it.
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 3}: {"graphstore.Write", "graphstore.InvalidPointerError.NamedAt"},
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 1}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
 	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 2}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
@@ -563,19 +484,8 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeDelegatedWrite", Form: atCallForm, Ordinal: 1}: {"api.delegatedReplierRefusal"},
 }
 
-// specFormCarry are the work of the carry of a standing approval that a version write makes
-// (docs.writeCarriedReview): its form gate (SpecForm.carryBreaksForm) judges that version, the one
-// the write itself queues, by the form of The Spec, reading the approved texts and the issues under
-// its root (whose read answers one row, issueDescendantsRow) and each document's row (readSpecForm's
-// artifactMetadata). No read before the write holds that version, so only the write decides them,
-// at-call.
 var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
 	"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact"}
 
-// afterUploadText are a document's work, which an upload reaches only after docs.WriteDocumentText:
-// the commit of the text and its block index, the move and the carry of a replaced document's
-// approval, the form of The Spec it is judged by (specFormCarry), with the read of the issues under
-// its root, and the read of the written document's row its answer makes on the commit's
-// transaction (loadArtifactRowByID).
 var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval"},
 	specFormCarry...)

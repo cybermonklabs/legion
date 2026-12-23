@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// Bazel supplies each binary as a declared input. Plain go test builds the same variants.
 func moduleTestBinary(t *testing.T, goos, goarch, without string) string {
 	t.Helper()
 	command := cmdtest.Command{Name: "agent-secrets-" + goos + "-" + goarch}
@@ -27,7 +26,6 @@ func moduleTestBinary(t *testing.T, goos, goarch, without string) string {
 	return cmdtest.BuildCommand(t, command)
 }
 
-// These platforms support piping in a value, but not an interactive value prompt.
 func TestTheAgentSecretsBinaryBuildsWithoutThePrompt(t *testing.T) {
 	t.Parallel()
 	for _, target := range []struct{ os, arch string }{{"windows", "amd64"}, {"freebsd", "amd64"}, {"linux", "386"}} {
@@ -64,8 +62,6 @@ func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
 	}
 }
 
-// Bazel's Go binaries need not carry a module inventory. Read the function table that
-// the Go runtime uses for stack traces; it remains present even in a stripped binary.
 func linkedFunctions(t *testing.T, binary string) []gosym.Func {
 	t.Helper()
 	file, err := elf.Open(binary)

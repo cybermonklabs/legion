@@ -15,45 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The judge's carry. A judge's walk, and judgeStep's, counts an edge for reach only where the
-// caller carries each result of the call that can hold a refusal: an error, an error type,
-// apicode.Code or *ruleAtCall, which it returns, wraps as fmt.Errorf's one %w operand, hands to a
-// carry helper whose result it carries, or binds to a local the statements after the call test for
-// nil and return (program.Kept, kept.go); a result whose part, or whose interface, can hold one is
-// carried only where the census table names its site (Census.Results), and a use no form carries
-// only where it names the call's site (Census.Translations). A function the judge passes to a
-// callee counts only through the callee's call of that parameter, and only as a call that carries
-// passes it; a function literal no call of the walk runs counts with the function that declares it,
-// and an at-call counts only where its result is carried. An edge that does not carry reaches
-// nothing beneath it, so a rule beneath it is unreached and reports; the write's own walk stays
-// plain reachability. Carry is judged per call: what a call that does not carry brings (what its
-// callees reach along edges that carry, and the rules its at-calls name) is unreached on the walk
-// even where another call reaches it, since a refusal another call reaches is not the one this call
-// drops. judgeStep's call of its judge parameter is the edge to every declared judge, so a judge
-// reaches nothing where that call does not carry.
-//
-// On a judge's walk the census reports besides (carry:) each result of a part or an interface the
-// table does not name, each place a result can change after a return (program.Rewrite), each
-// context derived with a cause or a value the table does not name, each parameter a passed
-// function is stored, returned or captured through, and each call a Drops stop's function drops
-// other than unbound, as _ or logged; each return of a carry helper that answers neither its error
-// nor a verdict; each call that carries of the function of a translation that leaves its error to
-// a later call (Translation.Later) whose caller does not make that call next, as laterAnswers says;
-// each entry of Translations, Results, Joins, Contexts, Rewrites and CarryHelpers whose function's
-// code no longer hashes to its pin (Translation.Code), and each translation with a later call one
-// of whose Holds no longer pins the code it reads (holdFaults); and each entry of the table that
-// names nothing.
-// CAPABILITY_CENSUS_CARRY_OUT=<path> writes the answers record: each call of a function the
-// judges reach that does not carry.
-
-// carryOutVar names the file the census writes the answers record of the carry rule to.
 const carryOutVar = "CAPABILITY_CENSUS_CARRY_OUT"
 
-// verdicts are the constructors whose value a carry helper may answer in its first position.
 var verdicts = []string{"api.ruleAtCallOf", "api.deniedStep", "api.inputRefusedStep", "api.atCallStep", "api.unreadableTargetStep"}
 
-// carrying is the carry rule's state for one run: the census table's part it reads, each
-// function's keeping and each call's runs, read once, and what the judges' walks found.
 type carrying struct {
 	helpers      map[string]CarryEntry
 	translations map[SiteKey]Translation
@@ -61,23 +26,16 @@ type carrying struct {
 	results      map[SiteKey]ResultCarry
 	contexts     map[string]CarryEntry
 	rewrites     map[SiteKey]CarryEntry
-	// rewritten is each entry of rewrites a judge's walk met, promised each entry of
-	// translations with a later call whose function a call that carries on a judge's walk runs,
-	// and judged, for each such entry, each function of a judge's walk whose call of it the later
-	// call answers, and each function that answers the later call there at call time
-	// (Translation.Holds); atCall is, for each such entry, why its judges answer the later call at
-	// call time, read once (laterAtCall). table is the census table a walk of the tables reads by,
-	// and scanned what Postgres's scanner reads of each text such a walk reads, kept across them.
-	rewritten map[SiteKey]bool
-	promised  map[SiteKey]bool
-	judged    map[SiteKey]map[*node]bool
-	atCall    map[SiteKey]string
-	table     Census
-	scanned   map[string]sqlRead
-	keepings  map[*node]*keeping
-	runs      map[*call]*callRuns
-	faults    []finding
-	record    map[string]bool
+	rewritten    map[SiteKey]bool
+	promised     map[SiteKey]bool
+	judged       map[SiteKey]map[*node]bool
+	atCall       map[SiteKey]string
+	table        Census
+	scanned      map[string]sqlRead
+	keepings     map[*node]*keeping
+	runs         map[*call]*callRuns
+	faults       []finding
+	record       map[string]bool
 }
 
 func newCarrying(table Census) *carrying {
@@ -89,9 +47,6 @@ func newCarrying(table Census) *carrying {
 	}
 }
 
-// keeping is n's body as the carry rule reads it (program.Keeping): how it keeps each result of
-// each call, and each rewrite and derived context, each at its place; and, for a function of
-// package api, the clause site of each return that is its clause's one statement.
 type keeping struct {
 	calls    map[*call][]program.KeptRead
 	rewrites []carryPlace
@@ -99,8 +54,6 @@ type keeping struct {
 	returns  map[*ast.ReturnStmt]program.NeedRead
 }
 
-// carryPlace is a rewrite or a derived context: where, how and what it names, and, for a rewrite
-// a defer statement holds, that statement's site (program.Rewrite).
 type carryPlace struct {
 	at      token.Pos
 	site    report.Site
@@ -109,7 +62,6 @@ type carryPlace struct {
 	deferAt SiteKey
 }
 
-// keepingOf is n's keeping: package api's read from its syntax, any other's from its summary.
 func (r *run) keepingOf(n *node) *keeping {
 	if held, ok := r.carry.keepings[n]; ok {
 		return held
@@ -159,8 +111,6 @@ func (r *run) keepingOf(n *node) *keeping {
 	return held
 }
 
-// deferSite is the census table's key of n's defer statement of form and ordinal, the zero key
-// for a rewrite no defer statement holds.
 func deferSite(n *node, form string, ordinal int) SiteKey {
 	if form == "" {
 		return SiteKey{}
@@ -168,9 +118,6 @@ func deferSite(n *node, form string, ordinal int) SiteKey {
 	return SiteKey{Function: n.name, Form: form, Ordinal: ordinal}
 }
 
-// carries reports whether n carries each result of c that can hold a refusal, and why not: as the
-// use whose call site Census.Translations names, or in a form of the carry rule whose needs the
-// census table meets.
 func (r *run) carries(n *node, c *call) (bool, string) {
 	for _, kept := range r.keepingOf(n).calls[c] {
 		if kept.Site.Kind != 0 && r.carry.holds(n, kept.Site) {
@@ -191,7 +138,6 @@ func (r *run) carries(n *node, c *call) (bool, string) {
 	return true, ""
 }
 
-// holds reports whether the census table meets need of a use in n.
 func (carry *carrying) holds(n *node, need program.NeedRead) bool {
 	if len(need.Helpers) > 0 && !slices.ContainsFunc(need.Helpers, func(helper string) bool { _, named := carry.helpers[helper]; return !named }) {
 		return true
@@ -209,7 +155,6 @@ func (carry *carrying) holds(n *node, need program.NeedRead) bool {
 	return named
 }
 
-// needText says what need asks of the census table.
 func needText(need program.NeedRead) string {
 	var parts []string
 	if len(need.Helpers) > 0 {
@@ -221,7 +166,6 @@ func needText(need program.NeedRead) string {
 	return strings.Join(parts, ", or ")
 }
 
-// siteTable is the field of Census that names a site of kind.
 func siteTable(kind program.SiteKind) string {
 	switch kind {
 	case program.TranslationSite:
@@ -232,9 +176,6 @@ func siteTable(kind program.SiteKind) string {
 	return "Results"
 }
 
-// callRuns is what a call runs itself, apart from what it is passed: the functions the call names
-// or the value it runs through holds (own), the parameters of its caller it runs through (params),
-// and the functions each argument passes, by the argument's index (arguments).
 type callRuns struct {
 	own       map[*node]bool
 	params    []int
@@ -242,7 +183,6 @@ type callRuns struct {
 	arguments map[int]funcs
 }
 
-// runsOf reads c's runs, once.
 func (r *run) runsOf(n *node, c *call) *callRuns {
 	if held, ok := r.carry.runs[c]; ok {
 		return held
@@ -273,11 +213,6 @@ func (r *run) runsOf(n *node, c *call) *callRuns {
 	return runs
 }
 
-// carryReach is what a judge's walk reaches along edges that carry: each function it counts as
-// reached, and each rule an at-call it counts names, with the codes it gives each; and dropped,
-// by name, each function and at-call rule a call that does not carry brings, with that call's
-// line of the answers record. names holds none of dropped: a call that drops a refusal is not
-// answered for by another call that reaches the same function, which can hand it another error.
 type carryReach struct {
 	reached map[*node]bool
 	names   map[string]bool
@@ -285,9 +220,6 @@ type carryReach struct {
 	dropped map[string][]string
 }
 
-// carrySpread is a judge's walk as the carry rule spreads along it: what each call runs on the
-// walk, each function a call of the walk runs, which counts only through that call, and the walk's
-// origins.
 type carrySpread struct {
 	w        *walk
 	callees  map[*call][]*node
@@ -295,17 +227,12 @@ type carrySpread struct {
 	origins  map[*node]bool
 }
 
-// spread is what a carry spread reaches from its seeds (carrySpread.from): each function along
-// edges that carry, each call of those functions that does not carry, once, and what each of
-// their calls that carries runs (carrySpread.targets), as passed held it when the call was read.
 type spread struct {
 	reached   map[*node]bool
 	uncarried []uncarriedCall
 	runs      map[*call][]*node
 }
 
-// uncarriedCall is a call of n's on a judge's walk that runs ran, or calls n's params, and does
-// not carry, for why.
 type uncarriedCall struct {
 	n   *node
 	c   *call
@@ -313,9 +240,6 @@ type uncarriedCall struct {
 	why string
 }
 
-// carried is what w reaches along edges that carry, read once; nothing where w's origin is reached
-// through an edge that does not carry (walk.cut). It keeps the faults and the answers record of
-// what it reaches on the run.
 func (w *walk) carried() *carryReach {
 	if w.reach != nil {
 		return w.reach
@@ -355,8 +279,6 @@ func (w *walk) carried() *carryReach {
 	return reach
 }
 
-// from is what seeds reach along edges that carry, with passed, the functions each parameter is
-// passed by a call that carries, which it grows (spread).
 func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) spread {
 	r := s.w.run
 	found := spread{reached: map[*node]bool{}, runs: map[*call][]*node{}}
@@ -427,11 +349,6 @@ func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) spread {
 	return found
 }
 
-// targets is what c, a call of n's that carries, runs: what it runs itself on the walk, and
-// through n's parameters what passed holds, the functions the calls that carry pass n there. The
-// walk reads a parameter as every function any call it came through passes (walk.paramCallees), a
-// call that does not carry among them, so the spread reads it off passed instead; where n is an
-// origin, whose parameters no call of the walk passes, it keeps the walk's reading.
 func (s carrySpread) targets(n *node, c *call, runs *callRuns, passed map[paramKey][]*node) []*node {
 	var through map[edge]bool
 	if s.w.args != nil {
@@ -453,8 +370,6 @@ func (s carrySpread) targets(n *node, c *call, runs *callRuns, passed map[paramK
 	return targets
 }
 
-// brings is what each, a call that does not carry, would reach along edges that carry if it
-// carried: what it would run (targets), with what it passes them, read off passed.
 func (s carrySpread) brings(each uncarriedCall, passed map[paramKey][]*node) map[*node]bool {
 	runs := s.w.run.runsOf(each.n, each.c)
 	seeds := s.targets(each.n, each.c, runs, passed)
@@ -471,8 +386,6 @@ func (s carrySpread) brings(each uncarriedCall, passed map[paramKey][]*node) map
 	return s.from(seeds, handed).reached
 }
 
-// names is the name of each function of reached, and each rule an at-call of one names where the
-// at-call's result is carried, with the codes the at-calls give each.
 func (s carrySpread) names(reached map[*node]bool) (map[string]bool, map[string][]code) {
 	names := map[string]bool{}
 	atCalls := map[string][]code{}
@@ -497,8 +410,6 @@ func (s carrySpread) names(reached map[*node]bool) (map[string]bool, map[string]
 	return names, atCalls
 }
 
-// droppedText says which calls that do not carry bring a function a walk reaches (lines, their
-// lines of the answers record), "" for none.
 func droppedText(lines []string) string {
 	if len(lines) == 0 {
 		return ""
@@ -507,13 +418,10 @@ func droppedText(lines []string) string {
 		"which can hand it another error: " + strings.Join(slices.Sorted(slices.Values(lines)), "; ")
 }
 
-// atCallRules is the rules an at-call names: the one place the carry rule reads them.
 func atCallRules(at atCall) []*node {
 	return at.rules
 }
 
-// stepCarries reports whether judgeStep's calls of its own func parameters, its call of the
-// route's judge, carry; true where it makes none.
 func (r *run) stepCarries(step *walk) bool {
 	for _, origin := range step.origins {
 		if origin == nil {
@@ -532,8 +440,6 @@ func (r *run) stepCarries(step *walk) bool {
 	return true
 }
 
-// uncarried keeps a line of the answers record for c, a call of n's that runs ran or calls n's
-// params and does not carry, for why, and answers it.
 func (r *run) uncarried(n *node, c *call, ran []*node, params []int, why string) string {
 	var names []string
 	for _, callee := range ran {
@@ -548,7 +454,6 @@ func (r *run) uncarried(n *node, c *call, ran []*node, params []int, why string)
 	return line
 }
 
-// callPlace is where c, a call of n's, is: "<path>:<line>".
 func (r *run) callPlace(n *node, c *call) string {
 	switch {
 	case n.api && c.expr != nil:
@@ -560,7 +465,6 @@ func (r *run) callPlace(n *node, c *call) string {
 	return n.name
 }
 
-// carryAt is a finding of the carry check about n, at c's place.
 func (r *run) carryAt(n *node, c *call, message string) finding {
 	found := finding{check: checkCarry, subject: n.function(), message: message}
 	switch {
@@ -572,12 +476,6 @@ func (r *run) carryAt(n *node, c *call, message string) finding {
 	return found
 }
 
-// carryFaultsOf keeps, for each function reach counts, the faults of its results of a part or an
-// interface the table does not name, of each place its results can change after a return, of a
-// context it derives with a cause or a value the table does not name, and of a parameter it is
-// passed a function in that it stores, returns or captures; and, for each Drops stop w met, of
-// each call it drops other than as a shared drop may. Each fault is of a function's own body, the
-// same whichever call reaches it, so one reading serves every call.
 func (r *run) carryFaultsOf(w *walk, reach *carryReach, passed map[paramKey][]*node) {
 	carry := r.carry
 	for _, n := range slices.SortedFunc(maps.Keys(reach.reached), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
@@ -654,7 +552,6 @@ func (r *run) carryFaultsOf(w *walk, reach *carryReach, passed map[paramKey][]*n
 	}
 }
 
-// rewriteText says how each can change a function's results after its return.
 func rewriteText(each carryPlace) string {
 	switch each.how {
 	case program.RewriteDeferred:
@@ -669,12 +566,6 @@ func rewriteText(each carryPlace) string {
 	return "the deferred call names " + each.name + ", which it returns and which can hold a refusal, and can change it after its return"
 }
 
-// carryFaults is every fault the judges' walks kept (carryFaultsOf, laterFaults), the faults of
-// each carry helper's returns, of each entry of the census table's carry part that names nothing,
-// of each translation's later call no judge's walk is held to (laterEntryFaults), of each code pin
-// of that part that no longer holds (pinFaults) and of each pin of a translation's Holds that no
-// longer holds (holdFaults); and it writes the answers record where CAPABILITY_CENSUS_CARRY_OUT
-// names a file.
 func (r *run) carryFaults() []finding {
 	faults := slices.Clone(r.carry.faults)
 	needs := map[program.SiteKind]map[SiteKey]bool{program.TranslationSite: {}, program.JoinSite: {}, program.ResultSite: {}}
@@ -765,8 +656,6 @@ func (r *run) carryFaults() []finding {
 	return faults
 }
 
-// helperNode is the function of package api a carry helper's name names: a declared function, or
-// the one literal a local of one is bound to ("<function>.<local>").
 func (r *run) helperNode(name string) *node {
 	if n := r.c.apiNode(name); n != nil {
 		return n
@@ -807,9 +696,6 @@ func (r *run) helperNode(name string) *node {
 	return r.c.byLit[literals[0]]
 }
 
-// helperFaults is the fault of each return of helper's own body that answers neither the
-// parameter itself in its error position nor a verdict in its first, and is no clause the table
-// names a translation.
 func (r *run) helperFaults(helper *node, translations map[SiteKey]bool) []finding {
 	sig := r.signatureOf(helper)
 	if sig == nil || sig.Results().Len() == 0 {
@@ -841,7 +727,6 @@ func (r *run) helperFaults(helper *node, translations map[SiteKey]bool) []findin
 	return faults
 }
 
-// signatureOf is n's signature, nil where the census holds neither n's declaration nor its literal.
 func (r *run) signatureOf(n *node) *types.Signature {
 	switch {
 	case n.object != nil:
@@ -853,10 +738,6 @@ func (r *run) signatureOf(n *node) *types.Signature {
 	return nil
 }
 
-// answersRefusal reports whether a result of fn can hold a refusal, or the census cannot read its
-// signature. A passed function that answers none, as a parameter whose type answers none
-// (ParameterUse.Answers), has nothing for a judge to carry: where its callee stores it, the judge
-// only loses its reach, which reports any rule it holds as unreached.
 func (r *run) answersRefusal(fn *node) bool {
 	sig := r.signatureOf(fn)
 	if sig == nil {
@@ -870,9 +751,6 @@ func (r *run) answersRefusal(fn *node) bool {
 	return false
 }
 
-// helperAnswers reports whether ret, a return of helper's, answers one of helper's parameters
-// itself in its error position (where its last result is an error), or in its first a verdict or
-// an at-call it is handed (a parameter of type *ruleAtCall), its only result included.
 func (r *run) helperAnswers(helper *node, ret *ast.ReturnStmt, errorLast bool) bool {
 	if len(ret.Results) == 0 {
 		return false

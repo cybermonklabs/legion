@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// The refusals each body makes (readRefusals, madeBy): an apiError literal with a code, a value of
-// a type a writer maps, a code a constructor returns, and a package-level error whose initializer
-// makes a refusal (readRefusalVars), read again until neither the constructors nor the mapped types
-// change.
-
-// readRefusals reads the refusals each body makes. A constructor is found only once the
-// constructors it returns are, and a type whose Unwrap returns a refusal, or whose Is or As matches
-// a mapped error (mapMatches), is mapped as that refusal only once the refusal is read, so the
-// bodies are read again until neither changes.
 func (r *reader) readRefusals(files []*ast.File) {
 	for _, name := range r.fixedWriters() {
 		for _, n := range r.named[name] {
@@ -62,7 +53,6 @@ func (r *reader) readRefusals(files []*ast.File) {
 	}
 }
 
-// fixedWriters is fixedWriters and each writer of handlerErrorWriters that takes no error.
 func (r *reader) fixedWriters() []string {
 	writers := slices.Clone(fixedWriters)
 	for _, name := range r.errorWriters {
@@ -75,10 +65,6 @@ func (r *reader) fixedWriters() []string {
 	return writers
 }
 
-// readRefusalVars adds each package-level error of the module whose initializer makes a refusal or
-// holds an error that makes one, pgx.ErrNoRows among them: package api's read from its syntax, any
-// other package's from its declared value (Package.Sentinels), read again while one is added, so
-// an alias of another such error is one wherever it is declared.
 func (r *reader) readRefusalVars(files []*ast.File) {
 	for changed := true; changed; {
 		changed = false
@@ -126,10 +112,6 @@ func (r *reader) readRefusalVars(files []*ast.File) {
 	}
 }
 
-// madeBy is every refusal n's own body makes: an api function's read from its syntax, any other's
-// from its summary, where a value of a type a writer maps, a conversion to one, and a use of a
-// package-level error a writer maps are its refusals; and each refusal it makes at a sink
-// (sinkMade).
 func (r *reader) madeBy(n *node) []made {
 	if n.api {
 		return append(r.madeIn(n, n.body), r.sinkMade(n)...)
@@ -163,10 +145,6 @@ func (r *reader) madeBy(n *node) []made {
 	return append(refusals, r.sinkMade(n)...)
 }
 
-// codeRef is what the census reads off a code expression: its codes, the index of the parameter
-// that holds it, or skip for a code read off the value a constructor returned in the same
-// function, which that constructor's refusal already holds; read marks the not-found of a value
-// use of pgx.ErrNoRows, or of an error that holds it, a stored row's rule wherever it is made.
 type codeRef struct {
 	codes []code
 	param int
@@ -186,8 +164,6 @@ func (c codeRef) withStatus(status int) codeRef {
 	return c
 }
 
-// madeIn is every refusal root makes, in n's own body (nil for a package-level initializer of
-// package api).
 func (r *reader) madeIn(n *node, root ast.Node) []made {
 	info := r.pass.TypesInfo
 	excluded := map[*ast.Ident]bool{}
@@ -253,8 +229,6 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 				record(x.Pos(), ref)
 			}
 		case *ast.UnaryExpr:
-			// The address of a local of an error type is a value of that type made here, as program.Sink
-			// reads it: a mapped type's refusal, and an apiError copy's code is one the census cannot read.
 			if ident, ok := ast.Unparen(x.X).(*ast.Ident); ok && x.Op == token.AND && !excluded[ident] {
 				if variable, ok := info.Uses[ident].(*types.Var); ok && !packageLevel(variable) {
 					if named := namedOf(variable.Type()); named != nil && types.Identical(variable.Type(), named) {
@@ -303,8 +277,6 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 	return refusals
 }
 
-// literalRefusal reads a composite literal: an apiError with a code, or a value of a type a writer
-// maps.
 func (r *reader) literalRefusal(n *node, literal *ast.CompositeLit) (codeRef, bool) {
 	if literal.Type == nil {
 		return codeRef{}, false
@@ -331,9 +303,6 @@ func (r *reader) literalRefusal(n *node, literal *ast.CompositeLit) (codeRef, bo
 	return codeRef{}, false
 }
 
-// classify reads a code expression of n's body (nil for a package-level initializer): a code of
-// apicode, a parameter of n, the code of a value a constructor returned in n, or one it cannot
-// read.
 func (r *reader) classify(n *node, expression ast.Expr) codeRef {
 	if variable := r.objectVar(expression); variable != nil {
 		if each, ok := r.codeOf(variable); ok {
@@ -353,7 +322,6 @@ func (r *reader) classify(n *node, expression ast.Expr) codeRef {
 	return codeRef{codes: []code{unreadable}, param: -1}
 }
 
-// constructed reports whether n's own body assigns local from a call of a constructor.
 func (r *reader) constructed(n *node, local *types.Var) bool {
 	found := false
 	ast.Inspect(n.body, func(visited ast.Node) bool {
@@ -379,8 +347,6 @@ func (r *reader) constructed(n *node, local *types.Var) bool {
 	return found
 }
 
-// constructs reports whether n makes a refusal and returns one on every path: its error result is
-// a refusal at each of its returns.
 func (r *reader) constructs(n *node) bool {
 	if n.object == nil || len(n.refusals) == 0 {
 		return false

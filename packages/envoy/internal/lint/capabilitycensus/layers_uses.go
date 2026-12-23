@@ -7,11 +7,6 @@ import (
 	"slices"
 )
 
-// readLayerUses reads each use of table and of a row's field in the non-test files: the table is
-// read only where readLayerLoop's loops define a row from it (defined) or measured by len, and a
-// row's field only called, so that what those loops run is the table's literal; each other use is a
-// fault. It takes each function of package api a file names but to call it or as a row's wrap
-// (wraps): one whose calls the census cannot list (passesLayer).
 func (r *reader) readLayerUses(files []*ast.File, table *types.Var, defined, wraps map[*ast.Ident]bool) {
 	info := r.pass.TypesInfo
 	fields := map[types.Object]string{}
@@ -65,11 +60,6 @@ func (r *reader) readLayerUses(files []*ast.File, table *types.Var, defined, wra
 	}
 }
 
-// readNextLayers reads each call package api makes of its own function's next-layer parameter
-// (nextLayer) as no call: the census walks the route's handler from the route table, and each layer
-// from routeLayerTable's rows. Where a function assigns a parameter each of its callers passes the
-// next layer in (passesLayer), each function the summary stores there stays a callee of the call,
-// and a value the census cannot name (namesLayer) makes the call a fault.
 func (r *reader) readNextLayers() {
 	for _, n := range r.all {
 		if !n.api {
@@ -105,10 +95,6 @@ func (r *reader) readNextLayers() {
 	}
 }
 
-// nextLayer reports whether param is a next-layer parameter: an http.HandlerFunc parameter of a
-// declared function of package api that the function never assigns, and that each call of the
-// function passes the next layer in (passesLayer). A parameter met again while it is read is none,
-// so functions that pass each other's parameters in a cycle pass no next layer.
 func (r *reader) nextLayer(param *types.Var) bool {
 	if state := r.layerTable.next[param]; state != layerUnread {
 		return state == layerNext
@@ -123,10 +109,6 @@ func (r *reader) nextLayer(param *types.Var) bool {
 	return next
 }
 
-// passesLayer reports whether each call of fn passes in its parameter param routeLayers' loop
-// handler, or the caller's own next-layer parameter. fn's calls are listed only where no package
-// but api names fn and api's non-test files name it but to call it only as a row's wrap: then each
-// call is one the program lists (callersOf), or routeLayers' loop's call of a row's wrap.
 func (r *reader) passesLayer(fn *node, param *types.Var) bool {
 	index := slices.Index(fn.params, param)
 	if index < 0 || fn.object == nil || fn.exported() || r.layerTable.taken[fn.object] {
@@ -164,9 +146,6 @@ func (r *reader) passesLayer(fn *node, param *types.Var) bool {
 	return true
 }
 
-// layerArgument is the argument of c, a call that runs fn, that fn's parameter index takes: c's
-// argument index, or the one after it where c passes fn's receiver first, as a call through a func
-// value or of a method expression does; nil where a variadic tail passes it.
 func (r *reader) layerArgument(fn *node, c *call, index int) ast.Expr {
 	if fn.object.Signature().Recv() != nil && r.passesReceiver(fn, c) {
 		index++
@@ -177,7 +156,6 @@ func (r *reader) layerArgument(fn *node, c *call, index int) ast.Expr {
 	return c.expr.Args[index]
 }
 
-// passesReceiver reports whether c passes fn's receiver as its first argument.
 func (r *reader) passesReceiver(fn *node, c *call) bool {
 	if r.calledFunc(c.expr) != nil {
 		selector, ok := ast.Unparen(c.expr.Fun).(*ast.SelectorExpr)
@@ -195,13 +173,6 @@ func (r *reader) passesReceiver(fn *node, c *call) bool {
 	return ok && signature.Params().Len() == fn.object.Signature().Params().Len()+1
 }
 
-// varWrite is a place that writes a variable, and the value it assigns: nil where the place assigns
-// no one value of its own (a step by ++ or --, the taking of its address, a range's, one of
-// several results, a declaration with no value, a write through it). defines marks the variable's
-// declaration, addressed the taking of its address, through which a callee can write it, and
-// through a write of what the variable holds rather than of the variable: a field, an element or
-// a pointee it names, assigned, stepped, ranged into or its address taken, and a method of it with
-// a pointer receiver, where the variable is no pointer.
 type varWrite struct {
 	at        token.Pos
 	value     ast.Expr
@@ -210,9 +181,6 @@ type varWrite struct {
 	through   bool
 }
 
-// varWrites is each place fn's body, its literals' among them, writes variable, a parameter or a
-// local of fn: an assignment, a step, a range into it, a declaration, the taking of its address,
-// or a write through it (varWrite.through).
 func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 	info := r.pass.TypesInfo
 	names := func(expression ast.Expr) bool {
@@ -273,9 +241,6 @@ func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 	return writes
 }
 
-// holdsPart reports whether target names a field, an element or a pointee of what variable holds:
-// a selection of a field, an index or a dereference whose operand is variable, or such a part of
-// it, in turn.
 func (r *reader) holdsPart(target ast.Expr, variable *types.Var) bool {
 	info := r.pass.TypesInfo
 	for part := false; ; part = true {
@@ -297,8 +262,6 @@ func (r *reader) holdsPart(target ast.Expr, variable *types.Var) bool {
 	}
 }
 
-// pointerMethod reports whether selector names a method with a pointer receiver of a value that is
-// no pointer, whose call takes the value's address.
 func pointerMethod(info *types.Info, selector *ast.SelectorExpr) bool {
 	selection := info.Selections[selector]
 	if selection == nil || selection.Kind() != types.MethodVal {
@@ -313,15 +276,10 @@ func pointerMethod(info *types.Info, selector *ast.SelectorExpr) bool {
 	return pointerReceiver && !pointerValue
 }
 
-// assigned reports whether fn writes variable itself other than by its declaration or by taking
-// its address.
 func (r *reader) assigned(fn *node, variable *types.Var) bool {
 	return slices.ContainsFunc(r.varWrites(fn, variable), func(write varWrite) bool { return !write.defines && !write.addressed && !write.through })
 }
 
-// namesLayer reports whether value, a value fn assigns a parameter each of its callers passes the
-// next layer in, is one the census can name, as the summary names a store (storeFunc): nil, a
-// function named in place, or another next-layer parameter of fn.
 func (r *reader) namesLayer(fn *node, value ast.Expr) bool {
 	if value == nil {
 		return false
@@ -339,7 +297,6 @@ func (r *reader) namesLayer(fn *node, value ast.Expr) bool {
 	return r.functionValue(value) != nil
 }
 
-// handlerFunc reports whether t is net/http's HandlerFunc.
 func handlerFunc(t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	return ok && objectKey(named.Obj()) == "net/http.HandlerFunc"

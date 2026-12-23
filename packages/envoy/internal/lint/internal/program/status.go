@@ -216,36 +216,27 @@ type Returns struct {
 // element, and through a wrap of errors to what it wraps (fmt.Errorf's %w operands, errors.Join's
 // operands); any other value is unread.
 type Sink struct {
-	info     *types.Info
-	body     *ast.BlockStmt
-	params   []*types.Var
-	results  []*types.Var
-	recv     *types.Var
-	variadic bool
-	locals   map[*types.Var]*assignments
-	returned []Returns
-	read     bool
-	// funcReturned is FuncReturns, once read.
+	info         *types.Info
+	body         *ast.BlockStmt
+	params       []*types.Var
+	results      []*types.Var
+	recv         *types.Var
+	variadic     bool
+	locals       map[*types.Var]*assignments
+	returned     []Returns
+	read         bool
 	funcReturned *[]Returns
-	// loops are the body's for and range statements, and jumps whether it holds a goto (reaches).
-	loops []ast.Node
-	jumps bool
-	// bodies, where ReadBodies sets it, answers the body of a function of the package.
-	bodies func(*types.Func) *ast.BlockStmt
-	// built is the statement of each QueryRow of the body that Built reads, once read.
-	built *[]ast.Expr
+	loops        []ast.Node
+	jumps        bool
+	bodies       func(*types.Func) *ast.BlockStmt
+	built        *[]ast.Expr
 }
 
-// assignments are the values a local takes in the body, or unread where it takes one the census
-// cannot follow.
 type assignments struct {
 	values []assigned
 	unread bool
 }
 
-// assigned is one value of a local: an expression, result index of a call, the zero value, an
-// element of the variadic parameter variadic - 1, which a range over it gives, or, for a func
-// value, an element of the slice, array or map element, which a range over it gives.
 type assigned struct {
 	value    ast.Expr
 	call     *ast.CallExpr
@@ -314,8 +305,6 @@ func (s *Sink) Sites() []StatusSite {
 	return sites
 }
 
-// statusField is "<path>.<type>.<field>" where target is an int field of a value with
-// net/http.ResponseWriter's methods, and "" for any other target.
 func (s *Sink) statusField(target ast.Expr) string {
 	selector, ok := ast.Unparen(target).(*ast.SelectorExpr)
 	if !ok {
@@ -470,8 +459,6 @@ func (s *Sink) FuncReturns() []Returns {
 	return returned
 }
 
-// returnedAs is where result index comes from at each of the body's returns, but its function
-// literals', read as as reads it, each origin once.
 func (s *Sink) returnedAs(index int, as valueKind) []Origin {
 	var from []Origin
 	add := func(origins ...Origin) {
@@ -532,7 +519,6 @@ func (s *Sink) StatusReturns(index int) []Origin {
 	return from
 }
 
-// sameOrigin reports whether x and y are one origin.
 func sameOrigin(x, y Origin) bool {
 	if x.Kind != y.Kind || x.Value != y.Value || x.Name != y.Name || x.Call != y.Call || x.At != y.At || x.Result != y.Result || x.Variadic != y.Variadic || x.Ended != y.Ended ||
 		x.Elements != y.Elements || x.Expr != y.Expr || x.Var != y.Var || len(x.Of) != len(y.Of) {
@@ -546,7 +532,6 @@ func sameOrigin(x, y Origin) bool {
 	return true
 }
 
-// valueKind is what a value Sink follows is: a status, a code, an error or a func value.
 type valueKind uint8
 
 const (
@@ -574,7 +559,6 @@ func (s *Sink) code(expression ast.Expr) Origin {
 	return either(s.values(expression, readsCode, map[*types.Var]bool{}))
 }
 
-// either is origins as one: the one it holds, or each of them, or none.
 func either(origins []Origin) Origin {
 	switch len(origins) {
 	case 0:
@@ -638,8 +622,6 @@ func (s *Sink) values(expression ast.Expr, as valueKind, seen map[*types.Var]boo
 		case *ast.CompositeLit:
 			return s.values(operand, as, seen)
 		case *ast.Ident:
-			// The address of a variable of a named error type is a value of that type alone, whatever
-			// the variable holds.
 			if name := errorTypeName(s.info.TypeOf(x)); name != "" {
 				return []Origin{{Kind: ReadBuilt, Name: name}}
 			}
@@ -654,7 +636,6 @@ func (s *Sink) values(expression ast.Expr, as valueKind, seen map[*types.Var]boo
 			case as == readsError && errorTypeName(value.Type) != "":
 				return []Origin{{Kind: ReadBuilt, Name: errorTypeName(value.Type)}}
 			case as == readsError && len(x.Args) == 1 && types.IsInterface(value.Type):
-				// A conversion to an interface keeps its operand's dynamic value.
 				return s.values(x.Args[0], as, seen)
 			case as == readsStatus && len(x.Args) == 1:
 				return s.values(x.Args[0], as, seen)
@@ -666,11 +647,6 @@ func (s *Sink) values(expression ast.Expr, as valueKind, seen map[*types.Var]boo
 	return unread
 }
 
-// builtError is lit, a composite literal of the named error type name, as a ReadBuilt. Where the type's
-// matching methods are of the forms unwraps reads, Value is 1 and Of holds what they match: the
-// value lit gives the field Unwrap returns (nil where lit leaves it out), and each package-level
-// error Is answers true for, as a ReadVar; with Value 0 the census reads the type's methods
-// itself.
 func (s *Sink) builtError(lit *ast.CompositeLit, name string, seen map[*types.Var]bool) Origin {
 	origin := Origin{Kind: ReadBuilt, Name: name}
 	named, _ := types.Unalias(s.info.TypeOf(lit)).(*types.Named)
@@ -704,11 +680,6 @@ func (s *Sink) builtError(lit *ast.CompositeLit, name string, seen map[*types.Va
 	return origin
 }
 
-// unwraps reads named's Unwrap, Is and As methods from the bodies of the package: field is the
-// field of its receiver Unwrap returns, where its body is that one return; targets are the
-// package-level variables Is answers true for, where its body is one return of target == V
-// comparisons joined by ||. ok is false where named has an As, an Unwrap or an Is of any other
-// form, or one whose body the sink cannot read.
 func (s *Sink) unwraps(named *types.Named) (field *types.Var, targets []*types.Var, ok bool) {
 	method := func(name string) (*types.Func, *ast.BlockStmt, bool) {
 		object, _, _ := types.LookupFieldOrMethod(types.NewPointer(named), true, named.Obj().Pkg(), name)
@@ -781,8 +752,6 @@ func (s *Sink) unwraps(named *types.Named) (field *types.Var, targets []*types.V
 	return field, targets, true
 }
 
-// unreadOf is expression as an unread origin, named by what it is and its type ("field
-// api.server.lastErr error", "call errors.New error", "recover any").
 func (s *Sink) unreadOf(expression ast.Expr) Origin {
 	what := "value"
 	switch x := ast.Unparen(expression).(type) {
@@ -828,9 +797,6 @@ func (s *Sink) unreadOf(expression ast.Expr) Origin {
 	return Origin{Kind: ReadUnread, Name: what}
 }
 
-// calledFunc is the function or method c names, as the type information resolves it, without the
-// type arguments it is instantiated with; nil for a call through a value, a conversion or a
-// builtin.
 func calledFunc(info *types.Info, c *ast.CallExpr) *types.Func {
 	var object types.Object
 	switch fun := withoutInstance(c.Fun).(type) {
@@ -862,7 +828,6 @@ func isInt(t types.Type) bool {
 	return ok && basic.Info()&types.IsInteger != 0
 }
 
-// intValue is a constant's value as an int, where it is an integer that fits one.
 func intValue(value constant.Value) (int, bool) {
 	if value.Kind() != constant.Int {
 		return 0, false

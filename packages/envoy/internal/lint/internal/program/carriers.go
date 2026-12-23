@@ -263,7 +263,6 @@ func recordUses(uses []parameterUse) []ParameterUse {
 	return recorded
 }
 
-// valueUse is ValueUse before the summary numbers the calls it names.
 type valueUse struct {
 	calls    []*call
 	hands    []handOn
@@ -271,10 +270,6 @@ type valueUse struct {
 	followed bool
 }
 
-// valueUses reads how holder's own body uses result of made, a function literal it holds or a
-// call of its own (ValueUse): made itself where it is one value, and each local of the body an
-// assignment or a declaration gives it, each use of such a local being one of made's. A call's
-// result its body discards is used nowhere.
 func (b *builder) valueUses(holder *node, made ast.Expr, result int) valueUse {
 	info := b.pass.TypesInfo
 	parents := b.parentsOf(holder)
@@ -408,16 +403,12 @@ func (b *builder) valueUses(holder *node, made ast.Expr, result int) valueUse {
 	return use
 }
 
-// recordValue writes use with the calls it names by their places in the recorded Calls
-// (recordUses).
 func recordValue(use valueUse) ValueUse {
 	held := recordUses([]parameterUse{{calls: use.calls, hands: use.hands, followed: use.followed}})[0]
 	returns := slices.Compact(slices.Sorted(slices.Values(use.returns)))
 	return ValueUse{Calls: held.Calls, Hands: held.Hands, Returns: returns, Followed: held.Followed}
 }
 
-// rangeCallOf is the call x, a range statement of n's own body, makes of the func value it ranges
-// over (RangeCall); nil where it ranges over any other value.
 func (n *node) rangeCallOf(x *ast.RangeStmt) *call {
 	for _, c := range n.calls {
 		if c.ranges == x {
@@ -427,10 +418,6 @@ func (n *node) rangeCallOf(x *ast.RangeStmt) *call {
 	return nil
 }
 
-// recordResults is Function.Results: how n's body uses each func result of each call it keeps,
-// but a call of a function outside the module (valueUses). The package's initialization keeps
-// none, since its body holds the calls of package-level declarations alone, whose results the
-// declarations store (Store).
 func (b *builder) recordResults(n *node) []ResultUse {
 	if n == b.initial {
 		return nil
@@ -454,7 +441,6 @@ func (b *builder) recordResults(n *node) []ResultUse {
 	return results
 }
 
-// callOf is n's call of expression, nil where expression is no call of n's own body.
 func (n *node) callOf(expression *ast.CallExpr) *call {
 	for _, c := range n.calls {
 		if c.expr == expression {
@@ -464,7 +450,6 @@ func (n *node) callOf(expression *ast.CallExpr) *call {
 	return nil
 }
 
-// parentsOf is the parent of each syntax node of n's body, its literals' included, read once.
 func (b *builder) parentsOf(n *node) map[ast.Node]ast.Node {
 	if n.parents == nil {
 		n.parents = parentsIn(n.body)
@@ -472,7 +457,6 @@ func (b *builder) parentsOf(n *node) map[ast.Node]ast.Node {
 	return n.parents
 }
 
-// parentsIn is the parent of each syntax node under root, function literals' included.
 func parentsIn(root ast.Node) map[ast.Node]ast.Node {
 	parents := map[ast.Node]ast.Node{}
 	var stack []ast.Node

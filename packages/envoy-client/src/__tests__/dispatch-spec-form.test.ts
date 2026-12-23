@@ -600,7 +600,6 @@ describe("dispatch spec-form", () => {
       `- claim v-one in verification.md version 1: ${LONG_SENTENCE}.`,
       "",
     ]);
-    // The command sends the two reads at once (coveredForms), so they arrive in either order.
     expect([...formReads()].sort()).toEqual([
       "/api/v1/artifacts/ACME-5-spec/spec-form",
       "/api/v1/artifacts/ACME-5-verification/spec-form",

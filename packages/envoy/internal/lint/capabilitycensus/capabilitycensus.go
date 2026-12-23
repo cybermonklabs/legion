@@ -101,9 +101,6 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 	}
 }
 
-// census is the reading of package api's test pass the rule judges; atCallRules are the rules each
-// ruleAtCallOf call names (readAtCalls); and written is what every walk of the writes reads alike,
-// built at the first (newWritesWalk).
 type checker struct {
 	*reader
 	files, tests []*ast.File
@@ -112,11 +109,6 @@ type checker struct {
 	written      *writeTables
 }
 
-// finding is one thing the rule reports: at a place of the pass's own files, or at site, a place
-// of another package's file, or at the package clause where it names neither. Its report begins
-// "<check>: <subject>: ", the check that found it and the function it is about (a literal's, the
-// declared function that holds it), so a test can hold a report to its check and its function
-// without its words.
 type finding struct {
 	at             token.Pos
 	site           report.Site
@@ -179,11 +171,8 @@ func judgePass(pass *analysis.Pass, table Census) error {
 	return nil
 }
 
-// heldOutVar names the file the census writes the holdings it finds to (Census.Held), for a
-// maintainer to read against each stop's reason.
 const heldOutVar = "CAPABILITY_CENSUS_HELD_OUT"
 
-// judge is everything the rule finds under census, and what each stop holds.
 func (c *checker) judge(table Census) ([]finding, holdings) {
 	var findings []finding
 	findings = append(findings, c.problems...)
@@ -234,7 +223,6 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	return findings, held
 }
 
-// apiNode is package api's declared function of name ("api.server.judgeStep").
 func (c *checker) apiNode(name string) *node {
 	for _, n := range c.named[name] {
 		if n.api {
@@ -244,11 +232,6 @@ func (c *checker) apiNode(name string) *node {
 	return nil
 }
 
-// stops resolves census over the program: the error and fixed writers' walk stops, the table's
-// walk and site stops, with the writers whose holdings Census.Held pins; and the faults of a form
-// the program no longer holds, of a site stop that counts none, or other than the refusals of its
-// code its function or literal makes, and of a stop keyed by a literal whose code it does not pin
-// (literalStops).
 func (c *checker) stops(table Census) (stops, []finding) {
 	var faults []finding
 	for _, name := range append(append(slices.Sorted(maps.Keys(table.StatusAnswerers)), fixedWriters...), program.AccessPredicates...) {
@@ -291,10 +274,6 @@ func (c *checker) stops(table Census) (stops, []finding) {
 	return stops{walk: walk, site: site, route: table.Routes, writers: writers, dropped: dropped}, faults
 }
 
-// staleOneRow is the fault of each one-row stop whose hash none of its function's statements a
-// one-row stop can pin has (program.StatementPin's OneRow), and of each that names another table
-// than its INSERT inserts into, at the function: a stop holds only the statement whose reading its
-// reason gives, so an edit of the statement fails until it is read again.
 func (c *checker) staleOneRow(oneRow map[string]map[string]OneRowStop) []finding {
 	var faults []finding
 	for _, name := range slices.Sorted(maps.Keys(oneRow)) {
@@ -333,9 +312,6 @@ func (c *checker) staleOneRow(oneRow map[string]map[string]OneRowStop) []finding
 	return faults
 }
 
-// rowPins is each statement of the function name's reads of one row a stop can pin
-// (program.StatementPin): an api function's read from its syntax, any other's from its summary
-// (program.Function.RowStatements).
 func (c *checker) rowPins(name string) []program.StatementPin {
 	var pins []program.StatementPin
 	for _, n := range c.named[name] {
@@ -344,8 +320,6 @@ func (c *checker) rowPins(name string) []program.StatementPin {
 	return pins
 }
 
-// rowStatements is each statement of n's reads of one row a stop can pin: package api's read from
-// its syntax, any other's from its summary.
 func (r *reader) rowStatements(n *node) []program.StatementPin {
 	switch {
 	case n.api:
@@ -360,7 +334,6 @@ func (r *reader) rowStatements(n *node) []program.StatementPin {
 	return nil
 }
 
-// pinHashes is the hash of each of pins.
 func pinHashes(pins []program.StatementPin) []string {
 	var held []string
 	for _, pin := range pins {
@@ -369,9 +342,6 @@ func pinHashes(pins []program.StatementPin) []string {
 	return held
 }
 
-// miscounted is the fault of a site stop of n's refusals of key that counts count where n's own
-// body makes another number of them, or that counts none: the walk drops every refusal of key n
-// makes, so a stop that counts fewer would drop a refusal its reason was not written for.
 func (c *checker) miscounted(n *node, key string, count int) []finding {
 	made := n.madeOf(key)
 	if made == count && count > 0 {
@@ -398,9 +368,6 @@ const (
 	overcountedAdvice = "set the stop's count (capabilitycensus.Stops) to the refusals it still makes, or take the stop off where it makes none"
 )
 
-// madeOf is how many places of n's own body make a refusal of key: a call of a constructor that
-// makes it on two paths is one place, and each refusal of a function read from its summary alone,
-// which holds no position, is a place of its own.
 func (n *node) madeOf(key string) int {
 	var places []token.Pos
 	made := 0
@@ -419,9 +386,6 @@ func (n *node) madeOf(key string) int {
 	return made
 }
 
-// declaredElsewhere reports whether a function of another package the census names, such as an
-// access predicate, is declared by a package of the pass's imports, though the program keeps none
-// of it: one no write calls refuses nothing.
 func (c *checker) declaredElsewhere(name string) bool {
 	pkg, member, ok := strings.Cut(name, ".")
 	if !ok || pkg == c.pass.Pkg.Name() {
@@ -430,7 +394,6 @@ func (c *checker) declaredElsewhere(name string) bool {
 	return slices.ContainsFunc(c.importedNamed(pkg), func(imported *types.Package) bool { return imported.Scope().Lookup(member) != nil })
 }
 
-// importedNamed is each package of the pass's imports, theirs included, whose name is pkg.
 func (c *checker) importedNamed(pkg string) []*types.Package {
 	var named []*types.Package
 	seen := map[string]bool{}
@@ -451,10 +414,6 @@ func (c *checker) importedNamed(pkg string) []*types.Package {
 	return named
 }
 
-// staleAt is a finding of check about a census entry that names name, a function by its package's
-// name and its name there, at the clause of the package of that name the program holds, or at
-// api's; a literal no longer at its place is found at the function that declares it, where that
-// function stands.
 func (c *checker) staleAt(name, check, message string) finding {
 	function := name
 	if where, ok := literalIn(name); ok {
@@ -476,7 +435,6 @@ func (c *checker) staleAt(name, check, message string) finding {
 	return finding{check: check, subject: name, message: message}
 }
 
-// findingAt is a finding of check about n, at n's declaration.
 func (c *checker) findingAt(n *node, check, message string) finding {
 	found := finding{check: check, subject: n.function(), message: message}
 	switch {
@@ -488,7 +446,6 @@ func (c *checker) findingAt(n *node, check, message string) finding {
 	return found
 }
 
-// function is the declared function n is, or the one that holds n where n is a literal.
 func (n *node) function() string {
 	if n.declaring != nil {
 		return n.declaring.name
@@ -499,7 +456,6 @@ func (n *node) function() string {
 	return n.name
 }
 
-// report reports each finding once, at its place.
 func (c *checker) report(findings []finding) {
 	seen := map[finding]bool{}
 	for _, each := range findings {
@@ -519,21 +475,17 @@ func (c *checker) report(findings []finding) {
 	}
 }
 
-// row is one covered route: its name, the declaration that mounts it and its handler.
 type row struct {
 	name    string
 	at      token.Pos
 	handler *node
 }
 
-// judge is the judge a declareCapabilityJudge call names for a route, and where it names it.
 type judge struct {
 	node *node
 	at   token.Pos
 }
 
-// rows is the table's row of each route the census covers: each going binding, and each mounted
-// non-GET /api/v2 route with a CLI binding; with the faults of an unread declaration or binding.
 func (c *checker) rows() ([]row, []finding) {
 	var findings []finding
 	for unread := range c.read.Table.Unread(routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldVersions, routes.FieldTestHook, routes.FieldOfINFRA979) {
@@ -606,7 +558,6 @@ func (c *checker) rows() ([]row, []finding) {
 	return rows, findings
 }
 
-// bindings reads the catalogue fact produced from the declarations WritesV2 returns.
 func (c *checker) bindings() ([]routes.Binding, []finding) {
 	table := c.read.Table.Bindings
 	if table == nil {
@@ -621,8 +572,6 @@ func (c *checker) bindings() ([]routes.Binding, []finding) {
 	return table.Rows, faults
 }
 
-// judges is the judge of each route a declareCapabilityJudge call of package api's non-test files
-// declares (routes.ReadJudges), and the faults of each call or option the census cannot read.
 func (c *checker) judges() (map[string]judge, []finding) {
 	declared, unread := routes.ReadJudges(c.pass, c.files)
 	judges := make(map[string]judge, len(declared))
@@ -636,8 +585,6 @@ func (c *checker) judges() (map[string]judge, []finding) {
 	return judges, faults
 }
 
-// judgeFaultMessage is how the census reports what routes.ReadJudges cannot read of a
-// declareCapabilityJudge call.
 func judgeFaultMessage(fault routes.JudgeFault) string {
 	switch fault.Kind {
 	case routes.JudgeArguments:
@@ -653,8 +600,6 @@ func judgeFaultMessage(fault routes.JudgeFault) string {
 	}
 }
 
-// bodyReads is each read of a step's body-named targets that a declareCapabilityJudge call gives
-// its route (readsBodyTargets), each once; judges holds the faults of the calls.
 func (c *checker) bodyReads() []*node {
 	declared, _ := routes.ReadJudges(c.pass, c.files)
 	var reads []*node

@@ -29,14 +29,6 @@ import (
 
 func rules(count int) string { return strings.Repeat("***\n\n", count) }
 
-// Every read of a resident room runs while the room's websocket peers write it. A walk of the live
-// tree takes no lock (YXmlFragment.Children), so a read that walks it beside a peer's update reads
-// that update halfway - a torn tree, or the process's death on a concurrent map read and write -
-// and under -race it is a data race. Each read below runs over and over while a peer types into
-// the document, until enough of its runs have overlapped one of the peer's updates (overlapping),
-// and must take the document's lock for its read or read a copy taken under it. A walk of the tree
-// meets a lock at each text it reads (YXmlText.ToDelta) and none in a run of rules, so the document
-// holds one long enough that a keystroke lands inside the walk.
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	t.Parallel()
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
@@ -272,9 +264,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 }
 
-// Cold reads never open a room. Another task can still append while they run, advancing the
-// stored stamp under cached hits and shared folds. The reader service must stay roomless and each
-// read must observe one complete stored state.
 func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

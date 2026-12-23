@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEachForeignKeyAStopRestsOnHolds holds the migrated schema to each foreign key a same-read
-// stop rests on (capabilitycensus.ForeignKeys): the referencing row the judge read keeps the row
-// the stopped read selects only while the named constraint is a validated foreign key from that
-// column to the key, whose delete action is NO ACTION or RESTRICT, which is checked at once and
-// not deferred, and whose column is NOT NULL where the code does not read it only on its non-null
-// branch.
 func TestEachForeignKeyAStopRestsOnHolds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -31,10 +25,6 @@ func TestEachForeignKeyAStopRestsOnHolds(t *testing.T) {
 	}
 }
 
-// TestEachControlFailsTheForeignKeyCheck runs the check on clones of the migrated schema whose
-// foreign key cascades a delete, or defers its check, and on a claim of a key the schema does not
-// hold: each must fail with the fault it makes, and each that changes the clone must pass on it
-// before its change.
 func TestEachControlFailsTheForeignKeyCheck(t *testing.T) {
 	t.Parallel()
 	keys := capabilitycensus.ForeignKeys()
@@ -108,9 +98,6 @@ func TestEachControlFailsTheForeignKeyCheck(t *testing.T) {
 	}
 }
 
-// foreignKeyRead reads the single-column foreign key of public.<$1>.<$2> to public.<$3>.<$4>: its
-// name, its delete action (pg_constraint.confdeltype), whether it is deferrable, whether its
-// column is NOT NULL, and whether it is validated.
 const foreignKeyRead = `
 	select c.conname, c.confdeltype::text, c.condeferrable, a.attnotnull, c.convalidated
 	from pg_constraint c
@@ -124,10 +111,6 @@ const foreignKeyRead = `
 	  and n.nspname = 'public' and t.relname = $1 and a.attname = $2
 	  and rn.nspname = 'public' and r.relname = $3 and ra.attname = $4`
 
-// foreignKeyFaults is each foreign key of keys that the database q reads does not hold as a stop
-// claims it: none from the column to the key, one whose delete action takes or changes the
-// referencing row with the row it references, one deferred past the statement, and one whose
-// column may be null where the code reads it on every branch.
 func foreignKeyFaults(ctx context.Context, q store.Queryer, keys []capabilitycensus.ForeignKey) ([]string, error) {
 	var faults []string
 	for _, key := range keys {

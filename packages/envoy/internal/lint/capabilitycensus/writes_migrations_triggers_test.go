@@ -14,7 +14,6 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 )
 
-// admittedWrites are the writes of Census.Resolution the tests of writeRunFaults admit.
 var admittedWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
 	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
@@ -24,13 +23,6 @@ var admittedWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Begin", Ordinal: 1}},
 }
 
-// A trigger the migrations leave on a table an entry of Census.Resolution writes, as their latest
-// create, rename and drop of it and of its table and columns leave it, reports where it can fire
-// on an entry's write and Census.Triggers does not name it: a trigger for each statement, the
-// default, an insert or a delete trigger, and an update trigger with no OF list or whose OF list
-// names a column the entry writes. An update trigger whose OF list names no such column, a
-// trigger on a table no entry writes, one dropped alone or with its table, and one named with the
-// code its reason reads are none; a name whose code moved, and a name of no such trigger, report.
 func TestTheMigrationsNameEachTriggerThatCanFireOnAnAdmittedWrite(t *testing.T) {
 	t.Parallel()
 	migration := `create function people_signin_epoch_advance() returns trigger language plpgsql as $$
@@ -75,12 +67,6 @@ create trigger steps_inserted after insert on steps for each row execute functio
 	})
 }
 
-// A rule the migrations leave on a table an entry of Census.Resolution writes reports, whatever it
-// does, unless Census.Triggers names it, and so does each table that takes the writes of such a
-// table, a partition or an inheritance child of it or of another such table, a foreign table's
-// among them, as their latest create, attach, inherit, detach, rename and drop leave them. A rule
-// or a child of a table no entry writes, a dropped rule, a detached partition, and a rule named
-// with the code its reason reads are none; a name of no such child reports.
 func TestTheMigrationsNameEachRuleAndChildOfAWrittenTable(t *testing.T) {
 	t.Parallel()
 	migration := `create rule people_audit as on update to people do also insert into audit values (new.email);
@@ -116,8 +102,6 @@ alter foreign table sessions_remote inherit user_sessions;`
 	})
 }
 
-// An entry of Census.Resolution that names its table with the schema public before it finds the
-// triggers, the rules and the children of that table, as one that names the table alone does.
 func TestASchemaQualifiedResolutionEntryFindsWhatRunsOnItsTable(t *testing.T) {
 	t.Parallel()
 	migration := auditedFunction + `
@@ -136,10 +120,6 @@ create table tokens_2026 partition of agent_tokens for values in ('a');`
 	})
 }
 
-// A trigger's pin holds the mode the latest alter of its table's enable or disable trigger leaves
-// it in: disabled, replica and always each pin apart from the mode a create gives, an enable gives
-// that mode back, and a disable of all or of the user triggers of its table disables it as a
-// disable of it by its name does.
 func TestATriggersPinHoldsItsEnabledMode(t *testing.T) {
 	t.Parallel()
 	created := auditedFunction + "\ncreate trigger tokens_inserted after insert on agent_tokens for each row execute function audited();\n"
@@ -177,9 +157,6 @@ func TestATriggersPinHoldsItsEnabledMode(t *testing.T) {
 	}
 }
 
-// A rule's pin holds the mode the latest alter of its table's enable or disable rule leaves it in:
-// disabled, replica and always each pin apart from the mode a create gives, and an enable gives
-// that mode back; a replace of the rule keeps its mode, as Postgres keeps it.
 func TestARulesPinHoldsItsEnabledMode(t *testing.T) {
 	t.Parallel()
 	const created = "create or replace rule tokens_quiet as on delete to agent_tokens do instead nothing;\n"
@@ -216,10 +193,6 @@ func TestARulesPinHoldsItsEnabledMode(t *testing.T) {
 	}
 }
 
-// A trigger on a partition or an inheritance child, at any depth, of a table an entry of
-// Census.Resolution writes reports by its own name where it can fire on such an entry's write, as
-// one on the entry's table does, and the child's pin holds no trigger on the child, so a trigger
-// created on it leaves that pin as it was.
 func TestATriggerOnAChildOfAWrittenTableReportsByItsOwnName(t *testing.T) {
 	t.Parallel()
 	children := auditedFunction + `
@@ -243,12 +216,6 @@ create trigger people_2026_a_deleted after delete on people_2026_a for each row 
 	}
 }
 
-// An alter of a table's enable or disable trigger, by the trigger's name, all or user, sets the
-// copy of each of its row triggers on each partition of the table, at any depth, as Postgres's
-// EnableDisableTrigger does, unless only names the table; an alter of a partition sets its copy of
-// a parent's row trigger; a partition attached later takes a copy in the mode the trigger has on
-// its parent; and none of this reaches a statement trigger or an inheritance child. The trigger's
-// pin holds the mode of each copy.
 func TestAnEnableOrDisableReachesThePartitionsAsPostgresSetsThem(t *testing.T) {
 	t.Parallel()
 	const tables = auditedFunction + `
@@ -304,9 +271,6 @@ create trigger sessions_inserted after insert on user_sessions for each row exec
 	}
 }
 
-// The reader names each table with its schema as tableName does, so an entry of
-// Census.Resolution that names other.agent_tokens finds what runs on that table, and not what runs
-// on public's agent_tokens.
 func TestAnEntryOfAnotherSchemaFindsWhatRunsOnItsTableAlone(t *testing.T) {
 	t.Parallel()
 	migration := auditedFunction + `
@@ -320,12 +284,8 @@ create trigger public_inserted after insert on public.agent_tokens for each row 
 	})
 }
 
-// auditedFunction is a migration's create of the function audited, which a trigger of the tests of
-// writeRunFaults runs.
 const auditedFunction = "create function audited() returns trigger language plpgsql as $$ begin insert into audit values (new.id); return new; end $$;"
 
-// pins is the code each of faults, faults of writeRunFaults, asks Census.Triggers to pin, by the
-// name it asks it to pin it under.
 func pins(faults []string) map[string]string {
 	codes := map[string]string{}
 	for _, fault := range faults {
@@ -341,8 +301,6 @@ func pins(faults []string) map[string]string {
 	return codes
 }
 
-// wantWriteRunFaults fails t unless writeRunFaults gives, for migration, the one migration of a
-// directory, writes and named, the faults that start with wants, in order.
 func wantWriteRunFaults(t *testing.T, migration string, writes []ResolutionWrite, named map[string]Trigger, wants []string) {
 	t.Helper()
 	faults := writeRunFaultsOf(t, migration, writes, named)
@@ -356,8 +314,6 @@ func wantWriteRunFaults(t *testing.T, migration string, writes []ResolutionWrite
 	}
 }
 
-// writeRunFaultsOf is what writeRunFaults gives for migration, the one migration of a directory,
-// writes and named; it fails t where readMigrations gives the migration a fault.
 func writeRunFaultsOf(t *testing.T, migration string, writes []ResolutionWrite, named map[string]Trigger) []string {
 	t.Helper()
 	dir := t.TempDir()
@@ -371,14 +327,6 @@ func writeRunFaultsOf(t *testing.T, migration string, writes []ResolutionWrite, 
 	return writeRunFaults(read, writes, named)
 }
 
-// migrationTrigger is a trigger the migrations leave, as the latest create, rename and drop of it,
-// of its table and of its columns leave it: its table and its name; the events it fires on
-// (CreateTrigStmt.Events); each column of its update's OF list, none where it has none; whether it
-// fires for each row, where it fires for each statement otherwise; its function, by name; its
-// statement; the mode the latest alter of its table's enable or disable trigger leaves it in
-// (triggerModes); the mode of its copy on each partition of its table, at any depth, where it is
-// not the one a create gives (enableTriggers); and, once readMigrations has read every
-// migration, the text of each definition of its function they leave.
 type migrationTrigger struct {
 	table, name, function, statement, enabled string
 	events                                    int32
@@ -387,9 +335,6 @@ type migrationTrigger struct {
 	row                                       bool
 }
 
-// triggerModes are the modes an alter of a table's enable or disable trigger sets
-// (pg_trigger.tgenabled): "" for the mode a create gives, where the trigger fires in a session
-// whose replication role is origin or local.
 var triggerModes = map[pg_query.AlterTableType]string{
 	pg_query.AlterTableType_AT_EnableTrig: "", pg_query.AlterTableType_AT_EnableTrigAll: "", pg_query.AlterTableType_AT_EnableTrigUser: "",
 	pg_query.AlterTableType_AT_EnableReplicaTrig: "replica", pg_query.AlterTableType_AT_EnableAlwaysTrig: "always",
@@ -397,28 +342,21 @@ var triggerModes = map[pg_query.AlterTableType]string{
 	pg_query.AlterTableType_AT_DisableTrigUser: "disabled",
 }
 
-// ruleModes are the modes an alter of a table's enable or disable rule sets
-// (pg_rewrite.ev_enabled), as triggerModes are a trigger's.
 var ruleModes = map[pg_query.AlterTableType]string{
 	pg_query.AlterTableType_AT_EnableRule: "", pg_query.AlterTableType_AT_EnableReplicaRule: "replica",
 	pg_query.AlterTableType_AT_EnableAlwaysRule: "always", pg_query.AlterTableType_AT_DisableRule: "disabled",
 }
 
-// The events a trigger fires on, as CreateTrigStmt.Events holds them (Postgres's pg_trigger.h).
 const (
 	triggerInsert = 1 << 2
 	triggerDelete = 1 << 3
 	triggerUpdate = 1 << 4
 )
 
-// key is trigger's table and name, "<table>.<trigger>".
 func (trigger migrationTrigger) key() string {
 	return trigger.table + "." + trigger.name
 }
 
-// fires reports whether trigger can fire on a write of columns of its table: it fires for each
-// statement, on an insert or a delete, or on an update with no OF list or one that names one of
-// columns.
 func (trigger migrationTrigger) fires(columns []string) bool {
 	switch {
 	case !trigger.row || trigger.events&(triggerInsert|triggerDelete) != 0:
@@ -429,9 +367,6 @@ func (trigger migrationTrigger) fires(columns []string) bool {
 	return false
 }
 
-// addLines adds to lines what a reason that leans on trigger reads: its statement, its mode and
-// that of its copy on each partition where it is not the one a create gives, and each definition
-// of its function.
 func (trigger migrationTrigger) addLines(lines map[string]bool) {
 	lines["trigger "+trigger.key()+" "+trigger.statement] = true
 	if trigger.enabled != "" {
@@ -445,8 +380,6 @@ func (trigger migrationTrigger) addLines(lines map[string]bool) {
 	}
 }
 
-// modeOn is the mode of trigger on table: its own where table is its table, else that of its copy
-// on table, a partition of its table.
 func (trigger migrationTrigger) modeOn(table string) string {
 	if table == trigger.table {
 		return trigger.enabled
@@ -454,7 +387,6 @@ func (trigger migrationTrigger) modeOn(table string) string {
 	return trigger.clones[table]
 }
 
-// withClone is trigger with its copy on partition in mode.
 func (trigger migrationTrigger) withClone(partition, mode string) migrationTrigger {
 	clones := maps.Clone(trigger.clones)
 	switch {
@@ -469,22 +401,14 @@ func (trigger migrationTrigger) withClone(partition, mode string) migrationTrigg
 	return trigger
 }
 
-// migrationRule is a rule the migrations leave on a table, as the latest create, rename and drop
-// of it and of its table leave it: its table, its name, its statement, and the mode the latest
-// alter of its table's enable or disable rule leaves it in (ruleModes).
 type migrationRule struct {
 	table, name, statement, enabled string
 }
 
-// key is rule's table and name, "<table>.<rule>".
 func (rule migrationRule) key() string {
 	return rule.table + "." + rule.name
 }
 
-// migrationChild is a table the migrations leave as a partition or an inheritance child of
-// another, as the latest create, attach, inherit, detach, rename and drop of it and of its parents
-// leave it: its name, each table whose writes it takes, each statement that made it a child, and
-// whether it is a partition, whose parent's row triggers Postgres copies onto it.
 type migrationChild struct {
 	table      string
 	parents    []string
@@ -492,14 +416,6 @@ type migrationChild struct {
 	partition  bool
 }
 
-// writeRunFaults is the fault of what runs where a write of a table an entry of writes
-// (Census.Resolution) writes runs, which the entry's table and columns do not show, each by its
-// name in named (Census.Triggers), each entry's table as resolutionTable names it: a trigger on
-// such a table, or on a table that takes its writes, that can fire on an entry's write (fires),
-// "trigger <table>.<trigger>"; a rule on such a table, whatever it does, "rule <table>.<rule>"; and
-// a table that takes the writes of such a table or of another such child, a partition or an
-// inheritance child, "child <table> of <parent>", each where named does not name it; one named
-// whose code is not what its entry pins; and an entry of named that names none of these.
 func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[string]Trigger) []string {
 	admitted := map[string][]ResolutionWrite{}
 	for _, write := range writes {
@@ -507,8 +423,6 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 			admitted[table] = append(admitted[table], write)
 		}
 	}
-	// roots is, for each table that takes the writes of a table of admitted or of another such
-	// table, each table of admitted whose writes it takes.
 	roots := map[string][]string{}
 	for changed := true; changed; {
 		changed = false
@@ -533,7 +447,6 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 			}
 		}
 	}
-	// unnamed is the fault of each name of runs where named does not name it, "" for none.
 	unnamed, codes := map[string]string{}, map[string]string{}
 	for _, trigger := range read.triggers {
 		tables := slices.Sorted(slices.Values(roots[trigger.table]))
@@ -611,17 +524,6 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 	return faults
 }
 
-// writeRuns reads, by Postgres's parser, a statement of a migration into state where it changes
-// what runs where a write of a table runs, each table by relationName: a create, a rename or a
-// drop of a trigger or of a rule; an alter of a table's enable or disable trigger or rule
-// (enableTriggers, ruleModes); a create of a partition or of an inheritance child, a foreign
-// table's among them, an attach, an inherit, a detach and a no inherit; a rename of a column,
-// whose triggers' OF lists keep to it; a rename of a table, whose triggers, rules and children keep
-// to it, or a drop of one, which drops its triggers and rules; a do block or a create of a
-// function, each statement of whose body it reads so (bodyTexts, standardTexts, bodyRuns). Every
-// attachment statement in a routine's body is kept with the routine, even if its relationship
-// already exists, until the routine is dropped or replaced; a rename moves its record.
-// It reports statements the parser cannot read, since their effects are unknown, and body faults.
 func (state migrationState) writeRuns(statement string) string {
 	tree, err := pgquery.Parse(statement)
 	if err != nil || len(tree.GetStmts()) != 1 {
@@ -637,7 +539,6 @@ func (state migrationState) writeRuns(statement string) string {
 		state.triggers[trigger.key()] = trigger
 	case *pg_query.Node_RuleStmt:
 		rule := migrationRule{table: relationName(node.RuleStmt.GetRelation()), name: node.RuleStmt.GetRulename(), statement: statement}
-		// Postgres's replace of a rule keeps its mode, where a replace of a trigger resets it.
 		rule.enabled = state.rules[rule.key()].enabled
 		state.rules[rule.key()] = rule
 	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateForeignTableStmt:
@@ -720,10 +621,6 @@ func (state migrationState) writeRuns(statement string) string {
 	return ""
 }
 
-// alterTable reads into state each command of statement, an alter of relation, that changes what
-// runs where a write of a table runs (writeRuns): an attach, which gives the partition a copy of
-// the parent's row triggers (clone), a detach, which takes those copies off, an inherit and a no
-// inherit, and an enable or a disable of a trigger (enableTriggers) or of a rule.
 func (state migrationState) alterTable(relation *pg_query.RangeVar, commands []*pg_query.Node, statement string) {
 	table := relationName(relation)
 	for _, command := range commands {
@@ -753,10 +650,6 @@ func (state migrationState) alterTable(relation *pg_query.RangeVar, commands []*
 	}
 }
 
-// enableTriggers sets to mode each trigger of table named name, each of its triggers where name
-// is "", as Postgres's EnableDisableTrigger does (trigger.c): its own, and the copy on table of
-// each row trigger of a table it is a partition of, at any depth. Unless only names table, where
-// recurse is false, a row trigger it sets sets its copy on each partition of table too.
 func (state migrationState) enableTriggers(table, name, mode string, recurse bool) {
 	owners := append([]string{table}, state.ancestors(table)...)
 	targets := []string{table}
@@ -779,11 +672,6 @@ func (state migrationState) enableTriggers(table, name, mode string, recurse boo
 	}
 }
 
-// clone gives partition, a partition of parent, and each partition of its own, a copy of each row
-// trigger on parent and on each table parent is a partition of, in the mode the trigger has on
-// parent, as Postgres's CloneRowTriggersToPartition does at an attach or a create of a partition
-// (tablecmds.c); where off is set, it takes those copies off, as DropClonedTriggersFromPartition
-// does at a detach.
 func (state migrationState) clone(partition, parent string, off bool) {
 	owners := append([]string{parent}, state.ancestors(parent)...)
 	targets := append([]string{partition}, state.partitions(partition)...)
@@ -802,8 +690,6 @@ func (state migrationState) clone(partition, parent string, off bool) {
 	}
 }
 
-// Possible routine effects can make a cycle even when the migrations' executed schema is acyclic.
-// One visited set bounds traversal and excludes the starting table from its own descendants.
 func (state migrationState) partitions(table string) []string {
 	found := []string{table}
 	visited := map[string]bool{table: true}
@@ -819,7 +705,6 @@ func (state migrationState) partitions(table string) []string {
 	return found[1:]
 }
 
-// ancestors is each table state holds table as a partition of, at any depth, the nearest first.
 func (state migrationState) ancestors(table string) []string {
 	var found []string
 	for inherited, ok := state.children[table]; ok && inherited.partition && len(inherited.parents) == 1; inherited, ok = state.children[inherited.parents[0]] {
@@ -831,8 +716,6 @@ func (state migrationState) ancestors(table string) []string {
 	return found
 }
 
-// inherit makes child take the writes of parent, by statement, as a partition where partition is
-// set, which gives it a copy of the parent's row triggers (clone).
 func (state migrationState) inherit(child, parent, statement string, partition bool) {
 	if state.attachments != nil {
 		link := childLink{child: child, parent: parent, partition: partition}
@@ -852,7 +735,6 @@ func (state migrationState) inherit(child, parent, statement string, partition b
 	}
 }
 
-// disinherit makes child take the writes of parent no more.
 func (state migrationState) disinherit(child, parent string) {
 	inherited, ok := state.children[child]
 	if !ok {
@@ -866,8 +748,6 @@ func (state migrationState) disinherit(child, parent string) {
 	state.children[child] = inherited
 }
 
-// renameTable moves the triggers, the rules, the children and the trigger copies of table from to
-// its new name, to.
 func (state migrationState) renameTable(from, to string) {
 	for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
 		trigger := state.triggers[key]
@@ -901,8 +781,6 @@ func (state migrationState) renameTable(from, to string) {
 	}
 }
 
-// dropTable takes off table's triggers and rules, the trigger copies on it and on its partitions,
-// which Postgres drops with it, and table as a child and as a parent.
 func (state migrationState) dropTable(table string) {
 	dropped := append([]string{table}, state.partitions(table)...)
 	for key, trigger := range state.triggers {
@@ -919,8 +797,6 @@ func (state migrationState) dropTable(table string) {
 	}
 }
 
-// qualifiedName is the name of the table names gives, a qualified name's parts, as tableName
-// names a table.
 func qualifiedName(names []string) string {
 	if len(names) >= 2 {
 		return tableName(names[len(names)-2], names[len(names)-1])
@@ -928,7 +804,6 @@ func qualifiedName(names []string) string {
 	return names[len(names)-1]
 }
 
-// nodeNames is the name each of nodes, String nodes of a parse tree, holds.
 func nodeNames(nodes []*pg_query.Node) []string {
 	names := make([]string, 0, len(nodes))
 	for _, node := range nodes {

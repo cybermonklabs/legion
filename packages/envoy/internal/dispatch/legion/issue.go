@@ -183,9 +183,6 @@ func (a *Admission) HoldReasonOf(key string) string {
 	return ""
 }
 
-// childStartHistoryStatement is ChildStartHistory's read of issue $1 of project $2: whether an
-// event or the daemon's phase observation ($4) shows it in flight ($3), done, or in a phase other
-// than $5, and whether an event moved it back to triage, backlog or icebox.
 const childStartHistoryStatement = `select exists (
 		select from events where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
 		and (payload->>'status' = any($3) or payload->>'status' = 'done')

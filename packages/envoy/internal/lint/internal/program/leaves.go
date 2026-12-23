@@ -39,7 +39,6 @@ func (p *Package) Leaving(site CensusSite) string {
 	return text
 }
 
-// errorType is the predeclared error, which HoldsError asks whether a type takes.
 var errorType = types.Universe.Lookup("error").Type()
 
 // HoldsError reports whether the type checker shows that a value of type t can hold an error: an
@@ -97,8 +96,6 @@ func holdsError(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// admitsError reports whether parameter's constraint admits a type that holds an error: error
-// satisfies it, or one of the types its terms name holds one.
 func admitsError(parameter *types.TypeParam, seen map[types.Type]bool) bool {
 	constraint, ok := parameter.Constraint().Underlying().(*types.Interface)
 	if !ok {
@@ -124,15 +121,12 @@ func admitsError(parameter *types.TypeParam, seen map[types.Type]bool) bool {
 	return false
 }
 
-// leaveSite is a LeavesError site before record names it in Strings.
 type leaveSite struct {
 	at          Pos
 	leaves      Leave
 	typ, target string
 }
 
-// readLeaves reads each LeavesError site of n's own body: a send and a panic of a value whose type
-// can hold an error.
 func (b *builder) readLeaves(n *node) {
 	info := b.pass.TypesInfo
 	add := func(at token.Pos, leaves Leave, t types.Type, target string) {
@@ -163,8 +157,6 @@ func (b *builder) readLeaves(n *node) {
 	}
 }
 
-// recordLeaves writes n's LeavesError sites beside census, its other census sites, in the order
-// of the body's source.
 func (b *builder) recordLeaves(n *node, census []CensusSite) []CensusSite {
 	if len(n.leaves) == 0 {
 		return census
@@ -178,10 +170,6 @@ func (b *builder) recordLeaves(n *node, census []CensusSite) []CensusSite {
 	return census
 }
 
-// leaveTarget names the channel a send is on: a package-level variable by its package's name and
-// its own, a local by its name, a field by its key (fieldNames), an element by what holds it and
-// its index where that is a constant, as the source writes the constant's value, a pointee by what
-// holds it, and any other expression as the source writes it.
 func (b *builder) leaveTarget(target ast.Expr) string {
 	info := b.pass.TypesInfo
 	switch x := ast.Unparen(target).(type) {
@@ -214,7 +202,6 @@ func (b *builder) leaveTarget(target ast.Expr) string {
 	return types.ExprString(target)
 }
 
-// typeText is t with each package named by its name.
 func typeText(t types.Type) string {
 	return types.TypeString(t, func(pkg *types.Package) string { return pkg.Name() })
 }

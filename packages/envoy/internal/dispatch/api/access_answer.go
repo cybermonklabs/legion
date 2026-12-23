@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -31,8 +30,7 @@ func (s *server) isAccessAccount(r *http.Request) bool {
 }
 
 func (s *server) accessAccountActor(caller model.Actor) bool {
-	return caller.Service != nil && caller.Owner == nil && caller.Credential != nil && caller.Credential.ServiceAccount &&
-		slices.Contains(s.deps.AccessAccounts, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return listsServiceAccount(caller, s.deps.AccessAccounts)
 }
 
 func (s *server) accessAccount(w http.ResponseWriter, r *http.Request) bool {

@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// How the walk of the writes judges a statement by its SQL: each reading of it, its receiver and
-// its SQL followed up the calls that place them (readings), the functions Postgres's scanner reads
-// it as calling (readSQL), a text built at run time that only Census.BuiltReads passes (unread),
-// and a write Census.Resolution admits (admits).
-
-// judgeStatements judges each statement the walk reached, on each path that places it.
 func (w *writesWalk) judgeStatements() {
 	for _, statement := range w.statements {
 		for _, reading := range w.readings(statement) {
@@ -28,8 +22,6 @@ func (w *writesWalk) judgeStatements() {
 	}
 }
 
-// reading is one path's reading of a statement: the function and the place its SQL is named at,
-// whether it is sent on the route's transaction, and its SQL, or each constant it may hold.
 type reading struct {
 	fn    *node
 	at    place
@@ -39,13 +31,7 @@ type reading struct {
 	texts []string
 }
 
-// readings is each reading of statement: its receiver and its SQL, where they are parameters of
-// its function, followed up each reached call of the function, a parameter of the caller further
-// up; a parameter no reached call places is sent off the transaction, and SQL no call places is
-// unread.
 func (w *writesWalk) readings(statement writeStatement) []reading {
-	// texts is the constants the SQL may hold, one to a line, so the state stays comparable: a
-	// collapsed text holds no line end.
 	type state struct {
 		fn, named *node
 		recv, sql int
@@ -124,7 +110,6 @@ func (w *writesWalk) readings(statement writeStatement) []reading {
 	return out
 }
 
-// judgeStatement judges one reading of statement.
 func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 	switch statement.kind {
 	case sendsBatch:
@@ -172,11 +157,6 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 	}
 }
 
-// judgeText judges text, one SQL a reading of statement sends. Beneath a stop, a text Postgres's
-// scanner and parser both read is an item of each relation it writes; a text the scanner does not
-// read, a write whose relation the parse does not name or whose table its code builds at run time,
-// and a text the parser does not read that holds a write's keyword, an item of a write the census
-// cannot read.
 func (w *writesWalk) judgeText(statement writeStatement, at reading, text string) {
 	if w.mode.holds() {
 		read, relations := w.readSQL(text), w.relations(text)
@@ -195,16 +175,12 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 	w.judgeRead(statement, at, strconv.Quote(text), text, w.readSQL(text))
 }
 
-// unprovenFault and unprovenAdvice end the report of a statement that calls what provenCall cannot
-// prove.
 const (
 	unprovenFault  = "which the census cannot show changes nothing outside the statement's transaction, as a call such as pg_current_xact_id's or setseed's does"
 	unprovenAdvice = "the capability route changes nothing, so call only a built-in readOnlyBuiltins names, with why it changes nothing, or a function " +
 		"of readOnlyFunctions, which the census proves from the migrations"
 )
 
-// judgeRead judges text, one SQL a reading of statement sends, which read reads and what names,
-// and reports whether it reported it.
 func (w *writesWalk) judgeRead(statement writeStatement, at reading, what, text string, read sqlRead) bool {
 	fault, advice := "", ""
 	switch {
@@ -249,10 +225,6 @@ func (w *writesWalk) judgeRead(statement writeStatement, at reading, what, text 
 	return fault != ""
 }
 
-// admitsTaking reports whether Census.Resolution admits statement, whose text takes a lock,
-// notifies, moves a sequence or sets the session, on this reading: as an entry of no table where
-// the text writes nothing, and where it writes, only as the entry of the one table it writes and
-// the columns it writes there (loneWrite), whose statement takes the lock with its write.
 func (w *writesWalk) admitsTaking(statement writeStatement, at reading, text string) bool {
 	if !keyedwrite.Writes(text) {
 		return w.admits(statement, at, "", nil)
@@ -261,37 +233,20 @@ func (w *writesWalk) admitsTaking(statement writeStatement, at reading, text str
 	return !runtimeTable(at.fn, text) && relations.table != "" && w.admits(statement, at, relations.table, relations.columns)
 }
 
-// sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
-// text calls (calledName), at each parenthesis provenCall reads as a call, each of those it calls
-// that provenCall cannot show changes nothing outside the statement's transaction (unproven), why
-// the census cannot read those, "" where it can, each name the text holds, an identifier or a
-// keyword no grammar reserves, once (names), and what it reads of the text's statements, each as
-// statementReads reads it: whether each only reads, whether a read-only transaction runs each as a
-// read or refuses it, and whether any begins or ends a transaction, or takes a lock or notifies.
 type sqlRead struct {
 	calls, unproven, names []string
 	unread                 string
 	statementRead
 }
 
-// statementRead is what statementReads reads of one statement.
 type statementRead struct {
 	reads, readOnly, control, locks bool
 }
 
-// takes reports whether read begins or ends a transaction, takes a lock, notifies, or calls a
-// function of lockingFunctions.
 func (read sqlRead) takes() bool {
 	return read.control || read.locks || slices.ContainsFunc(read.calls, lockingFunction)
 }
 
-// readSQL reads text, a statement's collapsed text, with Postgres's scanner, once for each text,
-// and adds the calls of each view it names (throughViews). The scanner reads it token by token,
-// where the parser reads whole statements: the text is the fold's (sqltext.Result.Text), which
-// stands each part built at run time by the string literals within it, so the parser cannot read
-// many a statement whose every token the scanner reads. The census cannot read the functions of a
-// text the scanner does not read, nor of one that holds a line comment: the collapsed text no
-// longer holds the line end that ends it, so the comment runs on over what follows it.
 func (w *writesWalk) readSQL(text string) sqlRead {
 	read, ok := w.scanned[text]
 	if !ok {
@@ -301,10 +256,6 @@ func (w *writesWalk) readSQL(text string) sqlRead {
 	return w.throughViews(read)
 }
 
-// throughViews is read with each call of each view it names that provenCall cannot prove
-// (Census.Views): a statement that reads a view runs the view's calls, which its text does not
-// show. A name is read as the view's wherever the text holds it, in any schema and as a column's
-// too.
 func (w *writesWalk) throughViews(read sqlRead) sqlRead {
 	var through []string
 	for _, name := range read.names {
@@ -318,8 +269,6 @@ func (w *writesWalk) throughViews(read sqlRead) sqlRead {
 	return read
 }
 
-// scanSQL is what Postgres's scanner reads of text (sqlRead), each call of a function of
-// functions (Census.ReadFunctions) read as proven.
 func scanSQL(text string, functions []string) (read sqlRead) {
 	const unscanned = "which Postgres's scanner does not read"
 	if !utf8.ValidString(text) {
@@ -370,9 +319,6 @@ func scanSQL(text string, functions []string) (read sqlRead) {
 	return read
 }
 
-// The first keyword of a statement that only reads, of one that writes a table, of DDL, of one
-// that begins or ends a transaction or a part of one (or one of controlPairs), and of one that
-// takes a lock or notifies; and lockClauses, a select's locking clauses.
 var (
 	readKeywords  = []pg_query.Token{pg_query.Token_SELECT, pg_query.Token_WITH, pg_query.Token_VALUES, pg_query.Token_TABLE}
 	writeKeywords = []pg_query.Token{pg_query.Token_INSERT, pg_query.Token_UPDATE, pg_query.Token_DELETE_P, pg_query.Token_MERGE, pg_query.Token_COPY}
@@ -386,18 +332,6 @@ var (
 		{pg_query.Token_FOR, pg_query.Token_SHARE}, {pg_query.Token_FOR, pg_query.Token_KEY, pg_query.Token_SHARE}}
 )
 
-// statementReads reads one statement, its tokens, past the block comments it holds. reads is
-// whether it only reads, a select, a with, a values or a table, past the parentheses it starts
-// with, that holds no write's keyword and no into, with which a select creates the table it names;
-// readOnly is whether a read-only transaction runs it as a read or refuses it whatever it names, as
-// Postgres refuses DDL and a select into there, of a temporary table too. Postgres runs a write
-// there where its table is temporary, which a name with no schema is once the session has made
-// one, so a write is neither, and nor is any other statement, such as a set, a prepare or a
-// listen. A statement that starts with a parameter, and holds no write's keyword, reads as a
-// select does: Postgres runs no such statement, and in a built text it is one a part built at run
-// time begins, which the statement's entry of Census.BuiltReads names, with why that part reads.
-// control is whether it begins or ends a transaction or a part of one, and locks whether it takes
-// a lock or notifies: a lock or a notify, or a select's locking clause anywhere in it.
 func statementReads(tokens []*pg_query.ScanToken) statementRead {
 	var kinds []pg_query.Token
 	for _, token := range tokens {
@@ -431,17 +365,10 @@ func statementReads(tokens []*pg_query.ScanToken) statementRead {
 	return read
 }
 
-// startsWith reports whether kinds starts with prefix.
 func startsWith(kinds, prefix []pg_query.Token) bool {
 	return len(kinds) >= len(prefix) && slices.Equal(kinds[:len(prefix)], prefix)
 }
 
-// calledName is the name of the function a parenthesis after tokens, tokens of text, calls, as
-// Postgres reads a call: the identifier, quoted or not, or the keyword before it, with only block
-// comments between, any schema's name coming before that one. It is "" where nothing stands there,
-// or a token that names no function (callsNothing); unread is the text of any other token there,
-// which the census reads neither as a name nor as no name, such as a Unicode-escaped identifier,
-// whose escapes it does not decode.
 func calledName(text string, tokens []*pg_query.ScanToken) (name, unread string) {
 	last := len(tokens) - 1
 	for last >= 0 && tokens[last].GetToken() == pg_query.Token_C_COMMENT {
@@ -456,8 +383,6 @@ func calledName(text string, tokens []*pg_query.ScanToken) (name, unread string)
 	return "", text[tokens[last].GetStart():tokens[last].GetEnd()]
 }
 
-// callsNothing are the tokens that name no function where a parenthesis follows them: a constant,
-// an operator, a parenthesis and a comma.
 var callsNothing = []pg_query.Token{
 	pg_query.Token_ICONST, pg_query.Token_FCONST, pg_query.Token_SCONST, pg_query.Token_USCONST, pg_query.Token_BCONST, pg_query.Token_XCONST,
 	pg_query.Token_Op, pg_query.Token_TYPECAST, pg_query.Token_DOT_DOT, pg_query.Token_COLON_EQUALS, pg_query.Token_EQUALS_GREATER, pg_query.Token_LESS_EQUALS,
@@ -466,29 +391,12 @@ var callsNothing = []pg_query.Token{
 	pg_query.Token_ASCII_40, pg_query.Token_ASCII_41, pg_query.Token_ASCII_44,
 }
 
-// namesNoCall are the tokens before a name, past its schema's, after which a parenthesis is no
-// call's: an alias's, a type's or a table's column or modifier list (as, ::, a from item's closing
-// parenthesis, with ordinality, into, table, copy, only), a common table expression's (with,
-// recursive), and a clause after an aggregate (a closing parenthesis before filter or over).
 var namesNoCall = []pg_query.Token{pg_query.Token_AS, pg_query.Token_TYPECAST, pg_query.Token_ASCII_41, pg_query.Token_ORDINALITY, pg_query.Token_INTO,
 	pg_query.Token_TABLE, pg_query.Token_COPY, pg_query.Token_ONLY, pg_query.Token_WITH, pg_query.Token_RECURSIVE}
 
-// grammarPairs are the keywords that, after the keyword before them, are a clause of Postgres's
-// grammar before a parenthesis, no call: on conflict, and order, group and partition by.
 var grammarPairs = [][2]pg_query.Token{{pg_query.Token_ON, pg_query.Token_CONFLICT}, {pg_query.Token_ORDER, pg_query.Token_BY},
 	{pg_query.Token_GROUP_P, pg_query.Token_BY}, {pg_query.Token_PARTITION, pg_query.Token_BY}}
 
-// provenCall reads the parenthesis tokens[open], of text. calls is whether it calls a function: it
-// calls none where nothing comes before it, where the name before it is a keyword Postgres's
-// grammar reads there itself (a reserved or a column-name keyword, unquoted and with no schema,
-// which no function can be named, or the second of grammarPairs), follows a token of namesNoCall,
-// or names a common table expression whose column list the parenthesis opens
-// (commonTableColumns), or where the parenthesis opens a common table expression's query after as
-// not materialized, where not before a call of a function named materialized cannot follow as.
-// proven is whether the function it calls is a built-in of readOnlyBuiltins, by its name alone or
-// in pg_catalog, or a function of functions (Census.ReadFunctions), by its name alone or in
-// public. Any other function the migrations create is neither, though it can write nothing, since
-// one can still take a lock or notify (priority_members_lock, the *_notify functions).
 func provenCall(text string, tokens []*pg_query.ScanToken, open int, functions []string) (calls, proven bool) {
 	at := previousToken(tokens, open)
 	if at < 0 {
@@ -521,14 +429,6 @@ func provenCall(text string, tokens []*pg_query.ScanToken, open int, functions [
 	return true, builtin && (schema == "" || schema == "pg_catalog") || slices.Contains(functions, called) && (schema == "" || schema == "public")
 }
 
-// commonTableColumns reports whether tokens[name], before the parenthesis tokens[open], names a
-// common table expression of a with list, past its first, whose column list that parenthesis
-// opens: the list closes before as, [not] materialized and the parenthesis of its query, and a
-// comma comes before the name, after the query of the list's common table expression before it,
-// and so on back to the with or the recursive that starts the list. A call can close before as
-// and a parenthesis too, a function's in a from list with its column definitions, so the name's
-// place in a with list is what tells them apart; a list whose query a search or a cycle clause
-// follows is read as no such list. The first's name follows with or recursive (namesNoCall).
 func commonTableColumns(tokens []*pg_query.ScanToken, name, open int) bool {
 	is := tokenIs(tokens)
 	after := nextToken(tokens, matchingParenthesis(tokens, open))
@@ -574,9 +474,6 @@ func commonTableColumns(tokens []*pg_query.ScanToken, name, open int) bool {
 	}
 }
 
-// matchingParenthesis is the index of the parenthesis of tokens that closes the one tokens[at]
-// opens, or opens the one it closes; len(tokens) where none does, which no token follows, and -1
-// where none does before it.
 func matchingParenthesis(tokens []*pg_query.ScanToken, at int) int {
 	step, depth := 1, 0
 	if tokens[at].GetToken() == pg_query.Token_ASCII_41 {
@@ -596,8 +493,6 @@ func matchingParenthesis(tokens []*pg_query.ScanToken, at int) int {
 	return at
 }
 
-// nextToken is the index of the first token of tokens after after that is no block comment,
-// len(tokens) where there is none.
 func nextToken(tokens []*pg_query.ScanToken, after int) int {
 	at := after + 1
 	for at < len(tokens) && tokens[at].GetToken() == pg_query.Token_C_COMMENT {
@@ -606,8 +501,6 @@ func nextToken(tokens []*pg_query.ScanToken, after int) int {
 	return at
 }
 
-// previousToken is the index of the last token of tokens before before that is no block
-// comment, -1 where there is none.
 func previousToken(tokens []*pg_query.ScanToken, before int) int {
 	at := before - 1
 	for at >= 0 && tokens[at].GetToken() == pg_query.Token_C_COMMENT {
@@ -616,16 +509,12 @@ func previousToken(tokens []*pg_query.ScanToken, before int) int {
 	return at
 }
 
-// tokenIs tests tokens: whether the token at an index is one of kinds, false where tokens holds
-// none there.
 func tokenIs(tokens []*pg_query.ScanToken) func(at int, kinds ...pg_query.Token) bool {
 	return func(at int, kinds ...pg_query.Token) bool {
 		return at >= 0 && at < len(tokens) && slices.Contains(kinds, tokens[at].GetToken())
 	}
 }
 
-// tokenName is the name token, an identifier or a keyword of text, names: a quoted identifier's
-// within its quotes.
 func tokenName(text string, token *pg_query.ScanToken) string {
 	word := text[token.GetStart():token.GetEnd()]
 	if unquoted, quoted := strings.CutPrefix(word, `"`); quoted {
@@ -634,22 +523,10 @@ func tokenName(text string, token *pg_query.ScanToken) string {
 	return word
 }
 
-// lockingFunction reports whether name is a function of lockingFunctions.
 func lockingFunction(name string) bool {
 	return slices.Contains(lockingFunctions, name)
 }
 
-// sqlRelations is what Postgres's parser reads of the relations a statement's text writes and
-// reads (relationsOf). parsed is whether the parser reads the text. writes is each relation an
-// insert, an update, a delete, a merge, a truncate, a copy from and a select into (a create table
-// as among them) writes, as relationName names it, and each writing SQL function the text calls
-// ("<name>()"); unnamed is whether such a write names no relation. reads is each relation the text
-// names (a RangeVar), a write's own among them, but where a common table expression stands for the
-// name: one with no schema, within the with that defines it, past the expressions before it in a
-// list that is not recursive. table and columns are the one table a lone insert or update that
-// writes nothing else writes, the statement itself or the one expression of its select's with
-// that writes, and the columns it writes, sorted, as the trace test of package api reads them; ""
-// for any other text.
 type sqlRelations struct {
 	parsed, unnamed bool
 	writes, reads   []string
@@ -657,8 +534,6 @@ type sqlRelations struct {
 	columns         []string
 }
 
-// relations is what Postgres's parser reads of text, a statement's collapsed text, once for each
-// text under the checker (relationsOf).
 func (w *writesWalk) relations(text string) sqlRelations {
 	read, ok := w.c.written.parsed[text]
 	if !ok {
@@ -668,7 +543,6 @@ func (w *writesWalk) relations(text string) sqlRelations {
 	return read
 }
 
-// relationsOf reads text with Postgres's parser, from its typed tree (sqlRelations).
 func relationsOf(text string) (read sqlRelations) {
 	if !utf8.ValidString(text) {
 		return sqlRelations{}
@@ -692,12 +566,10 @@ func relationsOf(text string) (read sqlRelations) {
 		if !slices.Contains(read.writes, name) {
 			read.writes = append(read.writes, name)
 		}
-		// Postgres reads a write's relation as a table, whatever common table expression holds its name.
 		if !slices.Contains(read.reads, name) {
 			read.reads = append(read.reads, name)
 		}
 	}
-	// hiding is the name of each common table expression the with lists around message define.
 	var visit func(message protoreflect.Message, hiding []string)
 	visit = func(message protoreflect.Message, hiding []string) {
 		switch x := message.Interface().(type) {
@@ -767,13 +639,10 @@ func relationsOf(text string) (read sqlRelations) {
 	return read
 }
 
-// relationName is relation's name as the census names a table (tableName).
 func relationName(relation *pg_query.RangeVar) string {
 	return tableName(relation.GetSchemaname(), relation.GetRelname())
 }
 
-// tableName is the table name in schema as the census names a table: with its schema before it,
-// but the schema public. Census.Resolution's tables are read by the same rule (resolutionTable).
 func tableName(schema, name string) string {
 	if schema == "" || schema == "public" {
 		return name
@@ -781,8 +650,6 @@ func tableName(schema, name string) string {
 	return schema + "." + name
 }
 
-// resolutionTable is the table of write, an entry of Census.Resolution, as the census names a
-// table (tableName), where the entry names its schema before it.
 func resolutionTable(write ResolutionWrite) string {
 	if schema, name, qualified := strings.Cut(write.Table, "."); qualified {
 		return tableName(schema, name)
@@ -790,10 +657,6 @@ func resolutionTable(write ResolutionWrite) string {
 	return write.Table
 }
 
-// loneWrite is the table read's one write writes and the columns it writes, sorted, where tree is
-// one insert, with the columns it lists and those its on conflict's update sets, or one update,
-// with those it sets, or one select whose with holds such an insert or update as its one
-// expression that writes; "" for any other tree.
 func loneWrite(tree *pg_query.ParseResult, read sqlRelations) (string, []string) {
 	if len(tree.GetStmts()) != 1 || read.unnamed || len(read.writes) != 1 {
 		return "", nil
@@ -830,9 +693,6 @@ func loneWrite(tree *pg_query.ParseResult, read sqlRelations) (string, []string)
 	return read.writes[0], slices.Compact(columns)
 }
 
-// scannedWrite reports whether Postgres's scanner reads in text, whose parse the census cannot
-// read, a keyword of a statement that writes a table (writeKeywords, truncate); an update of a
-// locking clause or an on conflict among them, which it cannot tell apart without the parse.
 func scannedWrite(text string) (writes bool) {
 	defer func() {
 		if recover() != nil {
@@ -848,16 +708,8 @@ func scannedWrite(text string) (writes bool) {
 	})
 }
 
-// postgresMajors are the major versions of Postgres whose documentation each entry of
-// readOnlyBuiltins was read against: each the Dispatch server's database can run
-// (TestEachBuiltinIsReadForThePostgresDispatchRuns).
 var postgresMajors = []string{"16", "17", "18"}
 
-// readOnlyBuiltins are the built-in functions a statement the capability route sends may call,
-// each with why it changes nothing outside the statement: it computes its result from its
-// arguments, its rows or the transaction's start alone, so Postgres runs it in a read-only
-// transaction, assigns that transaction no id, and leaves no state of the session or the cluster
-// behind. Each was read against the documentation of each major of postgresMajors.
 var readOnlyBuiltins = map[string]string{
 	"array_agg":                 "an aggregate: its rows' values gathered into one array",
 	"array_remove":              "its array argument less each element equal to its second argument",
@@ -895,17 +747,8 @@ var readOnlyBuiltins = map[string]string{
 	"unnest":      "the rows of its array arguments' elements",
 }
 
-// viewCalls are the views the migrations create (Census.Views), each with each call of its query,
-// and of each view it reads, that provenCall cannot prove, none where it makes none, as the latest
-// migration to define it leaves it (TestViewCallsAreTheMigrations).
 var viewCalls = map[string][]string{"graph_edges": {}, "merge_window_current_file_lists": {}}
 
-// readOnlyFunctions are the functions the migrations create that the census proves change
-// nothing outside the statement that calls them (Census.ReadFunctions), sorted: each definition
-// of the name the migrations leave is written in SQL with no SET clause, its body's every
-// statement only reads, takes no lock and calls only what provenCall proves, these functions
-// included, and no function Postgres or an extension the migrations create defines has its name,
-// which a call by the name alone could resolve to (TestViewCallsAreTheMigrations).
 var readOnlyFunctions = []string{
 	"artifact_version_search", "backlink_ask_of_part", "block_pointer_targets", "block_ref_listed", "check_states_issue_repo", "decisions_documents",
 	"issue_embedding_spec", "issue_embedding_text", "meaning_vectors_owner", "meaning_vectors_partition_name", "merge_bot_claimed_issue",
@@ -913,11 +756,6 @@ var readOnlyFunctions = []string{
 	"session_clause_visible", "user_threads_login",
 }
 
-// runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds
-// at run time (program.Function.RuntimeWrites): the fold reads a part that has no text as nothing,
-// so the word after such a table (an update's alias, a delete's where) would read as the table.
-// A write is matched by its verb and the text after its table up to the first part built at run
-// time.
 func runtimeTable(fn *node, text string) bool {
 	if fn == nil || fn.fn == nil {
 		return false
@@ -931,10 +769,6 @@ func runtimeTable(fn *node, text string) bool {
 	return false
 }
 
-// admits reports whether Census.Resolution admits statement on this reading: its site is an
-// entry's, which the walk from the handler reaches and no judge's does, and what it writes is the
-// entry's table, as resolutionTable names it and the parse names table, and columns, or nothing
-// for an entry of no table.
 func (w *writesWalk) admits(statement writeStatement, at reading, table string, columns []string) bool {
 	if w.mode.holds() {
 		return false
@@ -944,8 +778,6 @@ func (w *writesWalk) admits(statement writeStatement, at reading, table string, 
 			continue
 		}
 		if w.judged[statement.fn] || w.judged[at.fn] {
-			// The judge's reach reports the statement; the entry is still the resolution's own
-			// where the handler's walk reaches it too.
 			w.resolved[index] = w.resolved[index] || w.fromHandler(at.fn, map[*node]bool{})
 			return false
 		}
@@ -955,10 +787,6 @@ func (w *writesWalk) admits(statement writeStatement, at reading, table string, 
 	return false
 }
 
-// fromHandler reports whether the walk from the handler reaches n other than through judgeStep, a
-// judge or a body read, where the judges' walks begin. Those walks run first and the handler's
-// enters no function they reached, so a function a judge reached is the handler's too where a call
-// of it is in a function the handler's own walk reaches.
 func (w *writesWalk) fromHandler(n *node, seen map[*node]bool) bool {
 	if !w.judged[n] {
 		return w.reached[n]
@@ -977,10 +805,6 @@ func (entry ResolutionWrite) writes() string {
 	return entry.Table + " (" + strings.Join(entry.Columns, ", ") + ")"
 }
 
-// uncommented is text less the block comments it starts with. Only those are cut: no string
-// literal can be open at the start of a statement, so a comment there runs to its own end, the
-// comments nested in it included, as Postgres reads it. A comment anywhere else stays, and so
-// does a line comment, whose end the collapsed text no longer holds.
 func uncommented(text string) string {
 	text = strings.TrimSpace(text)
 	for strings.HasPrefix(text, "/*") {
@@ -993,8 +817,6 @@ func uncommented(text string) string {
 	return text
 }
 
-// commentEnd is the index just past the end of the block comment text starts with, -1 where it
-// does not end.
 func commentEnd(text string) int {
 	depth := 0
 	for index := 0; index+1 < len(text); index++ {

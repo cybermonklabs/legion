@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestAStatusChangeOutsideTheRulesProjects asks the capability route about a close with
-// include_children of a parent and its child in brokerTestProject, and makes the call: with the
-// parent-status rule in no project, and with it in privateTestProject alone, where the call
-// cannot meet the rule. Each verdict must be one the call decides.
 func TestAStatusChangeOutsideTheRulesProjects(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

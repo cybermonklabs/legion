@@ -306,15 +306,8 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	return decision, nil
 }
 
-// controllerP0Lock is controllerP0SessionSelect under a share lock of the binding's row, the read
-// a PATCH rechecks the binding with in its write phase (recheckPatchP0).
 const controllerP0Lock = controllerP0SessionSelect + ` for share`
 
-// recheckPatchP0 rechecks, through read on q, the controller binding a PATCH relies on
-// (decidePatchP0). The write reads it with controllerP0Lock, which waits for any concurrent
-// publication or clear: READ COMMITTED rechecks the session after the wait, and a match holds the
-// binding until the patch commits. A capability check reads it with controllerP0SessionSelect,
-// since its read-only transaction may take no lock.
 func recheckPatchP0(ctx context.Context, q queryer, read string, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
 	if decision == patchP0NoController {
 		return "", nil

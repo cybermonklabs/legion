@@ -20,41 +20,6 @@ type ShortID struct {
 	Prefix string
 }
 
-// ResolvePrefixes is ResolvePrefix for many short ids at once. The read that resolves a set of
-// references (GET /api/v1/reference-targets) uses it, so that a set costs one statement per kind
-// of item, two for the blocks of a document, and not a statement per short id. It reads one
-// statement for each kind that the ids name, however many ids and owners they hold: the asks,
-// the comments, the messages, the documents, the blocks of the latest indexed version of a
-// document, and the blocks of a version that a reference pins, which are read from other tables.
-// A kind that no id names costs no statement, so a set of no id costs none. For each id, the
-// statement reads the candidates that the query of ResolvePrefix reads for that id alone: the
-// same range on the uuid key or the same match on the block id, the same owner, the same
-// visibility predicate for who, the same order, and at most prefixCandidateLimit of them. Each
-// id is then answered by the rule that ResolvePrefix answers by (choosePrefixCandidate), so an
-// id names the same item through either function for the same reader.
-//
-// It answers for who, as ResolvePrefix does: an item who may not see is no candidate, its
-// kind's own predicate bound into the statement of that kind ahead of its limit (VisibleKind,
-// through queryArgs.andVisible). So an id that such an item alone carries names nothing, and an
-// id that it shares with one item who may see names that item and is not ambiguous. A nil who
-// is no person and reads every item. A candidate the credential does not see is also left out
-// before the limit (Viewer.Projects, queryArgs.andReads).
-//
-// The first answer, whole, holds the one item that each id names, under that id. An id that
-// nothing carries has no entry. Nor has an id that ResolvePrefix answers as no match without a
-// query: a prefix that mentions.IsIDPrefix refuses or that can start no uuid, a kind that it does
-// not know, and a scope that the kind cannot have. The second answer, ambiguous, is true for
-// each id that two items or more carry, which has no entry in whole: where ResolvePrefix
-// refuses such an id with ErrPrefixAmbiguous, this function answers it under its own id and
-// answers every other id of the call too. ambiguous is nil when no id is ambiguous. An id that
-// ids holds twice is read once.
-//
-// viewer is read for its Projects and its Origins, the server's, whose dashboard URLs a first line
-// cuts around (FirstLine), as ResolvePrefix reads them. A short message id in a reference always
-// names the issue of its message (PrefixScope), so a message is resolved within its issue alone.
-// Thus no direct message is ever a candidate, and this function reads neither Human nor Session,
-// the part of ResolvePrefix that decides which session can read the first line of a direct
-// message. A message id whose scope names no issue is no match.
 func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID) (whole map[ShortID]Candidate, ambiguous map[ShortID]bool, err error) {
 	var asks, comments, messages, documents, latest, pinned, order []ShortID
 	seen := make(map[ShortID]bool, len(ids))
@@ -245,14 +210,6 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 	return rows.Err()
 }
 
-// blockShortIDCandidates reads into found, under each of ids, the blocks of its document that
-// its prefix names, in block id order, as blockPrefixCandidates reads them for one id. Without
-// pinned, every id is of the latest indexed version of its document, whose blocks
-// document_blocks holds. With pinned, every id is of the version that its reference pins, whose
-// blocks are the ids that document_block_texts records a text of at or before that version, the
-// latest of those texts each, and none at all unless a block-aware build indexed that version.
-// A block who may not see is none of them, at its node's id, the document's ref_key, '#' and the
-// block id, whichever version names it.
 func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
@@ -317,9 +274,6 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 	return rows.Err()
 }
 
-// shortIDRanges is, for each of ids, the uuid range that its prefix names (uuidRange) and the
-// issue that its scope names, "" for none. Every prefix of ids can start a uuid
-// (ResolvePrefixes).
 func shortIDRanges(ids []ShortID) (lows, highs, issues []string) {
 	lows, highs, issues = make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for index, id := range ids {

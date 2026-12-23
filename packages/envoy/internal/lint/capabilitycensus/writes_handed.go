@@ -11,24 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// What a call outside the module that the walk passes runs of the values of the module it is
-// handed, or that a value it is handed holds (program.Handed): the methods methodsRun narrows it
-// to, or every exported method of each value's type. The call is read where the program summary
-// keeps it, or from package api's syntax: a value it hands as itself, or holds through a pointee,
-// an element, a key, a field, or a func's parameter or result, of a type outside the module, is of
-// its own type; one it hands or holds as an interface is of each type of the module a conversion
-// gives that interface, whose method set holds the interface's methods, once the gate admits it,
-// and of every such type for any.
-
-// runHanded enters, at n's call of call at where, what call runs of the values of the module it is
-// handed: for each of its keys with an entry of methodsRun, the methods the entry lists (runList),
-// but none where the call runs them of its arguments alone and hands no value that can hold one of
-// the module's (argumentsOnly), and the funcs the module stores in the field of the receiver the
-// entry names (runStored); where no key has an entry, every exported method of the type of each
-// value it is handed (runExported). Beneath an entry of Census.ValueMethods (valueWalk) it enters
-// no method, and makes an item of the call. It reports whether what the call runs turns on what it
-// hands, as it does where no key has an entry or the call runs its entries' methods of its
-// arguments alone.
 func (w *writesWalk) runHanded(n *node, where place, call outsideCall) bool {
 	handed := len(call.handedTypes) > 0 || len(call.handedInterfaces) > 0
 	only := w.argumentsOnly(call)
@@ -71,8 +53,6 @@ func (w *writesWalk) runHanded(n *node, where place, call outsideCall) bool {
 	return true
 }
 
-// argumentsOnly reports whether call, outside the walk beneath an entry of Census.ValueMethods, is
-// a call of a function each of whose entries of methodsRun marks arguments (runEntry.arguments).
 func (w *writesWalk) argumentsOnly(call outsideCall) bool {
 	if w.mode == valueWalk || call.recv != "" || call.value {
 		return false
@@ -89,12 +69,6 @@ func (w *writesWalk) argumentsOnly(call outsideCall) bool {
 	return met
 }
 
-// runStored enters, at n's call of call at where, each func the module stores in field, a
-// func-typed field of the call's receiver whose func the call runs, by the stored-func rule
-// (reader.storedFuncs): every store of the field in the closure, since no store tells the census
-// which value the receiver is. A func the census holds none of is judged by what it runs
-// (unkeptValue), and a store the rule cannot follow reports. A field no file of the closure stores
-// holds nil, which the call does not run.
 func (w *writesWalk) runStored(n *node, where place, call outsideCall, field string) {
 	if _, _, _, written := w.c.prog.StoredIn(field); !written {
 		return
@@ -114,9 +88,6 @@ func (w *writesWalk) runStored(n *node, where place, call outsideCall, field str
 	}
 }
 
-// typesHolding is each type of the module a conversion gives an interface (writeTables.converted)
-// whose method set holds each of names, an interface's method names as program.Handed writes them
-// ("{Read Write}"), every one for "{}".
 func (c *checker) typesHolding(names string) []string {
 	if held, read := c.written.holding[names]; read {
 		return held
@@ -130,20 +101,11 @@ func (c *checker) typesHolding(names string) []string {
 	return held
 }
 
-// typeMethods is what methodsOf reads of the methods of a type of the module: names the name of
-// each, nil where the census cannot tell them, and exported each exported one as the pass's
-// packages hold the type, nil where they hold no such type.
 type typeMethods struct {
 	names    map[string]bool
 	exported []*types.Func
 }
 
-// methodsOf is the methods of the method set of the type key's ("<path>.<type>") pointer, read
-// once. Where the pass's packages hold the type, names holds each, and exported each exported one
-// but one a test file of the pass's package declares, which is no method of the program. Where
-// they hold none, names is read from its package's summary, which lists each method it keeps
-// (program.Package.Types) and each other one (Package.Unkept, Package.Idle), and is nil where the
-// program holds no such package, whose methods the census cannot tell.
 func (c *checker) methodsOf(key string) typeMethods {
 	if methods, read := c.written.methods[key]; read {
 		return methods
@@ -177,8 +139,6 @@ func (c *checker) methodsOf(key string) typeMethods {
 	return methods
 }
 
-// unkeptNames is the name of each function pkg's summary lists as not kept and running calls
-// outside the module (program.Package.Unkept).
 func unkeptNames(pkg *program.Package) []string {
 	names := make([]string, 0, len(pkg.Unkept))
 	for _, fn := range pkg.Unkept {
@@ -187,22 +147,16 @@ func unkeptNames(pkg *program.Package) []string {
 	return names
 }
 
-// summaryReceiver is recv, a receiver as a summary writes one ("*server", "Set[K]"), as its type's
-// name.
 func summaryReceiver(recv string) string {
 	name, _, _ := strings.Cut(strings.TrimPrefix(recv, "*"), "[")
 	return name
 }
 
-// typePackage is the summary of the package of the type key ("<path>.<type>"), and the type's name;
-// nil where the program holds no such package.
 func (c *checker) typePackage(key string) (*program.Package, string) {
 	dot := strings.LastIndex(key, ".")
 	return c.prog.Package(key[:dot]), key[dot+1:]
 }
 
-// moduleNamed is the named type key ("<path>.<type>") as the pass's packages hold it, nil where they
-// hold none.
 func (c *checker) moduleNamed(key string) *types.Named {
 	dot := strings.LastIndex(key, ".")
 	pkg := c.typesPackage(key[:dot])
@@ -220,13 +174,6 @@ func (c *checker) moduleNamed(key string) *types.Named {
 	return named
 }
 
-// runExported enters, at n's call at where through site, each exported method of the type key that
-// a value handed to a call outside the module runs, once for each method: a method of the module
-// through the gate, where gated marks a type the call is handed as an interface, which a
-// conversion gives it; a method of an embedded interface through the interface's implementations
-// and as the call of it outside the module it is; and a method of an embedded type outside the
-// module as a call outside the module. Where the pass's packages hold no such type, its package's
-// summary lists its methods.
 func (w *writesWalk) runExported(n *node, where place, key string, site writeSite, gated bool) {
 	first := func(name string) bool {
 		if !token.IsExported(name) || w.handed[key+"."+name] {
@@ -272,8 +219,6 @@ func (w *writesWalk) runExported(n *node, where place, key string, site writeSit
 	}
 }
 
-// runHandedMethod enters fn, a method of the method set of the type key's pointer, at n's call at
-// where through site (runExported).
 func (w *writesWalk) runHandedMethod(n *node, where place, key string, fn *types.Func, site writeSite, gated bool) {
 	recv := fn.Signature().Recv()
 	switch {
@@ -289,10 +234,6 @@ func (w *writesWalk) runHandedMethod(n *node, where place, key string, fn *types
 	}
 }
 
-// runPromoted enters name, a method a type of the module takes from the embedded interface
-// promoted (types.TypeString's), at n's call at where through site: each implementation of the
-// module, and, for an interface outside the module, the call of it outside the module; by its name
-// alone where the pass's packages hold no such interface.
 func (w *writesWalk) runPromoted(n *node, where place, promoted, name string, site writeSite) {
 	dot := strings.LastIndex(promoted, ".")
 	if dot > 0 {
@@ -309,8 +250,6 @@ func (w *writesWalk) runPromoted(n *node, where place, promoted, name string, si
 	w.runNamed(n, where, named(name))
 }
 
-// gatedEdge enters callee through site, where gated, once the gate admits key, the type it is a
-// method of.
 func (w *writesWalk) gatedEdge(key string, callee *node, site writeSite, gated bool) {
 	if callee == nil || !w.c.inProduction(callee) {
 		return
@@ -322,9 +261,6 @@ func (w *writesWalk) gatedEdge(key string, callee *node, site writeSite, gated b
 	w.edge(callee, site)
 }
 
-// convertedTypes is each type of the module of the production closure that a declaration of it
-// converts to an interface or gives as a type argument (program.Converted), sorted: the types a
-// value a call is handed as an interface can have.
 func (c *checker) convertedTypes() []string {
 	held := map[string]bool{}
 	add := func(keys []string) {

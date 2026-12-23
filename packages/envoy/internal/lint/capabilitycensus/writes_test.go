@@ -25,15 +25,6 @@ import (
 
 const writesRows = "internal/dispatch/api/rows_writes.go"
 
-// The walk of the capability route's writes (testdata/writes) runs what the check runs: the rule
-// ruleAtCallOf is handed is stored for the answer and never run, so its write is no write of the
-// check, while an argument the call evaluates runs, and a function handed to any other call is
-// one it may run. A read whose SQL starts with a block comment, nested or not, is a read; a write
-// or a commit behind one reports as the statement it is, and a statement behind a line comment,
-// whose end the collapsed SQL no longer holds, reports as one the census cannot read. A range over
-// a value of iter.Seq runs what the value holds: strings.SplitSeq's iterator writes nothing, here
-// and through plantranges.CountParts' parameter, and removals' literal, an iterator of the module,
-// reports its os.Remove (ranges_writes.go).
 func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) {
 	t.Parallel()
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping}, AtCalls: map[SiteKey][]string{
@@ -50,8 +41,6 @@ func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) 
 	)
 }
 
-// A statement is read past the block comments it starts with, each to its own end, and no
-// further: a comment that does not end, or one after the statement's start, stays.
 func TestAStatementIsReadPastTheCommentsItStartsWith(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{
@@ -69,22 +58,12 @@ func TestAStatementIsReadPastTheCommentsItStartsWith(t *testing.T) {
 
 const textsRows = "internal/dispatch/api/rows_texts.go"
 
-// countStepsCode, countOrAuditCode and countJobsCode are the hashes of the code that builds the
-// statements of countSteps, countOrAudit and countJobs in testdata/writetexts.
 const (
 	countStepsCode   = "4ce04e21a128c5df"
 	countOrAuditCode = "eb27ec720a89dce6"
 	countJobsCode    = "4a685a5a437aca2b"
 )
 
-// A statement whose SQL the fold cannot read passes the walk of the capability route's writes
-// (testdata/writetexts) only as each constant it may hold, or as its entry of Census.BuiltReads
-// pins it. A local or a function's result that only ever holds constant reads passes; one that
-// holds a write reports it, and one a value built at run time feeds is unread. A statement built
-// at run time passes while the code that builds it hashes as its entry pins it, and reports once
-// that code hashes otherwise or holds a string that reads as a write; an entry for a statement the
-// walk reads is stale. A builder that returns another builder's results builds what that one does
-// (countJobs).
 func TestASQLTheFoldCannotReadPassesOnlyAsItsConstantsOrItsPin(t *testing.T) {
 	t.Parallel()
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping}, BuiltReads: map[SiteKey]BuiltRead{
@@ -107,52 +86,6 @@ func TestASQLTheFoldCannotReadPassesOnlyAsItsConstantsOrItsPin(t *testing.T) {
 
 const settleRows = "internal/dispatch/api/rows_settle.go"
 
-// The caller resolution's list admits on the walk from the capability route's handler alone
-// (testdata/writesettle): a function Census.ResolutionCalls names passes there and reports where a
-// judge calls it, and a transaction's begin and commit its Census.Resolution entries name pass in
-// the resolution's own function and report in one a judge reaches too. Such an entry holds while
-// the handler's walk reaches its statement, and is stale where a judge alone reaches it. A
-// statement that takes a lock beside its one write passes under an entry of that write's table and
-// columns (tieSession's insert in its with), and reports, its entry stale, where it writes another
-// table (tieOtherSession). A
-// third-party call whose entry follows into the module's implementation is walked into it, and one
-// whose entry follows an interface of its own module into each type of the module that implements
-// it, so a write either makes there reports. A followed function of the program no summary keeps
-// passes where its package's summary lists it as running nothing (settings.Window.Seconds, and
-// settings.skew.Seconds, a method of an unexported type), and reports where no summary lists it
-// (settings.lockName, unexported); a hook its summary holds (settings.Cleanup.Fire) is walked as
-// any function. A call of an interface method, of an interface declared outside the module or of
-// one of its own, enters the method of a type of the module only where a function the walk ran
-// converts that type to an interface (rows_gate.go: the judge's stepBuffer, never the ledgerWriter
-// another route's handler converts, neither its Write nor its markStep, which noteStep reaches by
-// an assertion), and only where the type implements the interface the call's operand has, one that
-// embeds the method's own included (sealStep's strategy.SealedSink, never stepSink, a Sink
-// alone). A row's Scan on a row read on the server's pool, whose rows the census cannot tell,
-// enters every admitted row type's Scan (rows_built.go's reads reach stashRow, which stash, a
-// function no route runs, makes). A pgx QueuedQuery's Query registers the function that scans the queued
-// statement's rows, which the walk follows, and sends nothing. A local that takes a
-// package-level variable passes as its declared text only while no function assigns the variable
-// or takes its address. A judgment whose locking form is a path of its own (lockedSpecForm) takes
-// no lock on a judge's walk. A statement built at run time passes under its entry of
-// Census.BuiltReads where its text takes a string field every literal sets to a constant and no
-// function stores into, an element of a map whose literal holds only constants and no function
-// writes, or a leaf the entry names while no non-test file calls the function that sets it
-// (rows_built.go; a test file alone calls WithStepRewrite). The call of that leaf, a func value a
-// context's value holds, is followed into the one context.WithValue of its key, which stores
-// WithStepRewrite's parameter: no call of the program runs WithStepRewrite, and Census.Seams names
-// the key a test seam, so the call calls nothing on either walk. A helper
-// whose only effect is a call outside the module, which no summary keeps, reports that call
-// wherever a func value or an interface runs it (journal: a literal in a local, os.Remove in a
-// local, os.WriteFile in a field, the one type of an interface, and the one type of its package
-// with a method of an unexported name), a value of a type outside the module runs its method (an
-// *os.File's Sync), and a call of an interface the program makes no value of but in a package only
-// tests import, which only main wires in, reports. An interface's call runs the method of no type
-// of a package only tests import, nor of a test file's type, whose value no route makes (a
-// journaltest sink, which runs the method it embeds, and api's fileNamer, which writes a file).
-// An interface whose types Census.Implementers names runs each, as main makes it, and reports a
-// type package api's program does not hold (journal.Pacer); a walk of the writes meets its entry.
-// The walk passes store.endRead, which Census.AtCut names as run only under a cut, while the
-// capability route's row declares no as-of read: here its Read answers as_of, so the entry reports.
 func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 	t.Parallel()
 	entry := func(function, form string) ResolutionWrite {
@@ -230,21 +163,6 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 	)
 }
 
-// The walk of the capability route's writes admits the types that the wrappers of the rows of
-// routeLayerTable Census.CheckLayers names convert, and no other row's (testdata/writelayers): the
-// writer of the row that wraps every route writes at the handler's answer and reports, and the
-// writer of a row that wraps no route is never the handler's, so it is silent. A name that is the
-// wrap of no row reports. A statement sent on the check's transaction runs only the types the
-// transaction can be, and a row's Scan on a row read on it only the row types a statement on the
-// transaction can answer, on every walk. judgeStep scans the step's count on q itself, then hands
-// the judge q or, in its place, an unreadQueryer it stores in q. The judge passes its read through
-// readWith and invokeRead to a literal of scanLater's (capability.go). Only their actual invocation
-// arguments establish the callback's q; an escape gives no such proof. label's stepName and
-// stepNote have no statement method and answer nothing. So no walk enters poolQueryer's
-// QueryRow, nor the stashRow that stash, a function no route runs, makes (rows_rows.go: scanStep),
-// and neither their hooks, which no walk could follow, nor stashRow's write reports. The capability
-// route's row holds no history (Read.AsOf asOfNoHistory), so Census.AtCut's entry of store.endRead
-// holds, and one that names no function of the program reports.
 func TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone(t *testing.T) {
 	t.Parallel()
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, CheckLayers: []string{"api.server.countAnswers", "api.server.goneLayer"},
@@ -307,8 +225,6 @@ func TestDecoderStateDoesNotReadButDecoderReadsRunTheModuleReader(t *testing.T) 
 	}
 }
 
-// settleAPI is the path of the writesettle tree's package api, and the hashes of the code that
-// builds the texts of its three built reads (rows_built.go).
 const (
 	settleAPI          = "github.com/sjawhar/envoy/internal/dispatch/api"
 	builtTableCode     = "e89ab1d6bb22c21b"
@@ -316,16 +232,6 @@ const (
 	builtRewrittenCode = "af43c6cfffa21860"
 )
 
-// A call outside the module passes the walk of the capability route's writes only where the
-// census table names it: a third-party method by its exact name, never by its package or its
-// type, and a standard-library call by its package, its type or its name, a package of another
-// module named in ResultOnly passing nothing. An unnamed method of a named package or type still
-// reports. A function named with its constant first argument passes only with that argument, and
-// a call named in one function passes there alone, a function literal of its body included. A
-// method of an interface of another module passes as the operand's own interface names it (a
-// hash.Hash's Write, which io.Writer declares), and not as the declaring interface alone. A call
-// of pgx passes as pgxReads names it, by its exact name, so a method of a type it names other
-// methods of still reports.
 func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 	t.Parallel()
 	table := Census{
@@ -364,11 +270,6 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 	}
 }
 
-// Each third-party entry of the census table, and each call of pgx pgxReads and methodsRun name,
-// was read against the version of its module that go.mod requires, or replaces it with, so a bump
-// is read again before the entry passes, an entry of methodsRun for another module's call by that
-// call's own entry of Census.ThirdParty; each result-only entry names the standard library; and
-// each entry of methodsRun says why its list is what its call runs.
 func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 	t.Parallel()
 	gomod, err := os.ReadFile(testcheckout.In(t, "../../../go.mod"))
@@ -403,9 +304,6 @@ func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 	}
 }
 
-// thirdPartyFaults is the fault of each entry of reads, of the table table, whose module go.mod,
-// gomod, requires at another version than the entry was read against, or does not require, or
-// whose name is no function of its module.
 func thirdPartyFaults(table string, reads map[string]ThirdPartyRead, gomod string) []string {
 	versions := goModVersions(gomod)
 	var faults []string
@@ -424,14 +322,6 @@ func thirdPartyFaults(table string, reads map[string]ThirdPartyRead, gomod strin
 	return faults
 }
 
-// A method a call runs through an interface is built from the interface's type, so the compiler
-// resolves its package and its name, and each one of the census's own lists names a method its
-// type holds. It resolves where the pass loads its package (resolveRuns): to a named interface that
-// holds the method, to an interface of the method alone with the signature of the type's method it
-// stands for, or to the interface of the signature it is shaped by. One the census is built with no
-// such method of is a fault, whether or not the pass loads its package: a misspelt method, a type
-// that is no interface, or no type at all. One whose package the pass does not load, or loads in a
-// build that declares no such interface, resolves to none, so the walk runs it by its name.
 func TestAMethodACallRunsResolvesToItsInterfaceOrIsAFault(t *testing.T) {
 	t.Parallel()
 	for _, list := range runLists() {
@@ -495,7 +385,6 @@ func TestAMethodACallRunsResolvesToItsInterfaceOrIsAFault(t *testing.T) {
 	}
 }
 
-// methodSignature is the signature of t's method name, failing the test where it holds none.
 func methodSignature(t *testing.T, of types.Type, name string) *types.Signature {
 	t.Helper()
 	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(of), true, nil, name)
@@ -509,8 +398,6 @@ func methodSignature(t *testing.T, of types.Type, name string) *types.Signature 
 	return fn.Signature()
 }
 
-// goModVersions is the version go.mod takes of each module it requires: its replacement's where a
-// replace names one with a version.
 func goModVersions(gomod string) map[string]string {
 	versions := map[string]string{}
 	replaced := map[string]string{}

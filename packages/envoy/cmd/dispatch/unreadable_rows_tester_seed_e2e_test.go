@@ -2,10 +2,6 @@
 
 package main
 
-// The proof's rows: those the owner writes through the routes while every project is public,
-// those written in SQL where no route writes them (an access list's row, a key in the merge
-// base's form, a short id's row as an older build left it), and the ids a subtest names them by.
-
 import (
 	"context"
 	"encoding/json"
@@ -19,17 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unreadableQuotes are the words of unreadableSpec a suggestion row replaces, one a row.
 var unreadableQuotes = []string{"amber", "birch", "cedar", "dune"}
 
-// unreadableMergeBaseForm leaves each of keys the form a server built at the head's merge base with
-// main leaves it in, on the row the head wrote for it: that server writes the claim's login,
-// idempotency_key, request_digest, method and path (claimRequestKey) and the answer's status,
-// headers and response with leased_at cleared (keyedAnswer's update), which the head writes alike,
-// and knows no answered_before_read_check, which the head adds with the default false: that
-// default is that server's row. Each key is the proof's own, kept by one login alone, and the head
-// may store it as the header sent it, quoted, or as its value, so both are named. A key no answer
-// was kept under fails the step.
 func unreadableMergeBaseForm(t *testing.T, server *e2eServer, keys ...string) {
 	t.Helper()
 	literal := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
@@ -49,9 +36,6 @@ func unreadableMergeBaseForm(t *testing.T, server *e2eServer, keys ...string) {
 	}
 }
 
-// unreadablePrefixed is the id that is of with one hex digit made one greater: the first past its
-// first eight that is not f. It so shares of's first eight hex digits, the shortest short id
-// (mentions.IsIDPrefix), and sorts after of, so a list of the two is in one order on every run.
 func unreadablePrefixed(t *testing.T, of string) string {
 	t.Helper()
 	if !unreadableUUID.MatchString(of) || len(of) != 36 {
@@ -68,10 +52,6 @@ func unreadablePrefixed(t *testing.T, of string) string {
 	return ""
 }
 
-// unreadableShortIDs are the short ids of hidden and readable, two ids that share their first eight
-// hex digits: both, those eight; hiddenOnly, hidden up to and with the first character the two
-// differ in; and none, as long as hiddenOnly and differing from both ids in that character, which
-// no row carries.
 func unreadableShortIDs(t *testing.T, hidden, readable string) (both, hiddenOnly, none string) {
 	t.Helper()
 	if len(hidden) != len(readable) || hidden[:8] != readable[:8] {
@@ -87,7 +67,6 @@ func unreadableShortIDs(t *testing.T, hidden, readable string) (both, hiddenOnly
 	return hidden[:8], hidden[:differ+1], hidden[:differ] + unreadableOtherDigit(hidden[differ], readable[differ])
 }
 
-// unreadableOtherDigit is a lower-case hex digit that is none of taken.
 func unreadableOtherDigit(taken ...byte) string {
 	for _, digit := range []byte("0123456789abcdef") {
 		if !strings.ContainsRune(strings.ToLower(string(taken)), rune(digit)) {
@@ -97,8 +76,6 @@ func unreadableOtherDigit(taken ...byte) string {
 	return ""
 }
 
-// unreadableGrant names e2ePerson on project's access list, as the reader subtest does, where no
-// row names them yet.
 func unreadableGrant(t *testing.T, server *e2eServer, project string) {
 	t.Helper()
 	server.exec(t, "the access list's row of "+project+" naming "+e2ePerson,
@@ -107,10 +84,6 @@ func unreadableGrant(t *testing.T, server *e2eServer, project string) {
 		project, e2ePerson, `{"kind":"user","id":"`+unreadableOwner+`"}`)
 }
 
-// unreadableProbe is the id of the first plain comment of rows, the row a subtest reads to learn
-// whether its callers read the rows' project: GET /api/v2/comments/{id}/followers answers a comment
-// of a project its caller does not read as one that does not exist (readsProjectOf), and GET
-// /api/v1/issues/{key} reads an issue by its key for every caller.
 func unreadableProbe(t *testing.T, rows []unreadableRow) string {
 	t.Helper()
 	for index, route := range unreadableRoutes {
@@ -122,8 +95,6 @@ func unreadableProbe(t *testing.T, rows []unreadableRow) string {
 	return ""
 }
 
-// seedIssue makes, as the owner, an issue of project with a spec and a Verification document, a
-// child of it in childProject, and one row of it for each route, in the routes' order.
 func (p *unreadableProof) seedIssue(t *testing.T, project, childProject, title string) (string, []unreadableRow) {
 	t.Helper()
 	type created struct {
@@ -179,46 +150,19 @@ func (p *unreadableProof) seedIssue(t *testing.T, project, childProject, title s
 	return key, rows
 }
 
-// unreadableLater are the rows of the subtests after "index", made by the owner, but the one comment
-// e2ePerson writes, while every project is public. A result changed by a request has one row for
-// each version: [0] for /api/v1, [1] for /api/v2.
 type unreadableLater struct {
-	// result-rows: a result of a public child whose check is a secret issue's, one of a secret issue
-	// retracted already, and one of a secret child whose check is a public issue's; and results of
-	// a secret child checked in the public project, for the browser and for the personal token, and
-	// one retracted already, whose check's project each reads and whose own project it does not.
-	checkSecret, retractedSecret, ownSecret                 [2]string
-	ownSecretBrowser, ownSecretPersonal, ownSecretRetracted [2]string
-	// result-readers: a result of a public child whose check is a private issue's, for the browser,
-	// and a result of a public issue checked there, for the personal token; one of that issue the
-	// owner retracted already, and one the shared agent token's session neither recorded nor claims.
-	checkPrivate, ownPublic, ownerRetracted, otherSession [2]string
-	// read-order, all of unreadableSecret: a public result checked there and retracted already, a
-	// reply, an open thread, a suggestion accepted already, an ask answered, two resolved, one on a
-	// closed issue, an approval request, and a comment e2ePerson's browser wrote.
+	checkSecret, retractedSecret, ownSecret                                                            [2]string
+	ownSecretBrowser, ownSecretPersonal, ownSecretRetracted                                            [2]string
+	checkPrivate, ownPublic, ownerRetracted, otherSession                                              [2]string
 	retractedPublic, reply, open, accepted, answered, resolved, notOpen, closedAsk, approval, authored string
-	// direct is the owner's direct message to its own session. unmade is, by the read-order tag of
-	// the row ("closed", "approval", "direct"), what the owner's request answered where it did not
-	// make the row, whose subtest then fails on it alone.
-	direct string
-	unmade map[string]string
-	// approvals are approval requests of unreadablePrivate, one for each answer of approve-readers,
-	// and approvalAnswers what each request answered where it made none.
-	approvals, approvalAnswers [4]string
-	// keptPersonal and keptBrowser are unreadableKept's rows, one for each route, on which the
-	// personal token and the browser sent their request under a key while the project was public
-	// (unreadableKeptKey).
-	keptPersonal, keptBrowser []unreadableRow
-	// keptBrowserStatus is the status each route's request under the browser's kept key answered,
-	// by the route's index: merge-base-keys takes the keys that kept a success.
-	keptBrowserStatus []int
-	// keptRetracted is a result of unreadableKept retracted already, and keptReply a reply there:
-	// the browser, which reads that project once it is private, is refused each after the row's
-	// read check.
-	keptRetracted, keptReply string
+	direct                                                                                             string
+	unmade                                                                                             map[string]string
+	approvals, approvalAnswers                                                                         [4]string
+	keptPersonal, keptBrowser                                                                          []unreadableRow
+	keptBrowserStatus                                                                                  []int
+	keptRetracted, keptReply                                                                           string
 }
 
-// seedLater makes the later subtests' rows, and sends the requests whose keys kept-keys repeats.
 func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCaller) unreadableLater {
 	t.Helper()
 	later := unreadableLater{unmade: map[string]string{}, keptBrowserStatus: make([]int, len(unreadableRoutes))}
@@ -280,10 +224,6 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 		`{"body":"A comment e2ePerson writes while the project is public."}`)
 	authored.require(t, http.StatusCreated, "")
 	later.authored = unreadableID(t, authored)
-	// A message of no issue, to the owner's session, which wrote in every private project: the
-	// conversation rule admits a viewer to it only where that viewer sees each private project the
-	// session's person sees (access.SessionContentClause), and no caller of e2ePerson's sees
-	// unreadableSecret.
 	direct := p.send(t, p.owner, http.MethodPost, "/api/v1/agents/"+unreadableOwnerSession+"/messages", nil,
 		`{"body":"The owner's direct message to its own session.","delivery":"btw"}`)
 	if direct.status == http.StatusCreated {
@@ -312,15 +252,10 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 			if kept.by == "browser" {
 				later.keptBrowserStatus[index] = answer.status
 			}
-			// The same request for an id no row holds, sent under its own key, which the repeat of
-			// the hidden row is held to where the route's own read check answers (a kept answer
-			// replays alike for both); where the outer sight hold answers, it keeps no key.
 			missing := p.writeKeyed(t, route, kept.caller, unreadableMissingID, kept.row.etag, key+"-missing", route.bodyFor(t, kept.caller))
 			t.Logf("%s by the %s while %s is public, for an id no row holds, under its own key: %d %s", route.name(), kept.by, unreadableKept, missing.status, errorCodeOf(string(missing.body)))
 		}
 	}
-	// The bodies the /api/v1 workers refuse before they read the row, which the personal token sends
-	// under keys of their own (unreadableRefusedKey) to its row and for an id no row holds.
 	for _, refused := range unreadableRefusedBodies {
 		for index, route := range unreadableRoutes {
 			if route.label != refused.label {
@@ -343,26 +278,11 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 	return later
 }
 
-// unreadableShort is one kind's rows of short-ids and short-readers: a row e2ePerson's callers
-// read and a row the conversation rule does not admit them to, whose ids share their first eight
-// hex digits, the routes each short id is sent on, and what failed where a row was not made.
 type unreadableShort struct {
 	kind, hidden, readable, unmade string
 	labels                         []string
 }
 
-// seedShort makes, as the owner while every project is public, the rows of the short ids on issue,
-// a public project's. For messages, the hidden row is the owner's direct message, and the readable
-// one a message of issue written as an older build left one, under the id unreadablePrefixed gives
-// (no route takes an id). For comments and asks, the readable row is the owner's on issue, the ask
-// resolved so that a reword is refused for its state, and the hidden one is on a file of the
-// owner's conversation, written as an older build left it under the id unreadablePrefixed gives:
-// no route writes a comment or an ask there (ARTIFACT_AGENT_OWNED), and the conversation rule
-// admits no caller of e2ePerson's to the owner's conversation (see seedLater). The readable rows
-// are the owner's, so e2ePerson's edits are refused for their author, and no request of the
-// subtests changes the row it names. A row a statement does not make is answered in unmade, which
-// fails the subtests that take that kind alone: the base run reads a server whose tables may
-// differ.
 func (p *unreadableProof) seedShort(t *testing.T, issue, direct string) []unreadableShort {
 	t.Helper()
 	author := `{"kind":"user","id":"` + unreadableOwner + `"}`
@@ -425,14 +345,11 @@ func (p *unreadableProof) seedShort(t *testing.T, issue, direct string) []unread
 	return []unreadableShort{message, comment, ask}
 }
 
-// unreadableStatement is one statement of unreadableTryExec, with its arguments.
 type unreadableStatement struct {
 	sql  string
 	args []any
 }
 
-// unreadableTryExec runs statements in one transaction on the server's database and answers the
-// first one's failure, where server.exec would stop the test: a row a later subtest alone takes.
 func unreadableTryExec(t *testing.T, server *e2eServer, statements ...unreadableStatement) error {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), server.process.databaseURL)
@@ -450,8 +367,6 @@ func unreadableTryExec(t *testing.T, server *e2eServer, statements ...unreadable
 	})
 }
 
-// unreadableRetractions is every retraction of the result id on the server's database, one JSON
-// row a line in the order they were written.
 func unreadableRetractions(t *testing.T, server *e2eServer, id string) string {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), server.process.databaseURL)
@@ -471,9 +386,6 @@ func unreadableRetractions(t *testing.T, server *e2eServer, id string) string {
 	return strings.Join(lines, "\n")
 }
 
-// issue makes, as the owner, an issue of project under parent where it is not empty, with the
-// proof's spec and, where verified, its Verification document, and answers its key and its spec's
-// id.
 func (p *unreadableProof) issue(t *testing.T, project, parent, title string, verified bool) (string, string) {
 	t.Helper()
 	fields := map[string]any{"project": project, "title": title, "spec": unreadableSpec, "force": true}
@@ -494,14 +406,11 @@ func (p *unreadableProof) issue(t *testing.T, project, parent, title string, ver
 	return issue.Key, issue.Spec
 }
 
-// comment writes, as the owner, the comment fields name on issue key, and answers its id.
 func (p *unreadableProof) comment(t *testing.T, key string, fields map[string]any) string {
 	t.Helper()
 	return unreadableID(t, p.create(t, "/api/v1/issues/"+key+"/comments", fields))
 }
 
-// ask opens, as the owner, an ask of question with the options Yes and No on issue key, and
-// answers its id.
 func (p *unreadableProof) ask(t *testing.T, key, question string) string {
 	t.Helper()
 	return unreadableID(t, p.create(t, "/api/v1/issues/"+key+"/asks", map[string]any{
@@ -509,8 +418,6 @@ func (p *unreadableProof) ask(t *testing.T, key, question string) string {
 	}))
 }
 
-// approval asks, as the owner, the approval of the document spec, and answers the ask's id, or no
-// id and what the request answered: the subtests that take the request fail on it alone.
 func (p *unreadableProof) approval(t *testing.T, spec string) (string, string) {
 	t.Helper()
 	answer := p.send(t, p.owner, http.MethodPost, "/api/v1/artifacts/"+spec+"/approval-requests", nil, "")
@@ -526,20 +433,13 @@ func (p *unreadableProof) approval(t *testing.T, spec string) (string, string) {
 	return made.Ask.ID, ""
 }
 
-// unreadableUnmade is what a request that did not make its row answered, for the failure of the
-// subtest that takes the row.
 func unreadableUnmade(answer serviceDescReply) string {
 	return answer.request + " answered " + strconv.Itoa(answer.status) + ": " + string(answer.body)
 }
 
-// recordResult records a passing result of the private issue's check on issue key, as the owner,
-// and answers its id. The check is read from the Verification document as soon as its upload
-// stores it; a check it does not find yet is asked again. Each result observes its route, so no
-// two results are one record.
 func (p *unreadableProof) recordResult(t *testing.T, key, label string) string {
 	t.Helper()
 	path := "/api/v1/issues/" + key + "/results"
-	// A pass of a before_merge check states its negative control (NEGATIVE_CONTROL_REQUIRED).
 	body := unreadableJSON(t, map[string]any{
 		"check": unreadableCheck, "verdict": "pass", "commit": unreadableCommit, "observed": "The result of the " + label + " row.",
 		"negative_control": "Remove the row's read check from its worker: the two answers differ.",
@@ -561,8 +461,6 @@ func (p *unreadableProof) recordResult(t *testing.T, key, label string) string {
 	return id
 }
 
-// bodyTag is the ETag of comment id's body once its blocks are indexed, read by the owner: the tag
-// every body PUT of the row names, so a reader's PUT is held to the body it would have read.
 func (p *unreadableProof) bodyTag(t *testing.T, id string) string {
 	t.Helper()
 	path := "/api/v2/comments/" + id + "/body"

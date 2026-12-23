@@ -13,21 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// The mappings the census table names (Census.Mappings): each 4xx mapping an error writer makes of
-// an error declared outside the module, and each unique violation a function on a route's walk
-// answers with a refusal, which names the constraint it answers. A branch that maps by a test the
-// census cannot read is a fault, as an unnamed mapping is: the census reads an error as a refusal
-// only by the mappings it reads.
-
-// uniqueViolation is Postgres's SQLSTATE of a unique violation, and pgErrorName the error type
-// that carries it and the constraint it names.
 const (
 	uniqueViolation = "23505"
 	pgErrorName     = pgxPath + "/pgconn.PgError"
 )
 
-// mappingRead is a 4xx mapping readMappings reads of an error declared outside the module: the
-// function whose branch maps it, where, the error by "<path>.<name>", and the codes it answers.
 type mappingRead struct {
 	in    *node
 	at    token.Pos
@@ -35,8 +25,6 @@ type mappingRead struct {
 	codes []code
 }
 
-// mappingUnread is a branch readMappings reads that answers codes for an error by tests it cannot
-// read, as the source writes each.
 type mappingUnread struct {
 	in    *node
 	at    token.Pos
@@ -44,9 +32,6 @@ type mappingUnread struct {
 	codes []code
 }
 
-// uniqueRead is a unique-violation test of a function on a route's walk whose branch answers a
-// refusal: where, the constraints its condition names (none for one that names none), and the
-// codes.
 type uniqueRead struct {
 	in          *node
 	at          token.Pos
@@ -54,11 +39,6 @@ type uniqueRead struct {
 	codes       []code
 }
 
-// mappingFaults are the faults of the mappings the census table names: each mapping of an error
-// declared outside the module that no entry names, each branch that maps by a test the census
-// cannot read, each unique violation whose test names no constraint or whose constraint no entry
-// names, each entry that names no mapping the census reads; and each not-found read
-// (Census.NotFoundReads) that names no function, or one that makes no value use of pgx.ErrNoRows.
 func (r *run) mappingFaults(table Census) []finding {
 	c := r.c
 	var faults []finding
@@ -130,8 +110,6 @@ func (r *run) mappingFaults(table Census) []finding {
 	return faults
 }
 
-// entryFault is a finding of check about a census entry that names the function name: at its
-// declaration where the program holds it, and otherwise at its package's clause.
 func (c *checker) entryFault(name, check, message string) finding {
 	if n := c.apiNode(name); n != nil {
 		return c.findingAt(n, check, message)
@@ -150,9 +128,6 @@ func codesText(codes []code) string {
 	return strings.Join(texts, ", ")
 }
 
-// uniqueReads is each unique-violation test of a function of package api a route's walk or
-// routeLayers' runs, whose branch answers a refusal: an if's condition or init, or a switch's case
-// or tag, that holds the constant 23505 itself or through a helper of package api it calls.
 func (r *run) uniqueReads() []uniqueRead {
 	c := r.c
 	var reads []uniqueRead
@@ -193,7 +168,6 @@ func (r *run) uniqueReads() []uniqueRead {
 	return reads
 }
 
-// onWriteWalk reports whether a route's walk or routeLayers' runs n.
 func (r *run) onWriteWalk(n *node) bool {
 	if r.layers != nil && r.layers.visited[n] {
 		return true
@@ -206,8 +180,6 @@ func (r *run) onWriteWalk(n *node) bool {
 	return false
 }
 
-// testsUnique reports whether root holds the string constant 23505, or calls a helper of package
-// api whose body does.
 func (c *checker) testsUnique(root ast.Node, seen map[*node]bool) bool {
 	if root == nil {
 		return false
@@ -232,8 +204,6 @@ func (c *checker) testsUnique(root ast.Node, seen map[*node]bool) bool {
 	return found
 }
 
-// constraintsOf is each constraint a conjunct of condition names: ConstraintName of a
-// pgconn.PgError compared equal with a string constant.
 func (c *checker) constraintsOf(condition ast.Expr) []string {
 	info := c.pass.TypesInfo
 	var constraints []string
@@ -265,8 +235,6 @@ func (c *checker) constraintsOf(condition ast.Expr) []string {
 	return constraints
 }
 
-// branchRefusals is each refusal code body, a branch of n's, answers: the codes it and the helpers
-// it calls name (branchCodes), and the refusals its own statements make (madeIn).
 func (c *checker) branchRefusals(n *node, body ast.Node) []code {
 	var codes []code
 	for _, each := range c.branchCodes(n, body, 0, map[*node]bool{}) {
@@ -284,14 +252,11 @@ func (c *checker) branchRefusals(n *node, body ast.Node) []code {
 	return codes
 }
 
-// errorValue reports whether expression is an error and no nil.
 func (r *reader) errorValue(expression ast.Expr) bool {
 	value, ok := r.pass.TypesInfo.Types[expression]
 	return ok && !value.IsNil() && value.Type != nil && isErrorType(value.Type)
 }
 
-// comparesError reports whether binary, an == or !=, compares an error with another value than
-// nil.
 func (r *reader) comparesError(binary *ast.BinaryExpr) bool {
 	info := r.pass.TypesInfo
 	if info.Types[binary.X].IsNil() || info.Types[binary.Y].IsNil() {
@@ -300,8 +265,6 @@ func (r *reader) comparesError(binary *ast.BinaryExpr) bool {
 	return r.errorValue(binary.X) || r.errorValue(binary.Y)
 }
 
-// callsValue reports whether c calls through a func value: a variable, a field, or a function
-// literal called in place; not a conversion, a builtin or a method.
 func (r *reader) callsValue(c *ast.CallExpr) bool {
 	info := r.pass.TypesInfo
 	value, ok := info.Types[c.Fun]
@@ -316,7 +279,6 @@ func (r *reader) callsValue(c *ast.CallExpr) bool {
 	return true
 }
 
-// answersBool reports whether a result of fn is a bool.
 func answersBool(fn *types.Func) bool {
 	results := fn.Signature().Results()
 	for index := range results.Len() {
@@ -327,7 +289,6 @@ func answersBool(fn *types.Func) bool {
 	return false
 }
 
-// typeParameter reports whether t is a type parameter or points to one.
 func typeParameter(t types.Type) bool {
 	if pointer, ok := t.(*types.Pointer); ok {
 		t = pointer.Elem()
@@ -336,9 +297,6 @@ func typeParameter(t types.Type) bool {
 	return ok
 }
 
-// targetParams is the index of each parameter of helper, a function of package api, that its body
-// tests an error against with errors.Is: what the error is tested for is the argument each call
-// passes there.
 func (r *reader) targetParams(helper *node) []int {
 	if !helper.api || helper.body == nil {
 		return nil
@@ -359,9 +317,6 @@ func (r *reader) targetParams(helper *node) []int {
 	return indexes
 }
 
-// caseTests is what a case expression of a switch on tag tests an error for: on an error, the
-// package-level error it names, and an unread test for any other value than nil; on any other
-// tag, errorTests of the expression.
 func (r *reader) caseTests(tag, expression ast.Expr) []tested {
 	if !r.errorValue(tag) {
 		return r.errorTests(expression, 0, nil)
@@ -375,7 +330,6 @@ func (r *reader) caseTests(tag, expression ast.Expr) []tested {
 	return []tested{{unread: "a case " + types.ExprString(expression) + " of a switch on " + types.ExprString(tag)}}
 }
 
-// switchesOnError reports whether a type switch switches on an error.
 func (r *reader) switchesOnError(x *ast.TypeSwitchStmt) bool {
 	var assert ast.Expr
 	switch assign := x.Assign.(type) {
@@ -392,8 +346,6 @@ func (r *reader) switchesOnError(x *ast.TypeSwitchStmt) bool {
 	return false
 }
 
-// calledText names what a call of a summary runs: its callee, or its function as the source
-// writes it.
 func calledText(site *program.CallSite) string {
 	if site.Name != "" {
 		return site.Name
@@ -401,9 +353,6 @@ func calledText(site *program.CallSite) string {
 	return site.Call.Expr
 }
 
-// readsNotFound reports whether name, a package-level error n's body uses as a value, is
-// pgx.ErrNoRows where the census table names n's function a read's own not-found
-// (Census.NotFoundReads), and keeps that it is.
 func (r *reader) readsNotFound(n *node, name string) bool {
 	if n == nil || name != notFoundName {
 		return false
@@ -415,16 +364,10 @@ func (r *reader) readsNotFound(n *node, name string) bool {
 	return true
 }
 
-// holdsNoRows reports whether the package-level error name is pgx.ErrNoRows or holds it
-// (readRefusalVars): its use as a value is a not-found, a stored row's rule wherever it is made.
 func (r *reader) holdsNoRows(name string) bool {
 	return name == notFoundName || r.noRowsHeld[name]
 }
 
-// declaredCodes is the codes of the refusals a package-level error's declared value holds, read
-// off its package's summary, and whether one of them is pgx.ErrNoRows' or that of an error that
-// holds it: a package-level error that makes a refusal or that a writer maps, itself, wrapped
-// with %w or joined, and a built error of a type a writer maps.
 func (r *reader) declaredCodes(pkg *program.Package, reads []program.Read) ([]code, bool) {
 	var codes []code
 	noRows := false

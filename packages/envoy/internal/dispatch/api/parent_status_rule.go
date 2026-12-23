@@ -156,7 +156,6 @@ type plannedWrite interface{ issueWrite() issueWriteStep }
 
 func (step issueWriteStep) issueWrite() issueWriteStep { return step }
 
-// The interface call exposes every implementation to the capability census.
 func issueWriteLocks[Step plannedWrite](steps []Step) []string {
 	var keys []string
 	for _, planned := range steps {
@@ -424,6 +423,14 @@ func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue,
 
 func conflictIssueProject(issue parentStatusConflictIssue) (string, bool) {
 	return issue.project, issue.private
+}
+
+func seesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
+	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+		return false
+	}
+	viewer, held := viewerFrom(ctx)
+	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {

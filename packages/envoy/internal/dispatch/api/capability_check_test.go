@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
-// a merge or a truncate, anywhere in the statement, a CTE's included.
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
 
@@ -82,16 +80,6 @@ func TestAReadOnlyTokenIsDeniedEachWriteStep(t *testing.T) {
 	requirePairedWithCall(t, "a reader's title update", step, rig.makeCall(t, reader, "dispatch_issue_update", callArguments(targets, policy), nil))
 }
 
-// TestABodyPastItsRoutesBoundIsJudgedAsItsCall: a step whose body runs past its route's bound is
-// at-call INPUT_REFUSED with the code and the message its call is refused with, the bound's 413,
-// whether no layer refuses its caller (a person's broker token), the limited-token gate does (a
-// read-only token) or the project check does (a token naming its own project, about an issue of
-// another): the drain answers such a call the bound's refusal in place of whatever a layer inside
-// it answers (drainBeforeAnswer).
-//
-// The title is "<" over and over. The check's request carries it as the client wrote it, so that
-// request stays within the check's own bound; the step's planned body and its call carry it as
-// json.Marshal writes it, each "<" as the six bytes \u003c, past the route's.
 func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})
@@ -300,16 +288,6 @@ func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 	}
 }
 
-// callerResolutionWrites are the writes the caller's own resolution makes, each by its table and the
-// columns it writes: a broker token's spent proof (dpopreplay's insert into dpop_proofs), a personal
-// or read-only token's use (agentTokenUse), a signed-in person's own row (peoplestore's Record,
-// and its Confirm and ConfirmSubject, which Membership.Confirm writes through its rule), and the
-// end of a lapsed sign-in, which advances the person's session generation (peoplestore's
-// EndSubject and RevokeSessions, revokeSessionsSQL). A broker token's session tie is one too
-// (access.TieSession): brokerTokenActor makes it through recordSessionToken as it resolves the
-// caller, which routeHandler's decideBrokerToken does on every route outside all of its layers.
-// Its insert is a CTE beside the shared lock it takes, so callerResolutionWrite knows it by its
-// whole statement (sessionTieStatement).
 var callerResolutionWrites = []resolutionWrite{
 	{table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 	{table: "agent_tokens", columns: []string{"last_used_at"}},
@@ -319,14 +297,12 @@ var callerResolutionWrites = []resolutionWrite{
 	{table: "user_sessions", columns: []string{"generation", "login"}},
 }
 
-// sessionTieStatement is the statement access.TieSession sends, as normalizedStatement reads it.
 var sessionTieStatement = sync.OnceValue(func() string {
 	var sent statementRecorder
 	_ = access.TieSession(context.Background(), &sent, "", "")
 	return normalizedStatement(sent.sql)
 })
 
-// statementRecorder keeps the last statement it is sent, which it answers with no row.
 type statementRecorder struct{ sql string }
 
 func (sent *statementRecorder) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
@@ -339,7 +315,6 @@ func (sent *statementRecorder) QueryRow(_ context.Context, sql string, _ ...any)
 	return refusedRow{err: pgx.ErrNoRows}
 }
 
-// checkBegins is the index of the statement that begins the check's transaction, -1 for none.
 func checkBegins(statements []capabilityStatement) int {
 	return slices.IndexFunc(statements, func(statement capabilityStatement) bool {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(statement.sql)), "begin")
@@ -357,9 +332,6 @@ var (
 	conflictColumns = regexp.MustCompile(` do update set (.*?)(?: where | returning |$)`)
 )
 
-// callerResolutionWrite reports whether sql is one of callerResolutionWrites: the session tie's
-// statement, or a single-table insert or update whose table and set of written columns are one
-// entry's exactly, so another write of the same table, such as a token's revoke, is not.
 func callerResolutionWrite(sql string) bool {
 	normalized := normalizedStatement(sql)
 	if normalized == sessionTieStatement() {
@@ -387,8 +359,6 @@ func callerResolutionWrite(sql string) bool {
 	})
 }
 
-// assignedColumns is the column each assignment of a set list assigns, splitting the list at the
-// commas outside parentheses.
 func assignedColumns(list string) []string {
 	var columns []string
 	depth, start := 0, 0
@@ -521,14 +491,10 @@ func TestACallWithoutItsProseIsJudged(t *testing.T) {
 	if step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/comments" || step.Verdict != "allowed" {
 		t.Errorf("a comment with no body answered %+v, want POST /api/v2/issues/{key}/comments allowed", step)
 	}
-	// body is a required argument of dispatch_comment, which the going caller refuses a call without.
 	arguments := callArguments(targets, map[string]any{"body": "The prose the client never sends to a check."})
 	requirePairedWithCall(t, "a comment with no body", step, rig.makeCall(t, writer, "dispatch_comment", arguments, nil))
 }
 
-// TestACreatesProjectIsReadAsTheCreateTrimsIt: the create trims the project its body names
-// (createIssueFrom), so the check reads that project trimmed too, and judges the create its call
-// makes, not a target the caller cannot read.
 func TestACreatesProjectIsReadAsTheCreateTrimsIt(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})

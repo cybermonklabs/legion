@@ -236,9 +236,6 @@ func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string
 	writeError(w, r, err.code, err.message)
 }
 
-// handoffPhaseError is the refusal of a phase that is not a handoff phase, with the rule, worded
-// once in contracts (HANDOFF_PHASE_RULE_WORDS) so the dispatch command and the server say the same
-// thing.
 func handoffPhaseError(phase string) *apiError {
 	return errorf(apicode.HandoffInput, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
 }

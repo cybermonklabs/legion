@@ -316,10 +316,6 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	return missingCheckGaps(coverage), false, nil
 }
 
-// approvalIssueCoverage is issueCoverage of issueKey for who, the coverage an approval request's
-// answer carries for document artifactID, and whether it was read: a read that fails is logged
-// here and answers no coverage, since a gap refuses nothing and the request is recorded all the
-// same (approvalCoverage).
 func (s *server) approvalIssueCoverage(ctx context.Context, q queryer, who model.Actor, artifactID, issueKey string) (coverage displaymodel.IssueCoverage, read bool) {
 	coverage, err := s.issueCoverage(ctx, q, who, issueKey, nil)
 	if err != nil {

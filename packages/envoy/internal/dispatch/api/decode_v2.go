@@ -526,8 +526,12 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		return r, errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(given)) {
-		if _, declared := d.query.field(key); !declared && key != "session" {
-			return r, &queryKeyUnknownError{key: key, declared: d.query.declared()}
+		if _, declared := d.query.field(key); !declared && (key != "session" || d.route.NoSession) {
+			keys := d.query.declared()
+			if d.route.NoSession {
+				keys = slices.DeleteFunc(keys, func(key string) bool { return key == "session" })
+			}
+			return r, &queryKeyUnknownError{key: key, declared: keys}
 		}
 	}
 	decoded := &v2Request{values: map[string][]string{}}
@@ -749,6 +753,9 @@ func checkV2Body(body requestBody) error {
 func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 	decoded := heldV2Request(r)
 	body := d.route.Body
+	if body.Sensitive {
+		return r, nil
+	}
 	switch body.Kind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
 		if err := d.readJSON(r, decoded); err != nil {
@@ -786,10 +793,6 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	return nil
 }
 
-// readJSONBytes reads a JSON body, an object or a union of objects, once, into a buffer bounded by
-// the row's BodyLimit, and answers no bytes for an optional body sent empty, which it does not
-// read. A body that is no JSON text is refused, under a delegated token on a text answer operation
-// with the delegation's own refusal.
 func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
 	if d.route.Body.Optional && r.ContentLength == 0 {
 		return nil, nil
@@ -803,9 +806,6 @@ func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
 	return readBounded(r, d.route.BodyLimit)
 }
 
-// keepJSONBody keeps read, what decodeV2Body read of the JSON body data, in decoded, and puts data
-// back as r.Body for the layers behind it. A member the type does not declare is ignored and
-// logged (logUndeclaredMembers), as decodeJSON does.
 func keepJSONBody(r *http.Request, decoded, read *v2Request, data []byte) {
 	if read.raw != nil {
 		logUndeclaredMembers(r, read.body, data)
@@ -814,9 +814,6 @@ func keepJSONBody(r *http.Request, decoded, read *v2Request, data []byte) {
 	decoded.body, decoded.members, decoded.raw = read.body, read.members, read.raw
 }
 
-// withJSONBody is r carrying read, what decodeV2Body read of the JSON body data, as readBody
-// answers a request whose body it read: the delegation's layer reads a delegated write's body
-// itself (gateDelegatedWrite).
 func withJSONBody(r *http.Request, read *v2Request, data []byte) *http.Request {
 	decoded := heldV2Request(r)
 	keepJSONBody(r, decoded, read, data)
@@ -824,13 +821,6 @@ func withJSONBody(r *http.Request, read *v2Request, data []byte) *http.Request {
 	return withDecodedV2(r, decoded)
 }
 
-// decodeV2Body decodes a JSON body's bytes into the type route's row declares, or into the arm its
-// discriminating member picks (armOf), and answers what the decoder read of them: what readJSON
-// reads of a request's body once it holds its bytes, and what a capability check reads of the body
-// of the call it judges (judgeStep). An optional body sent empty is its type's zero value. A body
-// past the row's BodyLimit is the row's 413, and a string it holds that carries U+0000 is refused,
-// as decodeJSON refuses it, unless the row's body is TextChecked. A refusal of one member of the
-// body names that member (bodyInputRefusal).
 func decodeV2Body(route *apiRoute, path pathValues, data []byte) (*v2Request, error) {
 	body := route.Body
 	decoded := &v2Request{bodyRead: true}
@@ -873,8 +863,6 @@ func decodeV2Body(route *apiRoute, path pathValues, data []byte) (*v2Request, er
 	return decoded, nil
 }
 
-// bodyInputRefusal is the decoder's refusal of one member of a JSON body, input, which
-// writeHandlerError answers as the refusal it carries.
 type bodyInputRefusal struct {
 	input   string
 	refusal error

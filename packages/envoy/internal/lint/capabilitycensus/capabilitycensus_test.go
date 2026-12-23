@@ -17,13 +17,10 @@ import (
 
 const apiTree = "github.com/sjawhar/envoy/internal/dispatch/api"
 
-// serverTree is the server's main package in a tree that plants one (testdata/forwards).
 const serverTree = "github.com/sjawhar/envoy/cmd/dispatch"
 
-// pass names the test pass of package api, where the rule is judged.
 const pass = "internal/dispatch/api [internal/dispatch/api.test]: "
 
-// held is census with the holdings the module of testdata pins, its stops_held.txt.
 func held(t *testing.T, census Census, module string) Census {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(analysistest.TestData(), module, "stops_held.txt"))
@@ -34,12 +31,8 @@ func held(t *testing.T, census Census, module string) Census {
 	return census
 }
 
-// answerers are the test trees' status answerers: refusalPair answers the status of the code it is
-// given, as the server's does.
 var answerers = map[string]string{"api.refusalPair": "it answers the status of the code it is given"}
 
-// planted is the planted module's census: one stop of each shape, and the rules each at-call of
-// the full module's judges names, refuseAfterAtCall after checkProvedByCI's.
 var planted = Census{
 	StatusAnswerers: answerers,
 	Walk: map[string]WalkStop{
@@ -62,8 +55,6 @@ var planted = Census{
 	AtCalls: plantedAtCalls,
 }
 
-// plantedAtCalls are the rules each ruleAtCallOf call of the full module's judges names: judgeA's
-// five wrong ones among them.
 var plantedAtCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"api.server.decideBeneath"},
 	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 2}: {"api.checkProvedByCI", "api.refuseAfterAtCall"},
@@ -75,19 +66,14 @@ var plantedAtCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeC", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Stamp"},
 }
 
-// handler is the start of the report of a rule the walk reaches from route's handler, declared at
-// file:line, that its judge does not reach.
 func handler(file string, line int, route, rule, codes string) string {
 	return fmt.Sprintf("%s%s:%d: capabilitycensus: rule: %s: %s: %s (%s:%d) %s, from its handler, is not reached from its judge", pass, file, line, rule, route, rule, file, line, codes)
 }
 
-// reported is the start of a report at file:line of check about subject.
 func reported(file string, line int, check, subject, message string) string {
 	return fmt.Sprintf("%s%s:%d: capabilitycensus: %s: %s: %s", pass, file, line, check, subject, message)
 }
 
-// untested is reported's report in package api's pass without its tests, which a check every
-// package's pass makes (scopedEscapes) reports in too.
 func untested(file string, line int, check, subject, message string) string {
 	return "internal/dispatch/api: " + strings.TrimPrefix(reported(file, line, check, subject, message), pass)
 }
@@ -103,14 +89,6 @@ const (
 	states     = "capabilityMatrixStates"
 )
 
-// persisting are what the census reports whatever the judges reach: a rule the handler makes
-// inline, which no judge can call; a rule two calls deep that a judge names at-call through the
-// function above it, whose other route reaches it alone; a rule two routes share that one judge
-// reaches; a rule one route's judge names after an at-call's predicate that the other route
-// reaches with no at-call; a rule the handler reaches after an at-call that the route's judge does
-// not name; a site stop whose function makes a second refusal of its code beside the one the stop
-// counts, a call of a constructor that makes the code on two paths, which counts once; and a
-// refusal of a stopped code that a parameter brings, which no site stop holds.
 var persisting = []string{
 	handler(census, 188, routeA, "api.server.handleA", "403 ACTOR_SESSION_MISMATCH, 409 ISSUE_CLAIMED, 409 ISSUE_CLOSED") + "; the handler makes it inline",
 	handler(census, 451, routeB, "api.refuseSharedRule", "409 ALREADY_ACTIONED"),
@@ -121,27 +99,11 @@ var persisting = []string{
 	handler(census, 571, routeB, "api.server.createProjectWith", "409 PROJECT_EXISTS"),
 }
 
-// fallbacks are the planted writers' fallbacks that answer a refusal to an error no branch maps,
-// which the census reports at the writer (sinkFaults): writeClaimError's 403 on one branch that
-// tests no error, and writeHandlerError's own last refusal.
 var fallbacks = []string{
 	reported(census, 125, "rule", "api.server.writeClaimError", "its fallback answers 403 PROJECT_SCOPE to an error none of its branches maps"),
 	reported(census, 89, "rule", "api.server.writeHandlerError", "its fallback answers 409 ALREADY_ACTIONED to an error none of its branches maps"),
 }
 
-// While no judge reaches a rule, the census reports each shape of "makes a refusal" and each
-// condition of "rule" (inventory) over the planted module (testdata/blind): a 403, a 409 and a 410
-// through errorf, an error type writeHandlerError maps (SPEC_FORM) and a forwarding writer maps
-// (ISSUE_CLAIMED), writeError's code, a fixed-code writer's, an access predicate's not-found, a
-// package-level refusal, a code a parameter holds, its caller's, a code read off a constructor,
-// a code it cannot read, a 400 that takes a queryer, follows a read, or is passed a row's field or
-// a read's local, the refusals beneath an entry of another package (a package-level error returned
-// and wrapped, an error type built, by an unexported method, through Unwrap, and two packages
-// deep), the rule a judge of the full module names at-call and the rules its handler meets after
-// it, and routeLayers' literal on every route. It never names a check of the body alone, the
-// refusals inside the writers and the constructors, a viewer filter, a walk stop with a rule
-// beneath it, the reads that refuse nothing, a contention refusal in a retry's literal, an entry a
-// route stop names, or a method that renders an error.
 func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 	t.Parallel()
 	blind := planted
@@ -191,8 +153,6 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 	)
 }
 
-// readFirstCensus is the readfirst module's census: the calls its routes may make before their
-// read check.
 var readFirstCensus = Census{RowIndependent: map[string]string{
 	"api.server.requireAuthenticated":            "it refuses a request with no credential",
 	"api.requireUUIDPath":                        "it refuses a path id that is no UUID",
@@ -203,17 +163,6 @@ var readFirstCensus = Census{RowIndependent: map[string]string{
 	"api.server.replayAnswer under api.heldRequestKey.answeredBeforeReadCheck": "under the flag the kept answer is a refusal that read no row",
 }}
 
-// The READ-FIRST rule reads each route that sets HidesRow (testdata/readfirst) and the keyed
-// layer's answer from a held key: a read check that comes first in the handler, or in the worker a
-// handler calls after its request's shape alone, is found, and Census.Held pins it; the handler's
-// statements after a worker that runs on every path (editAsk) come after the check. An existence
-// check a helper makes before the read check, a refusal by the row a worker of a comment, a
-// message, an ask or a result makes before it, and a route with no read check are reported; so are
-// a write to the http.ResponseWriter and a return no refusal comes before, ahead of the check
-// (handAskOn), an operand of the check's condition that takes its branch with no refusal
-// (declineAsk) or skips the check (editAskV2), and in the keyed layer a replay ahead of the check
-// that no flag the table names admits. The keyed layer's KEY_REUSED, its replay of a refusal kept
-// before the check, under the flag, and its `return false` come before the check unreported.
 func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 	t.Parallel()
 	file := "internal/dispatch/api/readfirst.go"
@@ -254,13 +203,6 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 	)
 }
 
-// Once each judge reaches every planted rule a judge may reach (testdata/full), the census reports
-// only what persists and each wrong at-call: a rule that takes a writer, a function of package api
-// that makes no refusal, an entry of another package whose walk reaches no rule, an unexported
-// method of another package, and a code the rule makes nowhere. An entry named at-call by a method
-// expression is reached, with the code it is named with, and so is a rule an at-call's entry names
-// after its predicate (refuseAfterAtCall on POST /api/v2/plant/a); a rule the handler reaches after
-// an at-call whose entry does not name it is reported (refuseLateRule).
 func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, planted, "full")), linttest.Unmatched, apiTree),
@@ -275,12 +217,6 @@ func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing
 	)
 }
 
-// An at-call names the rules of its entry of Census.AtCalls, by the function that makes the call
-// and its ordinal among that function's ruleAtCallOf calls, whatever the call's arguments name
-// (testdata/full): an entry of an ordinal the function has no call of, a call with no entry, whose
-// at-call names nothing so that the pin of the rule it named before is stale, an entry that names
-// no rule, and one that names no function of the module are reported; and so are two
-// entries shifted by one call, whose first rules make no refusal of the codes their calls pass.
 func TestAnAtCallNamesTheRulesOfItsEntry(t *testing.T) {
 	t.Parallel()
 	shifted := planted
@@ -309,12 +245,6 @@ func TestAnAtCallNamesTheRulesOfItsEntry(t *testing.T) {
 	)
 }
 
-// A stop that names a function or a route the program does not hold is reported, at the clause of
-// the package it names, so a rename cannot leave one behind: a walk stop, a site stop and a route
-// stop of a function of api, a walk stop of a function of another package, a route stop's route;
-// a site stop of a literal at a place its function declares none is reported at the function; a
-// site stop, of a function or of a literal, that counts more refusals of its code than it makes,
-// or counts none, is reported at it; and so is a walk stop with no kind.
 func TestAStaleStopIsReported(t *testing.T) {
 	t.Parallel()
 	stale := planted
@@ -356,13 +286,6 @@ func TestAStaleStopIsReported(t *testing.T) {
 	)
 }
 
-// A census entry names a function literal by its place among the literals of the function that
-// declares it (literalName), never by its line (testdata/corpus/literal, whose site stop names
-// retryWrite's one literal and pins its code): a line added above the literal leaves the census's
-// reports of retryWrite as they are, none. A literal added before it in the function takes its
-// place, so the stop names the new literal, whose code its pin does not hold and which makes none
-// of the refusals it counts, and the stopped literal's refusals are rules again; and a stop of a
-// place no literal of the function holds is reported at the function.
 func TestALiteralIsNamedByItsPlaceInItsFunction(t *testing.T) {
 	t.Parallel()
 	const (
@@ -377,7 +300,6 @@ func TestALiteralIsNamedByItsPlaceInItsFunction(t *testing.T) {
 		t.Fatal(err)
 	}
 	table := corpusTables["literal"].census(string(pins))
-	// retryWrite is what the census reports of retryWrite over the tree with its rows.go edited.
 	retryWrite := func(table Census, edit func(source string) string) []string {
 		dir := copiedTree(t, tree)
 		path := filepath.Join(dir, "src", filepath.FromSlash(apiTree), "rows.go")
@@ -422,8 +344,6 @@ func TestALiteralIsNamedByItsPlaceInItsFunction(t *testing.T) {
 	)
 }
 
-// copiedTree is a copy of the tree at from, each file read through the link a Bazel runfiles tree
-// holds it by, in a directory of its own the test can edit.
 func copiedTree(t *testing.T, from string) string {
 	t.Helper()
 	to := t.TempDir()
@@ -450,9 +370,6 @@ func copiedTree(t *testing.T, from string) string {
 	return to
 }
 
-// counted is the census of the module of stops (testdata/stops): a stop of each shape, each beside
-// a refusal, a caller or a test of an error it does not hold, and a Drops stop of each signature
-// that fits the type rule or carries an error out.
 var counted = Census{
 	StatusAnswerers: answerers,
 	RequestScoped:   map[string]string{"plantstore.Ledger": "each function that commits one declares its own Ledger and commits it before it returns"},
@@ -488,29 +405,6 @@ var counted = Census{
 	BatchCallbacks: map[string]string{"plantstore.statement.fn": "Send copies it from the batch it sends, so Close runs that batch's own callbacks"},
 }
 
-// Each stop holds only what it counts or Census.Held pins for it (testdata/stops), so each refusal,
-// caller or test of an error planted beside one is reported: a second refusal inside a
-// walk-stopped method, beneath a route-stopped entry, of a site stop's code in its function and of
-// a literal stop's code in its literal; a refusal recoded under a walk stop; a new caller of a
-// walk-stopped function; a test of an error, one call above a route-stopped entry, against a type
-// that maps to a code a refusal beneath it carries; and a 403
-// beneath an entry a judge names at-call. A rule of a method beside a walk-stopped one, of a
-// function in the walk-stopped decoder's file, of the route layer that runs that decoder, of a
-// caller that passes a stopped function a 403 code, inside work an errgroup runs, inside work
-// handed to detached work (a go statement is its caller's own work), and of a 403 written with no
-// code are reported too, and so is each way a Drops stop's signature can carry an error out: an
-// error result, an apicode.Code, a slice of structs with an error field, a type that is an error
-// by its value, a callback whose result is an error, a channel of errors, a struct value with a
-// callback field, an http.ResponseWriter, and an error result of a function of another package,
-// read from its summary. A test against a type whose code no refusal beneath the stop carries is
-// not, nor a Drops stop that takes a context, a slice of structs that hold any value and a pointer
-// to a struct with a callback, and answers nothing, nor one on a function of another package whose
-// summary shows it answers a count alone, nor the refusal of a callback another batch queues, or of
-// a step another ledger queues, beneath a route-stopped entry that closes a batch and commits a
-// ledger of its own (plantstore.Store.Lock; Census.BatchCallbacks names the batch's callback
-// field, and the pin walk enters a stored step only where it ran the call that stores it). The
-// check plantstore.NewStore stores at construction, which no route walks (api's newServer), still
-// runs beneath Store.Lock, so its refusal is pinned there.
 func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	t.Parallel()
 	const (
@@ -563,11 +457,6 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	)
 }
 
-// The verdict matrix (testdata/matrix): a rule with no state, a state that asks only a tool bound to
-// another route, a state that names a case no literal declares, and a case and a state entry the
-// census cannot read are reported; a state that asks a tool bound to the rule's route, one keyed by
-// the route in place of the rule's own, one that names why no fixture can produce the rule, a rule
-// the judge names at-call and a rule of routeLayers are not.
 func TestEachRuleWithNoStateInTheVerdictMatrixIsReported(t *testing.T) {
 	t.Parallel()
 	matrix := "internal/dispatch/api/capability_matrix_test.go"
@@ -582,9 +471,6 @@ func TestEachRuleWithNoStateInTheVerdictMatrixIsReported(t *testing.T) {
 	)
 }
 
-// The tables whose triggers and rules the migrated-database test reads: every table a one-row or
-// a site stop names for its INSERT, and of those only a site stop's whose INSERT updates the row
-// it conflicts on for the update triggers and rules.
 func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 	t.Parallel()
 	census := Census{
@@ -603,85 +489,6 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 	}
 }
 
-// A call through a func value or an interface that runs nothing a rule reads is followed as
-// calling nothing, so the census reports none of testdata/inert: a context's cancel function
-// called from a local and from a field it is stored in, a field only time.Now is written to,
-// time.Now passed to a parameter, a local function literal, a parameter's literal and a field's
-// literal that the summary keeps none of, a literal that calls itself through the variable it is
-// assigned to, and a method of an interface whose one type of the module runs nothing a rule reads
-// and whose other values are requests, also where a context's value carries it in a struct
-// (TimedFrom), and a generic function of another package instantiated in place (cmp.Or[string]). A
-// field is followed to what a local or another field it copies holds: a cancel function a local
-// holds, and a test seam the table names, whose copy is a test seam too, as is a field only a
-// setter no function of the program calls sets (Client.other). A field a parameter stored is
-// followed to what every call of its function passes there, through a parameter passed on too:
-// named functions (Hook) are followed, and a type assertion's value (Probe) reports. The judge's
-// carry still reports the parameter that stores what the judge passes (NewHook): the field holds
-// what every call stores, so a call of it that carries cannot stand for the judge's own. A
-// literal's parameter is read at the call through a parameter that runs it, by the walk and by
-// the reading of the error the route answers (Loaded's literal and through), an element of a
-// variadic parameter at each argument a call gives it, a spread slice's elements among them
-// (RunAll, RunSpread, RunPassed; one such argument the census cannot follow reports,
-// CheckEach), and a copy of a slice field (slices.Clone) as the field's elements (Bells). A field
-// only main stores that Census.DepsFields names calls nothing (Ticker.Tick). A variable holds the
-// literal sync.OnceValue is given (OnceBounded), and a method of an unexported name is listed by
-// its own package's types though an assertion of any makes the value (Shaped), as is a method of
-// an interface Census.Implementers names (Pinged). What a call through a test seam answers calls
-// nothing either (relayHooks.read's ended), and what a method of a generic type answers is read
-// from its returns (subscribeOnce's cancel). A test seam the table names whose setter a function
-// of the server's production closure calls (Gate.open, which Wire sets) is reported; one whose
-// setter is called only from a package that only api's tests import stays a seam (Client.other,
-// which plantrig.Rig sets). A literal held in a field a parameter stored has its parameter read at
-// the call through the field that runs it, though the walk met the literal first with the function
-// that declares it (Pager.Page, pageRetry). A captured slice's elements are read where the function
-// that declares it gives them (AllOf's variadic parameter, RunSteps' made and appended local,
-// runEach), and a local slice the body writes an element of by its index is unread (RunIndexed).
-// The result of a call through a
-// parameter is read through what each call of the function passes there (sendQueued). A route's
-// walk enters a function a field's setter is passed only where it walks that function itself: the
-// forms route's queue runs no step the late route queues (refuseLateClosed). A parameter of a
-// function no run of the program reaches holds nothing (Gated's, which its stored literal runs),
-// while the calls package-level variables' values make are the package's initialization's, so a
-// parameter such a call passes is read there (initGated's, an element of a map no store writes,
-// nothing; initOpen's, an element of a map a store the census cannot follow writes, unread;
-// initNamed's, the function Step, followed), and a result such a call
-// gives a variable is followed into the callee's returns (stepOf's literal, unread; quietStep's,
-// which runs nothing). A method another package takes as a value runs through the value, so its
-// parameter is unread (Valve.Open, which openValve takes). A captured variable the body gives a
-// call's result after the literal that captures it holds that result too (Stopped's stop, the
-// cancel of context.WithCancel), and a call of another package's function that holds no call or
-// effect but returns a literal is kept, so its result is followed (Spent's plantlimit.Take). The
-// judge's walk follows a named function a variable holds by its name, every one its stores name,
-// as it follows a literal (namedHook's stepHook); a map's stays strict. A
-// call through the func value a call gives is kept, and its result read: a test seam's, or
-// context.WithTimeout's (Attempt). A field that stores the result of a call through a field is
-// read through that call (heldCancel), and an interface's method value as its types' methods
-// (Released's NewTimeouts().WithTimeout). A parameter a walk read through one call of a runner is
-// read again at the runner's later call (LoadedTwice). The result of a call outside the module
-// runs what its arguments can of the module: a context's runs the Value of a generic type of the
-// module that implements context.Context (boxContext, which reports its unstored step); an
-// argument of an interface with no method reports (Kept); and a method of an interface declared
-// outside the module runs what each type of the module that implements it returns (HeldOutside
-// runs releaseHeld, which reports, as the judge's walk does the named function it is). A call of
-// an interface method runs a generic type's method that implements it, by its origin (Chimed runs
-// chime.Chime, which reports its unstored tone). A literal taken as a value has its parameter
-// read at each run of it its holder's summary follows: its own call, and a call through the
-// parameter of a function it is handed to (Settings, Dial's literal), and a literal ranged over
-// runs the loop body as its yield (Anchored); one handed to a function that stores the parameter
-// is unread (Hold). A field's map or slice element at any depth holds each write of an element
-// through the field or a local sharing the map (Hub, Viewers), and a map one hands to a function
-// that writes it is unread (Board). A range over a func value is a call of it with the loop body
-// as its yield: the late route's range runs lateStates.States, whose refusal is a rule the route's
-// judge does not reach, and Toll's range over the method value Tones.Each runs Each, whose call of
-// an unstored tone reports. A named function stored in a map, at any depth (tieredChecks, a map in
-// a slice), is found by a key the census does not read, so a judge's walk does not follow it. A
-// call through a func value no function, variable or field names is kept and read: an element of
-// an element (tieredSteps), a type assertion's value (anyStep) and what a pointer a call answers
-// holds (hookPointer), each reported. A step a route stores into a value only that run holds runs
-// only on that route (plantinert.Queue, which Census.RequestScoped names: the forms route's queue
-// runs no step the late route queues); a value of such a type kept past its run (parkedQueue, a
-// package-level variable) is reported, and so is an entry that names no type of its package
-// (api.Gone).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -689,9 +496,6 @@ func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree), inertReports...)
 }
 
-// An interface Census.Implementers names runs the types it lists, each of which package api's
-// program must hold (plantinert.ghost is none), and an entry that names no interface a call a walk
-// met cannot list is reported (plantinert.Unmet).
 func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -710,7 +514,6 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	)
 }
 
-// inertCensus is the census table of the inert tree.
 func inertCensus(t *testing.T) Census {
 	frame := corpusTable{statusAnswerers: frameStatusAnswerers, resultOnlyFuncs: frameResultOnlyFuncs, resultOnly: frameResultOnly,
 		seams: map[string]string{
@@ -737,7 +540,6 @@ func inertCensus(t *testing.T) Census {
 	return census
 }
 
-// inertReports are the reports of the inert tree under its table (inertCensus).
 var inertReports = []string{
 	reported("internal/dispatch/api/census.go", 4, checkStop, "api.Gone", "Census.RequestScoped names it, and package api declares no type of that name"),
 	reported("internal/dispatch/api/inert.go", 189, checkUnread, "api.checkInertForms", "it calls tieredChecks[0][\"closed\"], a func value that is "+

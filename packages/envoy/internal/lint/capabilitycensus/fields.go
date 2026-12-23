@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// The fields of package api: an error a function reads off a field of a struct type package api
-// declares carries the origins of the values the package writes the field with, followed where
-// each is written, as a local's values are (fieldLeaves). That holds where every write is one the
-// census reads (fieldWrite) and nothing outside the package can write the field; any other field
-// stays unread at the read.
-
-// fieldWrite is one write of a field: the function whose body makes it (nil for a package-level
-// initializer), and the value written, or the call whose result index it is.
 type fieldWrite struct {
 	in     *node
 	value  ast.Expr
@@ -24,10 +16,6 @@ type fieldWrite struct {
 	result int
 }
 
-// readFieldWrites reads each write package api makes of an error field of a struct type it
-// declares: an assignment to the field, of a value or of a call's result, and a composite literal
-// of the type that names it, keyed or not. A field the package writes in any other form (its
-// address taken, an assignment that computes, a range over it) is open.
 func (r *reader) readFieldWrites(files []*ast.File) {
 	r.fieldWrites, r.fieldOpen, r.exportedFields = map[*types.Var][]fieldWrite{}, map[*types.Var]bool{}, exportedFields(r.pass.Pkg)
 	info := r.pass.TypesInfo
@@ -122,22 +110,15 @@ func (r *reader) readFieldWrites(files []*ast.File) {
 	r.readFieldValues()
 }
 
-// fieldValue is the value of one write of a field, in the function whose body makes it: the
-// span of the expression written, or of the call whose result is written.
 type fieldValue struct {
 	in       *node
 	from, to token.Pos
 }
 
-// holds reports whether at lies inside the value.
 func (v fieldValue) holds(at token.Pos) bool {
 	return v.from <= at && at < v.to
 }
 
-// readFieldValues gives each function of package api the value of each write of an error field
-// its own body reads (node.values), where the field is one fieldLeaves reads, written in another
-// function: the origins of what the read carries, which a walk runs with the reading function. A
-// read that is only compared (== and !=) or tested (errors.Is, errors.As) carries nothing on.
 func (r *reader) readFieldValues() {
 	info := r.pass.TypesInfo
 	for _, n := range r.all {
@@ -191,10 +172,6 @@ func (r *reader) readFieldValues() {
 	}
 }
 
-// fieldRead reports whether fieldLeaves reads variable, a field, through its writes: one of a
-// struct type of package api whose every write is one the census reads, made in no function a
-// stop holds (the stop holds what that function makes, which the field carries past it), and one
-// no other package can write.
 func (r *reader) fieldRead(variable *types.Var) bool {
 	if variable.Pkg() != r.pass.Pkg || r.fieldOpen[variable] || variable.Exported() && r.exportedFields[variable] {
 		return false
@@ -207,8 +184,6 @@ func (r *reader) fieldRead(variable *types.Var) bool {
 	return true
 }
 
-// exportedFields is each field of a struct type of pkg that another package can name: each field
-// of an exported type of the package, read once, since fieldRead asks of every field selector.
 func exportedFields(pkg *types.Package) map[*types.Var]bool {
 	fields := map[*types.Var]bool{}
 	scope := pkg.Scope()
@@ -226,10 +201,6 @@ func exportedFields(pkg *types.Package) map[*types.Var]bool {
 	return fields
 }
 
-// fieldLeaves is each origin of v, an error read off a field in n: each value the package writes
-// the field with, followed where it is written. The field is v itself, unread, where fieldRead
-// does not read it, and where a write's value is one a parameter of the function that writes it
-// brings, which no call of that function brings to this read.
 func (r *reader) fieldLeaves(n *node, v value, seen map[followKey]bool) []value {
 	unread := []value{r.leaf(n, value{kind: program.ReadUnread, name: v.name, ended: v.ended, cut: v.cut})}
 	if !r.fieldRead(v.field) {
@@ -264,9 +235,6 @@ func (r *reader) fieldLeaves(n *node, v value, seen map[followKey]bool) []value 
 	return leaves
 }
 
-// writeOrigins is where a field write's value comes from, as values read where it is written,
-// and whether the census reads it: a package-level initializer's value only where it calls
-// nothing, read with no body.
 func (r *reader) writeOrigins(write fieldWrite) ([]value, bool) {
 	var values []value
 	if write.in == nil {

@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The calls each function's own body makes and what each may run (readCalls, callOf): package
-// api's from its syntax, any other's from its summary; which functions reach a read of the stored
-// rows through them (readReads); and the shape of each function of package api (readShape).
-
-// readCalls reads the calls each function's own body makes and the literals the walk enters with
-// it, a go statement's and an asynchronous call's among them, which the walk reads as the caller's
-// own work: an api function's from its syntax, any other's from its summary.
 func (r *reader) readCalls(n *node) {
 	if n.api {
 		r.readOwnCalls(n)
@@ -42,8 +35,6 @@ func (r *reader) readCalls(n *node) {
 	}
 }
 
-// hookCallees adds to c's callees each function the hooks of a call of a method that
-// program's hookErrors names run (CallSite.Hooks), which the call runs inside the method.
 func (r *reader) hookCallees(c *call) {
 	for _, hook := range c.site.Hooks {
 		for _, fn := range hook.Funcs {
@@ -54,10 +45,6 @@ func (r *reader) hookCallees(c *call) {
 	}
 }
 
-// rowCallee reports whether callee is a function a call site may run: any, but for a call of
-// pgx.Row's or pgx.CollectableRow's Scan through the interface, which runs only the Scan of a type
-// a function of the program hands on as one of those (rowTypes), the only types a row the call
-// reads can be.
 func (r *reader) rowCallee(site *program.CallSite, callee *node) bool {
 	if site.Callee.Path != pgxPath || (site.Callee.Name != "Row.Scan" && site.Callee.Name != "CollectableRow.Scan") {
 		return true
@@ -76,9 +63,6 @@ func (r *reader) rowCallee(site *program.CallSite, callee *node) bool {
 	return r.rowTypes[receiver]
 }
 
-// readOwnCalls reads an api function's calls from its syntax, a range statement's call of the
-// func value it ranges over among them (rangeCall), each matched to the call the summary keeps at
-// its place, and the literals its body declares that the walk enters with it.
 func (r *reader) readOwnCalls(n *node) {
 	var sites map[report.Site][]*program.CallSite
 	if n.fn != nil {
@@ -110,10 +94,6 @@ func (r *reader) readOwnCalls(n *node) {
 	})
 }
 
-// callOf is c with the functions it may run: those of the call the summary keeps at its place, but
-// a method that renders or unwraps a value, which answers for no refusal, and a function a call of
-// pgx is passed, which the sink follows into its returns where a collector calls it back
-// (calledBack) and no walk enters. A call of ruleAtCallOf runs ruleAtCallOf alone.
 func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSite) *call {
 	fn := r.calledFunc(c)
 	each := &call{expr: c, called: fn}
@@ -156,8 +136,6 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 	return each
 }
 
-// rangeCall is the call x, a range statement of package api's syntax over a func value, makes of
-// that value (program.RangeCall), made once; nil for a range over any other value.
 func (r *reader) rangeCall(x *ast.RangeStmt) *ast.CallExpr {
 	if made, ok := r.ranged[x]; ok {
 		return made
@@ -170,9 +148,6 @@ func (r *reader) rangeCall(x *ast.RangeStmt) *ast.CallExpr {
 	return made
 }
 
-// callPlace is where the summary keeps c, a call of package api's syntax, and how many arguments
-// it passes there: a range statement's call (rangeCall) at its range keyword, with the loop body
-// as its one argument.
 func (r *reader) callPlace(c *ast.CallExpr) (report.Site, int, bool) {
 	at, arity := c.Pos(), len(c.Args)
 	if ranged := r.rangeOf[c]; ranged != nil {
@@ -182,16 +157,10 @@ func (r *reader) callPlace(c *ast.CallExpr) (report.Site, int, bool) {
 	return site, arity, ok
 }
 
-// collects reports whether c is a call of pgx, whose callees are the functions it runs, and none it
-// is passed, which its collector calls back and no walk enters (calledBack).
 func (c *call) collects() bool {
 	return c != nil && c.site != nil && c.site.Callee.Path == pgxPath
 }
 
-// siteName is fn as a call site of the summary names what it calls (program.CallSite.Name):
-// funcName, but for a function or a concrete method of a package outside the program, which no
-// summary carries the name of, by its package's path, and for a method an interface literal
-// declares, which no type names, by its own name alone.
 func (r *reader) siteName(fn *types.Func) string {
 	name := funcName(fn)
 	if recv := fn.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) {
@@ -206,8 +175,6 @@ func (r *reader) siteName(fn *types.Func) string {
 	return fn.Pkg().Path() + strings.TrimPrefix(name, fn.Pkg().Name())
 }
 
-// readReads marks each function that reaches a read of the stored rows, through the program, and
-// where each api body calls one.
 func (r *reader) readReads() {
 	callers := map[*node][]*node{}
 	var queue []*node
@@ -281,7 +248,6 @@ func (r *reader) readReads() {
 	}
 }
 
-// readsItself reports whether n's own body reads the stored rows.
 func (r *reader) readsItself(n *node) bool {
 	if n.api {
 		return slices.ContainsFunc(n.calls, func(c *call) bool { return r.readCall(c.expr) })
@@ -294,7 +260,6 @@ func (r *reader) readsItself(n *node) bool {
 	})
 }
 
-// readCall reports whether c reads the stored rows itself.
 func (r *reader) readCall(c *ast.CallExpr) bool {
 	fn := r.calledFunc(c)
 	if fn == nil || fn.Signature().Recv() == nil {
@@ -314,8 +279,6 @@ func (r *reader) reaches(c *call) bool {
 	return slices.ContainsFunc(c.callees, func(callee *node) bool { return callee.reads })
 }
 
-// readsIn reports whether expression, of n's body, holds a call that reaches a read of the
-// stored rows.
 func (r *reader) readsIn(n *node, expression ast.Expr) bool {
 	found := false
 	ast.Inspect(expression, func(visited ast.Node) bool {
@@ -332,7 +295,6 @@ func (r *reader) readsIn(n *node, expression ast.Expr) bool {
 	return found
 }
 
-// callAt is n's call of expression.
 func (n *node) callAt(expression *ast.CallExpr) *call {
 	for _, c := range n.calls {
 		if c.expr == expression {

@@ -152,9 +152,6 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	return written, nil
 }
 
-// reasoningWriteRefusal is the refusal of write's nodes the write reads under the issue's owner
-// lock, on q: a parent gone (refuseGoneParents), one on a deleted document
-// (refuseDeletedDocumentParents), and a far end gone (refuseGoneFarEnds).
 func reasoningWriteRefusal(ctx context.Context, q queryer, write reasoningWrite) error {
 	if err := refuseGoneParents(ctx, q, write.nodes); err != nil {
 		return err

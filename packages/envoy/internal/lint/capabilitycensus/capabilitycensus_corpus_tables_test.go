@@ -4,87 +4,41 @@ import (
 	"maps"
 )
 
-// The trees' census tables (corpusTables): each tree's corpusTable, which the adapter maps to the
-// census's Census, with the entries the frame writes into every tree.
-
-// corpusTable is a tree's census table, which the adapter maps to the census's Census.
 type corpusTable struct {
-	// walk are the walk stops, by function; routes the route stops, by route and function.
-	walk   map[string]corpusStop
-	routes map[string]map[string]corpusStop
-	// sites are the site stops, by function, or literal (literalName), and code.
-	sites map[string]map[string]corpusCount
-	// oneRow are the one-row stops, by function and statement hash, each with its reason;
-	// built the built-statement stops, by function and the hash of the code that builds the statement;
-	// sameRead the same-read stops, by function or literal and statement hash.
-	oneRow   map[string]map[string]string
-	built    map[string]map[string]string
-	sameRead map[string]map[string]corpusSameRead
-	// statusAnswerers name each function that answers a code's status, with its reason;
-	// statusReaders each function outside the module and how it reads its status ("argument 2",
-	// "404", "412 416"); noStatus each function outside the module that writes no status; and
-	// serveHTTP each named call of an outside handler's ServeHTTP, by site.
+	walk            map[string]corpusStop
+	routes          map[string]map[string]corpusStop
+	sites           map[string]map[string]corpusCount
+	oneRow          map[string]map[string]string
+	built           map[string]map[string]string
+	sameRead        map[string]map[string]corpusSameRead
 	statusAnswerers map[string]string
 	statusReaders   map[string]string
 	noStatus        map[string]string
 	serveHTTP       map[corpusSite]string
-	// carryHelpers name each carry helper, translations judgeStep's admitted translations, each
-	// with the later call it leaves its dropped error to and the code of each function its Holds
-	// pins, and guard its named guard, joins the named errors.Join uses, results the named
-	// second-result and struct-result sites, and rewrites the named defer statements, each by site,
-	// each with its reason and, but guard, with the code it pins.
-	carryHelpers map[string]corpusResult
-	translations map[corpusSite]corpusTranslation
-	guard        map[corpusSite]string
-	joins        map[corpusSite]corpusResult
-	results      map[corpusSite]corpusResult
-	rewrites     map[corpusSite]corpusResult
-	// docsReads and outboundReads name the reads of docs.Service and of outbound clients;
-	// valueMethods the methods the writes walk does not enter where it reaches them through a value
-	// alone; depsFields each func-typed Deps field that only main stores, with its
-	// reason; calls each call the writes walk names a read or follows.
-	docsReads     map[string]string
-	outboundReads map[string]string
-	valueMethods  map[string]string
-	depsFields    map[string]string
-	calls         map[corpusSite]corpusCall
-	// contexts name each module function on a judge's walk that returns a context.Context it
-	// derived with a cause or a value, with its reason and the code it pins, and seams each
-	// func-typed field or variable that only a test file stores, with its reason.
-	contexts map[string]corpusResult
-	seams    map[string]string
-	// resultOnlyFuncs name the standard-library functions whose only output is their result, which
-	// are no leave site; resultOnly the standard-library packages, and the functions or a
-	// type's value methods of one ("fmt.Sprintf", "time.Time"), that compute only their result, whose
-	// calls the writes walk passes; notFoundReads each function outside pgx whose
-	// pgx.ErrNoRows is a read's own not-found, as a pgx read's is. Each with its reason.
+	carryHelpers    map[string]corpusResult
+	translations    map[corpusSite]corpusTranslation
+	guard           map[corpusSite]string
+	joins           map[corpusSite]corpusResult
+	results         map[corpusSite]corpusResult
+	rewrites        map[corpusSite]corpusResult
+	docsReads       map[string]string
+	outboundReads   map[string]string
+	valueMethods    map[string]string
+	depsFields      map[string]string
+	calls           map[corpusSite]corpusCall
+	contexts        map[string]corpusResult
+	seams           map[string]string
 	resultOnlyFuncs map[string]string
 	resultOnly      map[string]string
 	notFoundReads   map[string]string
-	// mappings name each 4xx mapping of an error declared outside the module, and each unique
-	// violation by function, constraint and code; one function may map several.
-	mappings []corpusMapping
-	// atCalls is each ruleAtCallOf site's entry, by the judge, the form
-	// "ruleAtCallOf" and the site's ordinal: the predicate whose rule it answers, then the rules
-	// that follow it at the same point.
-	atCalls map[corpusSite][]string
-	// resolution is the caller resolution's list of writes, by site, table and columns.
-	resolution []corpusWrite
-	// builtReads are the statements built at run time the walk of the capability route's writes
-	// passes, by site (Census.BuiltReads).
-	builtReads map[corpusSite]BuiltRead
-	// callbacks are, by a function outside the module, the func parameter it hands a callback and
-	// the functions of the module a call of it runs.
-	callbacks map[string]corpusCallback
-	// views is each view of the tree, with each call of its query provenCall cannot prove
-	// (Census.Views), for a tree with no migrations to read them from.
-	views map[string][]string
+	mappings        []corpusMapping
+	atCalls         map[corpusSite][]string
+	resolution      []corpusWrite
+	builtReads      map[corpusSite]BuiltRead
+	callbacks       map[string]corpusCallback
+	views           map[string][]string
 }
 
-// frameStatusAnswerers and frameNoRows are the entries of the frame gen.py writes into every
-// tree: writeError answers the status refusalPair reads from its code, and a tree with pgx maps
-// pgx.ErrNoRows to 404 in writeHandlerError. frameResultOnlyFuncs and frameResultOnly are the census
-// table's standard-library lists, the same in every tree.
 var (
 	frameResultOnlyFuncs = map[string]string{
 		"fmt.Errorf":    "it answers a new error and writes nowhere else",
@@ -128,19 +82,6 @@ var (
 		reason: "a read of a row the request names that no row holds, which the judge reads as the target"}
 )
 
-// writesLogResultOnly is the writeslog tree's standard-library list: frameResultOnly, and slog,
-// whose logger hands its handler each record. writesFormatResultOnly is the
-// writesformat tree's: frameResultOnly and a judge's fmt.Fprintf into the writer it makes;
-// writesTeeResultOnly the writestee tree's: frameResultOnly, and io's read to the end of a reader
-// and its reader that copies into a writer; writesHandedResultOnly the writeshanded tree's:
-// frameResultOnly, and the base64 encoder, the byte order and the reader of bytes its rows hand
-// values of the module; writesRequestResultOnly, writesSliceResultOnly, writesKeptResultOnly
-// and writesBoxedResultOnly the writesrequest, writesslice, writeskept (and writesmethodexpr) and
-// writesboxed trees': frameResultOnly, and the dump of a request, the gob encoder, the buffered
-// writer and the gob encoder and the buffer it writes into that their rows hand values of the
-// module; and writesFuncResultOnly the writesfunc (and writespool) tree's: frameResultOnly, and the
-// registry of zip's compressors, the func that calls another once and the pull of a sequence its
-// rows hand funcs, and the pool whose New its rows store funcs in.
 var (
 	writesLogResultOnly = func() map[string]string {
 		held := maps.Clone(frameResultOnly)
@@ -196,8 +137,6 @@ var (
 	}()
 )
 
-// corpusKind is a walk or route stop's kind: Drops, whose claim is that a refusal beneath it never
-// reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse.
 type corpusKind int
 
 const (
@@ -206,82 +145,60 @@ const (
 	corpusDrops
 )
 
-// corpusStop is one walk or route stop, with the code of each function beneath it that writes what
-// the census cannot read, where its reason names its writes (WalkStop.UnreadWrites).
 type corpusStop struct {
 	kind         corpusKind
 	reason       string
 	unreadWrites map[string]string
 }
 
-// corpusCount is one site stop: the refusals of its code it counts, and, for a literal, the hash of
-// the literal's code (SiteStop.Code).
 type corpusCount struct {
 	count  int
 	reason string
 	code   string
 }
 
-// corpusSameRead is one same-read stop: each earlier read by its function, with its statement's
-// hash or "", and, for a literal, the hash of the literal's code (SameReadStop.Code).
 type corpusSameRead struct {
 	earlier      map[string]string
 	code, reason string
 }
 
-// corpusSite is a site keyed by the function, the form and the site's ordinal among that
-// function's sites of that form, counted from 1 so that a missing ordinal is no site.
 type corpusSite struct {
 	function, form string
 	ordinal        int
 }
 
-// corpusTranslation is a translation: its reason, the later call it leaves its dropped error to,
-// the hash of its function's code it pins, and the hash of each other function's code its Holds
-// pins, by name.
 type corpusTranslation struct {
 	reason, later, code string
 	holds               map[string]string
 }
 
-// corpusResult is an entry of a carry table that pins its function's code: its reason (how the
-// judge carries a named result, or why a helper, a join, a context or a defer statement holds), and
-// the hash of the code it pins.
 type corpusResult struct {
 	reason, code string
 }
 
-// corpusCall is a call the writes walk names: a read, or followed into the implementations named.
 type corpusCall struct {
 	read     bool
 	followed []string
 	reason   string
 }
 
-// corpusCallback is a func parameter a function outside the module hands the callback at argument
-// arg, its index param in the callback, and the functions of the module a call of it runs.
 type corpusCallback struct {
 	arg, param int
 	runs       []string
 	reason     string
-	// code pins the code of each literal runs names (Callback.Code).
-	code map[string]string
+	code       map[string]string
 }
 
-// corpusMapping is a named mapping: the function that maps, the error it maps, its constraint where
-// it is a unique violation, its code and its reason.
 type corpusMapping struct {
 	in, err, constraint, code, reason string
 }
 
-// corpusWrite is one write of the caller resolution's list: its site, table and columns.
 type corpusWrite struct {
 	site    corpusSite
 	table   string
 	columns []string
 }
 
-// corpusTables is each tree's census table.
 var corpusTables = map[string]corpusTable{
 	"sinkwrap": {
 		statusAnswerers: frameStatusAnswerers,

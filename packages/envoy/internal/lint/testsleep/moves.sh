@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# moves.sh <checkout> <commit> <change-base.sh> <out>: writes to <out> the maps of
-# tools/moves/registry that the checkout's tree holds and the commit does not, as a JSON array of
-# their manifests, each as the tree holds it, in the order HEAD's first-parent history after the
-# commit adds them: the order legion-carry applies them in (tools/moves/README.md, "The map"). A
-# commit that adds one map orders it; a merge that adds several orders them by its second parent's
-# first-parent history after its first parent; a commit that adds several and is no such merge, and
-# a map no commit after the commit adds (one not committed yet), each fail, as legion-carry refuses
-# them. It reads the commit's maps with change-base.sh, which fetches a commit the checkout lacks,
-# and reads the history only where a map came since the commit, which then must be in the
-# checkout. moves.bzl runs it at fetch time, so the tests that follow the maps read no git.
-#
-# Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
 if [ "$#" -ne 4 ]; then
@@ -25,7 +13,6 @@ fail() {
   exit 1
 }
 
-# A variable that points git at another store, work tree or index would read another repository.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
@@ -52,8 +39,6 @@ if [ "${#since[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# ordered <tip> <stop> <id>...: prints, one a line, the ids among <id>... in the order tip's
-# first-parent history after stop adds them.
 ordered() {
   local tip=$1 stop=$2
   shift 2

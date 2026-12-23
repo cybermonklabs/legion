@@ -122,8 +122,6 @@ func (s *server) retractCheckResultAs(
 	return retraction, true
 }
 
-// retractionReasonRefusal refuses a retraction's reason, read with line feeds alone and trimmed,
-// that says nothing: 400 RETRACTION_INPUT.
 func retractionReasonRefusal(reason string) error {
 	if reason == "" {
 		return errorf(apicode.RetractionInput,
@@ -132,9 +130,6 @@ func retractionReasonRefusal(reason string) error {
 	return nil
 }
 
-// resultRetractionRefusal is the rule of a second retraction of resultID, read on q: false and nil
-// where no retraction of it stands; where one stands, true where unchanged, when it is not nil,
-// answers true for it, the no-op that writes nothing, and 409 RESULT_RETRACTED otherwise.
 func resultRetractionRefusal(
 	ctx context.Context, q queryer, resultID string, unchanged func(model.CheckResultRetracted) bool,
 ) (bool, error) {
@@ -155,12 +150,7 @@ func resultRetractionRefusal(
 		"result %s was retracted already. Read the retraction that stands, and record a new result for the check.", resultID)
 }
 
-// retractionChangesNothing is PUT /api/v2/results/{id}/state's no-op (putChangesNothing): body,
-// its reason already read with line feeds alone and trimmed, is the retraction that stands, sent
-// again by actor, the caller that wrote it.
 func retractionChangesNothing(body retractResultStateInput, actor model.Actor, standing model.CheckResultRetracted) bool {
-	// The standing reason is compared with line feeds alone too, as every reader of it reads it,
-	// so a reason an earlier write stored with its carriage returns is still the reason sent again.
 	present := body
 	present.Reason = pmdoc.LineFeeds(standing.Reason)
 	return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
@@ -219,7 +209,6 @@ func readRetractedResult(ctx context.Context, q queryer, id string) (retractedRe
 	return result, nil
 }
 
-// retractedResultMissing is a retraction's refusal of a result no row holds (readRetractedResult).
 func retractedResultMissing() error {
 	return errorf(apicode.ResultNotFound, "result not found")
 }

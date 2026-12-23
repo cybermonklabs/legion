@@ -15,18 +15,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// migrationsDir is the store's migrations, from the module's root.
 const migrationsDir = "internal/dispatch/store/migrations"
 
-// A statement that reads a view runs the calls of the view's query, which its text does not show,
-// so viewCalls holds each view the migrations leave, with each call of it that provenCall cannot
-// prove, none where it makes none; readOnlyFunctions holds each function the migrations create
-// that the census proves only reads (readMigrations); Census.Triggers names each trigger, rule and
-// child table they leave that runs where a write Census.Resolution admits runs (writeRunFaults);
-// and a migration that makes a statement run what the census does not read fails here: a function
-// or an aggregate named as a built-in of readOnlyBuiltins, which a call of that built-in could
-// resolve to, a cast, an operator, an extension migrationExtensions does not name, which names no
-// other, dynamic SQL the census cannot put together, and an object outside public.
 func TestViewCallsAreTheMigrations(t *testing.T) {
 	t.Parallel()
 	read := readMigrations(t, testcheckout.In(t, filepath.Join("../../..", migrationsDir)))
@@ -44,14 +34,6 @@ func TestViewCallsAreTheMigrations(t *testing.T) {
 	}
 }
 
-// The migrations' views are read as the latest migration to define each leaves it, a dropped view
-// gone and a renamed one under its new name, with the calls of each view it reads, none where it
-// makes none, beside each extension the migrations create; and a migration that creates a function
-// named as a listed built-in, a cast, an operator or an extension migrationExtensions does not name
-// is a fault, where an operator class and a listed extension are none, as are a rule, a policy and
-// a domain's check whose text calls what provenCall cannot prove, and a create of a view in a do
-// block's execute or in the body of a function, where a do block that creates nothing and a rule,
-// a policy and a domain's check that call nothing unproven are none.
 func TestTheMigrationsGiveEachViewItsLatestCallsAndEachUnreadCreateAFault(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -101,15 +83,6 @@ func TestTheMigrationsGiveEachViewItsLatestCallsAndEachUnreadCreateAFault(t *tes
 	}
 }
 
-// A function the migrations create is proven where each definition of its name they leave is
-// written in SQL, with no SET clause and a body in a string literal, whose every statement only
-// reads and calls only what provenCall proves, the functions proven so far among it, in public
-// too; and where no function of Postgres has its name. A definition replaced by one of the same
-// signature is read no more, nor one a drop of its signature or an alter of its name takes off;
-// a call of a function that calls what provenCall cannot prove, a write, a lock, PL/pgSQL, a
-// standard body, a read of a view whose calls it cannot prove, a second definition of the name
-// that does any of these, and an alter of the function, which can set a parameter, leave it
-// unproven; and a view that calls only proven functions is kept with no calls.
 func TestTheMigrationsProveAFunctionThatOnlyReads(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -298,13 +271,6 @@ alter table agent_tokens attach partition tokens_a for values in ('a');`
 	}
 }
 
-// migrationsRead is what readMigrations reads of a directory of migrations: each view, as the
-// latest migration to define it leaves it, with each call of its query, and of each view it
-// reads, that provenCall cannot prove; each function they create that the census proves only
-// reads (readOnlyFunctions), sorted; each extension they create, sorted; each trigger and each
-// rule they leave, by "<table>.<name>", and each partition and inheritance child, by its name
-// (writeRuns); and each fault of a migration TestViewCallsAreTheMigrations names, and of a view
-// whose query takes a lock, ends a transaction or is no text the scanner reads.
 type migrationsRead struct {
 	views                         map[string][]string
 	functions, extensions, faults []string
@@ -313,11 +279,6 @@ type migrationsRead struct {
 	children                      map[string]migrationChild
 }
 
-// readMigrations reads the *.up.sql migrations of dir, in name order, as the census reads them. A
-// function is proven where no function Postgres or an extension defines has its name
-// (postgresFunctions), which a call by the name alone could resolve to, and each of its
-// definitions the migrations leave only reads (readsOnly), the functions proven so far read as
-// proven, until no more is.
 func readMigrations(t *testing.T, dir string) migrationsRead {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
@@ -373,10 +334,6 @@ func readMigrations(t *testing.T, dir string) migrationsRead {
 	return read
 }
 
-// viewCallsOf is each view of queries, the query of each by its name, with each call of its
-// query, and of each view it reads, that provenCall cannot prove, functions read as proven, none
-// where it makes none; and the fault of each view whose query takes a lock, ends a transaction or
-// is no text the scanner reads.
 func viewCallsOf(queries map[string]string, functions []string) (map[string][]string, []string) {
 	var faults []string
 	reads := map[string]sqlRead{}
@@ -410,10 +367,6 @@ func viewCallsOf(queries map[string]string, functions []string) (map[string][]st
 	return views, faults
 }
 
-// readsOnly reports whether each of definitions, a function's, only reads: it is written in SQL
-// with no SET clause, which would change how its body's names resolve, and its body is statements
-// the scanner reads, each a read that takes no lock, calls only what provenCall proves, functions
-// read as proven, and names no view of views, whose calls provenCall cannot prove.
 func readsOnly(definitions []migrationFunction, functions []string, views map[string][]string) bool {
 	if len(definitions) == 0 {
 		return false
@@ -433,13 +386,8 @@ func readsOnly(definitions []migrationFunction, functions []string, views map[st
 	return true
 }
 
-// postgresFunctionsFile is each function and aggregate name Postgres defines in pg_catalog, at
-// each major of postgresMajors, and each the extensions migrationExtensions names define, at the
-// versions it read, after the lines that name those majors and versions; '#' starts a comment.
 const postgresFunctionsFile = "testdata/postgres_functions.txt"
 
-// postgresFunctions is each name postgresFunctionsFile lists, where its majors are postgresMajors
-// and its extensions migrationExtensions at their versions.
 func postgresFunctions(t *testing.T) map[string]bool {
 	t.Helper()
 	data, err := os.ReadFile(postgresFunctionsFile)
@@ -470,11 +418,6 @@ func postgresFunctions(t *testing.T) map[string]bool {
 	return names
 }
 
-// migrationStatements is each statement of a migration's text, as Postgres's parser splits it, so
-// a standard body's semicolons stay within its function's statement: its tokens, past its
-// comments, joined by a space, each collapsed as the fold collapses a statement but a string
-// literal, which keeps its text, so a do block's body is read with the line ends that end its
-// comments.
 func migrationStatements(text string) ([]string, error) {
 	tree, err := pgquery.Parse(text)
 	if err != nil {
@@ -502,7 +445,6 @@ func migrationStatements(text string) ([]string, error) {
 				words = append(words, sqltext.Collapse(text[token.GetStart():token.GetEnd()]))
 			}
 		}
-		// The parser counts the semicolon of an empty statement after this one as this one's.
 		for len(words) > 0 && words[len(words)-1] == ";" {
 			words = words[:len(words)-1]
 		}
@@ -511,43 +453,23 @@ func migrationStatements(text string) ([]string, error) {
 	return statements, nil
 }
 
-// migrationState is what readMigrations has read of the migrations so far: the query of each view
-// by its name, each extension created, each definition of each function and aggregate by its
-// name, each in public (dynamicFault, publicAlone), each trigger and each rule by
-// "<table>.<name>", each partition and inheritance child by its name, and each child the body of
-// a routine the migrations leave can attach, by the routine (routineKey).
 type migrationState struct {
-	queries   map[string]string
-	created   map[string]bool
-	functions map[string][]migrationFunction
-	triggers  map[string]migrationTrigger
-	rules     map[string]migrationRule
-	children  map[string]migrationChild
-	routines  map[string][]childLink
-	// A routine records attachment statements even when the shared schema already has the link.
+	queries     map[string]string
+	created     map[string]bool
+	functions   map[string][]migrationFunction
+	triggers    map[string]migrationTrigger
+	rules       map[string]migrationRule
+	children    map[string]migrationChild
+	routines    map[string][]childLink
 	attachments *[]childLink
 }
 
-// migrationFunction is one definition of a function a migration creates: its signature
-// (functionSignature); whether it is written in SQL with no SET clause and its body a string
-// literal; the statements of that body (migrationStatements), none where it has none the parser
-// reads; and its statement, with each later alter of its name. An aggregate's definition is none
-// written in SQL.
 type migrationFunction struct {
 	signature, text string
 	sql             bool
 	body            []string
 }
 
-// read reads one statement of a migration into state: what it changes of what runs where a write
-// of a table runs, by Postgres's parser (writeRuns); and, by its tokens, a create (create), a drop
-// of views and a rename of one, a drop of a function or an aggregate, which takes off each
-// definition of its signature or, where it names none, of its name, and an alter of one, which
-// leaves each definition of its name written in no SQL the census reads. And it answers the
-// statement's fault: a string literal whose text, read as a migration's, creates an object
-// (stringCreate), dynamic SQL the census does not read (dynamicFault), writeRuns', a child taken
-// off that a routine the migrations leave adds again (routineTakes), a create's, and an alter of a
-// domain's check (domainCheck).
 func (state migrationState) read(statement string) string {
 	scanned, err := pgquery.Scan(statement)
 	if err != nil {
@@ -615,19 +537,8 @@ func (state migrationState) read(statement string) string {
 	return ""
 }
 
-// create reads a create statement of a migration, whose tokens are tokens, into state: of a
-// view, of an extension, and of a function or an aggregate, which replaces the definition of its
-// name of the same signature. And it answers the statement's fault: a create of a function, a
-// procedure or an aggregate named as a built-in of readOnlyBuiltins, of a cast, of an operator, or
-// of an extension migrationExtensions does not name or with cascade; a rule, a row-level security
-// policy or a domain's check whose text calls what provenCall cannot prove, takes a lock or
-// notifies, or is no text the scanner reads (expressionFault), since a statement runs it where its
-// text does not show it (a domain's check where it casts to the domain, or pg_input_is_valid reads
-// it); and a create of a schema, or of an object in a schema other than public.
 func (state migrationState) create(statement string, tokens []*pg_query.ScanToken) string {
 	is := tokenIs(tokens)
-	// outside is the fault of a create of the object whose name starts at index, where the name
-	// names a schema other than public.
 	outside := func(index int) string {
 		schema := ""
 		for is(index+1, pg_query.Token_ASCII_46) {
@@ -725,8 +636,6 @@ func (state migrationState) create(statement string, tokens []*pg_query.ScanToke
 	return ""
 }
 
-// statementName is the name that starts at tokens[index], of statement, past any schema's, and
-// the index after it.
 func statementName(statement string, tokens []*pg_query.ScanToken, index int) (string, int) {
 	for tokenIs(tokens)(index+1, pg_query.Token_ASCII_46) {
 		index += 2
@@ -737,8 +646,6 @@ func statementName(statement string, tokens []*pg_query.ScanToken, index int) (s
 	return tokenName(statement, tokens[index]), index + 1
 }
 
-// pastIfExists is the index past the if exists or the if not exists at tokens[index], index
-// where neither is there.
 func pastIfExists(tokens []*pg_query.ScanToken, index int) int {
 	is := tokenIs(tokens)
 	switch {
@@ -750,8 +657,6 @@ func pastIfExists(tokens []*pg_query.ScanToken, index int) int {
 	return index
 }
 
-// domainCheck is the fault of the domain check statement holds, whose tokens are tokens
-// (expressionFault), "" where it holds none.
 func domainCheck(statement string, tokens []*pg_query.ScanToken) string {
 	for at := 0; at+1 < len(tokens); at++ {
 		if tokens[at].GetToken() == pg_query.Token_CHECK {
@@ -761,7 +666,6 @@ func domainCheck(statement string, tokens []*pg_query.ScanToken) string {
 	return ""
 }
 
-// define makes definition one of function's, in place of its definition of the same signature.
 func (state migrationState) define(function string, definition migrationFunction) {
 	definitions := state.functions[function]
 	if at := slices.IndexFunc(definitions, func(each migrationFunction) bool { return each.signature == definition.signature }); at >= 0 {
@@ -771,8 +675,6 @@ func (state migrationState) define(function string, definition migrationFunction
 	state.functions[function] = append(definitions, definition)
 }
 
-// drop takes off function's definition of signature, each of its definitions where signature is
-// "", as a drop that names no signature drops the one function of the name.
 func (state migrationState) drop(function, signature string) {
 	state.functions[function] = slices.DeleteFunc(state.functions[function], func(each migrationFunction) bool {
 		return signature == "" || each.signature == signature
@@ -782,10 +684,6 @@ func (state migrationState) drop(function, signature string) {
 	}
 }
 
-// functionDefinition is the definition of a function a create of tokens, of text, makes, whose
-// argument list opens at tokens[open]: past that list, written in SQL where a language clause
-// names sql and no clause sets a parameter, and its body where it is one string literal, not a
-// standard body (begin atomic), whose statements the parser reads.
 func functionDefinition(text string, tokens []*pg_query.ScanToken, open int) migrationFunction {
 	closing := min(matchingParenthesis(tokens, open), len(tokens))
 	definition := migrationFunction{signature: functionSignature(text, tokens[open+1:closing])}
@@ -819,11 +717,6 @@ func functionDefinition(text string, tokens []*pg_query.ScanToken, open int) mig
 	return definition
 }
 
-// functionSignature is the signature arguments, the tokens of text within a function's argument
-// list, gives, as Postgres tells two functions of one name apart: the type of each argument but
-// an out one, past its mode and its name, with no default, each type's words joined by a space,
-// the types by a comma. A type two spellings name reads as two, so a drop by the other spelling
-// takes off no definition, which the census then still reads.
 func functionSignature(text string, arguments []*pg_query.ScanToken) string {
 	modes := []pg_query.Token{pg_query.Token_IN_P, pg_query.Token_OUT_P, pg_query.Token_INOUT, pg_query.Token_VARIADIC}
 	var signature []string
@@ -870,10 +763,6 @@ func functionSignature(text string, arguments []*pg_query.ScanToken) string {
 	return strings.Join(signature, ", ")
 }
 
-// expressionFault is the fault of a migration's create of what, a rule or a policy whose text is
-// text, which a statement runs where it reads or writes the rule's or the policy's table: a call
-// provenCall cannot prove, no function of the migrations read as proven, a lock or a notify, or a
-// text the scanner does not read; "" for none.
 func expressionFault(what, text string) string {
 	read := scanSQL(text, nil)
 	takes := read.takes()

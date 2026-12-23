@@ -10,34 +10,6 @@ import (
 	"strings"
 )
 
-// The entries of the census table's carry part past their sites. An entry's reason holds only for
-// the code it was read against, so each entry of Translations, Results, Joins, Contexts, Rewrites
-// and CarryHelpers pins its function's code (Translation.Code, ResultCarry.Code, CarryEntry.Code),
-// and a function whose code hashes otherwise fails each entry of it until the entry is read again.
-// A translation whose reason leaves the error its site drops to a later call names that call's
-// function (Translation.Later), and holds only where the call is made: in each function on a
-// judge's walk, each call that carries of the entry's function is followed by a call of the later
-// function as the next call the function makes, in the statement list that holds it or one that
-// holds that list, in a statement after the call's and outside any branch of that statement, so on
-// every path to the function's return; with the same receiver and arguments, as the source writes
-// them and naming the same variables, none of which the function writes between the two calls
-// (varWrites: an assignment, a step, the taking of its address or a write through it); with no
-// return of no error and no jump past the later call between them; and with its result carried,
-// returned at once or held to a check further on (program's heldError). The census reads that in
-// package api's syntax alone. With no call between the two, nothing the judge runs can change
-// what the later call reads; what the write runs between its own two calls is what the entry's
-// reason reads, and Translation.Holds pins it, with the code of each function that makes both
-// calls (holdFaults). Where a write sends between its two calls a statement that writes what the
-// later call reads, or makes a call or sends a statement the census cannot read (laterAtCall), the
-// judge's answer is not the write's, and the next call is instead a call that answers the later
-// call at call time (answersAtCall), each of whose operands the first call passes too; Holds pins
-// the code of each function that answers it so, which must answer it wherever the write makes the
-// later call.
-
-// laterFaults keeps, for each call that carries of a function walked reaches, and that runs the
-// function of a translation naming a later call, the fault of a caller that does not make the later
-// call next as laterAnswers says, at the entry's function; it marks the entry promised, and the
-// caller judged where it makes it. walked is the walk's spread from its origins.
 func (r *run) laterFaults(walked spread) {
 	var keys []SiteKey
 	for key, entry := range r.carry.translations {
@@ -90,17 +62,6 @@ func (r *run) laterFaults(walked spread) {
 	}
 }
 
-// laterAnswers is "" where n, which makes c on a judge's walk, makes as its next call one that
-// answers for the error c's callee drops, with answering, where atCall, the functions that call
-// runs that answer later at call time (answersAtCall); otherwise it says why it does not. The next
-// call is the first call of n's own body, a conversion apart, after c (nextCall); a call that
-// takes c's result runs after c too, and so comes first. It answers where it is a call of later,
-// or with atCall a call of a function that answers later at call time; it is in a later statement
-// of a statement list that holds c (first, the nodes from n's body down to c), outside any branch
-// of that statement (laterBlock); it passes the same receiver and arguments as c, naming the same
-// variables, or with atCall only operands c passes too; none of them makes a call or is written
-// between the statement that holds c and the one that holds it (varWrites); no return of no error
-// and no jump past it lies between them (laterSkip); and n carries its result.
 func (r *run) laterAnswers(n *node, c *call, later string, atCall bool) (answering []*node, why string) {
 	if !n.api || c.expr == nil {
 		return nil, "it is of another package than api, in whose syntax alone the census reads a later call"
@@ -165,8 +126,6 @@ func (r *run) laterAnswers(n *node, c *call, later string, atCall bool) (answeri
 	return answering, ""
 }
 
-// nextCall is the first call of n's own body, outside its function literals and a conversion
-// apart, that begins at or after after; nil for none.
 func (r *run) nextCall(n *node, after token.Pos) *ast.CallExpr {
 	var next *ast.CallExpr
 	ast.Inspect(n.body, func(visited ast.Node) bool {
@@ -183,8 +142,6 @@ func (r *run) nextCall(n *node, after token.Pos) *ast.CallExpr {
 	return next
 }
 
-// firstCall is the first call expression holds, outside its function literals and a conversion
-// apart; nil for none.
 func (r *run) firstCall(expression ast.Expr) *ast.CallExpr {
 	var first *ast.CallExpr
 	ast.Inspect(expression, func(visited ast.Node) bool {
@@ -201,14 +158,11 @@ func (r *run) firstCall(expression ast.Expr) *ast.CallExpr {
 	return first
 }
 
-// conversion reports whether call converts its operand to a type.
 func (r *run) conversion(call *ast.CallExpr) bool {
 	value, ok := r.c.pass.TypesInfo.Types[call.Fun]
 	return ok && value.IsType()
 }
 
-// enclosingCall is the innermost call that path, the nodes from a function's body down to a call,
-// holds that call in, within the statement that holds it; nil for none.
 func enclosingCall(path []ast.Node) *ast.CallExpr {
 	for index := len(path) - 2; index >= 0; index-- {
 		switch x := path[index].(type) {
@@ -221,8 +175,6 @@ func enclosingCall(path []ast.Node) *ast.CallExpr {
 	return nil
 }
 
-// innermostStmt is the innermost statement of path, the nodes from a function's body down to a
-// call, that holds the call.
 func innermostStmt(path []ast.Node) ast.Node {
 	for index := len(path) - 1; index >= 0; index-- {
 		if statement, ok := path[index].(ast.Stmt); ok {
@@ -232,7 +184,6 @@ func innermostStmt(path []ast.Node) ast.Node {
 	return path[0]
 }
 
-// pathTo is the nodes from root down to target, root first; nil where root does not hold target.
 func pathTo(root, target ast.Node) []ast.Node {
 	var path, found []ast.Node
 	ast.Inspect(root, func(visited ast.Node) bool {
@@ -252,12 +203,6 @@ func pathTo(root, target ast.Node) []ast.Node {
 	return found
 }
 
-// laterBlock is the index in path, the nodes from a function's body down to a call, of the
-// innermost statement list (a block, or a case's or a select case's statements) that holds the
-// call; ok is false where the list's statement holds the call only in a branch of its own: an
-// else, a case's list, a select case's communication, a loop's condition, post statement or
-// range clause's assignment, the right operand of && or ||, a defer or a go statement, or a
-// function literal.
 func laterBlock(path []ast.Node) (list int, ok bool) {
 	for index := len(path) - 2; index >= 0; index-- {
 		child := path[index+1]
@@ -299,7 +244,6 @@ func laterBlock(path []ast.Node) (list int, ok bool) {
 	return 0, false
 }
 
-// operands is a call's receiver, where it calls a method of a value, and its arguments.
 func operands(info *types.Info, call *ast.CallExpr) []ast.Expr {
 	var listed []ast.Expr
 	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
@@ -310,16 +254,12 @@ func operands(info *types.Info, call *ast.CallExpr) []ast.Expr {
 	return append(listed, call.Args...)
 }
 
-// sameOperands reports whether was and now are the same expressions as the source writes them,
-// naming the same variables. An operand that holds a literal of a function or a composite type is
-// never the same: types.ExprString leaves out its body or its elements.
 func sameOperands(info *types.Info, was, now []ast.Expr) bool {
 	return slices.EqualFunc(was, now, func(x, y ast.Expr) bool {
 		return types.ExprString(x) == types.ExprString(y) && !holdsLiteral(x) && slices.Equal(operandVars(info, x), operandVars(info, y))
 	})
 }
 
-// holdsLiteral reports whether expression holds a function literal or a composite literal.
 func holdsLiteral(expression ast.Expr) bool {
 	held := false
 	ast.Inspect(expression, func(visited ast.Node) bool {
@@ -332,7 +272,6 @@ func holdsLiteral(expression ast.Expr) bool {
 	return held
 }
 
-// operandVars is each variable, other than a field, that expression names, in its order.
 func operandVars(info *types.Info, expression ast.Expr) []*types.Var {
 	var named []*types.Var
 	ast.Inspect(expression, func(visited ast.Node) bool {
@@ -346,7 +285,6 @@ func operandVars(info *types.Info, expression ast.Expr) []*types.Var {
 	return named
 }
 
-// exprsText is expressions as the source writes them, joined by ", ".
 func exprsText(expressions []ast.Expr) string {
 	texts := make([]string, len(expressions))
 	for index, expression := range expressions {
@@ -355,10 +293,6 @@ func exprsText(expressions []ast.Expr) string {
 	return strings.Join(texts, ", ")
 }
 
-// laterSkip is the first statement of body between from and later, outside a function literal,
-// that can leave the function or go on past later: a return whose last result is nil, or that
-// names none, a goto, and a break or a continue whose statement holds later (jumpsPast); nil for
-// none.
 func laterSkip(info *types.Info, body *ast.BlockStmt, from token.Pos, later *ast.CallExpr) ast.Stmt {
 	var found ast.Stmt
 	var held []ast.Node
@@ -390,9 +324,6 @@ func laterSkip(info *types.Info, body *ast.BlockStmt, from token.Pos, later *ast
 	return found
 }
 
-// jumpsPast reports whether branch, a branch statement within held (its enclosing nodes,
-// outermost first), can go on past later: a goto, and a break or a continue whose statement holds
-// later.
 func jumpsPast(branch *ast.BranchStmt, held []ast.Node, later *ast.CallExpr) bool {
 	if branch.Tok == token.GOTO {
 		return true
@@ -420,9 +351,6 @@ func jumpsPast(branch *ast.BranchStmt, held []ast.Node, later *ast.CallExpr) boo
 	return target == nil || target.Pos() <= later.Pos() && later.End() <= target.End()
 }
 
-// laterEntryFaults is the fault of each translation whose later call (Translation.Later) names no
-// function of the program, or that no call that carries on a judge's walk runs the function of
-// (promised), at the entry's function.
 func (r *run) laterEntryFaults() []finding {
 	var faults []finding
 	for _, key := range slices.SortedFunc(maps.Keys(r.carry.translations), compareSites) {
@@ -449,14 +377,6 @@ func (r *run) laterEntryFaults() []finding {
 	return faults
 }
 
-// holdFaults is, for each translation that names a later call the program holds, the fault of
-// each function whose code its reason reads that Translation.Holds does not pin as that code
-// hashes now in code (entryCode), and of each pin of Holds that names none of them, each at the
-// entry's function. Its reason reads each function of a judge's walk whose call of the entry's
-// function the later call answers, and each function that answers the later call there at call
-// time (carrying.judged), and, on the routes' write walks, each function that makes a call of the
-// entry's function and then one of the later function, with each function the write hands, between
-// the two, a value that can share memory with the later call's operands (writeHolds).
 func (r *run) holdFaults(code *builtCode) []finding {
 	var faults []finding
 	for _, key := range slices.SortedFunc(maps.Keys(r.carry.translations), compareSites) {
@@ -499,10 +419,6 @@ func (r *run) holdFaults(code *builtCode) []finding {
 	return faults
 }
 
-// pinFaults is the fault of each entry of Translations, Results, Joins, Contexts, Rewrites and
-// CarryHelpers whose code pin is not the hash of its function's code now in code (entryCode), at
-// the function; an entry whose function the program does not hold is its other fault alone
-// (carryFaults).
 func (r *run) pinFaults(code *builtCode) []finding {
 	var faults []finding
 	fault := func(table, entry, function string, named []*node, pin string) {
@@ -552,9 +468,6 @@ func (r *run) pinFaults(code *builtCode) []finding {
 	return faults
 }
 
-// entryCode is the hash of n's code that an entry of the census table's carry part pins: a
-// declared function's declaration printed with no comments, as declarationHash prints one, which
-// the program keeps (program.Package.Texts and Hashes); a literal's own code (literalCode).
 func (r *run) entryCode(code *builtCode, n *node) string {
 	if hash := r.c.literalCode(n); hash != "" {
 		return hash

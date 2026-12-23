@@ -117,8 +117,6 @@ func TextName(fn *types.Func) string {
 	return objectName(fn)
 }
 
-// pureTextFunctions are the functions outside the module whose result is their arguments' text
-// alone, which a built statement's text may take.
 var pureTextFunctions = []string{"fmt.Sprintf", "strings.Join", "strings.Repeat", "strconv.Itoa"}
 
 // Text is where expression, a value that feeds a statement's text, comes from.
@@ -206,7 +204,6 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 	return other
 }
 
-// constText is the text of a constant of value: a string's text, any other's exact digits.
 func constText(value constant.Value) Text {
 	switch {
 	case value == nil:
@@ -217,7 +214,6 @@ func constText(value constant.Value) Text {
 	return Text{Kind: TextConst, Name: value.ExactString()}
 }
 
-// zeroText is the text of the zero value of t: an integer's 0, a bool's false, a string's "".
 func zeroText(t types.Type) Text {
 	basic, ok := t.Underlying().(*types.Basic)
 	switch {
@@ -272,9 +268,6 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 	return pure
 }
 
-// resultText is the text of result index of c, a call with more than one result that a local or
-// a return takes: the string result TextReturns keeps of a function of the module, its first,
-// read as the call's text; unread for any other.
 func (s *Sink) resultText(c *ast.CallExpr, index int, unread Text, seen map[*types.Var]bool) Text {
 	fn := calledFunc(s.info, c)
 	if fn == nil || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) {
@@ -306,7 +299,6 @@ func (s *Sink) Built() []Text {
 	return built
 }
 
-// builtStatements is the statement argument of each read Built reads, in the body's order.
 func (s *Sink) builtStatements() []ast.Expr {
 	if s.built != nil {
 		return *s.built
@@ -327,8 +319,6 @@ func (s *Sink) builtStatements() []ast.Expr {
 	return statements
 }
 
-// builtName is the Name of a read of the row c, a QueryRow Built reads, answers; "" for any other
-// call.
 func (s *Sink) builtName(c *ast.CallExpr) string {
 	argument := s.statementArgument(c)
 	if argument == nil {
@@ -340,7 +330,6 @@ func (s *Sink) builtName(c *ast.CallExpr) string {
 	return ""
 }
 
-// statementArgument is the first string argument of c; nil where it has none.
 func (s *Sink) statementArgument(c *ast.CallExpr) ast.Expr {
 	for _, argument := range c.Args {
 		if t, ok := s.info.TypeOf(argument).Underlying().(*types.Basic); ok && t.Kind() == types.String {
@@ -370,7 +359,6 @@ func (s *Sink) TextReturns() []Text {
 			case len(x.Results) == len(s.results):
 				text = s.Text(x.Results[index])
 			case len(x.Results) == 1:
-				// One result of a function of several is a call of as many results.
 				text = s.resultText(ast.Unparen(x.Results[0]).(*ast.CallExpr), index, text, map[*types.Var]bool{})
 			}
 			text.When = s.pathGuards(s.pathTo(x))
@@ -381,14 +369,6 @@ func (s *Sink) TextReturns() []Text {
 	return texts
 }
 
-// valueGuards is When of each, a value the body gives variable, where read reads it: what the
-// parameters hold where its assignment runs (pathGuards); and, where the body holds no goto and
-// neither the assignment nor the read is in a function literal, which can run at any later
-// point, the negation of the condition of each if that assigns variable again in a statement of
-// its body, between the two in the statement list that holds both, and the condition of each that
-// does so in its else. It is neverRead where the value cannot be the one read: its assignment
-// comes after the read and no for or range statement holds both (reaches), or a statement of that
-// list between the two assigns variable again, or both branches of such an if do.
 func (s *Sink) valueGuards(variable *types.Var, each assigned, read *ast.Ident) []TextGuard {
 	var at ast.Node
 	switch {
@@ -435,14 +415,8 @@ func (s *Sink) valueGuards(variable *types.Var, each assigned, read *ast.Ident) 
 	return when
 }
 
-// neverRead is the When of a value no read sees: a guard on no parameter, which nothing meets.
 var neverRead = []TextGuard{{Param: -1}}
 
-// pathGuards is what the parameters hold wherever the last node of path, the nodes of the body
-// that hold it, outermost first, runs: the condition of each if that holds it, holding in its
-// body and not in its else; and, where the body holds no goto, the negation of the condition of
-// each if before it in a statement list that holds it, with no else, whose body ends in a return,
-// since a statement after such an if runs only where its body did not.
 func (s *Sink) pathGuards(path []ast.Node) []TextGuard {
 	jumping := s.jumping()
 	var when []TextGuard
@@ -474,10 +448,6 @@ func (s *Sink) pathGuards(path []ast.Node) []TextGuard {
 	return when
 }
 
-// guards is what the parameters hold where cond is holds: a parameter of a bool, a string or an
-// integer type that the body never assigns, alone or negated, or compared with a constant by ==
-// or !=, and each part of a conjunction that holds or of a disjunction that does not. Any other
-// condition gives none, which tells nothing.
 func (s *Sink) guards(cond ast.Expr, holds bool) []TextGuard {
 	switch x := ast.Unparen(cond).(type) {
 	case *ast.UnaryExpr:
@@ -505,8 +475,6 @@ func (s *Sink) guards(cond ast.Expr, holds bool) []TextGuard {
 	return nil
 }
 
-// guardParam is the index of the parameter expression names where it is of a bool, a string or
-// an integer type and the body never assigns it, but the variadic one; -1 for any other.
 func (s *Sink) guardParam(expression ast.Expr) int {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok {
@@ -523,8 +491,6 @@ func (s *Sink) guardParam(expression ast.Expr) int {
 	return index
 }
 
-// jumping reports whether the body holds a goto, past which the order of its statements does not
-// tell which ran before which.
 func (s *Sink) jumping() bool {
 	jumps := false
 	ast.Inspect(s.body, func(visited ast.Node) bool {
@@ -536,8 +502,6 @@ func (s *Sink) jumping() bool {
 	return jumps
 }
 
-// pathTo is the nodes of the body that hold node, outermost first, node last; none where the body
-// does not hold it.
 func (s *Sink) pathTo(node ast.Node) []ast.Node {
 	var path, stack []ast.Node
 	ast.Inspect(s.body, func(visited ast.Node) bool {
@@ -557,7 +521,6 @@ func (s *Sink) pathTo(node ast.Node) []ast.Node {
 	return path
 }
 
-// inLiteral reports whether a function literal holds the last node of path.
 func inLiteral(path []ast.Node) bool {
 	return slices.ContainsFunc(path, func(node ast.Node) bool {
 		_, literal := node.(*ast.FuncLit)
@@ -565,7 +528,6 @@ func inLiteral(path []ast.Node) bool {
 	})
 }
 
-// statementList is the statements of node where it is a block or a case of a switch or a select.
 func statementList(node ast.Node) []ast.Stmt {
 	switch x := node.(type) {
 	case *ast.BlockStmt:
@@ -578,8 +540,6 @@ func statementList(node ast.Node) []ast.Stmt {
 	return nil
 }
 
-// commonList is the innermost statement list that holds the last nodes of both paths, of the
-// body, in two of its statements, with the index of each; -1 where none does.
 func commonList(a, b []ast.Node) ([]ast.Stmt, int, int) {
 	for depth := 0; depth+1 < len(a) && depth+1 < len(b) && a[depth] == b[depth]; depth++ {
 		if a[depth+1] == b[depth+1] {
@@ -594,7 +554,6 @@ func commonList(a, b []ast.Node) ([]ast.Stmt, int, int) {
 	return nil, -1, -1
 }
 
-// assigns reports whether assignment assigns variable.
 func (s *Sink) assigns(assignment *ast.AssignStmt, variable *types.Var) bool {
 	return slices.ContainsFunc(assignment.Lhs, func(target ast.Expr) bool {
 		ident, ok := ast.Unparen(target).(*ast.Ident)
@@ -602,7 +561,6 @@ func (s *Sink) assigns(assignment *ast.AssignStmt, variable *types.Var) bool {
 	})
 }
 
-// blockAssigns reports whether a statement of block's own assigns variable.
 func (s *Sink) blockAssigns(block *ast.BlockStmt, variable *types.Var) bool {
 	return slices.ContainsFunc(block.List, func(statement ast.Stmt) bool {
 		assignment, ok := statement.(*ast.AssignStmt)
@@ -632,7 +590,6 @@ func (s *Sink) TextCalls() []Text {
 	return calls
 }
 
-// textParameters reports whether signature has a string or an integer parameter.
 func textParameters(signature *types.Signature) bool {
 	for param := range signature.Params().Variables() {
 		if basic, ok := param.Type().Underlying().(*types.Basic); ok && basic.Info()&(types.IsString|types.IsInteger) != 0 {
@@ -642,8 +599,6 @@ func textParameters(signature *types.Signature) bool {
 	return false
 }
 
-// codeHash is the first 16 hexadecimal digits of the SHA-256 of node printed with no comments, so
-// a change of its code changes it and a move or a comment does not.
 func codeHash(fset *token.FileSet, node any) string {
 	var text bytes.Buffer
 	if err := printer.Fprint(&text, fset, node); err != nil {
@@ -653,11 +608,6 @@ func codeHash(fset *token.FileSet, node any) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// recordTexts writes Package.Texts, Package.Hashes, Package.Declarations and Package.Taken: each
-// declared function of the package with a string result, a call TextCalls keeps or a statement
-// Built reads; the code hash of each other declared function; each package-level constant or
-// variable of a string or an integer type; and each function of the module the package's files
-// name other than as a call's callee.
 func (b *builder) recordTexts() {
 	info := b.pass.TypesInfo
 	for _, file := range b.sources {
@@ -690,8 +640,6 @@ func (b *builder) recordTexts() {
 	}
 }
 
-// recordTaken adds to Package.Taken each function of the module that file names other than as a
-// call's callee, by TextName, once: a func value, which runs where no call names it.
 func (b *builder) recordTaken(file *ast.File) {
 	for _, fn := range takenIn(b.pass.TypesInfo, file) {
 		if !slices.Contains(b.pkg.Taken, TextName(fn)) {
@@ -700,7 +648,6 @@ func (b *builder) recordTaken(file *ast.File) {
 	}
 }
 
-// takenIn is each function of the module that file names other than as a call's callee.
 func takenIn(info *types.Info, file *ast.File) []*types.Func {
 	callees := map[*ast.Ident]bool{}
 	ast.Inspect(file, func(visited ast.Node) bool {
@@ -728,9 +675,6 @@ func takenIn(info *types.Info, file *ast.File) []*types.Func {
 	return taken
 }
 
-// recordDeclarations adds each name of declared, a const or a var declaration of the package,
-// whose type is a string or an integer, to Package.Declarations, with its spec's hash and the text
-// of its value; a name with no value of its own (an iota, a zero value) is a constant.
 func (b *builder) recordDeclarations(declared *ast.GenDecl) {
 	sink := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
 	for _, spec := range declared.Specs {

@@ -1,11 +1,5 @@
 package api
 
-// Each package the Dispatch server (cmd/dispatch) links that package api does not import, so that
-// the capability census, in this test pass, decides its module-wide conditions over the whole
-// served program (capabilitycensus, readOutside). dashboard, githubapi and routes import package
-// api themselves, so no file of it can import them; the census's pass of cmd/dispatch reads them
-// (servedPass). cmd/dispatch-modules' served_links_test.go holds this list to the binary as
-// docker/Dockerfile builds it.
 import (
 	_ "github.com/sjawhar/envoy/agentloop/anthropicsdk"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"

@@ -26,10 +26,6 @@ const (
 	awsDatabaseName    = "auroraEngineVersion"
 )
 
-// Each built-in a statement of the capability route may call (readOnlyBuiltins) was read against
-// the documentation of every major version of Postgres the Dispatch server's database can run, so
-// a new major is read again before its entries pass: postgresMajors is each major GCP's component
-// accepts, the one it makes where none is set among them, and the one AWS's makes.
 func TestEachBuiltinIsReadForThePostgresDispatchRuns(t *testing.T) {
 	t.Parallel()
 	accepted := stringList(t, gcpDatabasePin, gcpDatabaseName)
@@ -53,14 +49,6 @@ func TestEachBuiltinIsReadForThePostgresDispatchRuns(t *testing.T) {
 	}
 }
 
-// A built statement's code gives each text it can build whole, its string literals in the order
-// it joins them, so a clause split between two literals is read as one, a part built at run time
-// standing as $0 between spaces; a local gives each value it takes, a declaration its value, a
-// pure string function the text it builds, a field and a map element each value they can hold;
-// a return or a local's value whose guard the call's constant argument refutes, or that no read
-// sees, gives none, where an argument built at run time refutes nothing, nor do guards that
-// refute every return; a line comment is cut where no part built at run time is in it; and the
-// fold's collapse keeps a quoted name's case.
 func TestEachTextABuiltStatementsCodeGivesIsReadWhole(t *testing.T) {
 	t.Parallel()
 	text := func(kind program.TextKind, name string, of ...program.Text) program.Text {
@@ -118,14 +106,6 @@ func TestEachTextABuiltStatementsCodeGivesIsReadWhole(t *testing.T) {
 	}
 }
 
-// migrationExtensions are the extensions the migrations create, each read in its install script at
-// version, the one the test Postgres installs (TestEachExtensionIsReadAtItsPinnedVersion), with why
-// nothing of it that a statement of the capability route can reach changes anything outside the
-// statement: no function or aggregate of it has a name of readOnlyBuiltins, nor of
-// readOnlyFunctions (testdata/postgres_functions.txt lists its functions), so no call the census
-// proves resolves to it, and a statement reaches one of its casts or operators only where its text
-// names a type of the extension's or an operator name no built-in operator has
-// (TestViewCallsAreTheMigrations refuses an extension this does not name).
 var migrationExtensions = map[string]extensionRead{
 	"btree_gin": {version: "1.3", reason: "GIN operator classes over built-in types, whose support functions, each named gin_..., " +
 		"run only in a GIN index's build and scans and compute from their arguments (btree_gin--1.0.sql to btree_gin--1.2--1.3.sql, " +
@@ -143,16 +123,10 @@ var migrationExtensions = map[string]extensionRead{
 		"and each computes from its arguments"},
 }
 
-// extensionRead is an extension the census read: the version of its install script it read, and
-// why nothing of it a statement of the capability route can reach changes anything outside the
-// statement.
 type extensionRead struct {
 	version, reason string
 }
 
-// extensionPins is where the test Postgres (bazel/postgres) pins the version of each extension
-// the migrations create, from the module's root, and the pattern its version is read by; btree_gin
-// is PostgreSQL's own, so its pin is the server's major, which postgresMajors holds.
 const extensionPins = "../../bazel/postgres/extensions.bzl"
 
 var extensionPin = map[string]*regexp.Regexp{
@@ -161,10 +135,6 @@ var extensionPin = map[string]*regexp.Regexp{
 	"vector":        regexp.MustCompile(`/postgresql-[0-9]+-pgvector_([0-9.]+)-`),
 }
 
-// Each extension migrationExtensions names was read at each version the test Postgres installs, so
-// a pin moved to another version fails here until it is read again; btree_gin, which PostgreSQL
-// ships, was read in the contrib of each major of postgresMajors, and each server the test
-// Postgres pins is read.
 func TestEachExtensionIsReadAtItsPinnedVersion(t *testing.T) {
 	t.Parallel()
 	pins, err := os.ReadFile(testcheckout.In(t, filepath.Join("../../..", extensionPins)))
@@ -191,8 +161,6 @@ func TestEachExtensionIsReadAtItsPinnedVersion(t *testing.T) {
 	}
 }
 
-// stringConstant is the value of the string constant name the Go file at path, from the module's
-// root, declares.
 func stringConstant(t *testing.T, path, name string) string {
 	t.Helper()
 	if text, ok := stringLiteral(declaredValue(t, path, token.CONST, name)); ok {
@@ -202,8 +170,6 @@ func stringConstant(t *testing.T, path, name string) string {
 	return ""
 }
 
-// stringList is each element of the slice of strings the package-level variable name, of the Go
-// file at path from the module's root, holds: a composite literal of string literals.
 func stringList(t *testing.T, path, name string) []string {
 	t.Helper()
 	literal, ok := declaredValue(t, path, token.VAR, name).(*ast.CompositeLit)
@@ -221,8 +187,6 @@ func stringList(t *testing.T, path, name string) []string {
 	return list
 }
 
-// declaredValue is the value the Go file at path, from the module's root, gives name in a
-// declaration of kind tok.
 func declaredValue(t *testing.T, path string, tok token.Token, name string) ast.Expr {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), testcheckout.In(t, filepath.Join("../../..", path)), nil, parser.SkipObjectResolution)
@@ -247,7 +211,6 @@ func declaredValue(t *testing.T, path string, tok token.Token, name string) ast.
 	return nil
 }
 
-// stringLiteral is the text of expression where it is a string literal.
 func stringLiteral(expression ast.Expr) (string, bool) {
 	literal, ok := expression.(*ast.BasicLit)
 	if !ok || literal.Kind != token.STRING {

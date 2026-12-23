@@ -13,24 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// The READ-FIRST rule: on each route that sets HidesRow, on both versions, the read check runs
-// before every statement that reads the route's row or refuses by it, on every path, and nothing
-// before it answers but a refusal. The rule proves it by order in the handler, in every reachable
-// worker, and in answerHeldKey. A worker carries a read check or handles the HTTP request and
-// response rather than accepting an already-read row. Its read check is a top-level statement
-// `if … { …; return }` whose condition calls requireCallerReads or a helper whose body calls it,
-// and everything before it - each statement,
-// the if's own statement, each operand of the condition before the check - calls only builtins,
-// conversions, functions outside the module that run no statement and write nothing to the
-// http.ResponseWriter, and the functions Census.RowIndependent names, some of them only in a
-// branch whose condition reads a flag the table names ("<function> under <flag>"). Each operand
-// of the check's condition before it, and each return before the check, comes only of a refusal
-// (refusingOperand, statements). A helper's body is read so up to its call of requireCallerReads,
-// which must be a condition of its own, or a conjunct of the && it returns; a condition
-// `f != nil && !f(…)` calls the check where f is a func value whose functions are helpers, the
-// one operand that may skip the check, since a nil f is a route with no check. Such a statement
-// holds on every path where the function holds no goto, since every statement after it runs only
-// once the check let the request on.
 const (
 	hidesRowField = "HidesRow"
 	readCheckName = "api.server.requireCallerReads"
@@ -38,7 +20,6 @@ const (
 	readFirstKey  = "readfirst "
 )
 
-// readOrder reads functions by the READ-FIRST rule, once each.
 type readOrder struct {
 	c           *checker
 	independent map[string]string
@@ -46,17 +27,11 @@ type readOrder struct {
 	helpers     map[*node]readFirstOf
 }
 
-// readFirstOf is what the rule finds in one function: the read checks that come first on its
-// paths ("<function> <check>", the function whose own body holds the check), none where none does,
-// and the faults of what comes before.
 type readFirstOf struct {
 	found  []string
 	faults []finding
 }
 
-// readFirst is the READ-FIRST rule over each route that sets HidesRow and over the keyed
-// layer's answer from a held key (heldKeyName): the read checks it finds first on each, by the
-// route (and heldKeyName), " or " between two, and the faults.
 func (c *checker) readFirst(independent map[string]string) (map[string]string, []finding) {
 	hiding := map[*routes.Declaration]*routes.Declared{}
 	for index := range c.read.Declared {
@@ -116,8 +91,6 @@ func (c *checker) readFirst(independent map[string]string) (map[string]string, [
 	return found, findings
 }
 
-// function reads n by the rule: the read checks that come first on its paths, its own or a
-// worker's, with the faults of what comes before them.
 func (o *readOrder) function(n *node) readFirstOf {
 	if read, ok := o.read[n]; ok {
 		return read
@@ -163,7 +136,6 @@ func (o *readOrder) function(n *node) readFirstOf {
 	return read
 }
 
-// worker reports whether c calls a function of package api whose own read check comes first.
 func (o *readOrder) worker(c *ast.CallExpr) bool {
 	fn := o.c.calledFunc(c)
 	if fn == nil {
@@ -230,27 +202,16 @@ func (o *readOrder) httpWorker(n, handler *node) bool {
 	return false
 }
 
-// branch is what holds where a statement before a read check runs: the flags the conditions of
-// the branches it runs in read as a conjunct (flags), whether a refusal, or a worker's read check,
-// came first on its path (refused), and the statement just before it in its block (previous).
 type branch struct {
 	flags    []string
 	refused  bool
 	previous ast.Stmt
 }
 
-// earlyReturn is the fault of a return before the read check that no refusal comes before.
 const earlyReturn = "it returns before its read check (" + readCheckName + ") where no refusal came first, so a request the check would refuse " +
 	"is answered: return before the check only after a refusal, a call handed the http.ResponseWriter of a function Census.RowIndependent " +
 	"names, or in an if whose every || operand is one negated (`if !requireX(w, …) { return }`)"
 
-// statements reads list, statements of n's own body that run before its read check in branch in,
-// and is what holds after them: each call they make (call), with the flags in force, and each
-// return, which must come after a refusal or a worker on its path (refuser, refusingCondition,
-// everyPath). In
-// answerHeldKey, whose result says whether it answered, `return false` answers nothing: the
-// request runs on to its route, whose own check comes first. A return inside a statement other
-// than an if, a switch or a block needs a refusal before that statement.
 func (o *readOrder) statements(n *node, list []ast.Stmt, in branch, read *readFirstOf) branch {
 	for _, statement := range list {
 		checked := slices.ContainsFunc(callsIn(statement), func(c *ast.CallExpr) bool { return o.worker(c) && everyPath(statement, c) })
@@ -316,7 +277,6 @@ func (o *readOrder) statements(n *node, list []ast.Stmt, in branch, read *readFi
 	return in
 }
 
-// calls reads each call under node, which runs before n's read check in branch in (call).
 func (o *readOrder) calls(n *node, node ast.Node, in branch, read *readFirstOf) {
 	for _, c := range callsIn(node) {
 		found, faults := o.call(n, c, in.flags)
@@ -329,7 +289,6 @@ func (o *readOrder) calls(n *node, node ast.Node, in branch, read *readFirstOf) 
 	}
 }
 
-// returnsFalse reports whether returned returns the constant false alone.
 func returnsFalse(returned *ast.ReturnStmt) bool {
 	if len(returned.Results) != 1 {
 		return false
@@ -338,9 +297,6 @@ func returnsFalse(returned *ast.ReturnStmt) bool {
 	return ok && ident.Name == "false"
 }
 
-// refusingCondition reports whether every || operand of the condition of statement, an if after
-// previous in its block, comes only of a refusal (refusingOperand), so its body runs only after
-// one.
 func (o *readOrder) refusingCondition(statement *ast.IfStmt, previous ast.Stmt, in branch) bool {
 	assigned := previous
 	if statement.Init != nil {
@@ -349,9 +305,6 @@ func (o *readOrder) refusingCondition(statement *ast.IfStmt, previous ast.Stmt, 
 	return !slices.ContainsFunc(disjuncts(statement.Cond), func(operand ast.Expr) bool { return !o.refusingOperand(operand, assigned, in) })
 }
 
-// refusingOperand reports whether operand is true only where a refusal was written: `!f(…)` for a
-// function f Census.RowIndependent names that is handed the http.ResponseWriter (refuser), or `!ok`
-// for a bool ok that assigned, the statement before it, takes from such a call (refusalAssigns).
 func (o *readOrder) refusingOperand(operand ast.Expr, assigned ast.Stmt, in branch) bool {
 	negated, ok := ast.Unparen(operand).(*ast.UnaryExpr)
 	if !ok || negated.Op != token.NOT {
@@ -367,9 +320,6 @@ func (o *readOrder) refusingOperand(operand ast.Expr, assigned ast.Stmt, in bran
 	return false
 }
 
-// refusalAssigns reports whether statement assigns variable, on every path through it, the result
-// of a call of a refuser: an assignment of one such call, or an if with an else each of whose
-// branches ends so.
 func (o *readOrder) refusalAssigns(statement ast.Stmt, variable types.Object, in branch) bool {
 	switch x := statement.(type) {
 	case *ast.AssignStmt:
@@ -392,9 +342,6 @@ func (o *readOrder) refusalAssigns(statement ast.Stmt, variable types.Object, in
 	return false
 }
 
-// refuser reports whether c calls a function Census.RowIndependent names, under one of flags where
-// the table names it so, and hands it the http.ResponseWriter: a function that answers only a
-// refusal, as its reason says.
 func (o *readOrder) refuser(c *ast.CallExpr, flags []string) bool {
 	fn := o.c.calledFunc(c)
 	return fn != nil && o.admitted(funcName(fn), flags) && slices.ContainsFunc(c.Args, func(argument ast.Expr) bool {
@@ -402,7 +349,6 @@ func (o *readOrder) refuser(c *ast.CallExpr, flags []string) bool {
 	})
 }
 
-// admitted reports whether Census.RowIndependent names name, or names it under one of flags.
 func (o *readOrder) admitted(name string, flags []string) bool {
 	if _, independent := o.independent[name]; independent {
 		return true
@@ -413,8 +359,6 @@ func (o *readOrder) admitted(name string, flags []string) bool {
 	})
 }
 
-// flags is each conjunct of condition that reads a field Census.RowIndependent names
-// ("<package>.<type>.<field>").
 func (o *readOrder) flags(condition ast.Expr) []string {
 	var flags []string
 	for _, term := range conjuncts(condition) {
@@ -438,10 +382,6 @@ func (o *readOrder) flags(condition ast.Expr) []string {
 	return flags
 }
 
-// everyPath reports whether c, a call under statement, runs on every path through it: under an
-// expression statement, an assignment, a declaration, or an if's own statement or condition, and
-// under no block, no function literal and no operand of && or || but the first. A worker called
-// so has run its read check before any statement after this one.
 func everyPath(statement ast.Stmt, c *ast.CallExpr) bool {
 	var roots []ast.Node
 	switch s := statement.(type) {
@@ -475,11 +415,6 @@ func everyPath(statement ast.Stmt, c *ast.CallExpr) bool {
 	return found
 }
 
-// call reads c, a call of n before n's read check in a branch whose conditions read flags: a
-// builtin, a conversion, a function outside the module that sends no statement and writes nothing
-// to the http.ResponseWriter, or a function Census.RowIndependent names (admitted) comes first
-// with nothing found; a function of package api whose own read check comes first (a worker)
-// answers that check; any other call is a fault.
 func (o *readOrder) call(n *node, c *ast.CallExpr, flags []string) ([]string, []finding) {
 	info := o.c.pass.TypesInfo
 	if value, ok := info.Types[c.Fun]; ok && (value.IsType() || value.IsBuiltin()) {
@@ -520,8 +455,6 @@ func (o *readOrder) call(n *node, c *ast.CallExpr, flags []string) ([]string, []
 		"): only the request's shape and the caller's class and scopes may come first (Census.RowIndependent), so move it after the check"}}
 }
 
-// writesAnswer reports whether c, a call of fn, a function outside the module, can write the answer:
-// a method of the http.ResponseWriter but Header, or a function handed it.
 func (o *readOrder) writesAnswer(c *ast.CallExpr, fn *types.Func) bool {
 	info := o.c.pass.TypesInfo
 	if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && fn.Name() != "Header" && namedKey(info.TypeOf(selector.X)) == "net/http.ResponseWriter" {
@@ -530,7 +463,6 @@ func (o *readOrder) writesAnswer(c *ast.CallExpr, fn *types.Func) bool {
 	return slices.ContainsFunc(c.Args, func(argument ast.Expr) bool { return namedKey(info.TypeOf(argument)) == "net/http.ResponseWriter" })
 }
 
-// before is the faults of exprs, the statements and operands of n that run before its read check.
 func (o *readOrder) before(n *node, exprs []ast.Node) []finding {
 	var faults []finding
 	for _, each := range exprs {
@@ -546,12 +478,6 @@ func (o *readOrder) before(n *node, exprs []ast.Node) []finding {
 	return faults
 }
 
-// checkStatement reports whether statement, of n's own body, is its read check: an if whose body
-// ends with a return and one of whose condition's || operands is a check (checkTerm), with check
-// the check it calls, before the if's own statement and the operands before that one, and the
-// faults of the operands that do not come only of a refusal: one before the check that is no
-// refusingOperand, which takes the branch with no refusal, and a conjunct of the check's term
-// but a nil guard, which skips the check where it is false.
 func (o *readOrder) checkStatement(n *node, statement ast.Stmt) (check string, before []ast.Node, faults []finding, ok bool) {
 	ifStmt, isIf := statement.(*ast.IfStmt)
 	if !isIf || len(ifStmt.Body.List) == 0 {
@@ -586,9 +512,6 @@ func (o *readOrder) checkStatement(n *node, statement ast.Stmt) (check string, b
 	return "", nil, nil, false
 }
 
-// checkTerm is the check term calls where it is an && whose last operand is `!check(…)`, with check
-// a read check (readCheck), and each conjunct before that one but a nil guard (`f != nil` for the
-// func value f it calls), each of which skips the check; "" for any other term.
 func (o *readOrder) checkTerm(n *node, term ast.Expr) (check string, skips []ast.Expr) {
 	terms := conjuncts(term)
 	negated, isNot := ast.Unparen(terms[len(terms)-1]).(*ast.UnaryExpr)
@@ -611,7 +534,6 @@ func (o *readOrder) checkTerm(n *node, term ast.Expr) (check string, skips []ast
 	return check, skips
 }
 
-// nilGuard reports whether guard is `f != nil` for f, the func value c calls.
 func nilGuard(guard ast.Expr, c *ast.CallExpr) bool {
 	compared, ok := ast.Unparen(guard).(*ast.BinaryExpr)
 	if !ok || compared.Op != token.NEQ {
@@ -621,9 +543,6 @@ func nilGuard(guard ast.Expr, c *ast.CallExpr) bool {
 	return isNil && nilIdent.Name == "nil" && types.ExprString(compared.X) == types.ExprString(c.Fun)
 }
 
-// readCheck is the read check c, a call of n's, calls: requireCallerReads; a helper of package
-// api whose own body calls it (helperFirst); or a func value each of whose functions is such a
-// helper; "" for any other call.
 func (o *readOrder) readCheck(n *node, c *ast.CallExpr) string {
 	if fn := o.c.calledFunc(c); fn != nil {
 		name := funcName(fn)
@@ -647,8 +566,6 @@ func (o *readOrder) readCheck(n *node, c *ast.CallExpr) string {
 	return types.ExprString(c.Fun)
 }
 
-// helper reports whether h, a function of package api, calls requireCallerReads in its own body,
-// with the faults of what comes before that call recorded (helperFirst).
 func (o *readOrder) helper(h *node) bool {
 	if read, ok := o.helpers[h]; ok {
 		return len(read.found) > 0
@@ -659,9 +576,6 @@ func (o *readOrder) helper(h *node) bool {
 	return len(read.found) > 0
 }
 
-// helperFirst reads h, whose body calls requireCallerReads: each statement before the one that
-// calls it, and each conjunct before the call where it returns `a && requireCallerReads(…) && …`,
-// or each operand before it where it is an if's check, comes first as before its read check.
 func (o *readOrder) helperFirst(h *node) readFirstOf {
 	var read readFirstOf
 	if !h.api || h.body == nil {
@@ -709,7 +623,6 @@ func (o *readOrder) helperFirst(h *node) readFirstOf {
 	return read
 }
 
-// disjuncts is each operand of expression's || chain, in order.
 func disjuncts(expression ast.Expr) []ast.Expr {
 	if either, ok := ast.Unparen(expression).(*ast.BinaryExpr); ok && either.Op == token.LOR {
 		return append(disjuncts(either.X), disjuncts(either.Y)...)
@@ -717,7 +630,6 @@ func disjuncts(expression ast.Expr) []ast.Expr {
 	return []ast.Expr{expression}
 }
 
-// conjuncts is each operand of expression's && chain, in order.
 func conjuncts(expression ast.Expr) []ast.Expr {
 	if both, ok := ast.Unparen(expression).(*ast.BinaryExpr); ok && both.Op == token.LAND {
 		return append(conjuncts(both.X), conjuncts(both.Y)...)
@@ -725,7 +637,6 @@ func conjuncts(expression ast.Expr) []ast.Expr {
 	return []ast.Expr{expression}
 }
 
-// callsIn is each call under root, in the source's order, but those of a function literal's body.
 func callsIn(root ast.Node) []*ast.CallExpr {
 	var calls []*ast.CallExpr
 	ast.Inspect(root, func(visited ast.Node) bool {
@@ -740,7 +651,6 @@ func callsIn(root ast.Node) []*ast.CallExpr {
 	return calls
 }
 
-// holdsGoto reports whether body holds a goto.
 func holdsGoto(body *ast.BlockStmt) bool {
 	held := false
 	ast.Inspect(body, func(visited ast.Node) bool {
@@ -752,8 +662,6 @@ func holdsGoto(body *ast.BlockStmt) bool {
 	return held
 }
 
-// sendsStatement reports whether fn, a function outside the module, sends a statement: a method
-// of a type program.DatabaseReceivers names, or a function of pgx's packages.
 func sendsStatement(fn *types.Func) bool {
 	path := fn.Pkg().Path()
 	if path == pgxPath || strings.HasPrefix(path, pgxPath+"/") {

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Hidden names reach the handler so its input checks still precede its missing-row answer.
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	target, hidden := s.seenTargetOf(route, handler)
 	if target == seenNothing {
@@ -143,7 +142,6 @@ func seenStepTarget(ctx context.Context, q queryer, route *apiRoute, path pathVa
 	}
 	hidden := hiddenNames{issues: []string{path.PathValue("key")}}
 	if target != seenTargetIssue {
-		// An invalid uuid names no row; sending it to Postgres would abort the check's transaction.
 		id, ok := postgresUUID(path.PathValue("id"))
 		if !ok {
 			return ctx, nil

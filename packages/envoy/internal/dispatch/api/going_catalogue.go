@@ -656,7 +656,6 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	return c.Doer.Do(request)
 }
 
-// The call and capability check share the body mapping so the check cannot judge a different request.
 func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]any, version apiVersion) map[string]any {
 	unsent := make(map[string]bool, len(route.path))
 	for _, argument := range route.path {
@@ -690,8 +689,6 @@ func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]
 		parent, rest, _ := strings.Cut(member.To, ".")
 		object := body[parent].(map[string]any)
 		if _, given := arguments[parent]; given {
-			// The object is an argument's own value, as an issue ask's anchor is, which the caller
-			// still holds, so the join writes into a copy of it.
 			object = maps.Clone(object)
 			body[parent] = object
 		}

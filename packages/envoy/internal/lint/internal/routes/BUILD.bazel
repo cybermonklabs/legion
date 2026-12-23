@@ -18,6 +18,7 @@ go_library(
 
 go_analysis_test(
     name = "routes_test",
+    size = "small",
     srcs = ["capability_reader_test.go"],
     data = glob(["testdata/**"]),
     deps = [

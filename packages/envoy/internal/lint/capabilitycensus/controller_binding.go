@@ -18,36 +18,19 @@ import (
 )
 
 const (
-	// controllerRuleName is package api's constant a route names, as its OAuthAlternative or an
-	// authority's Alternative, for the controller rule.
 	controllerRuleName = "controllerRule"
-	// controllerTable is the table whose row the controller rule's commit step reads again under a
-	// lock (recheckAdmittedController). The site stop of that step's refusal holds it as one only
-	// another writer's change can cause, which is true only while no route the rule admits writes
-	// the row itself: in its handler, in its layers, or in a before-commit step either installs.
-	controllerTable = "project_controllers"
+	controllerTable    = "project_controllers"
 )
 
-// controllerTableWord matches a text that names controllerTable; only such a text is parsed.
 var controllerTableWord = regexp.MustCompile(sqltext.TablePattern(controllerTable))
 
-// projectDelete matches a delete or a truncate of projects, whose foreign key deletes the
-// project's row of controllerTable with it (on delete cascade).
 var projectDelete = regexp.MustCompile(deletePattern("projects"))
 
-// controllerBindingFaults is the fault of each route that names the controller rule whose handler
-// or routeLayers can send a statement that writes controllerTable, and of each route the census
-// cannot read the rule of. The walk enters every stop, since a stop excuses a refusal and not a
-// write, and enters a function where a call is handed it, so a step store.WithBeforeCommit or
-// store.WithBeforeRequestWriteCommit takes is read wherever it is installed.
 func (r *run) controllerBindingFaults() []finding {
 	rule, _ := r.c.pass.Pkg.Scope().Lookup(controllerRuleName).(*types.Const)
 	if rule == nil {
 		return nil
 	}
-	// The walk keeps what it cannot follow apart from the census's own reading of the calls, which
-	// reports each unread call a route's walk enters and each table entry no walk meets: this walk
-	// enters what the stops cut off, and its reading must neither add to nor satisfy those.
 	unread := *r.unread
 	unread.shapes, unread.findings, unread.met, unread.unresolved = map[*call]*shape{}, map[finding]bool{}, map[string]bool{}, nil
 	unstopped := *r
@@ -111,12 +94,8 @@ func (r *run) controllerBindingFaults() []finding {
 	return faults
 }
 
-// controllerBindingSubject is the subject of controllerBindingFaults' findings.
 const controllerBindingSubject = "controller-binding"
 
-// controllerWrites is each place n's own body sends a statement that writes controllerTable, as
-// "<function> at <path>:<line>": a function of package api by each text the fold reads in its
-// syntax, any other by the SQL its summary keeps of each statement it sends.
 func (c *checker) controllerWrites(n *node) []string {
 	var found []string
 	sends := func(at, text string) {
@@ -172,9 +151,6 @@ func (c *checker) controllerWrites(n *node) []string {
 	return found
 }
 
-// writesController reports whether text, a statement's collapsed text, writes controllerTable: as
-// Postgres's parser reads it, or, where the parser does not read it, where Postgres's scanner reads
-// a write's keyword in a text that names the table; or deletes a project, which deletes its row.
 func writesController(text string) bool {
 	text = uncommented(text)
 	if projectDelete.MatchString(text) {
@@ -189,10 +165,6 @@ func writesController(text string) bool {
 	return scannedWrite(text)
 }
 
-// alternativeReading reads whether a route declaration names the controller rule: rule, package
-// api's constant for it; values, each package-level variable of package api's non-test files by
-// its declared value; and assigned, each package-level variable of the program a function assigns
-// or takes the address of, whose declared value it may no longer hold.
 type alternativeReading struct {
 	c        *checker
 	rule     *types.Const
@@ -215,9 +187,6 @@ func (c *checker) alternatives(rule *types.Const) alternativeReading {
 	return reading
 }
 
-// namesControllerRule reports whether fields, a route declaration's, name the rule as its
-// OAuthAlternative or as the Alternative of one of its Authorities; why is what the census cannot
-// read of them, "" where it reads them all.
 func (a alternativeReading) namesControllerRule(fields map[string]ast.Expr) (names bool, why string) {
 	if value, ok := fields["OAuthAlternative"]; ok {
 		if names, why := a.isRule(value); names || why != "" {
@@ -253,7 +222,6 @@ func (a alternativeReading) namesControllerRule(fields map[string]ast.Expr) (nam
 	return false, ""
 }
 
-// isRule reports whether value, a constant, is the rule; why says it is no constant.
 func (a alternativeReading) isRule(value ast.Expr) (bool, string) {
 	held := a.c.pass.TypesInfo.Types[value].Value
 	if held == nil {
@@ -262,8 +230,6 @@ func (a alternativeReading) isRule(value ast.Expr) (bool, string) {
 	return constant.Compare(held, token.EQL, a.rule.Val()), ""
 }
 
-// literal is expression as a composite literal, read through each package-level variable no
-// function assigns to the value its declaration gives it; why says where it is none.
 func (a alternativeReading) literal(expression ast.Expr) (*ast.CompositeLit, string) {
 	const none = "is no composite literal, nor a package-level variable that holds one"
 	seen := map[*types.Var]bool{}

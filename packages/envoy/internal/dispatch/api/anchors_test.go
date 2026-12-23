@@ -780,14 +780,6 @@ func TestReplyMayNotCarryAnAnchor(t *testing.T) {
 	}
 }
 
-// A comment route gives the comment.anchor_refreshed of its own comment where a refresh it runs
-// moves that comment's anchor (giveCommentAnchorRefreshes), and a comment it closes is refreshed by
-// no refresh, so it owes none. The mark under an open comment goes in a browser's edit, which runs
-// no refresh (the settle window is an hour). The resolve that follows registers the comment
-// resolved: its margin write's refresh passes it, so the resolve stores no refresh of it and its
-// commit, which fails where a refresh was owed and never given, answers 200. The reopen registers
-// it open: its margin write's refresh orphans the anchor, and the route stores the comment's event,
-// built from the reopened row, before its comment.reopened.
 func TestAReopenGivesTheRefreshOfItsCommentAndAResolveOwesNone(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)

@@ -216,11 +216,6 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-// heldV2 is whether the object id names exists, read on q: exists is the select exists that finds
-// it, over $1, the id, and more after it; what names the object in the error of a read that fails.
-// An id that is no uuid names no object and is not read. A route's handler asks it through
-// requireHeldV2, and a capability check's read of the step's targets on its own transaction
-// (readStepTargets).
 func heldV2(ctx context.Context, q queryer, id, what, exists string, more ...any) (bool, error) {
 	held := false
 	if _, err := uuid.Parse(id); err == nil && !hidesID(ctx, id) {
@@ -244,8 +239,6 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 	return s.requireHeldV2(w, r, id, "message", messageHeldRead, missingMessageV2(id))
 }
 
-// missingCommentV2 and missingMessageV2 are /api/v2's refusals of an id no comment, or no
-// message, has.
 func missingCommentV2(id string) error {
 	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 }
@@ -254,28 +247,14 @@ func missingMessageV2(id string) error {
 	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }
 
-// requireReadMessageV2 is the read check of a correction of the message: a message its caller may
-// not read and one no row holds answer alike, missingMessageV2 to a credential that names no
-// project (requireCallerReads, hiddenRowRefusal), since a missing row resolves to no project and
-// no conversation admits a caller to it.
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.requireCallerReads(w, r, missingMessageV2(id), projectPathMessage)
 }
 
-// requireReadCommentV2 is the read check of a write of the comment: a comment its caller may not
-// read and one no row holds answer alike, as requireReadMessageV2's do.
 func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.requireCallerReads(w, r, missingCommentV2(id), projectPathComment)
 }
 
-// requireCallerReads answers whether the caller may read the row of the kind of that the path's
-// {id} names (callerReadsRow); where it may not, it writes what the caller is answered for an id no
-// row has (hiddenRowRefusal), so a writer that may not read the row learns nothing of it, its
-// author included. Each route asks it where it would find a missing row, with missing its own
-// refusal of one, before any rule over what the row holds, and before it opens a transaction,
-// since the caller's projects are read on the pool (hiddenRowViewer). Where it passes, it marks a
-// keyed run so (markReadCheckPassed), and the run's kept answer is checked again before a repeat
-// is answered from it.
 func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of projectPath) bool {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -303,21 +282,12 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 	return found && sees, err
 }
 
-// hiddenRowViewer is the projects the hidden-row check holds caller to (requireCallerReads), and
-// the hidden-target layer too (withinSeenTarget), as rowReader reads them: what its credential
-// reads is the request's one read of them (requestViewer), which the project check has already
-// made for a credential that names a project (routeRow.HidesRow).
 func (s *server) hiddenRowViewer(r *http.Request, caller model.Actor) (model.Viewer, error) {
 	return rowReader(r.Context(), s.deps.Store.Pool, caller, caller.Credential, func() (model.Viewer, error) {
 		return s.requestViewer(requestWithViewer(r, caller).Context())
 	})
 }
 
-// rowReader is who the hidden-row check and the hidden-target layer read caller, whose credential
-// is credential, as, on q: what its person reads (personViewer) for an approve-only token, and
-// otherwise what its credential reads, credentialReads. The write's check (hiddenRowViewer) and
-// the capability judge's reads of a step's targets (readStepTargets) and of its hidden target
-// (judgeSeenTarget) each ask it, so the two cannot read one caller apart.
 func rowReader(ctx context.Context, q queryer, caller model.Actor, credential *model.Credential, credentialReads func() (model.Viewer, error)) (model.Viewer, error) {
 	if readsAsItsPerson(credential) {
 		return personViewer(ctx, q, caller)
@@ -325,36 +295,18 @@ func rowReader(ctx context.Context, q queryer, caller model.Actor, credential *m
 	return credentialReads()
 }
 
-// rowViewer is who the hidden-row check reads caller as (rowReader), on q.
 func (caller ruleCaller) rowViewer(ctx context.Context, q queryer) (model.Viewer, error) {
 	return rowReader(ctx, q, caller.actor, caller.credential, func() (model.Viewer, error) { return caller.viewer, nil })
 }
 
-// personViewer is what caller's person reads today, read on q whatever cut ctx reads at
-// (access.RecordedViewer): the projects the hidden-row check holds a credential that
-// readsAsItsPerson to (rowReader), and the approve-only gate's decision too
-// (approveOnlyAskAnswerRefusal).
 func personViewer(ctx context.Context, q queryer, caller model.Actor) (model.Viewer, error) {
 	return access.RecordedViewer(asof.WithoutCut(ctx), q, caller)
 }
 
-// readsAsItsPerson is whether the hidden-row check and the hidden-target layer, the handler's and
-// the capability judge's alike (rowReader), read a credential's caller as its person rather than as
-// the credential: an approve-only token's. It answers its person's approval requests and reads
-// nothing else, while what access.Resolve gives a broker token that lists no project is the public
-// projects alone, which would hide the approval requests of a private project its person reads.
 func readsAsItsPerson(credential *model.Credential) bool {
 	return credential != nil && credential.ApproveOnly
 }
 
-// hiddenRowRefusal is what the caller of r is answered for a row of a project it does not read:
-// what it is answered for an id no row has. That is missing, the route's own refusal, for a
-// credential that names no project. For one that names a project it is the route layer's refusal
-// (withinProjectScope, outsideScopeRefusal), which answers such a credential an id no row has
-// before the route reads anything; the project check refuses it such a row there first on every
-// route whose handler asks this (routeRow.HidesRow), so a route that does not set it still gives
-// it this one answer. The writes that ask it are none a delegation reads (DelegationRead), so a
-// delegated token is refused as the delegation refuses a write.
 func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
 	covers, scoped := s.callerProject(r)
 	if !scoped {
@@ -604,14 +556,6 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// commentStateChange is what PUT /api/v2/comments/{id}/state makes of a body sent by actor on
-// comment as it stands, which a capability check of the write decides too, before any rule after
-// it: unchanged for a body equal to the comment's present state from the caller who set it, the
-// no-op rule of dispatch://INFRA-4071/spec R8 (putChangesNothing against commentStateSetter). A
-// suggestion accepted or rejected is a thread resolved by whoever decided it, so {state: resolved}
-// on it is that equal body from them, and from anyone else 409 ALREADY_ACTIONED, as an accept or a
-// reject of it is: a resolve would record somebody else as the one who decided it. Every other
-// body is a change.
 func commentStateChange(comment model.Comment, sent commentStateInput, actor model.Actor) (unchanged bool, err error) {
 	current := commentStateOf(comment)
 	decided := current == "accepted" || current == "rejected"

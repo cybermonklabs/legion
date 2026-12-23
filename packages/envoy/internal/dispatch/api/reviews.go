@@ -1070,12 +1070,6 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	WriteJSON(w, http.StatusCreated, review)
 }
 
-// planReviewDocumentRefusal is recordPlanReview's refusal of artifact, the artifact its path
-// names, where it is no plan a review approves: 409 NOT_PLAN_DOCUMENT for an artifact that plays no
-// plan role, and for a file or an image stored under the plan's slug. Such a file reads as the plan
-// to documentPlays, which asks the slug of a row with no role, but it is no document: its versions
-// hold no text a plan review read, and the coverage read finds no plan task in it. A Markdown
-// upload under its name makes it the plan (storeArtifact).
 func planReviewDocumentRefusal(artifact model.Artifact) error {
 	if !documentPlays(artifact, model.ArtifactRolePlan) {
 		return errorf(apicode.NotPlanDocument, "only an issue's plan document (plan.md) is approved by a plan review")
@@ -1092,9 +1086,6 @@ func planReviewDocumentRefusal(artifact model.Artifact) error {
 	return nil
 }
 
-// planReviewVersionRefusal is recordPlanReview's refusal of a review of version of the plan
-// artifactID names, read on q: 409 NO_VERSION where the plan has no settled version, and 400
-// INVALID_REVIEW for a version that is none of its settled versions.
 func planReviewVersionRefusal(ctx context.Context, q queryer, artifactID string, version int) error {
 	latest, err := settledVersionNumber(ctx, q, artifactID)
 	if err != nil {

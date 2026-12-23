@@ -22,8 +22,6 @@ func (r *renderer) table(table *Node, prefix string) {
 	}
 	r.writeSyntax(" |")
 	for index, row := range table.Children[1:] {
-		// A row with no cells is written as nothing: a table with only such rows reads back
-		// holding one, as the browser editor's parser reads a table with no body row.
 		if len(row.Children) == 0 {
 			continue
 		}
@@ -32,11 +30,6 @@ func (r *renderer) table(table *Node, prefix string) {
 	}
 }
 
-// tableRow writes row as cells, its cells in the columns tableGrid places them in. A cell is one
-// line, so a hard break in it is written as a space, as the browser editor writes it: written as a
-// break, it would end the row, and `<br>` reads back as inline HTML the editor shows as that text.
-// A `|` in a cell's code after an odd run of backslashes, which no markdown of a cell writes, is
-// written as text after the code (codePipesOutOfCode).
 func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string) {
 	want := "table_cell"
 	rowType := "table_row"
@@ -67,20 +60,6 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 	r.writeSyntax(" |")
 }
 
-// codePipesOutOfCode is nodes, a table cell's inline content, with each `|` its code holds after an
-// odd run of backslashes taken out of the code: the code before it ends there, and the `|` is text
-// under the code's other marks, so every character stays and that one loses its code mark. It also
-// returns the text of each code span that held one, once a span and in order, or none when none
-// does and nodes are returned as they are. A code span is the code-marked text nodes written in
-// one: one after another under the same written marks (writtenMarks), as writeInlineRun keeps a
-// span open across them, so the backslashes before a `|` can end the node before it.
-//
-// A table row is split into cells before inline parsing, so in a cell a `|` is written `\|`, in
-// code too, where both parsers take the backslash out; one after an even run of backslashes ends
-// the cell (escapedByBackslashes); and a backslash escapes nothing in code. So code holding `\|`
-// has no spelling in a cell: written `\\|`, the cell ends between the backslashes and the `|`.
-// Text outside code takes the escapes it needs (needsInlineEscape), so the `|` taken out is
-// written `\|` after the code's closing backtick, which both parsers read back as the `|`.
 func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 	if !slices.ContainsFunc(nodes, func(node *Node) bool {
 		if strings.IndexByte(node.Text, '|') < 0 {
@@ -161,12 +140,6 @@ func codeSpanText(nodes []*Node, opens int, marks []Mark) string {
 	return text.String()
 }
 
-// TableCodePipes is each code span, in a cell of a table in block, a document-level block, whose
-// text holds a `|` after an odd run of backslashes, which no markdown of a cell writes
-// (codePipesOutOfCode), in document order: a cell holding two such spans is in it twice. A write a
-// caller makes that adds one is refused with it (TableCodePipe.Error); a browser edit holding one
-// is stored with the `|` written after the code, as tableRow writes it. The error is a panic
-// (ErrPanic) walking the tree, this package's bug.
 func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -193,14 +166,6 @@ func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
 	return cells, nil
 }
 
-// TableCodePipe is a code span in a table cell whose text holds a `|` after an odd run of
-// backslashes (TableCodePipes): the table, the cell's row and column, and the code span's text.
-// It is also the refusal (ErrSchema) of a write that adds it, naming the cell: the table's block
-// id, the row's index among the table's rows (0 the header row), the cell's index in its row (the
-// indexes delete_row and delete_column take), and the header cell drawn above it, and saying what
-// to write instead. The header is found with the table laid out on its own (headerAbove on a full
-// span budget), so it can differ from the one GET /blocks names only once earlier tables in the
-// document have spent the span budget (spansBefore).
 type TableCodePipe struct {
 	Table       *Node
 	Row, Column int
@@ -218,7 +183,6 @@ func (cell TableCodePipe) Error() string {
 	} else if header, found := headerAbove(&renderer{spanBudget: maxSpanCells}, cell.Table, cell.Row, cell.Column); found {
 		where += fmt.Sprintf(" (under the header \"%s\")", header)
 	}
-	// The code is quoted as written, so its backslashes are not doubled.
 	return fmt.Sprintf("%s holds code in %s whose text has a | right after a backslash, \"%s\", which a table cell's markdown cannot write: "+
 		"in a cell a | is written \\|, in code too, \\\\| ends the cell, and a backslash escapes nothing in code; "+
 		"drop the backslash before the |, or end the code before the | and write the | as text", table, where, cell.Code)
@@ -226,31 +190,9 @@ func (cell TableCodePipe) Error() string {
 
 func (TableCodePipe) Unwrap() error { return ErrSchema }
 
-// tableGrid is each of table's rows as its markdown writes them, cell by cell. GFM carries no span,
-// so a cell spanning columns or rows (colspan, rowspan: a pasted HTML table can hold them) is
-// written in the first position it covers and each other one it covers as an empty cell of its
-// alignment, as the browser editor writes a spanning cell. The header row, whose width is the
-// table's to Go's parser, is as wide as the widest row, its added cells taking the alignment of the
-// first cell under them, so that no cell past it is lost; headerCells is how many cells the header
-// row writes before it is widened so, its own cells and the columns their colspans add. A body row
-// keeps its own width, since Parse pads a short row. A table with no span and no row wider than its
-// header is its own rows.
-// A span comes from the live tree unchecked, so the empty cells spans add are bounded per render,
-// across every table of the document (renderer.spanBudget): each column a colspan adds, each
-// position a rowspan covers below and each gap filled up to one is charged, and a span past the
-// budget adds no more cells. The cells the header is widened by are not charged (maxSpanCells), and
-// past the grid's limit a row reaches only columns where a row holds a cell. Every cell the table
-// holds is still written with its text.
 func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 	covered := map[[2]int]*Node{}
-	// lastCovered is, for each row, the last column a span from a row above covers, or -1, kept so
-	// that no row scans every covered position: with that scan, 20,000 rows took 24.7 s.
 	lastCovered := make([]int, len(table.Children))
-	// limit bounds the header's width, and so the read-back, which pads every row to the header:
-	// the cells a colspan adds stay short of limit, the wider of maxColspan and the widest row as the
-	// table holds cells, so every column past it is one where a row holds a cell, and the header is
-	// at most limit and the table's cells wide. The budget alone would let one row's colspans widen
-	// the header by maxSpanCells columns, each read back as a cell of every row.
 	limit := maxColspan
 	for index, row := range table.Children {
 		lastCovered[index] = -1
@@ -281,9 +223,6 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 			column := len(cells)
 			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
 			columns := max(1, min(IntOr(spans.Colspan, 1), maxColspan, limit-column))
-			// A rowspan past the last row covers nothing more, and without this clamp it indexes
-			// lastCovered past its end: the panic is recovered, so every render of the table fails
-			// and its document gets no version.
 			rows := min(max(1, IntOr(spans.Rowspan, 1)), len(table.Children)-rowIndex)
 			cells = append(cells, cell)
 			tail := min(columns-1, r.spanBudget)
@@ -318,16 +257,8 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 	return grid, headerCells
 }
 
-// maxColspan is the most columns a cell is written across, as HTML caps colspan, so the markdown
-// holds no more of a span than the browser editor draws, where a row as wide as the span would let
-// the grid's width limit reach past it.
 const maxColspan = 1000
 
-// maxSpanCells is how many empty cells the spans of a document's tables add to their rows in all
-// (tableGrid). The header, widened to its table's widest row, adds one more for each column a row
-// reaches past it, over a cell some row holds or a span added, so a render reached from a peer's
-// update writes at most twice that many cells no one wrote, and one more for each cell a row holds
-// past its header.
 const maxSpanCells = 100_000
 
 func emptyTableCell(kind string, like *Node) *Node {
@@ -338,9 +269,6 @@ func emptyTableCell(kind string, like *Node) *Node {
 	}
 }
 
-// tableAlignment is the delimiter row's cell for a column's alignment. A column with none - null,
-// or the "none" this parser once stored - is written `---`, which both parsers read as no
-// alignment; `:---` reads as left.
 func tableAlignment(alignment string) string {
 	switch alignment {
 	case "left":

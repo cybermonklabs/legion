@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_alone_test.go
-// Who decides a request is a setting of its keys: nobody for a key granted at once, the model
-// judge for a key whose judge tag gives the judge seconds of it, and a person for any other key and every
-// administrator's. A request the judge decides is held for it (requests.judge_until): it is on no
-// list, no person may decide it, and the judge writes its verdict only while the hold lasts.
-// Anything the judge cannot decide goes to the key's person, once.
 package requests
 
 import (
@@ -147,6 +141,10 @@ func handOver(t *testing.T, m *Machine, recordID string) {
 // If this test fails because it is brittle, delete it.
 func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 	t.Parallel()
+	m, _, _ := newJudgeFixture(t)
+	retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"), adminSecret(),
+		policytest.Judged(policytest.Secret("DEEL_OTHER_KEY", fixtureOperator, policy.TierHuman, "other-v1"), 900, "grant for the release job"),
+		policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
 	for _, c := range []struct {
 		name    string
 		names   []string
@@ -164,10 +162,7 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 		{name: "a judge key on a broker that runs no judge", names: []string{"DEEL_API_KEY"}, noJudge: true, viewer: fixtureOperator},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, enr, key := newJudgeFixture(t)
-			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"), adminSecret(),
-				policytest.Judged(policytest.Secret("DEEL_OTHER_KEY", fixtureOperator, policy.TierHuman, "other-v1"), 900, "grant for the release job"),
-				policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
+			enr, key := newEnrollment(t, m.Store, "session", "box-"+t.Name(), new(fixtureOperator), nil)
 			var handed []PendingRequest
 			m.Judge = func(p PendingRequest) { handed = append(handed, p) }
 			if c.noJudge {

@@ -51,8 +51,6 @@ dispatch_live_test() {
   base_commit=${BASE_COMMIT:-}
   issuer_bin=${ISSUER_BIN:-}
 
-  # The child tests get only their own Dispatch, Envoy and NATS settings. The loopback
-  # check must also see the same libpq host inputs as the test that connects to it.
   mapfile -t inherited < <(compgen -e)
   for name in "${inherited[@]}"; do
     case "$name" in

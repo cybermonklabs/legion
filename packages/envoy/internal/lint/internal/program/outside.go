@@ -65,10 +65,8 @@ type UnkeptFunc struct {
 	Calls []OutsideCall
 }
 
-// pgxBatchQueue is the method that queues a statement a pgx batch sends.
 var pgxBatchQueue = Ref{Path: pgxPath, Name: "Batch.Queue"}
 
-// outsideRef is a call outside the module by what it runs and how, and what it is handed.
 type outsideRef struct {
 	ref    Ref
 	kind   OutsideKind
@@ -80,14 +78,10 @@ func (o outsideRef) equal(other outsideRef) bool {
 		slices.Equal(o.handed.ifaces, other.handed.ifaces)
 }
 
-// handedValues is what a call hands (handedOf), as OutsideCall's HandedTypes and HandedInterfaces
-// write it: types each type key and ifaces each interface's method names, each sorted.
 type handedValues struct {
 	types, ifaces []string
 }
 
-// unkeptIn is what each function of closure's packages that no summary keeps runs outside the
-// module (Package.Unkept), by its Ref.
 func unkeptIn(closure map[string]*Package) map[Ref][]outsideRef {
 	unkept := map[Ref][]outsideRef{}
 	for _, pkg := range closure {
@@ -113,7 +107,6 @@ func (pkg *Package) StringsOf(indexes []int) []string {
 	return held
 }
 
-// recordHanded writes handed into call's HandedTypes and HandedInterfaces.
 func (b *builder) recordHanded(call *OutsideCall, handed handedValues) {
 	indexes := func(held []string) []int {
 		var indexes []int
@@ -125,8 +118,6 @@ func (b *builder) recordHanded(call *OutsideCall, handed handedValues) {
 	call.HandedTypes, call.HandedInterfaces = indexes(handed.types), indexes(handed.ifaces)
 }
 
-// handedOf is what c, a call of a function, a method or a func value of the signature sig, hands
-// (Handed); nothing for a range statement's call, which hands its func value no argument.
 func (b *builder) handedOf(c *call, sig *types.Signature) handedValues {
 	if c.ranges != nil {
 		return handedValues{}
@@ -169,8 +160,6 @@ func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature, keep fun
 	receiver := 0
 	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
 		if selection := info.Selections[selector]; selection != nil && selection.Kind() != types.FieldVal {
-			// A method expression's first argument is the receiver its signature's parameters leave
-			// out.
 			if selection.Kind() == types.MethodExpr && len(arguments) > 0 {
 				arguments, receiver = arguments[1:], 1
 			}
@@ -204,14 +193,10 @@ func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature, keep fun
 	return slices.Sorted(maps.Keys(keys)), slices.Sorted(maps.Keys(interfaces))
 }
 
-// holdsValue reports whether a value of type t can hold a value of a type of the module
-// (eachHeld).
 func holdsValue(t types.Type) bool {
 	return !eachHeld(t, namedSeen{}, func(types.Type) bool { return false })
 }
 
-// handedIn adds to held each type of the module a value of type t is or holds, and to ifaces the
-// method names of each interface it is or holds, "{}" for a type parameter (eachHeld).
 func handedIn(t types.Type, held, ifaces map[string]bool) {
 	eachHeld(t, namedSeen{}, func(each types.Type) bool {
 		if key := moduleTypeKey(each); key != "" {
@@ -233,13 +218,6 @@ func handedIn(t types.Type, held, ifaces map[string]bool) {
 	})
 }
 
-// eachHeld hands visit, until it answers false, each type of the module (moduleTypeKey), interface
-// and type parameter that a value of type t is, or holds as a pointee, an element, a key, a field,
-// embedded or not and exported or not, or a parameter or a result of a func, of a type outside the
-// module. A func carries values both ways: the code that calls it gets what it returns, and a func
-// that code passes it gets what the module's code passes that func. A value of a type of the module
-// is held as itself, whose methods reach what it holds. It answers false where visit did. seen is
-// each named type outside the module it read, by origin, so a type that holds itself is read once.
 func eachHeld(t types.Type, seen namedSeen, visit func(types.Type) bool) bool {
 	if moduleTypeKey(t) != "" {
 		return visit(t)
@@ -283,10 +261,8 @@ func eachHeld(t types.Type, seen namedSeen, visit func(types.Type) bool) bool {
 	return true
 }
 
-// namedSeen is each named type a reading met, by its origin.
 type namedSeen map[*types.Named][]*types.Named
 
-// add reports whether t is new to seen, and adds it.
 func (seen namedSeen) add(t *types.Named) bool {
 	if slices.ContainsFunc(seen[t.Origin()], func(each *types.Named) bool { return types.Identical(each, t) }) {
 		return false
@@ -295,8 +271,6 @@ func (seen namedSeen) add(t *types.Named) bool {
 	return true
 }
 
-// targetSignature is the signature t's declaration writes, a generic function's or method's with
-// its type parameters; nil for a target of no function.
 func targetSignature(t target) *types.Signature {
 	switch {
 	case t.iface != nil:
@@ -307,8 +281,6 @@ func targetSignature(t target) *types.Signature {
 	return nil
 }
 
-// outsideOf is what a call of t runs outside the module, if anything: a function or method
-// another module declares, or a method of an interface another module declares.
 func outsideOf(t target) (outsideRef, bool) {
 	var fn *types.Func
 	kind := OutsideFunc
@@ -332,9 +304,6 @@ func outsideOf(t target) (outsideRef, bool) {
 	return outsideRef{ref: Ref{Path: fn.Pkg().Path(), Name: functionName(fn)}, kind: kind}, true
 }
 
-// valueOutside is the func type another module declares that c runs a value of, if any, with what
-// c hands it; none for a range statement's call (RangeCall), which runs what its value holds, as a
-// call through a value of a func type of the module does.
 func (b *builder) valueOutside(c *call) (outsideRef, bool) {
 	if c.variable == nil || c.ranges != nil {
 		return outsideRef{}, false
@@ -347,8 +316,6 @@ func (b *builder) valueOutside(c *call) (outsideRef, bool) {
 	return outsideRef{ref: Ref{Path: named.Obj().Pkg().Path(), Name: named.Obj().Name()}, kind: OutsideValue, handed: b.handedOf(c, sig)}, true
 }
 
-// unkeptCallee is the Ref of a function of the module t names that no summary keeps: another
-// package's, whose summary's Unkept says what it runs, or, with its node, this one's.
 func (b *builder) unkeptCallee(t target) (Ref, *node, bool) {
 	switch {
 	case t.node != nil && !t.node.recorded:
@@ -360,7 +327,6 @@ func (b *builder) unkeptCallee(t target) (Ref, *node, bool) {
 	return Ref{}, nil, false
 }
 
-// nodeRef names n, a function of the package: a literal by the declared function that holds it.
 func (b *builder) nodeRef(n *node) Ref {
 	for n.name == "" && n.declaring != nil {
 		n = n.declaring
@@ -368,14 +334,10 @@ func (b *builder) nodeRef(n *node) Ref {
 	return Ref{Path: b.pkg.Path, Name: n.name}
 }
 
-// targets is what c runs, then what it is handed.
 func (c *call) targets() []target {
 	return append([]target{c.names}, c.passed...)
 }
 
-// reaches is each call outside the module n runs, its own and each that a function of the module
-// no summary keeps runs where n calls it or is handed it, each once; read for every function of
-// the package at once, to a fixpoint, so functions that call each other hold each other's.
 func (b *builder) reaches(n *node) []outsideRef {
 	if b.reached != nil {
 		return b.reached[n]
@@ -419,9 +381,6 @@ func (b *builder) reaches(n *node) []outsideRef {
 	return b.reached[n]
 }
 
-// recordOutside is n's Function.Outside: each call of its own body that runs code outside the
-// module, with a statement's SQL and receiver, and, at each call of a function of the module no
-// summary keeps, each call outside the module that function runs.
 func (b *builder) recordOutside(n *node) []OutsideCall {
 	var calls []OutsideCall
 	for _, c := range n.calls {
@@ -467,9 +426,6 @@ func (b *builder) recordOutside(n *node) []OutsideCall {
 	return calls
 }
 
-// statementOf is the receiver and the SQL of c, a call of n's own body of held, where held is a
-// statement method: an Exec, a Query or a QueryRow that takes a context.Context and a string, or a
-// pgx.Batch's Queue. The receiver is the parameter of n it is sent on, which n never assigns.
 func (b *builder) statementOf(n *node, c *call, held outsideRef) (int, *SQL) {
 	sql := -1
 	if held.ref == pgxBatchQueue {
@@ -491,9 +447,6 @@ func (b *builder) statementOf(n *node, c *call, held outsideRef) (int, *SQL) {
 	return receiver, b.sql(n, c.expr.Args[sql])
 }
 
-// recordUnkept is Package.Unkept and Package.Idle: each function the summary does not keep that
-// code can run by other than a call naming it that a summary keeps (unkeptListed), in Unkept with
-// each call outside the module it runs, or in Idle where it runs none.
 func (b *builder) recordUnkept() {
 	for _, n := range b.unkeptListed() {
 		reached := b.reaches(n)
@@ -511,13 +464,6 @@ func (b *builder) recordUnkept() {
 	}
 }
 
-// unkeptListed is each function the summary does not keep that code can run by other than a call
-// naming it that a summary keeps, so the capability census reads what it runs from Package.Unkept
-// and Package.Idle: an exported function or method, which an importer calls; a method of any
-// name, which a call of an interface method runs through its type's method set; a function
-// literal, which its holder hands on or keeps as a value where it does not call it in place (a
-// call in place runs it as its holder's own call, Function.Outside); and a function its package
-// takes as a value.
 func (b *builder) unkeptListed() []*node {
 	inPlace := map[*node]bool{}
 	for _, n := range b.nodes {
@@ -545,8 +491,6 @@ func (b *builder) unkeptListed() []*node {
 	return listed
 }
 
-// unkeptName is n's name in Package.Unkept and Package.Idle: a declared function's Function.Name,
-// and a literal's literalName.
 func (b *builder) unkeptName(n *node) string {
 	if n.object == nil {
 		return b.literalName(n)
@@ -554,15 +498,11 @@ func (b *builder) unkeptName(n *node) string {
 	return n.name
 }
 
-// literalName names n, a function literal, by where it is: "function literal at <file>:<line>:
-// <column>", the file's base name, so a Ref of it ("<path>.<name>") holds no slash past its path.
 func (b *builder) literalName(n *node) string {
 	position := b.pass.Fset.Position(n.at)
 	return "function literal at " + filepath.Base(position.Filename) + ":" + strconv.Itoa(position.Line) + ":" + strconv.Itoa(position.Column)
 }
 
-// literalRef is t, a func value, as a Ref by its literalName where it names a literal the summary
-// does not keep, which Package.Unkept or Package.Idle lists; ok is false for any other value.
 func (b *builder) literalRef(t target) (Ref, bool) {
 	if t.node == nil || t.node.object != nil || t.node.recorded {
 		return Ref{}, false
@@ -570,8 +510,6 @@ func (b *builder) literalRef(t target) (Ref, bool) {
 	return Ref{Path: b.pkg.Path, Name: b.literalName(t.node)}, true
 }
 
-// inertName is t's literalRef as "<path>.<name>", and "" where t names no literal the summary does
-// not keep.
 func (b *builder) inertName(t target) string {
 	if ref, ok := b.literalRef(t); ok {
 		return ref.Path + "." + ref.Name

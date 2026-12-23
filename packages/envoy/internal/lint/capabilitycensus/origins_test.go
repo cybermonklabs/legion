@@ -15,37 +15,6 @@ const (
 	hooksFile   = "internal/dispatch/keeper/hooks.go"
 )
 
-// The census reads an error's origin through the forms that hold no other value
-// (testdata/origins), so no handler of the tree hands its writer a code the census cannot read:
-// a conversion to error, as its operand (answerConversion's errClosed); a call whose arguments are
-// another call's results, in package api (answerSpread) and in a summary (keeper.Check); the target
-// of errors.As, as its first argument's chain, and the address of a local of an error type, as a
-// value of that type made there (refusalNamed, and keeper.BadPointerError.NamedAt's copy, a rule
-// where it is made); a value a function literal assigns to a local of the function, in package api
-// (answerLiteral) and in a summary (keeper.Viewed), also the value of a local the literal declares
-// itself (keeper.Kept); a parameter of a function a func value is given, read at the call through
-// the value that the function it is passed to makes (keeper.Folded: foldRead calls it with the
-// source it builds); and a field package api writes only with values
-// the census reads, which carries those values' origins, each counted where it is made: written
-// off every route's walk (bodyLimit.tooLarge, whose 413s are no rule), with a constructor's result
-// (answerConflict, conflictOf's 409), and by a two-value assignment whose code a check is given
-// (answerReply, checkBlock's 410). A field the census does not follow stays unread where it is
-// read, each beside a control that differs from it in that alone and reports nothing: one with a
-// write the census does not read (handleOpenField, written through its address; handleClosedField),
-// one another package can write (handleSharedField, an exported field of an exported type;
-// handleSealedField, an unexported field of one, and handleNamedField, an exported field of an
-// unexported type), one written with the writer's own parameter (handleParamField;
-// handleCallField), and one written in a function a walk stop holds (handleHeldField;
-// handleFreeField). A read runs the values its field is written with, not the rest of the writer:
-// handleMixedField counts conflictOf's refusal, the value recordMixed writes, and none of
-// recordMixed's own (its 409 ISSUE_CLOSED, which no line names). A function an outside call runs
-// is followed into its returns: the literal crdt.Doc.TransactE is given (keeper.Transacted), which
-// the walk runs, so its refusal counts beneath the entry where the literal makes it; the function
-// a sync/atomic.Pointer's Store writes and its Load reads back (keeper.Gated,
-// the gate keeper.SetGate stores); and the hooks websocket.Server.Apply runs, the funcs its
-// OnInject and OnLoadDocument fields hold and its persistence adapter's LoadDoc (keeper.Hooked),
-// whose Apply's own errors stay a code the handler cannot read. An entry of Census.Callbacks that
-// names a function the program does not hold as run by Apply's transact is reported.
 func TestOriginsAreReadThroughTheirForms(t *testing.T) {
 	t.Parallel()
 	census := Census{StatusAnswerers: answerers, Walk: map[string]WalkStop{

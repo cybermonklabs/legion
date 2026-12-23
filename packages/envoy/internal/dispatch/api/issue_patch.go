@@ -300,7 +300,7 @@ func readIssueWrite(ctx context.Context, q queryer, call issueWriteCall) (issueW
 	if read.priority, read.priorityProvided, err = parseIssuePriority(input.Priority); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee); err != nil {
+	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.key); err != nil {
 		return issueWriteRead{}, err
 	}
 	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
@@ -923,7 +923,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parentChanged {
 		if before.Parent != nil {
 			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
-				"child.removed", actor, map[string]any{"child_key": after.Key},
+				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err
@@ -932,7 +932,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		if after.Parent != nil {
 			addedEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
-				"child.added", actor, map[string]any{"child_key": after.Key},
+				contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err

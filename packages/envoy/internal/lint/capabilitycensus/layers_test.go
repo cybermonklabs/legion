@@ -14,22 +14,6 @@ const (
 	layerRowsFile  = "internal/dispatch/api/rows.go"
 )
 
-// The census reads routeLayerTable row by row (testdata/layertable): a row not keyed, one that
-// names no judge and one that names its judge by a variable are reported at the table, and so are
-// a read of the table outside the loops of routeLayers and judgeStep, a read of a row's wrap but
-// to call it, and judgeStep's use of its row but to call the row's fields. A loop that skips a row
-// the call meets is reported: routeLayers' branch on the row's index before its wrap, and
-// judgeStep's loop from the table's second row; and so is routeLayers' wrap handed a route other
-// than the one it wraps. A loop's call through a row's wrap runs the rows' wraps alone, never
-// wrapStray, which a row no table holds names. A rule a row's wrap makes that no judge reaches is
-// reported once, as a rule from routeLayers (wrapUnjudged). A function that assigns the next layer
-// its callers pass it a value read from a map is reported (relay, which wrapRelay hands its own
-// next layer); one that assigns it a declared function is not (wrapNamedNext). One whose calls the
-// census cannot all list, taken as a value besides its row (wrapTaken) or called with another
-// handler than routeLayers' (wrapDirect), is no next layer, and its call of the value it reads
-// from a map is one the walk cannot follow (unread). A next layer a wrap hands to a function that
-// a mount beside routeLayers also calls runs no handler of the mount's (wrapShared, mountShared's
-// socketOnly).
 func TestTheLayerTableIsReadRowByRow(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layertable"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layertable")), linttest.Unmatched, apiTree),
@@ -50,7 +34,6 @@ func TestTheLayerTableIsReadRowByRow(t *testing.T) {
 	)
 }
 
-// A routeLayerTable the census cannot read as a literal is reported (testdata/layertableunread).
 func TestALayerTableBuiltByACallIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layertableunread"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layertableunread")), linttest.Unmatched, apiTree),
@@ -58,22 +41,6 @@ func TestALayerTableBuiltByACallIsReported(t *testing.T) {
 	)
 }
 
-// The census holds routeLayers and judgeStep to routeLayerTable's loop (testdata/layercalls). A
-// loop that skips a row the call meets is reported: routeLayers' loop from the table's second row
-// from the end, judgeStep's branch on a parameter before the row's applies guard, and its return
-// on a parameter after the row's judge, which no answer of the judge decides; its return where the
-// judge answers an error is not. So is judgeStep's guard handed a route other than the one it
-// judges, and its row's judge handed a step other than the one it judges. A layer routeLayers
-// wraps the handler in after the loop, by an assignment (refuseNewThing) or in its return
-// (varyOnNewThing), is reported. So is each call judgeStep makes, but the loop's applies and judge
-// and the route's judge, of a function Census.JudgeStepCalls does not name by the full name the
-// type checker gives it: a predicate (shortcutRefusal), and one in the body of a literal bound to
-// a name the list once held (inputRefused's bypassStep). A call of a local bound to a method
-// value, under another name the list once held (refused), and of a row's judge outside the loop
-// (first, whose read of the table is reported too) names no declared function, and is reported;
-// the walk reports the call of refused as one of a func value it cannot follow as well. The
-// literals' calls of the functions the list names, and the call of the route's judge, are not
-// reported; an entry of the list that judgeStep does not call (refuseNewThing) is.
 func TestACallOutsideTheLayerTablesLoopIsReported(t *testing.T) {
 	t.Parallel()
 	stepCalls := map[string]string{
@@ -100,11 +67,6 @@ func TestACallOutsideTheLayerTablesLoopIsReported(t *testing.T) {
 	)
 }
 
-// The census holds the calls routeLayers and judgeStep make for a route to the values of that one
-// call (testdata/layerargs): routeLayers' wrap handed the route's own handler in place of the
-// handler its loop wraps, judgeStep's row judge handed another receiver than judgeStep's own, and
-// its route's judge handed a step it builds in place of the one it judges are reported; the row's
-// judge handed that one step is not.
 func TestACallHandedAnotherValueThanItsCallsIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layerargs"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layerargs")), linttest.Unmatched, apiTree),
@@ -114,15 +76,6 @@ func TestACallHandedAnotherValueThanItsCallsIsReported(t *testing.T) {
 	)
 }
 
-// The census holds how routeLayers and judgeStep leave routeLayerTable's loop
-// (testdata/layerverdicts). judgeStep's returns after a row's judge where the judge's error or an
-// answer Census.LayerVerdicts names decides them are not reported, and its returns where the judge
-// marks the step for the layers after it (marked) or reads the step's target only inside the
-// handler (unreadInHandler) are: both let the step go on. So is its fallthrough from a case of a
-// marked step into the refusal's case. judgeStep's deferred recover, the defer and the recover
-// each, and its panic in the loop are reported, and so is a LayerVerdicts entry that names no
-// field of the judge's answer. routeLayers' loop, which steps its index in its body as well, is no
-// loop of the form the census reads.
 func TestALoopLeftWhereNoVerdictDecidesIsReported(t *testing.T) {
 	t.Parallel()
 	verdicts := map[string]string{

@@ -30,9 +30,6 @@ func ResultOrigin(info *types.Info, body *ast.BlockStmt, c *ast.CallExpr) *ast.C
 	return nil
 }
 
-// onlyCall is the call whose result is variable's one value in body: the only assignment or
-// declaration body gives it sets it from a call, and body never takes its address, increments
-// it, ranges into it or assigns it with an operator; nil otherwise.
 func onlyCall(info *types.Info, body *ast.BlockStmt, variable *types.Var) *ast.CallExpr {
 	is := func(expression ast.Expr) bool {
 		ident, ok := ast.Unparen(expression).(*ast.Ident)
