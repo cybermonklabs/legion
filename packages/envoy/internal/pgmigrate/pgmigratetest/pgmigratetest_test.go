@@ -195,10 +195,8 @@ func TestCheckTouchedTablesAreKnownReadsNoBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the file the baseline covers: %v", err)
 	}
-	set["migrations/0002_baseline.up.sql"] = &fstest.MapFile{Data: []byte("-- pgmigrate:baseline\n" +
-		"-- pgmigrate:from " + strings.Repeat("a", 40) + "\n" +
-		"-- pgmigrate:release " + strings.Repeat("b", 40) + "\n" +
-		pgmigrate.CoveredRecord(ordinary[0]).Line() + "\n" +
+	header := pgmigrate.Baseline{From: strings.Repeat("a", 40), Release: strings.Repeat("b", 40), Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}}.Header()
+	set["migrations/0002_baseline.up.sql"] = &fstest.MapFile{Data: []byte(header +
 		"create table public.a (id integer);\n" +
 		"alter table only public.ghost add constraint ghost_pkey primary key (id);\n")}
 	if err := CheckTouchedTablesAreKnown(set, "migrations"); err != nil {

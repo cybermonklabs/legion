@@ -121,14 +121,21 @@ const MigrationStatementTimeout = 5 * time.Minute
 // builds under its advisory lock; the post-boot search build has a separate key and may overlap.
 const IndexBuildMaintenanceWorkMem = "1GB"
 
+// ClearTimeoutsSQL is the select-list items that set a session's statement_timeout to 0 and, on a
+// server that has it, its transaction_timeout to 0, so a statement of minutes outlasts a timeout a
+// role or database default gives the session. transaction_timeout exists from PostgreSQL 17;
+// PostgreSQL 16 has no such limit to clear, and the item is null there. Dispatch still requires
+// PostgreSQL 17 for pg_textsearch.
+const ClearTimeoutsSQL = `set_config('statement_timeout', '0', false), case when current_setting('transaction_timeout', true) is null then null else set_config('transaction_timeout', '0', false) end`
+
 // indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
 // own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, to
-// statement_timeout and, when available, transaction_timeout 0, and to client_min_messages error.
+// statement_timeout and, when available, transaction_timeout 0 (ClearTimeoutsSQL), and to
+// client_min_messages error.
 //
 // A build of minutes outlasts a statement or transaction timeout a role or database default may
 // give the session, leaving the index INVALID. lock_timeout still bounds each wait of the build
-// (IndexBuildLockTimeout). transaction_timeout exists from PostgreSQL 17; PostgreSQL 16 has no
-// such limit to clear or restore. Dispatch still requires PostgreSQL 17 for pg_textsearch.
+// (IndexBuildLockTimeout).
 //
 // client_min_messages at error, so the build sends its client no NOTICE and no WARNING. Postgres
 // sends each message it sends the client at once (send_message_to_frontend, elog.c), and learns
@@ -161,9 +168,7 @@ const indexBuildSettings = `select set_config('maintenance_work_mem',
          case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
               then current_setting('maintenance_work_mem') else $1 end, false),
        set_config('max_parallel_maintenance_workers', '0', false),
-       set_config('statement_timeout', '0', false),
-       case when current_setting('transaction_timeout', true) is null then null
-            else set_config('transaction_timeout', '0', false) end,
+       ` + ClearTimeoutsSQL + `,
        set_config('client_min_messages', 'error', false)`
 
 // indexBuildSettingNames are the settings indexBuildSettings may set, which ExecNonTransactional
@@ -207,7 +212,8 @@ const queryCanceled = "57014"
 // Locking: LockTimeout and IndexBuildLockTimeout, retried within LockTimeoutRetryBudget, with each
 // bound at its own duration, on clock.Real(). A test can change those bounds or RetryBudget, set a
 // Deadline, and use a clocktest.Fake: a watch on a fake the test never moves never reads or dials,
-// and its cut never comes.
+// and its cut never comes. Locking's retries are RetryLockTimeouts, RetryVersionTableLockTimeouts
+// and RetryTableLockTimeouts.
 //
 // A Timeout or an IndexBuildTimeout is zero, which is LockTimeout or IndexBuildLockTimeout, or else
 // a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Pin, PinSession, Exec and
@@ -220,12 +226,11 @@ const queryCanceled = "57014"
 // Postgres give up at 1 ms while its errors said 1.5ms. One above 2147483647 ms would fail only
 // when Postgres refused it, after PinSession had already reset the session's search_path.
 //
-// A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. RetryLockTimeouts,
-// RetryVersionTableLockTimeouts and RetryTableLockTimeouts refuse a negative one with an error
-// (errNegativeRetryBudget) before their first attempt, and so does BeforeStep, as Pin refuses a
-// Timeout, rather than read it as a budget already spent, which would end the retries at the first
-// timed-out attempt whatever the holder. budgetCut, which a run's Exec and ExecNonTransactional
-// read, does not check it.
+// A RetryBudget is zero, which is LockTimeoutRetryBudget, or else positive. Each of Locking's
+// retries refuses a negative one with an error (errNegativeRetryBudget) before its first attempt,
+// and so does BeforeStep, as Pin refuses a Timeout, rather than read it as a budget already spent,
+// which would end the retries at the first timed-out attempt whatever the holder. budgetCut, which a
+// run's Exec and ExecNonTransactional read, does not check it.
 type Locking struct {
 	// Timeout is the lock_timeout the runner sets for each transactional migration and for its own
 	// statements: zero is LockTimeout, and otherwise it is a
@@ -237,19 +242,18 @@ type Locking struct {
 	// otherwise it is a whole number of milliseconds from 1 to 2147483647. Every other
 	// IndexBuildTimeout is refused exactly as a Timeout is.
 	IndexBuildTimeout time.Duration
-	// RetryBudget is how much time RetryLockTimeouts, RetryVersionTableLockTimeouts and
-	// RetryTableLockTimeouts may spend on a run's steps whose lock waits time out: each attempt
-	// that ends in a lock timeout spends the time it took, the diagnosis of its holders included,
-	// and each pause between attempts spends the time it took, on Clock, while an attempt that
-	// succeeds spends none, however long it ran. ForRun shares one budget across every step of a
-	// run; where ForRun was not called, each retry call spends a budget of its own. Zero is
-	// LockTimeoutRetryBudget, and otherwise it is positive; a negative RetryBudget is refused, as
-	// the type's doc says. A step is tried again only while what the budget has spent, plus the
-	// next pause, fits within it, and a pause that wakes past the end of the budget ends the step
-	// with its last error, so no later step of the run begins. Once an attempt would take the run
-	// past the budget (its cut, budgetCut), the lock watch of Exec and ExecNonTransactional cancels
-	// a wait of the runner's backend that holds readers (cancelWaitQuery) while it can read; every
-	// other wait keeps its own bound.
+	// RetryBudget is how much time each of Locking's retries may spend on a run's steps whose lock
+	// waits time out: each attempt that ends in a lock timeout spends the time it took, the
+	// diagnosis of its holders included, and each pause between attempts spends the time it took,
+	// on Clock, while an attempt that succeeds spends none, however long it ran. ForRun shares one
+	// budget across every step of a run; where ForRun was not called, each retry call spends a
+	// budget of its own. Zero is LockTimeoutRetryBudget, and otherwise it is positive; a negative
+	// RetryBudget is refused, as the type's doc says. A step is tried again only while what the
+	// budget has spent, plus the next pause, fits within it, and a pause that wakes past the end of
+	// the budget ends the step with its last error, so no later step of the run begins. Once an
+	// attempt would take the run past the budget (its cut, budgetCut), the lock watch of Exec and
+	// ExecNonTransactional cancels a wait of the runner's backend that holds readers
+	// (cancelWaitQuery) while it can read; every other wait keeps its own bound.
 	RetryBudget time.Duration
 	// Deadline is the end that three bounds of the runner take in place of their durations: the
 	// restore of the session's settings after ExecNonTransactional's statement and the rollback
@@ -282,9 +286,8 @@ type Locking struct {
 	firstLockMode string
 	// run is the state every copy of a run's Locking shares (ForRun): what the run has spent of
 	// its RetryBudget, and the cut of the attempt or step it makes now. It is nil where ForRun
-	// was not called: each RetryLockTimeouts, RetryVersionTableLockTimeouts or
-	// RetryTableLockTimeouts call then spends a budget of its own, and no cut ends a lock wait of
-	// Exec or ExecNonTransactional.
+	// was not called: each call of one of Locking's retries then spends a budget of its own, and no
+	// cut ends a lock wait of Exec or ExecNonTransactional.
 	run *runBudget
 }
 
@@ -554,11 +557,10 @@ const (
 	LockTimeoutRetryPauseMax = 10 * time.Second
 )
 
-// LockTimeoutRetryBudget is how much time the zero Locking's RetryLockTimeouts,
-// RetryVersionTableLockTimeouts and RetryTableLockTimeouts may spend on the steps of one migration
-// run whose lock waits time out (Locking's RetryBudget, shared across the run through
-// Locking.ForRun): 3 min. Each attempt that ends in a lock timeout spends the time it took, the
-// diagnosis of its holders included, and each pause between attempts spends its own; an attempt
+// LockTimeoutRetryBudget is how much time each of the zero Locking's retries may spend on the steps
+// of one migration run whose lock waits time out (Locking's RetryBudget, shared across the run
+// through Locking.ForRun): 3 min. Each attempt that ends in a lock timeout spends the time it took,
+// the diagnosis of its holders included, and each pause between attempts spends its own; an attempt
 // that succeeds spends none, a concurrent index build's whole run included, so a migration's own
 // run time spends none of it unless its attempt times out. After a timed-out attempt the runner
 // tries the step again only while what the run has spent, plus the pause, fits within the budget,
@@ -622,10 +624,9 @@ const deadlineInterval = 100 * time.Millisecond
 // until the migration run ends.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
-// errNegativeRetryBudget is what RetryLockTimeouts, RetryVersionTableLockTimeouts and
-// RetryTableLockTimeouts, before their first attempt, and BeforeStep refuse a Locking whose
-// RetryBudget is negative with (retryBudgetRefusal), so the package's tests tell that refusal from
-// an attempt's failure.
+// errNegativeRetryBudget is what each of Locking's retries, before its first attempt, and
+// BeforeStep refuse a Locking whose RetryBudget is negative with (retryBudgetRefusal), so the
+// package's tests tell that refusal from an attempt's failure.
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 
 func (l Locking) retryBudgetRefusal(what, name string) error {
@@ -658,21 +659,21 @@ func (l Locking) retryBudget() time.Duration { return cmp.Or(l.RetryBudget, Lock
 
 // ForRun returns a copy of l that holds the state of one migration run, which every copy of it
 // shares: what the run has spent of l's retryBudget (3 min in production) across every step of the
-// run (RetryVersionTableLockTimeouts, RetryTableLockTimeouts and each RetryLockTimeouts), rather
-// than a budget for each step, and the cut of the attempt or step the run makes now, which its Exec
-// and ExecNonTransactional run under (budgetCut; BeforeStep sets it for a step no retry begins). A
-// runner starts its run with it before its first step and calls each step's retry, BeforeStep, Exec
-// and ExecNonTransactional on the copy or on copies of it. Only the attempts that end in a lock
-// timeout, with their diagnoses, and the pauses between attempts spend the budget; an attempt that
-// succeeds spends none, however long it ran. So a run whose steps meet holders shares one budget
-// across them all: no attempt starts once what the run has spent, plus the pause before it, would
-// pass the budget, or once that pause has woken past its end; the step then returns its last error,
-// the start fails, no later step begins, and the next start goes on from that step. Within an
-// attempt, from its cut on (when it began plus what was left of the budget then) and while the
-// watch can read, the lock watch of an Exec or ExecNonTransactional on the copy cancels only a wait
-// of the runner's backend that holds readers (cancelWaitQuery states the rule, its bound, and the
-// build case), and the attempt fails with a *LockTimeoutError whose RunDeadline is true. A Locking
-// without ForRun spends a budget of its own on each retry call, and no cut ends its lock waits.
+// run (each of Locking's retries), rather than a budget for each step, and the cut of the attempt
+// or step the run makes now, which its Exec and ExecNonTransactional run under (budgetCut;
+// BeforeStep sets it for a step no retry begins). A runner starts its run with it before its first
+// step and calls each step's retry, BeforeStep, Exec and ExecNonTransactional on the copy or on
+// copies of it. Only the attempts that end in a lock timeout, with their diagnoses, and the pauses
+// between attempts spend the budget; an attempt that succeeds spends none, however long it ran. So
+// a run whose steps meet holders shares one budget across them all: no attempt starts once what the
+// run has spent, plus the pause before it, would pass the budget, or once that pause has woken past
+// its end; the step then returns its last error, the start fails, no later step begins, and the
+// next start goes on from that step. Within an attempt, from its cut on (when it began plus what
+// was left of the budget then) and while the watch can read, the lock watch of an Exec or
+// ExecNonTransactional on the copy cancels only a wait of the runner's backend that holds readers
+// (cancelWaitQuery states the rule, its bound, and the build case), and the attempt fails with a
+// *LockTimeoutError whose RunDeadline is true. A Locking without ForRun spends a budget of its own
+// on each retry call, and no cut ends its lock waits.
 func (l Locking) ForRun() Locking {
 	l.run = &runBudget{cut: l.clock().Now().Add(l.retryBudget())}
 	return l
@@ -1177,16 +1178,16 @@ func isStatementTimeout(pgErr *pgconn.PgError) bool {
 // and fills its Diagnoses; for any other error, nil among them, it does nothing. Exec and
 // ExecNonTransactional leave that diagnosis pending in the error they return (watchExec), because
 // it dials a connection and reads, and run before the attempt ends it can hold the aborted
-// transaction and, inside a savepoint, an outer transaction's locks. RetryLockTimeouts,
-// RetryVersionTableLockTimeouts and RetryTableLockTimeouts call it after each attempt has returned.
-// Dispatch also releases its attempt's connection and session key by then; the broker retains its
-// connection and, on a mixed run, its session key until the run ends. A runner that calls Exec
-// outside them calls it once the attempt's transaction has rolled back. The diagnosis runs within
-// LockTimeout, and its cleanup within diagnosisCleanupTimeout, or each by the Locking's Deadline,
-// on the Locking's Clock (diagnoseHolders). An error that an attempt wraps around the
-// *LockTimeoutError before this runs must render its message when it is read, not when it is made:
-// fmt.Errorf writes its message once, at the call, before the diagnosis exists, so a wrap of that
-// kind would leave the diagnoses out of every message read from it.
+// transaction and, inside a savepoint, an outer transaction's locks. Each of Locking's retries
+// calls it after each attempt has returned. Dispatch also releases its attempt's connection and
+// session key by then; the broker retains its connection and, on a mixed run, its session key until
+// the run ends. A runner that calls Exec outside them calls it once the attempt's transaction has
+// rolled back. The diagnosis runs within LockTimeout, and its cleanup within
+// diagnosisCleanupTimeout, or each by the Locking's Deadline, on the Locking's Clock
+// (diagnoseHolders). An error that an attempt wraps around the *LockTimeoutError before this runs
+// must render its message when it is read, not when it is made: fmt.Errorf writes its message once,
+// at the call, before the diagnosis exists, so a wrap of that kind would leave the diagnoses out of
+// every message read from it.
 func DiagnoseLockTimeout(ctx context.Context, err error) {
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.diagnose == nil {

@@ -51,13 +51,7 @@ func baselineRunnerOrdinarySet(edited bool) fstest.MapFS {
 }
 
 func baselineText(covers []pgmigrate.Covered, body string) string {
-	var text strings.Builder
-	text.WriteString("-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) + "\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n")
-	for _, c := range covers {
-		text.WriteString(c.Line() + "\n")
-	}
-	text.WriteString(body)
-	return text.String()
+	return pgmigrate.Baseline{From: strings.Repeat("a", 40), Release: strings.Repeat("b", 40), Covers: covers}.Header() + body
 }
 
 func baselineRunnerSet(t *testing.T) (fstest.MapFS, map[int]pgmigrate.Covered) {

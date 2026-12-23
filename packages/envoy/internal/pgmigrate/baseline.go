@@ -63,6 +63,17 @@ func (c Covered) Line() string {
 	return directivePrefix + "covers " + c.Identity.String() + " applied sha256:" + c.Applied
 }
 
+// Header is b's header, which Load reads back to b: the marker, the from and release lines, then
+// each of Covers' lines, each line ending in a newline. A baseline's statements follow it.
+func (b Baseline) Header() string {
+	var text strings.Builder
+	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + b.From + "\n" + directivePrefix + "release " + b.Release + "\n")
+	for _, c := range b.Covers {
+		text.WriteString(c.Line() + "\n")
+	}
+	return text.String()
+}
+
 // IsBaselineText says whether sql is a baseline's text: its first line, without a trailing carriage
 // return, is the baseline marker. It is for a reader of a set's bytes that loads nothing.
 func IsBaselineText(sql string) bool {
@@ -177,8 +188,10 @@ func checkBaselines(migrations []Migration) []error {
 // WithoutBaselines is fsys with each file of dir whose text IsBaselineText names left out: out of
 // dir's listing, and refused by Open with fs.ErrNotExist. Every other file is as fsys gives it. A
 // copy of a set that drops or changes a file a baseline covers takes it, since Load refuses a
-// baseline whose covered file is missing or refuses its pinned record, and a test whose subject is
-// the file-by-file order takes it so that its empty database applies every file.
+// baseline whose covered file is missing or refuses its pinned record; so does a test whose subject
+// is the file-by-file order, so that its empty database applies every file, and the calibration of
+// dispatch's cmd/coldmigration, which times and counts a cold migration of the whole set without
+// its baselines.
 func WithoutBaselines(fsys fs.FS, dir string) fs.FS {
 	return withoutBaselines{fsys: fsys, dir: path.Clean(dir)}
 }
@@ -269,9 +282,7 @@ func (p Plan) Len() int {
 }
 
 // PlanRun decides what a run of migrations, a whole set in version order, does over a version table
-// that records the versions recorded holds, for the versions selected admits: v <= target for a
-// run through target, every version for the whole set, exactly the versions a caller lists, or
-// every version but those a serving start defers (dispatch's Store.MigrateForServing).
+// that records the versions recorded holds, for the versions selected admits.
 //
 // Where recorded is empty and a baseline is one selected admits with every file it covers and each
 // older baseline, the run starts from the newest such baseline: it runs its statements and records

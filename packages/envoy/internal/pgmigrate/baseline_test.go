@@ -21,13 +21,7 @@ var (
 )
 
 func baselineText(covers []Covered, body string) string {
-	var text strings.Builder
-	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + craftedFrom + "\n" + directivePrefix + "release " + craftedRelease + "\n")
-	for _, c := range covers {
-		text.WriteString(c.Line() + "\n")
-	}
-	text.WriteString(body)
-	return text.String()
+	return Baseline{From: craftedFrom, Release: craftedRelease, Covers: covers}.Header() + body
 }
 
 func coveredRecords(migrations []Migration, versions ...int) []Covered {
@@ -99,12 +93,27 @@ func TestABaselineLoadsWithItsPinnedRecords(t *testing.T) {
 	}
 }
 
+// What Header writes, Load reads back: the writer and the reader of a baseline's header agree on
+// every line, so the cut's header and a test's are the header Load reads.
+func TestABaselineHeaderReadsBackAsItself(t *testing.T) {
+	t.Parallel()
+	ordinary := loadSet(t, craftedOrdinary())
+	written := Baseline{From: strings.Repeat("c", 40), Release: strings.Repeat("d", 40), Covers: coveredRecords(ordinary, 1, 2)}
+	got, err := Load(mapFS(withFile(craftedOrdinary(), "0004_baseline.up.sql", written.Header()+"select 1;\n")), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseline := got[len(got)-1]; baseline.Version != 4 || !reflect.DeepEqual(baseline.Baseline, &written) {
+		t.Errorf("the baseline = version %d, %+v; want version 4, %+v", baseline.Version, baseline.Baseline, written)
+	}
+}
+
 func TestTheLoaderRefusesABaselineItsFilesRefuse(t *testing.T) {
 	t.Parallel()
 	ordinary := loadSet(t, craftedOrdinary())
 	covers := coveredRecords(ordinary, 1, 2, 3)
 	good := baselineText(covers, "select 1;\n")
-	header := baselineMarker + "\n" + directivePrefix + "from " + craftedFrom + "\n" + directivePrefix + "release " + craftedRelease + "\n"
+	header := Baseline{From: craftedFrom, Release: craftedRelease}.Header()
 	replace := func(text, old, new string) string {
 		if !strings.Contains(text, old) {
 			t.Fatalf("%q holds no %q", text, old)

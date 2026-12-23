@@ -284,16 +284,15 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 	}
 }
 
-// RetryLockTimeouts, RetryVersionTableLockTimeouts and RetryTableLockTimeouts pause on their
-// Locking's Clock between attempts, doubling from LockTimeoutRetryPause up to
-// LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s), and go on trying while what the timed-out
-// attempts and pauses have spent, plus the next pause, fits within the Locking's RetryBudget, as
-// that clock reads it, whatever the attempt's number: after each timed-out attempt but the last,
-// the fake holds a pause armed for its span past the moment the attempt ended, and the next
-// attempt runs only once the test moves the fake past it. The error that comes back names the
-// attempts made and still holds the attempt's timeout. The retries of a runner's step on a table,
-// its version table or another, also take Postgres's own SQLSTATE 55P03, which such a step meets
-// outside Exec.
+// Each of Locking's retries pauses on its Locking's Clock between attempts, doubling from
+// LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s), and goes on
+// trying while what the timed-out attempts and pauses have spent, plus the next pause, fits within
+// the Locking's RetryBudget, as that clock reads it, whatever the attempt's number: after each
+// timed-out attempt but the last, the fake holds a pause armed for its span past the moment the
+// attempt ended, and the next attempt runs only once the test moves the fake past it. The error
+// that comes back names the attempts made and still holds the attempt's timeout. The retries of a
+// runner's step on a table, its version table or another, also take Postgres's own SQLSTATE 55P03,
+// which such a step meets outside Exec.
 //
 // The rows read the budget five ways. Production's, three minutes, holds 20 attempts that each
 // return at once: the pauses before them spend 174 s, and a 21st would begin with 184 s spent. A
@@ -431,27 +430,26 @@ func TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds(t *testing.T) {
 	}
 }
 
-// A Locking started with ForRun shares one RetryBudget across every step of one migration run
-// (RetryVersionTableLockTimeouts, RetryTableLockTimeouts and each RetryLockTimeouts), and only the
-// attempts that end in a lock timeout and the pauses between attempts spend it: an attempt that
-// succeeds spends none, however long it runs. Step 1 meets a holder under a budget of 24 s, timing
-// out at once on each attempt before its last, which succeeds; step 2 then times out on every
-// attempt. After step 1's pauses of 2 s, 4 s and 8 s, step 2 runs as a step does within what is
-// left of the budget: it makes three attempts, with pauses of 2 s and 4 s. After step 1's pauses of
-// 2 s, 4 s, 8 s and 10 s, which spend the budget exactly, step 2 makes its first attempt alone, as
-// a next attempt due exactly at the budget still runs. Where step 1's last pause wakes a second
-// late, as a pause on the wall clock wakes after its moment, that pause spends the second too and
-// takes the run past the end of its budget: step 1 returns its fourth attempt's lock timeout, after
-// 4 attempts, and makes no fifth, so the start fails there and no step 2 begins. The test wakes it
-// late by setting the retry's clock a second ahead of the fake (clocktest.WithNow) and then moving
-// the fake to the pause's moment. A move of the fake alone a second past that moment does not do
-// it: the move fires the pause at its moment, and the retry can read the fake there before the move
-// goes on, so on a loaded machine the pause spends the budget exactly. Where step 1's one attempt
-// succeeds after 10 min on the clock, as a long index build does, it spends nothing, and step 2
-// makes the five attempts of a whole budget, with pauses of 2 s, 4 s, 8 s and 10 s; a budget that
-// counted the time since the run began fails that row, since step 2 would then make none. The last
-// row is the exact budget's two steps under a budget for each step, a Locking without ForRun: the
-// second step then makes five attempts.
+// A Locking started with ForRun shares one RetryBudget across every step of one migration run (each
+// of Locking's retries), and only the attempts that end in a lock timeout and the pauses between
+// attempts spend it: an attempt that succeeds spends none, however long it runs. Step 1 meets a
+// holder under a budget of 24 s, timing out at once on each attempt before its last, which
+// succeeds; step 2 then times out on every attempt. After step 1's pauses of 2 s, 4 s and 8 s, step
+// 2 runs as a step does within what is left of the budget: it makes three attempts, with pauses of
+// 2 s and 4 s. After step 1's pauses of 2 s, 4 s, 8 s and 10 s, which spend the budget exactly,
+// step 2 makes its first attempt alone, as a next attempt due exactly at the budget still runs.
+// Where step 1's last pause wakes a second late, as a pause on the wall clock wakes after its
+// moment, that pause spends the second too and takes the run past the end of its budget: step 1
+// returns its fourth attempt's lock timeout, after 4 attempts, and makes no fifth, so the start
+// fails there and no step 2 begins. The test wakes it late by setting the retry's clock a second
+// ahead of the fake (clocktest.WithNow) and then moving the fake to the pause's moment. A move of
+// the fake alone a second past that moment does not do it: the move fires the pause at its moment,
+// and the retry can read the fake there before the move goes on, so on a loaded machine the pause
+// spends the budget exactly. Where step 1's one attempt succeeds after 10 min on the clock, as a
+// long index build does, it spends nothing, and step 2 makes the five attempts of a whole budget,
+// with pauses of 2 s, 4 s, 8 s and 10 s; a budget that counted the time since the run began fails
+// that row, since step 2 would then make none. The last row is the exact budget's two steps under a
+// budget for each step, a Locking without ForRun: the second step then makes five attempts.
 //
 // Control: let the retry start one more attempt after a pause that woke past the end of the
 // budget, and the late wake's row fails, since step 1's fifth attempt then runs and succeeds.
@@ -625,10 +623,9 @@ func TestATimedOutAttemptsDiagnosisSpendsTheRunsBudget(t *testing.T) {
 	}
 }
 
-// A Locking whose RetryBudget is negative is refused by RetryLockTimeouts,
-// RetryVersionTableLockTimeouts and RetryTableLockTimeouts before the first attempt, rather than
-// read as a budget already spent. The control is the same retry under a RetryBudget of a
-// nanosecond, the shortest a Locking takes, which runs the attempt.
+// A Locking whose RetryBudget is negative is refused by each of Locking's retries before the first
+// attempt, rather than read as a budget already spent. The control is the same retry under a
+// RetryBudget of a nanosecond, the shortest a Locking takes, which runs the attempt.
 func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
 	t.Parallel()
 	for name, retry := range map[string]func(Locking, context.Context, string, func(context.Context) error) error{
