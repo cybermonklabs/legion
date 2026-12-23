@@ -447,7 +447,8 @@ The result write and its dry run, in both API versions, leave out checks from pr
 If no visible check matches, they answer `400 UNKNOWN_CHECK` without a document version, as they do for a missing check.
 A `409 CHECK_AMBIGUOUS` names only visible matches.
 The server reads the caller's grants after it queries for the check's version, including on a retry of a versioned check reference.
-It checks access before an unversioned write retry reads the check again and before a dry run answers without a retry.
+It checks access before returning a GitHub commit lookup error and before a dry run answers without refreshing the check.
+It also checks access before an unversioned write retry reads the check again.
 Under the issue locks it checks access before returning a conflict about changed check words, writing a result, or appending its event.
 `POST /api/v1/results/{id}/retract` checks the scope of the result's issue and of the check's issue before it reads the `Idempotency-Key` or the body.
 It checks the scope of the check's issue again before taking that issue's owner lock.

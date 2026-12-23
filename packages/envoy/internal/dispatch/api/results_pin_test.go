@@ -92,10 +92,14 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 		name, route, edit                  string
 		v2, unpinned, restore, personScope bool
 		removeGrant, holdRefresh, noEdit   bool
+		lookupRefusal                      int
 	}{
 		{name: "preview of stale pin", route: "/results/dry-run"},
 		{name: "preview with a current pin", route: "/results/dry-run", noEdit: true},
 		{name: "preview without a pin", route: "/results/dry-run", unpinned: true, noEdit: true},
+		{name: "preview with a missing commit", route: "/results/dry-run", noEdit: true, lookupRefusal: http.StatusBadRequest},
+		{name: "v2 write with a missing commit after grant removal", route: "/results", v2: true, removeGrant: true, noEdit: true, lookupRefusal: http.StatusBadRequest},
+		{name: "v2 preview with an unreadable linked repository", route: "/results/dry-run", v2: true, noEdit: true, lookupRefusal: http.StatusBadGateway},
 		{name: "write with stale pin", route: "/results"},
 		{name: "write with restored words", route: "/results", restore: true},
 		{name: "v2 write with restored words", route: "/results", v2: true, restore: true},
@@ -109,10 +113,11 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const repo = "acme/widgets"
+			const linkedRepo = "acme/tools"
 			held := make(chan struct{})
 			release := make(chan struct{})
 			stop := t.Context().Done()
-			options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+			options := resultsGitHubOptions(t, map[string]bool{repo: true, linkedRepo: tc.lookupRefusal == http.StatusBadGateway}, nil, "main",
 				nil, nil, gitHubRoute{
 					pattern: "GET /repos/" + repo + "/commits/" + headCommit,
 					handler: func(w http.ResponseWriter, _ *http.Request) {
@@ -123,7 +128,18 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 								return
 							}
 						}
+						if tc.lookupRefusal != 0 {
+							w.WriteHeader(http.StatusUnprocessableEntity)
+							fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, headCommit)
+							return
+						}
 						fmt.Fprintf(w, `{"sha":%q}`, headCommit)
+					},
+				}, gitHubRoute{
+					pattern: "GET /repos/" + linkedRepo + "/pulls/7",
+					handler: func(w http.ResponseWriter, _ *http.Request) {
+						w.WriteHeader(http.StatusInternalServerError)
+						fmt.Fprint(w, `{"message":"Server Error"}`)
 					},
 				})
 			var read *heldResultVersionRead
@@ -143,6 +159,9 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			}
 			setDefaultRepository(t, rig.handler, privateTestProject, repo)
 			parent := rig.issue(t, privateTestProject, "Holds the pinned check", map[string]any{"spec": "# Spec"})
+			if tc.lookupRefusal == http.StatusBadGateway {
+				linkPullRequests(t, rig.handler, parent, "https://github.com/"+linkedRepo+"/pull/7")
+			}
 			child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 			owner := "/api/v1/issues/" + parent
 			document := uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks).Artifact.ID
@@ -229,6 +248,18 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			requireResultRefusedAfterAccessLoss(t, rig, parent, child, unblock, done, func() *httptest.ResponseRecorder {
 				return rig.serve(present())
 			})
+			if tc.lookupRefusal != 0 {
+				wantCode, wantRepo := "RESULT_COMMIT_UNKNOWN", repo
+				if tc.lookupRefusal == http.StatusBadGateway {
+					wantCode, wantRepo = "GITHUB_UNREADABLE", linkedRepo
+				}
+				visible := rig.asPerson(t, http.MethodPost, path, body)
+				code, message := refusalOf(t, visible)
+				if visible.Code != tc.lookupRefusal || code != wantCode || !strings.Contains(message, wantRepo) {
+					t.Errorf("caller who still sees the check: status=%d body=%s, want %d %s naming %s",
+						visible.Code, visible.Body, tc.lookupRefusal, wantCode, wantRepo)
+				}
+			}
 			if checkReads != nil {
 				select {
 				case <-checkReads.resolved:

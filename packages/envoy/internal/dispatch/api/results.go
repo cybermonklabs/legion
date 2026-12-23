@@ -440,6 +440,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// (refuseUnknownCommit, results_linked.go).
 	linkedCommitRepo, err := s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
 	if err != nil {
+		// A caller can lose access while GitHub answers, and lookup errors name repositories.
+		if accessErr := refuseHiddenResultCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); accessErr != nil {
+			return refused(accessErr)
+		}
 		return refused(err)
 	}
 
