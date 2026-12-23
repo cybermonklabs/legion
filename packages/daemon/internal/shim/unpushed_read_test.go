@@ -7,6 +7,7 @@ import (
 )
 
 func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		add     func(f *workFixture) string
@@ -33,6 +34,7 @@ func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			deleted := f.mergedBranchTheRemoteDeleted()
 			f.mainMovedOnTheRemote()
