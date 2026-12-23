@@ -509,6 +509,7 @@ type Store interface {
 	// (ReviewAssignment), and ReviewAssignmentOf reads issue's, nil where it holds none.
 	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
 	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
+	CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of
 	// each other task of the issue is left as it was: the wait is the merged row's alone, which
@@ -809,6 +810,7 @@ type Store interface {
 	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
 	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
+	CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error)
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
 	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are

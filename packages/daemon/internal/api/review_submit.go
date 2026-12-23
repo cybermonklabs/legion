@@ -108,11 +108,11 @@ type githubReviewCreate struct {
 // The submission and the IDs listed before its first create are recorded before GitHub is asked
 // to create it, under a key the same request makes again (reviewRequestKey). A retry excludes
 // those earlier reviews and recovers only one exact, unowned review by the review App; ambiguous
-// recovery is refused. GitHub's review ID is written in the transaction that applies the review
-// to the workflow (submissionRecorder). Submissions on one pull request share a lock, so another
-// request cannot mistake an in-flight create for its own. A supplied Head must still match the
-// chosen head. A built-in reviewer uses its active assignment's head over a linked record of the
-// same pull request, so a push during its turn cannot credit its review to unread code.
+// recovery is refused. The transaction that applies the review to the workflow records its
+// GitHub ID and completes its matching assignment (submissionRecorder). A lock on each pull
+// request prevents a submission from mistaking another request's in-flight create for its own.
+// A supplied head must match the selected head. When the reviewer names a pull request, a
+// matching active assignment supplies that head instead of the current own or linked head.
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
@@ -162,6 +162,20 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the pull request the review is of")
 		return
 	}
+	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
+	if role == claim.RoleReviewer && req.PullRequest != nil &&
+		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
+		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the completed review submission", "issue", grant.Issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the completed review submission")
+			return
+		}
+		if answer.ReviewID != 0 {
+			s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, answer)
+			return
+		}
+	}
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -172,7 +186,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			req.Head, target.HeadSHA))
 		return
 	}
-	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
 	submitted.Request = reviewRequestKey(submitted, req)
@@ -220,13 +233,35 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: review.ID, SubmittedAt: review.SubmittedAt,
 		State: githubReviewStates[submitted.Event], CommitID: review.CommitID, HeadSHA: submitted.Head, Author: review.User.Login, Body: review.Body,
 		Submitted: &submitted}
-	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact, submissionRecorder{records: s.records, submitted: submitted}); err != nil {
+	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact,
+		submissionRecorder{records: s.records, submitted: submitted, assignment: target.assignment}); err != nil {
 		s.logRequestFailure(r, err, "api: apply a review the daemon submitted", "issue", grant.Issue, "review", review.ID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf(
 			"GitHub took review %d, and the daemon could not record it; submit the same review again to recover the earlier review", review.ID))
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+}
+
+// completedNamedReview recovers a confirmed submission after the assignment that selected its
+// head is gone. When the request omits head, use the head of the caller's current launch.
+func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
+	head := req.Head
+	if head == "" && c.ReviewLaunchGeneration == c.Generation {
+		head = c.ReviewLaunchHead
+	}
+	if head == currentHead || !reviewround.IsHead(head) {
+		return ReviewSubmitResponse{}, nil
+	}
+	key := reviewRequestKey(record.SubmittedReview{Claim: c.Token, Entry: entry,
+		Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Head: head}, *req)
+	var id int64
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = s.records.CompletedSubmittedReviewID(ctx, tx, c.Issue, key)
+		return err
+	})
+	return ReviewSubmitResponse{ReviewID: id, Head: head}, err
 }
 
 // reviewRequestRefusal is the refusal of a request whose event, body or inline findings no review
@@ -272,31 +307,40 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 	return hex.EncodeToString(sum[:])
 }
 
-// reviewTarget selects the task's own pull request if named is nil or names it. Otherwise it
-// selects an open linked pull request the task works, or the assigned pull request. Where both
-// name the same pull request, the built-in reviewer's active assignment supplies the head so a
-// push reflected only in the linked record cannot credit the review to unread code.
-func (s *server) reviewTarget(ctx context.Context, position completionPosition, role claim.Role, named *ReviewPullRequest) (record.PullRequest, *intake.Refusal, error) {
+type reviewSubmissionTarget struct {
+	record.PullRequest
+	assignment *record.ReviewAssignment
+}
+
+// reviewTarget selects the task's own pull request when none is named. For a named pull request,
+// the built-in reviewer's active assignment supplies the head in place of the own or linked
+// record's head if both name that pull request. The own record must still permit a review.
+// The target carries the matching assignment, if any, to complete with the confirmed review.
+func (s *server) reviewTarget(ctx context.Context, position completionPosition, role claim.Role, named *ReviewPullRequest) (reviewSubmissionTarget, *intake.Refusal, error) {
 	issue := position.issue
 	own := position.pullRequest
 	if position.noStep {
 		own = nil
 	}
+	var target *record.PullRequest
 	if named == nil || own != nil && strings.EqualFold(own.Repo, named.Repo) && own.Number == named.Number {
 		switch {
 		case own == nil:
-			return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
+			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds no pull request of this claim's task of %s; nothing was posted", issue.Key)}, nil
 		case own.State != record.PullRequestOpen || !reviewround.IsHead(own.HeadSHA):
-			return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
+			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds pull request %s#%d of %s %s at head %q, and only an open pull request at a full head takes a review; nothing was posted",
 				own.Repo, own.Number, issue.Key, own.State, own.HeadSHA)}, nil
 		}
-		return *own, nil, nil
+		if role != claim.RoleReviewer {
+			return reviewSubmissionTarget{PullRequest: *own}, nil, nil
+		}
+		target = own
 	}
-	var target *record.PullRequest
+	var completing *record.ReviewAssignment
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		if worksLinks(position) {
+		if target == nil && worksLinks(position) {
 			link, err := s.records.PullRequestLinkOf(ctx, tx, named.Repo, named.Number)
 			if err != nil {
 				return err
@@ -319,20 +363,29 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
+		if named == nil {
+			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) && assigned.Head == own.HeadSHA {
+				completing = assigned
+			}
+			return err
+		}
 		if err != nil || assigned == nil || assigned.Number != named.Number || !strings.EqualFold(assigned.Repo, named.Repo) {
 			return err
 		}
 		pr := assigned.PullRequest()
 		target = &pr
+		if role == claim.RoleReviewer {
+			completing = assigned
+		}
 		return nil
 	})
 	if err != nil {
-		return record.PullRequest{}, nil, err
+		return reviewSubmissionTarget{}, nil, err
 	}
 	if target != nil {
-		return *target, nil, nil
+		return reviewSubmissionTarget{PullRequest: *target, assignment: completing}, nil, nil
 	}
-	return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
+	return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
 		"%s#%d is neither the pull request of this claim's task of %s, an open pull request the issue links that the task works, nor the pull request a review assignment of the issue records; nothing was posted",
 		named.Repo, named.Number, issue.Key)}, nil
 }
@@ -485,14 +538,17 @@ func sameReviewComments(got, want []ReviewComment) bool {
 	return true
 }
 
-// submissionRecorder writes the review GitHub took onto its submission's record
-// (record.Store.PutSubmittedReview), ahead of the workflow, in the transaction that applies the
-// review (submitReview), so the record and the judgement of the review commit together.
+// submissionRecorder records GitHub's confirmed review and completes its matching assignment
+// in the transaction that applies the review, ahead of the workflow.
 type submissionRecorder struct {
-	records   record.Store
-	submitted record.SubmittedReview
+	records    record.Store
+	submitted  record.SubmittedReview
+	assignment *record.ReviewAssignment
 }
 
 func (h submissionRecorder) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	return intake.Result{}, h.records.PutSubmittedReview(ctx, tx, h.submitted)
+	if err := h.records.PutSubmittedReview(ctx, tx, h.submitted); err != nil || h.assignment == nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, h.records.CompleteReviewAssignment(ctx, tx, *h.assignment)
 }

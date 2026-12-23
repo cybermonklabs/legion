@@ -419,32 +419,71 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 	}
 }
 
-func TestASubmittedReviewOfALinkedAssignmentUsesTheAssignedHead(t *testing.T) {
+func TestSubmittingAnAssignedReviewDoesNotConsumeItsReplacement(t *testing.T) {
+	h, _, github := newReviewHarness(t)
+	const issue = "LEGION-208"
+	seedTree(t, h, issue)
+	reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+	first := record.ReviewAssignment{Issue: issue, Generation: treeGeneration, TreeGeneration: treeGeneration,
+		Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
+		AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	records := record.NewStore()
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutReviewAssignment(ctx, tx, first)
+	})
+	replacement := first
+	replacement.AssignedAt = first.AssignedAt.Add(time.Second)
+	github.posted = func() {
+		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutReviewAssignment(ctx, tx, replacement)
+		}); err != nil {
+			t.Errorf("replace the assignment during the GitHub create: %v", err)
+		}
+	}
+	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment",
+		"body": "I reviewed the first assignment.", "pullRequest": map[string]any{"repo": first.Repo, "number": first.Number}}))
+	if answer.ReviewID == 0 || answer.Head != first.Head {
+		t.Fatalf("the first submission = %+v, want a review ID at %s", answer, first.Head)
+	}
+	if got := reviewAssignmentOf(t, h, issue); got == nil || !reflect.DeepEqual(*got, replacement) {
+		t.Fatalf("the assignment after the first submission = %+v, want the replacement %+v", got, replacement)
+	}
+}
+
+func TestANamedReviewSubmissionUsesTheActiveAssignmentHead(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		assign   bool
-		own      int
-		openOwn  bool
-		unnamed  bool
-		wantPull string
-		wantHead string
+		name      string
+		assign    bool
+		own       int
+		openOwn   bool
+		targetOwn bool
+		unnamed   bool
+		wantPull  string
+		wantHead  string
 	}{
 		{name: "active assignment", assign: true, wantPull: "77", wantHead: assignedSideHead},
 		{name: "no assignment", wantPull: "77", wantHead: pushedSHA},
 		{name: "different own pull request", assign: true, own: 42, wantPull: "77", wantHead: pushedSHA},
 		{name: "active assignment while own pull request is open", assign: true, own: 42, openOwn: true, wantPull: "77", wantHead: assignedSideHead},
 		{name: "unnamed submission while own pull request is open", assign: true, own: 42, openOwn: true, unnamed: true, wantPull: "42", wantHead: headSHA},
+		{name: "named own pull request with an active assignment", assign: true, own: 42, openOwn: true, targetOwn: true, wantPull: "42", wantHead: assignedSideHead},
+		{name: "named own pull request with no assignment", own: 42, openOwn: true, targetOwn: true, wantPull: "42", wantHead: headSHA},
+		{name: "unnamed submission with an assignment of the own pull request", assign: true, own: 42, openOwn: true, targetOwn: true, unnamed: true, wantPull: "42", wantHead: headSHA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, github := newReviewHarness(t)
-			const issue, repo, number = "LEGION-208", "acme/widgets", 77
+			const issue, repo, linked = "LEGION-208", "acme/widgets", 77
+			number := linked
+			if tc.targetOwn {
+				number = tc.own
+			}
 			seedTree(t, h, issue)
 			reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
 			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-				if err := records.ReplacePullRequestLinks(ctx, tx, issue, []record.PullRequestLink{{Repo: repo, Number: number}}); err != nil {
+				if err := records.ReplacePullRequestLinks(ctx, tx, issue, []record.PullRequestLink{{Repo: repo, Number: linked}}); err != nil {
 					return err
 				}
-				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: number,
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: linked,
 					State: record.PullRequestOpen, Branch: "fix/side", Base: "main", HeadSHA: pushedSHA, Failing: []string{}}); err != nil {
 					return err
 				}

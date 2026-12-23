@@ -1265,7 +1265,10 @@ export function createLegionTool(deps: {
         "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
         "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +
         "again once the daemon is back. Each new assignment replaces the previous assignment for the issue. " +
-        "Starting the issue's next change clears the assignment. " +
+        "A confirmed review of the assigned pull request at the assigned head clears that assignment. " +
+        "To replace an unfinished side review, assign the issue's own pull request at the head GitHub reports. " +
+        "After the reviewer submits that review, the next launch reads its task's own pull request at its current head, if the task has one. " +
+        "Starting the issue's next change also clears any unfinished assignment. " +
         "You can assign a pull request that an issue already records or links. Recording or linking it later leaves the assignment in place. " +
         "The daemon records no assignment for the following refusals. " +
         "It refuses a pull request GitHub cannot find (PULL_REQUEST_NOT_FOUND) or one whose head is in a fork (PULL_REQUEST_FROM_FORK). " +

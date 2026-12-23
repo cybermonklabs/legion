@@ -169,7 +169,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
   The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
   The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
-  A named side submission uses that assignment's head; an unnamed submission still targets the task's own pull request.
+  When the reviewer names a pull request, a matching active assignment supplies the head. An unnamed submission still targets the task's own pull request.
+  A confirmed review of the assigned pull request at the assigned head clears that assignment in the transaction that records the review.
+  To replace an unfinished side review, the architect can assign the issue's own pull request at its current head. When the reviewer submits that review, subsequent launches track the task's own pull request again.
   An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
   An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.

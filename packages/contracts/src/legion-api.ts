@@ -3845,10 +3845,12 @@ export function legionReviewBodyMissing(event: string, body: string | undefined)
  * written in lower case; `body` is the review's text, which only an approval may leave blank
  * (`REVIEW_BODY_REQUIRED`); `comments` are its inline findings, each on `line` of the file at
  * `path`, on `side` (`RIGHT`, the head, where none is named; `LEFT`, the base); and `pullRequest`
- * names the pull request the review is of where it is not the grant's task's own: one the issue
- * links that the task works, or the side pull request a review assignment records for the issue
- * (any other is `REVIEW_PULL_REQUEST_NOT_ASSIGNED`). When both name the same pull request, the
- * built-in reviewer's active assignment supplies the head. The daemon also refuses a role that submits
+ * names a target explicitly. With no target, the daemon uses the task's own pull request. An
+ * explicit target can be the task's own pull request, an open one linked to the task, or the
+ * assigned pull request (`REVIEW_PULL_REQUEST_NOT_ASSIGNED` otherwise). A matching active
+ * assignment supplies the built-in reviewer's head for a named target. Once GitHub confirms the
+ * review at the assigned head, the daemon records the review and clears that assignment in the
+ * same transaction. The daemon also refuses a role that submits
  * no review this way (`REVIEW_ROLE_FORBIDDEN`), an event that is none of the three
  * (`REVIEW_EVENT_INVALID`), a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
  * (`REVIEW_HEAD_MOVED`), ambiguous recovery of a lost create (`REVIEW_SUBMISSION_AMBIGUOUS`) and
@@ -4222,10 +4224,11 @@ export const LegionChildRequest = z.strictObject({
  * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
  * the issue's last one, at the issue's generation and its tree's run. The built-in reviewer
  * launches at the assigned head even when the issue's own pull request is open. Recording or
- * linking the target does not change the assignment. A push to the pull request needs another
- * assignment, which also retries a reviewer that failed on the moved head (cause
- * `assigned_head_moved`), answering 503 `DAEMON_STOPPING`, the assignment recorded, where the
- * daemon's stop refused that retry. It takes an architect of the issue's tree alone
+ * linking the target does not change the assignment. Submitting the assigned review clears it.
+ * To replace an unfinished side review, assign the issue's own pull request at its current head.
+ * If the head changes before the reviewer submits, assign the new head. This also retries a
+ * reviewer that failed on the moved head (`assigned_head_moved`). A stopping daemon records the
+ * assignment but refuses that retry with 503 `DAEMON_STOPPING`. The issue's tree architect alone can assign it
  * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
  * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
  * (`REVIEW_REPOSITORY_MISMATCH`), a pull request GitHub does not know

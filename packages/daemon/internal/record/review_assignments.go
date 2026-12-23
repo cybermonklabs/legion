@@ -18,11 +18,11 @@ import (
 // OwnPullRequest is the number of the issue's own pull request read by the write (0 for none).
 // AssignedBy and AssignedAt name the architect's claim and the time it assigned the review.
 // The table review_assignments (migration 20261213104702) holds one row for each issue, so a new
-// assignment replaces the issue's last one (PutReviewAssignment). An assignment is of the run it
-// was written in: the write records nothing where Issue left Generation or its tree left
-// TreeGeneration, the read answers none once either has, and each clear of a generation that
-// covers the issue deletes it (clearReviewAssignments). It is of the own pull request it was
-// written beside too: the launch reads it only while Issue's own pull request is still
+// assignment replaces the issue's last one (PutReviewAssignment). Submitting the assigned review
+// deletes that assignment (CompleteReviewAssignment). The write records nothing where Issue left
+// Generation or its tree left TreeGeneration, the read answers none once either has, and each
+// clear of a generation that covers the issue deletes it (clearReviewAssignments).
+// The launch reads the assignment only while the issue's own pull request is still
 // OwnPullRequest (the daemon's recordedReviewPR).
 type ReviewAssignment struct {
 	Issue          string
@@ -75,6 +75,20 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("record the review assignment of %s at generation %d of tree run %d: %w", assigned.Issue, assigned.Generation,
 			assigned.TreeGeneration, ErrReviewAssignmentStale)
+	}
+	return nil
+}
+
+// CompleteReviewAssignment removes exactly the assignment that the confirmed review fulfilled.
+// A replacement recorded while GitHub answered the review is left in place.
+func (s *Postgres) CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error {
+	_, err := tx.Exec(ctx, `delete from review_assignments
+		where issue = $1 and generation = $2 and tree_generation = $3 and own_pull_request = $4
+		  and repo = $5 and number = $6 and head = $7 and assigned_by = $8 and assigned_at = $9`,
+		assigned.Issue, int64(assigned.Generation), int64(assigned.TreeGeneration), assigned.OwnPullRequest,
+		assigned.Repo, assigned.Number, assigned.Head, assigned.AssignedBy, assigned.AssignedAt)
+	if err != nil {
+		return fmt.Errorf("complete the review assignment of %s: %w", assigned.Issue, err)
 	}
 	return nil
 }
