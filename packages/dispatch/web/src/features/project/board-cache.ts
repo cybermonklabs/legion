@@ -1,4 +1,4 @@
-import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 
 import {
@@ -104,10 +104,12 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
   };
   return {
     read,
-    subscribe: (changed: () => void) =>
-      cache.subscribe(({ query }) => {
-        if (hashes.has(query.queryHash)) changed();
-      }),
+    subscribe: (changed: () => void) => {
+      const notify = notifyManager.batchCalls(changed);
+      return cache.subscribe(({ query, type }) => {
+        if ((type === "updated" || type === "removed") && hashes.has(query.queryHash)) notify();
+      });
+    },
   };
 }
 

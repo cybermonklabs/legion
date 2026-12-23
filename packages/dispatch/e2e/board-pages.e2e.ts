@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+
 import { TIMING_MARK } from "../web/src/lib/timing-contract";
 import { createIssue, createProject, patchIssue } from "./api";
 import { expect, test } from "./test";
@@ -49,10 +51,11 @@ test("the Board's first load reads pages and counts, not the entire project", as
     const reads = await Promise.all(
       lists.map(async (list) => ({ path: list.path, bytes: await list.bytes }))
     );
-    await info.attach("board-first-load", {
-      body: JSON.stringify({ firstLoad: await mark.jsonValue(), issueLists: reads }, null, 2),
-      contentType: "application/json",
-    });
+    const measured = { firstLoad: await mark.jsonValue(), issueLists: reads };
+    const path = info.outputPath("board-first-load.json");
+    await writeFile(path, `${JSON.stringify(measured, null, 2)}\n`);
+    await info.attach("board-first-load", { path, contentType: "application/json" });
+    console.log(`BOARD_FIRST_LOAD ${JSON.stringify(measured)}`);
     const listsRead = reads.map(({ path }) => new URL(path, "https://board.test").searchParams);
     expect(listsRead).toHaveLength(9);
     expect(listsRead.every((params) => params.has("limit"))).toBe(true);

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -15,7 +15,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { testBoardMoveView } from "../../__tests__/board-move-view";
-import { answerBoardReads } from "../../__tests__/board-reads";
+import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -56,6 +56,12 @@ import { IssueBoard } from "./IssueBoard";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+let restoreViewport: () => void;
+beforeEach(() => {
+  restoreViewport = installBoardViewport();
+});
+afterEach(() => restoreViewport());
 
 function CurrentRoute(): ReactNode {
   const location = useLocation();

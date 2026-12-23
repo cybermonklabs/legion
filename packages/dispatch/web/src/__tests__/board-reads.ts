@@ -3,11 +3,18 @@ import { http } from "msw";
 
 import { ApiError } from "../api/client";
 import type { IssueSummary, UserState } from "../api/types";
+import { installIntersectionObserver } from "./intersection-observer";
 import { answerRequests } from "./network";
 
 interface ListOptions {
   readonly project?: string;
   readonly label?: readonly string[];
+}
+
+export function installBoardViewport(): () => void {
+  return installIntersectionObserver((target) =>
+    target.hasAttribute("data-board-column") ? {} : undefined
+  ).restore;
 }
 
 export function answerBoardReads(initial: IssueSummary[], state: UserState = {}) {

@@ -910,6 +910,7 @@ export function IssueBoard({
         className="mb-4"
         search={{
           label: "Search issues",
+          maxLength: 200,
           onChange: filters.setSearch,
           placeholder: "Search by key or title",
           value: filters.search,
