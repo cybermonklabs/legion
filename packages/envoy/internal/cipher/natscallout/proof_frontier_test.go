@@ -52,6 +52,7 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 		{name: "wrong verified issuer", mode: "fixed", issuer: "second"},
 		{name: "plant foreign allow", mode: "fixed", mutation: "foreign", rejects: true},
 		{name: "replace literal with wildcard", mode: "fixed", mutation: "wildcard", rejects: true},
+		{name: "plant old cleanup allow on a generation", client: "legion-go-ACME-wake-project/0123456789abcdefghijkl", mutation: "generation cleanup", rejects: true},
 		{name: "drop alternate", mode: "fixed", mutation: "drop alternate", rejects: true},
 		{name: "remove own exception", mode: "fixed", mutation: "drop base", rejects: true},
 	} {
@@ -116,6 +117,8 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"legion-go-PEER-wake-project")
 				case "wildcard":
 					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"*")
+				case "generation cleanup":
+					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"legion-go-ACME-dispatch-server")
 				case "drop alternate", "drop base":
 					bad := deletePrefix + alternate
 					if row.mutation == "drop base" {

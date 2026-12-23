@@ -90,38 +90,18 @@ func DaemonWakeRetirementAllows(project string) ([2]string, error) {
 	}, nil
 }
 
-// CheckScopedDaemonDeletes checks the final scoped grant, including wildcards
-// and allows added after the initial grant was scoped.
-func CheckScopedDaemonDeletes(grant Permissions, projects []string, retireProject string) error {
-	var pair [2]string
-	if retireProject != "" {
-		var err error
-		pair, err = DaemonWakeRetirementAllows(retireProject)
-		if err != nil {
-			return err
-		}
-		if len(projects) != 1 || projects[0] != retireProject {
-			return fmt.Errorf("retirement project is not the daemon's only exchange project")
-		}
-		for _, allow := range pair {
-			if !slices.Contains(grant.Publish, allow) {
-				return fmt.Errorf("the scoped daemon grant lacks a fixed wake retirement allow")
-			}
+// CheckScopedDaemonDeletes rejects missing and unexpected DELETE publish allows.
+// expected is empty for a generation connection.
+func CheckScopedDaemonDeletes(grant Permissions, expected []string) error {
+	for _, subject := range expected {
+		if !slices.Contains(grant.Publish, subject) {
+			return fmt.Errorf("the scoped daemon grant lacks an expected consumer DELETE allow")
 		}
 	}
 	for _, allow := range grant.Publish {
-		if !bus.SubjectsOverlap(allow, jsAPI+"CONSUMER.DELETE.>") {
-			continue
+		if bus.SubjectsOverlap(allow, daemonConsumerAPI+"DELETE.>") && !slices.Contains(expected, allow) {
+			return fmt.Errorf("the scoped daemon grant has an unauthorized consumer DELETE allow")
 		}
-		if retireProject != "" && (allow == pair[0] || allow == pair[1]) ||
-			slices.ContainsFunc(projects, func(project string) bool {
-				return slices.ContainsFunc(DaemonEarlierConsumers(project), func(name string) bool {
-					return allow == daemonConsumerCall("DELETE", name)
-				})
-			}) {
-			continue
-		}
-		return fmt.Errorf("the scoped daemon grant has an unauthorized consumer DELETE allow")
 	}
 	return nil
 }
@@ -189,20 +169,21 @@ func InboxPrefix(account string) string {
 }
 
 // WithinProjects narrows the daemon grant using the account's exchange projects.
+// It also returns the literal cleanup subjects expected in the issued grant.
 // Recognize every input entry so a wider grant cannot silently enter this path.
-func WithinProjects(grant Permissions, projects []string, account string) (Permissions, error) {
+func WithinProjects(grant Permissions, projects []string, account string) (Permissions, []string, error) {
 	if account == "" || len(projects) == 0 {
-		return Permissions{}, fmt.Errorf("natsgrant: scoped daemon needs an account and at least one project")
+		return Permissions{}, nil, fmt.Errorf("natsgrant: scoped daemon needs an account and at least one project")
 	}
 	if len(grant.PublishDeny)+len(grant.SubscribeDeny) != 0 {
-		return Permissions{}, fmt.Errorf("natsgrant: scoped daemon does not accept deny entries in its source grant")
+		return Permissions{}, nil, fmt.Errorf("natsgrant: scoped daemon does not accept deny entries in its source grant")
 	}
 	projects = slices.Compact(slices.Sorted(slices.Values(projects)))
 	var consumers, probes []DaemonConsumer
 	for _, project := range projects {
 		rows, err := DaemonConsumers(project)
 		if err != nil {
-			return Permissions{}, err
+			return Permissions{}, nil, err
 		}
 		consumers = append(consumers, rows...)
 		for _, row := range rows {
@@ -253,7 +234,7 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 				pub(jsAck + bus.Stream + "." + c.Name + ".>")
 			}
 		default:
-			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon publish subject %q", entry)
+			return Permissions{}, nil, fmt.Errorf("natsgrant: cannot narrow daemon publish subject %q", entry)
 		}
 	}
 	for _, entry := range grant.Subscribe {
@@ -263,17 +244,20 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		case roleExceptions:
 			out.Subscribe = append(out.Subscribe, entry)
 		default:
-			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)
+			return Permissions{}, nil, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)
 		}
 	}
 	if direction, open := OpenDirection(out); open {
-		return Permissions{}, fmt.Errorf("natsgrant: scoped daemon's %s direction would be unrestricted", direction)
+		return Permissions{}, nil, fmt.Errorf("natsgrant: scoped daemon's %s direction would be unrestricted", direction)
 	}
+	cleanup := make([]string, 0, len(projects))
 	for _, project := range projects {
 		for _, name := range DaemonEarlierConsumers(project) {
-			pub(calls("DELETE", name))
+			subject := calls("DELETE", name)
+			pub(subject)
+			cleanup = append(cleanup, subject)
 		}
 	}
 	pub(daemonFanoutReadiness)
-	return out, nil
+	return out, cleanup, nil
 }

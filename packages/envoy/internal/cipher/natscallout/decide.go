@@ -129,10 +129,9 @@ type Decision struct {
 	// Expires is when the user expires: when the credential it was issued for does, and for a
 	// session or the operator no later than ten minutes after the decision (sessionLife,
 	// operatorLife).
-	Expires              time.Time
-	scopedDaemonProjects []string
-	// Only this verified fixed daemon may omit the two wake DELETE denies.
-	wakeRetirementProject string
+	Expires time.Time
+	// nil for other identities, empty for a daemon generation connection.
+	scopedDaemonDeletes []string
 }
 
 // The credential kinds a request is decided as, the kind label of the decision counter.
@@ -554,11 +553,11 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		if !ok || len(projects) == 0 {
 			return Decision{}, refuse(labelHeldToProjects, "daemon account has no exchange projects")
 		}
-		decision.scopedDaemonProjects = projects
 		if strings.HasPrefix(req.ClientName, "legion-go-") && strings.Contains(req.ClientName, "/") {
+			decision.scopedDaemonDeletes = []string{}
 			grant, err = natsgrant.DaemonGenerationGrant(projects, caller.Account.Address, req.ClientName)
 		} else {
-			grant, err = natsgrant.WithinProjects(natsgrant.Daemon(), projects, caller.Account.Address)
+			grant, decision.scopedDaemonDeletes, err = natsgrant.WithinProjects(natsgrant.Daemon(), projects, caller.Account.Address)
 			row := entry.WakeRetirement
 			if err == nil && len(projects) == 1 && projects[0] == row.Project && caller.Issuer == row.Issuer {
 				allows, err := natsgrant.DaemonWakeRetirementAllows(row.Project)
@@ -566,7 +565,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 					return Decision{}, refuse(labelHeldToProjects, "invalid daemon wake retirement project").because(err)
 				}
 				grant.Publish = append(grant.Publish, allows[:]...)
-				decision.wakeRetirementProject = row.Project
+				decision.scopedDaemonDeletes = append(decision.scopedDaemonDeletes, allows[:]...)
 			}
 		}
 		if err != nil {

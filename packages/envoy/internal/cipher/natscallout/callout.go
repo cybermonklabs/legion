@@ -703,8 +703,8 @@ func admit(account string, req Request, decision Decision, refused *Refusal) (*j
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
 	}
-	if decision.scopedDaemonProjects != nil {
-		if err := natsgrant.CheckScopedDaemonDeletes(decision.Grant, decision.scopedDaemonProjects, decision.wakeRetirementProject); err != nil {
+	if decision.scopedDaemonDeletes != nil {
+		if err := natsgrant.CheckScopedDaemonDeletes(decision.Grant, decision.scopedDaemonDeletes); err != nil {
 			return nil, refuse(labelHeldToProjects, "invalid scoped daemon consumer DELETE grant").because(err)
 		}
 	}
