@@ -2,7 +2,7 @@ kind: Added
 body: |-
   `topology.StoredRecordBytes` gives the bytes a file-store stream counts for one message of a
   subject, header block and data length. Fan-out's mailbox-marker capacity row and its tests take
-  that one formula, and a natslive test, `topology_natslive_test`, checks it against the bytes
+  that one formula. The Bazel target `topology_natslive_test` checks it against the bytes
   nats-server stores.
 time: 2026-12-23T19:45:00Z
 custom:

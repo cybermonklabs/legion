@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Each message a file-store stream stores grows the stream's stored bytes by StoredRecordBytes of
-// its subject, its header block as the stream stores it and its data: with no header, with a header
-// and a body, and with a header and no body, as a fan-out marker is stored.
 func TestTheStoredSizeMatchesTheBytesTheServerStores(t *testing.T) {
 	t.Parallel()
 	const stream = "STORED_SIZE"
@@ -67,8 +64,7 @@ func TestTheStoredSizeMatchesTheBytesTheServerStores(t *testing.T) {
 	}
 }
 
-// storedRecord is the header block and the data of the message at seq in stream, as the stream
-// stores them, read through STREAM.MSG.GET, whose answer carries both unparsed.
+// Read the unparsed header block so the size check uses bytes kept by the server.
 func storedRecord(t *testing.T, conn *natsgo.Conn, stream string, seq uint64) (header, data []byte) {
 	t.Helper()
 	request, err := json.Marshal(map[string]uint64{"seq": seq})
