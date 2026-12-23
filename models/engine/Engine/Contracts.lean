@@ -1069,7 +1069,7 @@ def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
           WakePendingStart r b (m + 1) key ask))
 
 def KeepPersonWait {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n key ask, CurrentWait (r.state n) key ask →
+  ∀ n key ask, RegisteredWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = none →
     (fleet (r.state n)).hasAdmittedSlot key →
     (¬ ∃ id, Seen r n (.start key id)) ∧ ¬ b.askEscalated n ask ∧
@@ -1198,9 +1198,9 @@ def PermittedSilentWait {rules : Rules} (r : Runner rules) (b : Boundary) (n : N
   (world (r.state n)).dispatch.obligations id = some owed ∧ owed.key = key ∧
   (world (r.state n)).dispatch.decided id = none ∧
   (fleet (r.state n)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b n key (.work id) ∧
-  ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
+  ∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
     ∀ t, (world (r.state n)).daemon.nudged id = some t →
-      ∀ m ≥ n, CurrentWait (r.state m) key ask → (world (r.state m)).dispatch.personAnswers ask = none →
+      ∀ m ≥ n, RegisteredWait (r.state m) key ask → (world (r.state m)).dispatch.personAnswers ask = none →
         (world (r.state m)).daemon.nudged id = some t
 
 /-- Run-key authority is not enough: the attempt that owes a native
@@ -1398,7 +1398,7 @@ def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key x, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some x →
     x.key key.issue = key → x.row.status ≠ .done → (∀ stop, x.stopped = some stop → stop.stopped ≠ key) →
     ExecutableDuty r b n key ∨ LiveRelease r n key ∨
-      (∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∨
+      (∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∨
       CutoverOwed r n key ∨ LegacyDeciderOwns r n key) ∧
   KeepPersonWait r b ∧ WakeProgress r b ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
 
