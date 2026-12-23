@@ -1,0 +1,7 @@
+.fault {
+  z-index: 902;
+  padding-block: 13px;
+  border-radius: 13px;
+  background-color: rebeccapurple;
+  font-size: 17px;
+}

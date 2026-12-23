@@ -1,0 +1,5 @@
+.review-fault {
+  font-weight: 650;
+  background-color: rgb(7 11 13);
+  outline-color: oklch(50% 0.2 180);
+}
