@@ -126,9 +126,9 @@ func (s *SharedStore) Start(t testing.TB, options Options) *Store {
 	return s.start(t, options, false)
 }
 
-// StartMigratedForData reuses the schema for cases that only change rows.
-// It pauses scheduled refreshes and starts a fresh reader for each case.
-// Use Start for schema, permission, refresh, redelivery, cursor or topology tests.
+// StartMigratedForData reuses a schema that each case leaves intact.
+// It pauses periodic refreshes and starts a fresh reader for each case.
+// Use Start to change the schema, grants, refresh schedule or topology.
 func (s *SharedStore) StartMigratedForData(t testing.TB, options Options) *Store {
 	t.Helper()
 	if options.Replicas > 1 || options.replicaNative != [2]string{} || options.WithoutCI || len(options.NotificationLanes) != 0 {
@@ -320,10 +320,20 @@ func (s *Store) pauseRefreshes(t testing.TB) {
 func (s *Store) clearData(t testing.TB) {
 	t.Helper()
 	s.execOnEach(t, "DROP DATABASE IF EXISTS control SYNC")
+	s.TruncateEventRows(t)
+}
+
+// TruncateEventRows clears persisted events without removing the migrated schema.
+// The caller must settle or stop writers before calling it.
+func (s *Store) TruncateEventRows(t testing.TB) {
+	t.Helper()
 	const tables = `SELECT DISTINCT table FROM system.parts
 WHERE active AND database = 'events' AND table != 'legion_schema_versions' ORDER BY table`
+	admin := s.Client(Admin)
 	for table := range strings.FieldsSeq(s.Query(t, Admin, tables)) {
-		s.execOnEach(t, "TRUNCATE TABLE events."+table+" SYNC")
+		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+			t.Fatalf("reset events.%s: %v", table, err)
+		}
 	}
 }
 

@@ -57,14 +57,7 @@ func runStoreCases(t *testing.T, store *telemetrytest.Store, cases ...storeCase)
 func resetEventRows(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	store.Settle(t)
-	const tables = `SELECT DISTINCT table FROM system.parts
-WHERE active AND database = 'events' AND table != 'legion_schema_versions'`
-	admin := store.Client(telemetrytest.Admin)
-	for table := range strings.FieldsSeq(store.Query(t, telemetrytest.Admin, tables)) {
-		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
-			t.Fatalf("reset events.%s: %v", table, err)
-		}
-	}
+	store.TruncateEventRows(t)
 }
 
 // Two pull requests have overlapping jobs, and one has a rerun with no job.
@@ -485,7 +478,7 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 func TestIssueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T) {
 	for _, kind := range []string{"job", "run"} {
 		t.Run(kind, func(t *testing.T) {
-			store := migratedStore(t)
+			store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
 			f := newTimelineFixture(t)
 			f.issue("TL-95", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 			f.dispatch("TL-95", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 95, "to": "TL-95"})
