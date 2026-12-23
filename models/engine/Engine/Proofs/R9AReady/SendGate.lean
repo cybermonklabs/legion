@@ -7,7 +7,7 @@ namespace Engine.V7.Contracts.Proofs.R9AReady
 
 open Engine.V6 TimedFleet R9A
 
-private theorem sentRoute {e : RuleRunner.Event} {id : SessionId}
+theorem sendEventRoute {e : RuleRunner.Event} {id : SessionId}
     (seen : timedEvent e = some (.send id)) : e = .fleet (.send id) ∨ e = .gap (.fleet (.send id)) := by
   cases e <;> try contradiction
   case fleet e => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
@@ -26,11 +26,11 @@ private theorem sentRoute {e : RuleRunner.Event} {id : SessionId}
 private theorem nativeSendGuard {s t : RuleRunner.State} {p e id limits}
     (cfg : s.native.limits = some limits) (step : RuleRunner.Step Original s p e t)
     (seen : timedEvent e = some (.send id)) : Original.permitsNativeFleet s (.send id) t.fleet := by
-  rcases sentRoute seen with rfl | rfl
+  rcases sendEventRoute seen with rfl | rfl
   · cases step <;> assumption
   · cases step
-    have guard : Original.permitsNativeGap s (.fleet (.send id)) _ := by assumption
-    simpa only [RuleRunner.Rules.permitsNativeGap, cfg] using guard
+    expose_names
+    simpa only [RuleRunner.Rules.permitsNativeGap, cfg] using native
 
 /-- A configured, exact send could not precede the retirement of any
 prior-run live attempt. -/
@@ -39,7 +39,7 @@ theorem exactSendPassesEpoch (r : Runner Original) {limits : Limits}
     (stored : (timed (r.state n)).starts id = some ticket) (sent : StartSent r n id ticket.key) :
     (timed (r.state n)).pending id ticket ∧ (timed (r.state n)).current ticket.key ∧
       Original.permitsEpoch (timed (r.state n)) ticket.key := by
-  have route := sentRoute sent.1
+  have route := sendEventRoute sent.1
   have step := r.nativeStepAt n (r.event n) rfl (by
     intro action impossible
     rw [impossible] at route
@@ -77,12 +77,11 @@ theorem exactSendEpochGatePersists (r : Runner Original) (boot : Boots r) {limit
     by_cases before : authoredAt < n
     · obtain ⟨atSend, atSendFound, eqKey, _⟩ :=
         attemptIdentityPersists r (authoredAt + 1) olderId _ written.2.2 n (by omega)
-      have actualKey : attempt.key = itsTicket.key := hasKey.symm
       have isOlder : atSend.key.epoch < ticket.key.epoch := by rw [eqKey, hasKey]; exact earlier
       have sameIssue : atSend.key.issue = ticket.key.issue := by rw [eqKey, hasKey]; exact issue
       have ended := endedAttemptPersists r n olderId atSend atSendFound
         (retired olderId atSend atSendFound sameIssue isOlder) m later
-      cases Option.some.inj (found.symm.trans ended)
+      rw [Option.some.inj (found.symm.trans ended)]
       exact retired olderId atSend atSendFound sameIssue isOlder
     · obtain ⟨row, read, key, _⟩ := Ownership.startIntentCurrent r authoredAt olderId itsTicket.key
         (startWrittenHasLabel r authoredAt olderId itsTicket written)
@@ -90,12 +89,14 @@ theorem exactSendEpochGatePersists (r : Runner Original) (boot : Boots r) {limit
       rw [itsIssue] at read
       obtain ⟨newRow, newRead, increasing⟩ := issueRunEpochNeverDecreases r n ticket.key.issue oldRow oldRead
         authoredAt (Nat.le_of_not_gt before)
-      cases Option.some.inj (newRead.symm.trans read)
-      have oldEpoch := congrArg EscalationKey.epoch oldKey
-      have newEpoch := congrArg EscalationKey.epoch (hasKey.symm.trans key)
-      omega
+      have same := Option.some.inj (newRead.symm.trans read)
+      rw [same] at increasing
+      have oldEpoch : ticket.key.epoch = oldRow.row.basis.epoch := congrArg EscalationKey.epoch oldKey
+      have newEpoch : attempt.key.epoch = row.row.basis.epoch := congrArg EscalationKey.epoch (hasKey.symm.trans key)
+      exact (Nat.not_lt_of_ge (oldEpoch.trans_le (increasing.trans_eq newEpoch.symm)) earlier).elim
   · cases faulty
 
+#print axioms sendEventRoute
 #print axioms exactSendPassesEpoch
 #print axioms exactSendEpochGatePersists
 

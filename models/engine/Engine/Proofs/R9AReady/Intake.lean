@@ -109,11 +109,30 @@ theorem validBufferedReadyHandled (r : Runner Original) (input : InputTrace) {li
     have ticket := Option.some.inj (good.1.1.symm.trans valid.1.1)
     exact Or.inr ⟨actual, stored, remains, ticket, Nat.le_of_eq (sampled.trans clock)⟩
 
+theorem timelyReadyPrefixSafe (r : Runner Original) (input : InputTrace) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (arrival id : Nat) (ticket : StartClock)
+    (ready : (project r input).runtimeReady arrival id) (timely : (timed (r.state arrival)).now < ticket.dueAt) :
+    ∀ n, arrival ≤ n → n ≤ arrival + 1 →
+      (¬ Seen r n (.timeout id) ∧ ¬ Seen r n (.runtimeRefused id) ∧ ¬ (project r input).queueExpired n id) ∧
+      (timed (r.state n)).now < ticket.dueAt := by
+  intro n lo hi
+  have verdict : n = arrival ∨ n = arrival + 1 := by omega
+  rcases verdict with rfl | rfl
+  · change r.event arrival = .ingress (.ready id) at ready
+    refine ⟨?_, timely⟩
+    simp [Seen, timedEvent, ready, RuleRunner.Event.capturedFleet, projectedQueueExpiry]
+  · refine ⟨?_, ?_⟩
+    · rcases configuredReadyTakesUrgentHandler r input configured arrival id ready with accepted | discard | retain <;>
+        simp [Seen, timedEvent, RuleRunner.Event.capturedFleet, projectedQueueExpiry, accepted, discard, retain]
+    · change (r.state (arrival + 1)).fleet.now < _
+      rw [(projectedReadyBuffers r input arrival id ready).1]
+      exact timely
 
 #print axioms projectedReadyBuffers
 #print axioms validReadyPermitsAcceptance
 #print axioms validBufferedReadyCannotDiscard
 #print axioms configuredReadyTakesUrgentHandler
 #print axioms validBufferedReadyHandled
+#print axioms timelyReadyPrefixSafe
 
 end Engine.V7.Contracts.Proofs.R9AReady

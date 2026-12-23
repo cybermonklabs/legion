@@ -1,5 +1,6 @@
 import Engine.Proofs.Ownership.Mode
 import Engine.Proofs.R9.NativeStampFrame
+import Engine.Proofs.R9.NativeRowProvenance
 import Engine.Proofs.R9A.StartOrigin
 import Engine.Proofs.R9AReady.SendGate
 
@@ -15,6 +16,7 @@ theorem sentExecutionStamp (r : Runner Original) (input : InputTrace) (boot : Bo
     (sent : StartSent r send id ticket.key) :
     ((r.state (send + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
       some ⟨id, .executionGrant, .a2, (project r input).attemptMode id⟩ ∧
+    ((r.state (send + 1)).native.drain.rows ticket.key.issue).dispositions (.executionGrant, id) = none ∧
     RuleRunner.nativeDeciderOwns (r.state send).native.drain (timed (r.state send)) ticket.key ∧
     ∃ row, (world (r.state send)).dispatch.issues ticket.key.issue = some row ∧
       row.modeEpoch = (project r input).attemptMode id := by
@@ -29,13 +31,22 @@ theorem sentExecutionStamp (r : Runner Original) (input : InputTrace) (boot : Bo
   have persisted := R9.queuedEffectPersists r (author + 1) ticket.key.issue (.start, id) intent queued send
     (Nat.succ_le_of_lt prior)
   obtain ⟨pending, ⟨current, currentRead, currentKey, _⟩, _⟩ := exactSendPassesEpoch r cfg send id ticket stored sent
-  obtain ⟨committed, grant⟩ := Ownership.sendConsumesStartStamp r input send ticket.key.issue id intent rfl rfl
+  obtain ⟨_, grant⟩ := Ownership.sendConsumesStartStamp r input send ticket.key.issue id intent rfl rfl
     (configured send) sent.1 ⟨_, pending.2.2, rfl⟩ persisted
   have capture := Ownership.observedSendCaptured r send id sent.1
   have native := r.nativeStepAt send _ rfl (by intro a no; rw [no] at capture; cases capture)
   have plain : r.policy send = Original := by simp [Runner.policy]
   rw [plain] at native
   have permission := (native.captureEdge (configured send) capture).1
+  have executionCapture : NativeDrain.captureQueue (r.state send).native.drain (timed (r.state send))
+      (timed (r.state (send + 1))) (.send id) ticket.key.issue (.executionGrant, id) =
+      some { intent with kind := .executionGrant } := by
+    simp [NativeDrain.captureQueue, NativeDrain.world, pending.2.2, persisted, sent.2.1]
+  have missing := (permission.2.1 _ _ _ executionCapture).2.1
+  have noOldDisposition := (R9.nativeRowsHaveProvenance r boot send ticket.key.issue (.executionGrant, id) missing).2
+  have unchangedDisposition : ((r.state (send + 1)).native.drain.rows ticket.key.issue).dispositions (.executionGrant, id) = none := by
+    rw [(native.captureEdge (configured send) capture).2.1]
+    exact noOldDisposition
   have atAddr := Ownership.sendAppliedHasCapture r send ticket.key.issue id sent.1 ⟨_, pending.2.2, rfl⟩
   obtain ⟨row, read, active | fault, _, _, stepless⟩ :=
     (permission.2.2 _ _ atAddr).1 intent persisted
@@ -49,7 +60,7 @@ theorem sentExecutionStamp (r : Runner Original) (input : InputTrace) (boot : Bo
       change (⟨id, .executionGrant, intent.mode, origin.modeEpoch⟩ : OpaqueModeDrain.Effect) = _
       rw [a2, mode]
     rw [exactGrant] at grant
-    exact ⟨grant, ⟨row, read, currentKey, stepless, a2 ▸ phase, ledgerEpoch.trans rowEpoch.symm⟩,
+    exact ⟨grant, unchangedDisposition, ⟨row, read, currentKey, stepless, a2 ▸ phase, ledgerEpoch.trans rowEpoch.symm⟩,
       row, read, rowEpoch.trans mode.symm⟩
   · cases fault.1
 
