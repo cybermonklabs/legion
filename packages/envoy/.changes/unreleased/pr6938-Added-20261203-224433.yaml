@@ -17,7 +17,9 @@ body: |-
   event, and not from a column of
   `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
   update: statement triggers on `events` keep the table for every writer, a process of the release
-  before included, and the boot fills it for the events stored before them. The
+  before included, and the release pass `issue-last-event-fill` fills it for the events stored
+  before them; step-on readiness (`/readyz`, `migrate wait`) names `pass issue-last-event-fill`
+  until this build has recorded its end. The
   `/api/v2` issue list now lists and counts only the issues of projects its reader may see, and
   `GET /api/v2/issues` serves a restricted member the rows of the projects that member sees. No row
   of the `/api/v2` issue list names or counts

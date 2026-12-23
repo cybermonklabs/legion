@@ -22,7 +22,7 @@ import (
 // To stage rows "written before the migration" on a migrated test database, the test inserts the
 // issue and its events and then deletes the issue's row of issue_last_event directly rather than
 // disabling triggers. That produces the exact state a deployment holds right after the table and
-// trigger migrations commit and before the boot fill runs, while keeping the live trigger enabled
+// trigger migrations commit and before the fill runs, while keeping the live trigger enabled
 // for subsequent writes (such as the post-trigger COPY of a lower event id).
 //
 // Base verdict: fails at the base commit (FillIssueLastEventIDs and issue_last_event do not

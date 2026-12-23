@@ -53,11 +53,12 @@ var Analyzer = &analysis.Analyzer{
 // module that declares them, each named as sqltext names where a statement is: a function, a
 // method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
 // takes the row at the no-key-update level when the transaction appends, under the owner's
-// advisory lock it takes first; and the issue_last_event boot fill's lock of its batch's issue
-// rows (store's fillIssueLastEventIDsBatch). The boot fill takes its batch's issue rows `for no
+// advisory lock it takes first; and the issue_last_event fill's lock of its batch's issue
+// rows (store's fillIssueLastEventIDsBatch). The fill takes its batch's issue rows `for no
 // key update skip locked` before it writes each one's row of issue_last_event, so it never waits
 // on a row a writer holds, holds the lock only for its short batch transaction, takes no other
-// owner row's lock after it, and runs before the process serves.
+// owner row's lock after it, and runs as a release pass before its build first serves; a later
+// run of the pass finds every issue with an event filled and locks no row.
 var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
 	"internal/dispatch/store/issue_last_event_fill.go": {"fillIssueLastEventIDsBatch"},
