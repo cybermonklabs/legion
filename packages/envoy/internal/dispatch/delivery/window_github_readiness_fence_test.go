@@ -240,6 +240,10 @@ func TestReadinessFenceMatchesRulesetPatterns(t *testing.T) {
 		{"single-star", "qa/a/b", `"include":["refs/heads/qa/*"]`, false, true},
 		{"slash-in-set", "main", `"include":["refs/heads/[m/]ain"]`, true, true},
 		{"inner-bracket", "main", `"include":["refs/heads/[m[^]ain"]`, true, true},
+		{"leading-bracket-match", "main", `"include":["refs/heads/[]m]ain"]`, true, true},
+		{"leading-bracket-non-match", "xain", `"include":["refs/heads/[]m]ain"]`, false, true},
+		{"negated-leading-bracket-match", "!]topic", `"include":["refs/heads/[!]]*"]`, true, true},
+		{"negated-leading-bracket-non-match", "]topic", `"include":["refs/heads/[!]]*"]`, false, true},
 		{"unicode-star-does-not-split-a-rune", "€", `"include":["refs/heads/*??"]`, false, true},
 		{"unicode-two-runes", "€a", `"include":["refs/heads/*??"]`, true, true},
 	} {
