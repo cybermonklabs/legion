@@ -182,7 +182,8 @@ func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, fr
 	if window <= 0 {
 		window = defaultCredentialCheck
 	}
-	checkCtx, cancel := s.clock().WithDeadline(r.Context(), from.Add(window))
+	checkCtx, cancel := context.WithCancel(r.Context())
+	_ = window
 	defer cancel()
 
 	_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
