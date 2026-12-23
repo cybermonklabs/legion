@@ -1135,10 +1135,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return m.storedFilterFailed(run, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		unlock()
 		if err == nil && kept {
 			run.restartedAt.Store(run.listedAt)
 		}
-		unlock()
 		if err == nil && kept {
 			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 			var pull *bus.SessionPull
@@ -1199,10 +1199,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		settleLost = m.settleFilter(locked, sessionID, revision)
 	}
+	unlock()
 	if err == nil && settleLost == nil {
 		run.restartedAt.Store(at)
 	}
-	unlock()
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
