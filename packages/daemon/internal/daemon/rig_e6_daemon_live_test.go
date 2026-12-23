@@ -38,6 +38,18 @@ func init() {
 	registerEngineContractCase("v-engine-request-answer", e6DaemonRequestAnswer)
 }
 
+func TestE6TaggedLegionCanBuildFromTheDriverPackage(t *testing.T) {
+	legion := filepath.Join(t.TempDir(), "legion")
+	if _, err := compileLegion(legion, "enginefault"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), legion, "engine", "request", "--help")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("--body-file")) {
+		t.Fatalf("the rebuilt tagged command did not expose the request sender: %v: %s", err, out)
+	}
+}
+
 type e6IdentityTransport func(*http.Request)
 
 func (identify e6IdentityTransport) RoundTrip(req *http.Request) (*http.Response, error) {
