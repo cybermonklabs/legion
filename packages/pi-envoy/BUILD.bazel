@@ -72,6 +72,11 @@ _OMP_PARTS = {
         "interrupts": "an RPC abort",
         "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
     },
+    "extensions/session-answers-prefix-omp.test.ts": {
+        "cached_prefix": "[(]h[)] ",
+        "compaction_updates": "[(]p[)] ",
+        "compaction_recovery": "[(]q[)] ",
+    },
     "extensions/session-surface-context-omp.test.ts": {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
     },
