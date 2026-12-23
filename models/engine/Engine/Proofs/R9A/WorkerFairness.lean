@@ -183,7 +183,9 @@ private def cycleCursorAt (f : TimedFleet.State) (c : GapControls.Cursor) (k p :
     acknowledged := if p < 2 then
       match k with | 0 => c.acknowledged | j+1 => c.published + 2*j + 1
       else c.published + 2*k + 1
-    observed := if k = 0 ∧ p < 2 then c.observed else GapControls.Snapshot.read f }
+    observed := if p < 2 then
+      if k = 0 then c.observed else GapControls.Snapshot.read f
+      else GapControls.Snapshot.read f }
 
 private abbrev cycleCursor (merge : OpaqueMerge.State) (k p : Nat) : GapControls.Cursor :=
   let s := cycleBase merge
@@ -282,7 +284,7 @@ private theorem cycleRepairNative (merge : OpaqueMerge.State) (k p : Nat) {e}
     stableAfterFleet (congrArg Option.isSome cfg) (cycleNoPendingRelease merge k p) (cycleMeterStill merge k p _)
   rcases repair with rfl | ⟨_, rfl⟩ <;>
     change s.native.captureGap s.fleet _ s.fleet = s.native <;>
-    rw [RuleRunner.NativeState.captureGap, cfg] <;> exact base
+    simp only [RuleRunner.NativeState.captureGap, cfg] <;> exact base
 
 private theorem overrideDrainProcess (s : NativeDrain.State) (f t : TimedFleet.State)
     (before after : OpaqueModeDrain.Process) :
@@ -311,7 +313,8 @@ private theorem recoveredCycleNative (merge : OpaqueMerge.State) (k : Nat) :
   let d := putProcess (departedOffline merge) .crashed
   have stable : (putProcess s .recovered).native.drain = s.native.drain :=
     overrideDrainProcess d.native.drain d.fleet s.fleet .recovered .recovered
-  exact congrArg (fun drain => { s.native with drain }) (drain.trans stable)
+  change { s.native with drain := (putProcess (cycleState merge k 4) .recovered).native.drain } = s.native
+  rw [drain, stable]
 
 private theorem cycleBootUpdate (merge : OpaqueMerge.State) (k : Nat) :
     putProcess (cycleState merge k 4) .recovered = cycleState merge (k+1) 0 := by
@@ -421,7 +424,7 @@ theorem settledWorkerStillOwed (merge : OpaqueMerge.State) (n : Nat) :
     let req : V3.RequestKey := ⟨0, 0⟩
     let work : V3.WorkRequest := ⟨0, 4⟩
     let authored : AuthoredDecision := ⟨0, 3, workerRoot, 0, req, work⟩
-    refine ⟨req, work, rfl, rfl, rfl, workerRow, 4, authored, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
+    refine ⟨req, work, rfl, rfl, rfl, workerRow, 4, authored, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
     · change ((cycleState merge (n/5) (n%5)).native.drain.rows 0).effects (.workDecision, 4) = _
       cases (n%5) <;> rfl
     · change ((cycleState merge (n/5) (n%5)).native.drain.rows 0).receipts (.workDecision, 4) = _
@@ -877,7 +880,7 @@ private theorem tailLedgerOutside (merge : OpaqueMerge.State) (n i : Nat) (other
     have keep (s : RuleRunner.State) (process : OpaqueModeDrain.Process) :
         (putProcess s process).native.drain.control i = s.native.drain.control i := by
       simp [putProcess, NativeDrain.State.setControl, put, other]
-    unfold cycleState
+    change (if n%5 = 0 then (cycleBase merge).native else (putProcess (cycleBase merge) .crashed).native).drain.control i = none
     split
     · change (putProcess (putProcess (departedOffline merge) .crashed) .recovered).native.drain.control i = none
       rw [keep, keep, departed]
@@ -1034,9 +1037,10 @@ private theorem settledWorkerNativeNeeds (merge : OpaqueMerge.State) {p label}
     apply noRecurringWorkerService merge
     intro n label next chosen move
     subst label
-    cases move with
-    | retireOlder attempt row found current older live =>
-      exact live (tailAttemptEnded merge n id attempt found)
+    cases move
+    case retireOlder =>
+      expose_names
+      exact live (tailAttemptEnded merge n id _ found)
   | recoverReady id =>
     apply noRecurringWorkerService merge
     intro n label next chosen move
