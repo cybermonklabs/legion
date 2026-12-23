@@ -103,10 +103,10 @@ func testEngineRequestAnswer(t *testing.T) {
 		and type='request.answered' and engine_payload->'payload'->>'request_id'=$2`, key, request.RequestID).Scan(&count); err != nil || count != 1 || tap.count(subject, eventID) != 1 {
 		t.Fatalf("authority request wrote %d answers (read: %v)", count, err)
 	}
+	assertStaleArchitectClose(t, r, key)
 	if err := db.QueryRow(t.Context(), `select last_seq from issues where key=$1`, key).Scan(&revision); err != nil {
 		t.Fatal(err)
 	}
-	assertStaleArchitectClose(t, r, key)
 	decision := engineevent.EngineWorkDecisionRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1,
 		ExpectedRevision: revision, AuthorityEpoch: new(int64(1)), ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{}, Actions: []json.RawMessage{}}
 	refused := send(http.MethodPost, "/work-record/decisions", decision, architect, http.StatusConflict)
