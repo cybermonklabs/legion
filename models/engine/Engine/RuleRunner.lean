@@ -428,6 +428,11 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
       else True
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
+    | .base (.work (.rejectDecision obligation _)) =>
+      ∃ d, s.fleet.fleet.engine.world.agents.decisions obligation = some d ∧
+        nativeDeciderOwns s.native.drain s.fleet d.key ∧
+        (s.native.drain.ledger s.fleet d.key.issue).process ≠ .crashed ∧
+        (s.native.drain.rows d.key.issue).dispositions (.workDecision, obligation) = none
     | .base (.engine (.engine (.basisRecorded issue))) =>
       ∀ x y, s.fleet.fleet.engine.world.dispatch.issues issue = some x →
         t.fleet.engine.world.dispatch.issues issue = some y →
@@ -542,6 +547,16 @@ def State.nativeActiveReader (s : State) (key : EscalationKey) (id : SessionId) 
   let intent := (s.native.drain.rows key.issue).effects (.start, id)
   nativeDeciderOwns s.native.drain s.fleet key ∧
     (intent = some ⟨id, .start, .a2, epoch⟩ ∨ epoch = 0 ∧ intent = none)
+
+/-- After A2 installs a new generation, the daemon can retire the exact
+running native attempt from an older generation of the same issue run.
+Pending tickets still need the ordinary start settlement protocol. -/
+def State.staleNativeIncumbent (s : State) (id : SessionId) (attempt : Attempt) : Prop :=
+  s.native.limits.isSome ∧ attempt.phase = .running ∧
+    nativeDeciderOwns s.native.drain s.fleet attempt.key ∧
+    ∃ ticket old, s.fleet.starts id = some ticket ∧ ticket.key = attempt.key ∧ ticket.role = attempt.role ∧
+      (s.native.drain.rows attempt.key.issue).effects (.start, id) = some ⟨id, .start, .a2, old⟩ ∧
+      old < (s.native.drain.ledger s.fleet attempt.key.issue).epoch
 
 /-- An old session can passively read only a duty already addressed to it
 at the fence. Its attempt stamp cannot count as the next decider's receipt. -/
@@ -1264,7 +1279,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | retireOlder (s : State) (id : SessionId) (attempt : Attempt) (row : Issue)
       (found : s.fleet.fleet.engine.world.daemon.attempts id = some attempt)
       (current : s.fleet.fleet.engine.world.dispatch.issues attempt.key.issue = some row)
-      (older : attempt.key.epoch < row.row.basis.epoch) (live : attempt.phase ≠ .ended) :
+      (older : attempt.key.epoch < row.row.basis.epoch ∨ s.staleNativeIncumbent id attempt)
+      (live : attempt.phase ≠ .ended) :
       Step rules s .daemon (.retireOlder id) { s with fleet := NativeTiming.retireOlder s.fleet id attempt }
 
 theorem Step.replacedDeliveredDuty {s t : State} {p id attempt}
@@ -1303,10 +1319,31 @@ theorem Step.retireOlderEffect {rules : Rules} {s t : State} {p id}
     (step : Step rules s p (.retireOlder id) t) :
     p = .daemon ∧ ∃ attempt row, s.fleet.fleet.engine.world.daemon.attempts id = some attempt ∧
       s.fleet.fleet.engine.world.dispatch.issues attempt.key.issue = some row ∧
-      attempt.key.epoch < row.row.basis.epoch ∧ attempt.phase ≠ .ended ∧
+      (attempt.key.epoch < row.row.basis.epoch ∨ s.staleNativeIncumbent id attempt) ∧ attempt.phase ≠ .ended ∧
       t.fleet = NativeTiming.retireOlder s.fleet id attempt := by
   cases step
   exact ⟨rfl, _, _, by assumption, by assumption, by assumption, by assumption, rfl⟩
+
+/-- Ending a running incumbent changes that attempt, not its settled
+ticket, receipt history, or the issue's reservation and open work. -/
+theorem Step.runningRetirementFrame {rules : Rules} {s t : State} {p id attempt}
+    (step : Step rules s p (.retireOlder id) t)
+    (found : (NativeDrain.world s.fleet).daemon.attempts id = some attempt)
+    (running : attempt.phase = .running) :
+    (NativeDrain.world t.fleet).daemon.attempts id = some {attempt with phase := .ended} ∧
+    t.fleet.results = s.fleet.results ∧ t.fleet.now = s.fleet.now ∧ t.native = s.native ∧
+    t.fleet.fleet.occupied = s.fleet.fleet.occupied ∧ t.fleet.fleet.grantReplies = s.fleet.fleet.grantReplies ∧
+    (NativeDrain.world t.fleet).dispatch = (NativeDrain.world s.fleet).dispatch ∧
+    (NativeDrain.world t.fleet).daemon.architectAuthority = (NativeDrain.world s.fleet).daemon.architectAuthority ∧
+    (NativeDrain.world t.fleet).daemon.nudged = (NativeDrain.world s.fleet).daemon.nudged := by
+  obtain ⟨_, actual, _, stored, _, _, _, fleetEq⟩ := step.retireOlderEffect
+  have same := Option.some.inj (stored.symm.trans found)
+  subst actual
+  have sameNative : t.native = s.native := by cases step; rfl
+  rw [fleetEq, sameNative]
+  exact ⟨(NativeTiming.retireOlderExactly _ _ _).1,
+    by simp [NativeTiming.retireOlder, NativeTiming.mapDaemon, running],
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :

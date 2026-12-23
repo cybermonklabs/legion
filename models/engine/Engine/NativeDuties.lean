@@ -6,7 +6,7 @@ namespace Engine.V7.NativeDuties
 open Engine.V6
 
 inductive Duty where
-  | work (id : Nat) | refusal (id : Nat) | parent (id : ParentDutyKey)
+  | work (id : Nat) | refusal (id : TimedFleet.RefusalAddress) | parent (id : ParentDutyKey)
   deriving DecidableEq, Repr
 
 -- The receipt records that the daemon delivered into the current attempt.
@@ -430,7 +430,7 @@ def TerminalRefusedAt (origin f t : TimedFleet.State) (event : Option TimedFleet
     f.fleet.finalRequests id = some req ∧ f.fleet.finalReplies id = none ∧
     event = some (.base (.terminal (.answer id))) ∧ ¬ req.ready (world f) ∧
     t.fleet.finalReplies id = some .refused ∧
-    (t.current req.key → ∃ duty, t.refusalDuties id = some duty ∧ duty.key = req.key)
+    (t.current req.key → ∃ duty, t.refusalDuties (.terminal id) = some duty ∧ duty.key = req.key)
 
 theorem TerminalRefusedAt.notCommitted {origin f t event issue id}
     (refused : TerminalRefusedAt origin f t event issue id) : ¬ CommitAt f t event issue (.terminal id) := by
