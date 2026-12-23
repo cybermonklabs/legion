@@ -215,6 +215,7 @@ inductive Event where
   | rankProposed (issue : IssueId) | rankCommitted (issue : IssueId)
   | reportAuthored (id : Nat) | reportRecorded (id : Nat) | workDecided (id : Nat)
   | lateReportApproved (id : Nat) | modeFenced (issue : IssueId)
+  | reparented (child : IssueId)
   | workCommitted (issue : IssueId) (id : V3.RequestKey)
   | waitDeclared (issue : IssueId) | waitAccepted (issue : IssueId)
   | intent (issue : IssueId) (attempt : SessionId)
@@ -244,6 +245,14 @@ inductive Move : World → Part → Event → World → Prop where
       (committed : V3.grantAdmission x.row read true = some (row, grant)) :
       Move s .dispatch (.admit i) { s with dispatch := { s.dispatch with
         issues := put s.dispatch.issues i (some { x with row }) } }
+  | reparent (s : World) (child parent : IssueId) (x newParent : Issue) (actor : Nat)
+      (found : s.dispatch.issues child = some x)
+      (destination : s.dispatch.issues parent = some newParent) (distinct : child ≠ parent)
+      (authorized : actor = x.custody.person) :
+      Move s .dispatch (.reparented child) { s with dispatch := { s.dispatch with
+        parents := put s.dispatch.parents child (some parent)
+        issues := put s.dispatch.issues child (some { x with
+          row := x.row.edit x.row.status false }) } }
   | recordBasis (s : World) (i : IssueId) (x : Issue) (basis : CloseBasis)
       (existing : s.dispatch.issues i = some x) (current : basis.issueRevision = x.row.basis.revision) :
       Move s .dispatch (.basisRecorded i) { s with dispatch := { s.dispatch with

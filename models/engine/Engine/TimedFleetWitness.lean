@@ -116,10 +116,30 @@ theorem activeReleaseDoesNotEndOnDaemonTicks :
   obtain ⟨_, _, impossible⟩ := ends 0 1 rfl
   cases impossible
 
+theorem releaseCanPauseOnlyAfterOwedStartsAreSent {s t : State} {last episode : Nat}
+    (rule : s.drainReleaseStarts = true) (hasReleased : 0 < last)
+    (openRelease : s.fleet.release = .ready last) (owed : s.unsentStartOwed) :
+    ¬ Step s .daemon (.beginRelease episode) t := by
+  intro step
+  cases step
+  have guard : s.canPauseForRelease := by assumption
+  rcases guard with disabled | first | discharged
+  · rw [rule] at disabled
+    cases disabled
+  · have impossible := Fleet.Release.ready.inj (openRelease.symm.trans first)
+    omega
+  · exact discharged owed
+
+theorem daemonCanPauseAfterDraining (s : State) (last episode : Nat) (actor : ReleaseActor)
+    (openRelease : s.fleet.release = .ready last) (newer : last < episode) (drained : ¬ s.unsentStartOwed) :
+    ∃ t, Step s .daemon (.beginRelease episode) t :=
+  ⟨_, .beginRelease _ _ actor _ (Or.inr (Or.inr drained)) (.releaseBegan _ last episode openRelease newer)⟩
+
 private def alternating (base : Fleet.State) : Run where
   state n := {
     fleet := { base with
       release := if n % 2 = 0 then Fleet.Release.ready (n / 2) else Fleet.Release.active (n / 2 + 1) }
+    drainReleaseStarts := false
     releaseActor := if n % 2 = 0 then none else some (.operator 5) }
   owner _ := .daemon
   event n := if n % 2 = 0 then Event.beginRelease (n / 2 + 1) else Event.finishRelease (n / 2 + 1)
@@ -128,7 +148,8 @@ private def alternating (base : Fleet.State) : Run where
     · have flip : ¬ (n + 1) % 2 = 0 := by omega
       have div : (n + 1) / 2 = n / 2 := by omega
       simp only [even, flip, div, ite_true, ite_false]
-      exact .beginRelease _ _ (.operator 5) _ (.releaseBegan _ (n / 2) (n / 2 + 1) rfl (Nat.lt_succ_self _))
+      exact .beginRelease _ _ (.operator 5) _ (Or.inl rfl)
+        (.releaseBegan _ (n / 2) (n / 2 + 1) rfl (Nat.lt_succ_self _))
     · have flip : (n + 1) % 2 = 0 := by omega
       have div : (n + 1) / 2 = n / 2 + 1 := by omega
       simp only [even, flip, div, ite_true, ite_false]

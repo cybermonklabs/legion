@@ -239,7 +239,7 @@ theorem silentArchitectReplacementEnabled (s : World) (i id old fresh now grace 
 
 inductive TerminalRequest where
   | close (key : EscalationKey) (actor : Nat) (modeEpoch : Nat) (authorityEpoch : SessionId)
-  | stop (key : EscalationKey) (actor : StopActor) (modeEpoch : Nat)
+  | stop (key : EscalationKey) (actor : StopActor) (modeEpoch : Nat) (authorityEpoch : SessionId)
 
 def TerminalRequest.key : TerminalRequest → EscalationKey
   | .close key .. | .stop key .. => key
@@ -254,7 +254,8 @@ def TerminalRequest.ready (req : TerminalRequest) (s : World) : Prop :=
     | .close key actor mode authority => actor = x.custody.architect ∧
         x.closeBasis.holds x.row.basis.revision ∧ x.stepless = true ∧
         mode = x.modeEpoch ∧ s.currentArchitect key authority
-    | .stop _ actor mode => x.custody.authorizesStop actor ∧ mode = x.modeEpoch
+    | .stop key actor mode authority => x.custody.authorizesStop actor ∧ mode = x.modeEpoch ∧
+        (∀ a, actor = .architect a → s.currentArchitect key authority)
 
 def TerminalRequest.completed (req : TerminalRequest) (s : World) : Prop :=
   ∃ x, s.dispatch.issues req.key.issue = some x ∧
@@ -266,7 +267,7 @@ theorem readyFinalMoves (req : TerminalRequest) (s : World) (ready : req.ready s
   | close key actor _ _ =>
     obtain ⟨x, found, epoch, active, custody, basis, _⟩ := ready
     exact ⟨_, .close s key.issue x actor key found epoch custody active basis⟩
-  | stop key actor _ =>
+  | stop key actor _ _ =>
     obtain ⟨x, found, epoch, active, authority, _⟩ := ready
     exact ⟨_, .stop s key.issue x actor key found epoch authority active⟩
 
@@ -280,7 +281,7 @@ theorem finalMoveWritesReceipt (req : TerminalRequest) {s t : World} {p : Part}
     change Move s p (.close key.issue) t at move
     cases move
     simp [TerminalRequest.completed, TerminalRequest.key, put] <;> grind
-  | stop key actor _ =>
+  | stop key actor _ _ =>
     obtain ⟨x, found, epoch, _, _⟩ := ready
     change s.dispatch.issues key.issue = some x at found
     change key = x.key key.issue at epoch

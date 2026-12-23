@@ -1,0 +1,598 @@
+import Engine.FleetAuthority
+
+namespace Engine.V7.TimedFleet.Audit
+
+open Engine.V6
+open Fleet.AdmissionFixture
+
+inductive Variant where
+  | original | refusesReadyClose | writesForeignRank | startsBeforeGrant | releasesSlotOnWait
+  | replacesPersonWait | dropsWake
+  | ignoresBlockerVerdict | oversubscribes | losesStopRelease
+  | staleReleaseCompletion
+  | staleParentChoice
+  deriving DecidableEq, Repr
+
+-- Original and mutant schedules use the same fleet states and events. Each
+-- alternative below replaces one rule at the point of the real event.
+inductive MoveWith (variant : Variant) : State → Part → Event → State → Prop where
+  | native {s t p e} : Step s p e t → MoveWith variant s p e t
+  | refusesReadyClose (s : State) (id : Nat) (req : TerminalRequest)
+      (mutant : variant = .refusesReadyClose)
+      (sent : s.fleet.finalRequests id = some req) (pending : s.fleet.finalReplies id = none)
+      (ready : req.ready s.fleet.engine.world) :
+      MoveWith variant s .dispatch (.base (.terminal (.answer id))) (s.afterBase (.terminal (.answer id))
+        { s.fleet with
+          finalReplies := put s.fleet.finalReplies id (some .refused)
+          refusalActs := put s.fleet.refusalActs id (some req.key.issue) })
+  | writesForeignRank (s : State) (i rank : Nat) (mutant : variant = .writesForeignRank)
+      (proposed : s.fleet.engine.world.controller.proposedRank i = some rank) :
+      MoveWith variant s .daemon (.base (.engine (.engine (.rankCommitted i)))) { s with fleet := {
+        s.fleet with engine := { s.fleet.engine with world := { s.fleet.engine.world with dispatch := {
+          s.fleet.engine.world.dispatch with rank := put s.fleet.engine.world.dispatch.rank i (some rank) } } } } }
+  | startsBeforeGrant (s : State) (key : EscalationKey) (id : SessionId)
+      (mutant : variant = .startsBeforeGrant) (occupied : s.grantInFlight key)
+      (fresh : s.fleet.engine.world.daemon.attempts id = none) :
+      MoveWith variant s .daemon (.connected id) { s with
+        fleet := { s.fleet with engine := { s.fleet.engine with world := { s.fleet.engine.world with daemon := {
+          s.fleet.engine.world.daemon with
+          attempts := put s.fleet.engine.world.daemon.attempts id (some ⟨key, .architect, .running⟩) } } } }
+        starts := put s.starts id (some ⟨key, .architect, s.now + s.startLimit⟩)
+        results := put s.results id (some (.running s.now)) }
+  | releasesSlotOnWait (s t : State) (i : IssueId) (mutant : variant = .releasesSlotOnWait)
+      (actual : Step s .daemon (.base (.engine (.engine (.acceptPersonWait i)))) t) :
+      MoveWith variant s .daemon (.base (.engine (.engine (.acceptPersonWait i)))) { t with
+        fleet := { t.fleet with
+          occupied := t.fleet.occupied.filter (fun r => r.key.issue != i)
+          engine := { t.fleet.engine with world := { t.fleet.engine.world with daemon := {
+            t.fleet.engine.world.daemon with slots := t.fleet.engine.world.daemon.slots.filter (· != i) } } } } }
+  | replacesPersonWait (s : State) (key : EscalationKey) (id : SessionId)
+      (mutant : variant = .replacesPersonWait) (wait : s.fleet.engine.world.openPersonWait key)
+      (current : s.current key) (held : s.fleet.hasAdmittedSlot key) (openRelease : s.fleet.startsOpen)
+      (notLive : ¬ LiveOrReplacing s.fleet.engine.world key) (unused : s.fleet.engine.world.daemon.attempts id = none)
+      (due : ((s.fleet.engine.retries key).getD {}).nextAt ≤ s.now)
+      (fresh : s.starts id = none) (unanswered : s.results id = none) :
+      MoveWith variant s .daemon (.start key id) { s with
+        fleet := { s.fleet with engine := { s.fleet.engine with world := { s.fleet.engine.world with daemon := {
+          s.fleet.engine.world.daemon with
+          attempts := put s.fleet.engine.world.daemon.attempts id (some ⟨key, .architect, .pending⟩) } } } }
+        starts := put s.starts id (some ⟨key, .architect, s.now + s.startLimit⟩) }
+  | dropsWake (s t : State) (i : IssueId) (mutant : variant = .dropsWake)
+      (actual : Step s .daemon (.base (.engine (.engine (.wakePersonWait i)))) t) :
+      MoveWith variant s .daemon (.base (.engine (.engine (.wakePersonWait i)))) s
+  | staleVerdict (s : State) (i id : Nat) (x : Issue) (mutant : variant = .ignoresBlockerVerdict)
+      (found : s.fleet.engine.world.dispatch.issues i = some x)
+      (blocked : s.fleet.eligibility i = some ⟨x.row.basis, false⟩)
+      (todo : x.row.status = .todo) (managed : x.row.managed = true)
+      (unheld : ∀ r ∈ s.fleet.occupied, r.key.issue ≠ i)
+      (free : s.fleet.occupied.length < s.fleet.engine.capacity) (fresh : s.fleet.grants id = none)
+      (openRelease : s.fleet.startsOpen) :
+      MoveWith variant s .daemon (.base (.admission (.reserve id))) { s with fleet := {
+        s.fleet with
+        occupied := ⟨id, x.key i, x.row.basis, .needsGrant⟩ :: s.fleet.occupied
+        grants := put s.fleet.grants id (some ⟨id, x.key i, x.row.basis, .needsGrant⟩)
+        engine := { s.fleet.engine with world := { s.fleet.engine.world with daemon := {
+          s.fleet.engine.world.daemon with slots := i :: s.fleet.engine.world.daemon.slots } } } } }
+  | oversubscribes (s : State) (i id : Nat) (x : Issue) (mutant : variant = .oversubscribes)
+      (eligible : s.fleet.admission.candidate i x .needsGrant) (fresh : s.fleet.grants id = none)
+      (rank : ∀ j y route, s.fleet.admission.candidate j y route → s.fleet.admission.precedesOrTies i .needsGrant j route)
+      (openRelease : s.fleet.startsOpen) :
+      MoveWith variant s .daemon (.base (.admission (.reserve id))) { s with fleet := {
+        s.fleet with
+        occupied := ⟨id, x.key i, x.row.basis, .needsGrant⟩ :: s.fleet.occupied
+        grants := put s.fleet.grants id (some ⟨id, x.key i, x.row.basis, .needsGrant⟩)
+        engine := { s.fleet.engine with world := { s.fleet.engine.world with daemon := {
+          s.fleet.engine.world.daemon with slots := i :: s.fleet.engine.world.daemon.slots } } } } }
+  | losesStopRelease (s t : State) (id : Nat) (mutant : variant = .losesStopRelease)
+      (actual : Step s .daemon (.base (.admission (.release id))) t) :
+      MoveWith variant s .daemon (.base (.admission (.release id))) s
+  | staleReleaseCompletion (s : State) (old current : Nat) (actor : ReleaseActor)
+      (mutant : variant = .staleReleaseCompletion) (release : s.fleet.release = .active current)
+      (recorded : s.releaseActor = some actor) (stale : old < current) :
+      MoveWith variant s .daemon (.finishRelease old) { s with
+        fleet := { s.fleet with release := .ready old }, releaseActor := none }
+
+  | staleParentChoice (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
+      (mutant : variant = .staleParentChoice)
+      (sent : s.fleet.engine.parentChoices key = some choice)
+      (found : s.fleet.engine.world.dispatch.issues key.parent.issue = some parent)
+      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
+      (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
+      (fresh : s.fleet.engine.decisions key = none) (notCancelled : s.fleet.engine.cancelledChoices key = none)
+      (notStop : choice.choice ≠ .stopParent) :
+      MoveWith variant s .dispatch (.base (.engine (.commitParentChoice key))) { s with fleet := {
+        s.fleet with engine := { s.fleet.engine with decisions := put s.fleet.engine.decisions key (some choice.choice) } } }
+
+theorem originalStep {s t : State} {p : Part} {e : Event} (move : MoveWith .original s p e t) : Step s p e t := by
+  cases move <;> first | assumption | contradiction
+
+structure Run (variant : Variant) where
+  state : Nat → State
+  owner : Nat → Part
+  event : Nat → Event
+  valid : ∀ n, MoveWith variant (state n) (owner n) (event n) (state (n + 1))
+
+def Run.terminalFair {variant : Variant} (run : Run variant) : Prop :=
+  ∀ id n, (∀ m ≥ n, ∃ t, MoveWith variant (run.state m) .dispatch (.base (.terminal (.answer id))) t) →
+    ∃ m ≥ n, run.event m = .base (.terminal (.answer id))
+
+private def start (fleet : Fleet.State) : State := { fleet }
+private def root : EscalationKey := ⟨0, 0⟩
+private def active : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+
+private theorem reachedReserved : Reachable (start reserved) :=
+  .next (.next (.next (.initial 1)
+    (Step.base (start empty) .dispatch _ created createStep trivial trivial))
+    (Step.base (start created) .dispatch _ eligible eligibilityStep trivial trivial))
+    (Step.base (start eligible) .daemon _ reserved reserveStep trivial trivial)
+
+private theorem reachedGranted : Reachable (start granted) :=
+  .next reachedReserved (Step.base (start reserved) .dispatch _ granted grantStep trivial trivial)
+
+private theorem reservedGrantInFlight : (start reserved).grantInFlight root :=
+  ⟨_, List.mem_cons_self .., rfl, rfl, rfl, rfl, _, rfl, rfl⟩
+
+private theorem reservedNotGranted : ¬ reserved.hasAdmittedSlot root := by
+  rintro ⟨r, member, _, route⟩
+  change r ∈ [_] at member
+  simp only [List.mem_singleton] at member
+  subst r
+  rcases route with route | ⟨_, committed⟩
+  · cases route
+  · cases committed
+
+/-- Removing the route-1 grant check gives the architect a running receipt
+    before the admission grant is answered. Both branches start at the same
+    reachable, reserved state. -/
+theorem uncommittedGrantFirstTurnControl :
+    Reachable (start reserved) ∧
+    (∀ t, ¬ MoveWith .original (start reserved) .daemon (.connected 8) t) ∧
+    (∃ t, MoveWith .startsBeforeGrant (start reserved) .daemon (.connected 8) t ∧
+      t.fleet.engine.world.daemon.attempts 8 = some ⟨root, .architect, .running⟩ ∧
+      ¬ t.fleet.hasAdmittedSlot root) ∧
+    MoveWith .original (start reserved) .dispatch (.base (.admission (.reply 3))) (start granted) := by
+  refine ⟨reachedReserved, ?_, ⟨_, .startsBeforeGrant _ root 8 rfl reservedGrantInFlight rfl,
+    rfl, reservedNotGranted⟩, .native (.base _ _ _ _ grantStep trivial trivial)⟩
+  intro t mutation
+  have step := originalStep mutation
+  cases step
+  have impossible : ∃ clock, (start reserved).pending 8 clock := ⟨_, by assumption⟩
+  obtain ⟨_, absent, _⟩ := impossible
+  cases absent
+
+/-- An owner-label mutation really changes a Dispatch-owned field, from the
+    same reachable original state where a correct Dispatch commit changes it. -/
+theorem foreignRankWriteControl :
+    ∃ before original mutant : State, Reachable before ∧
+      MoveWith .original before .dispatch (.base (.engine (.engine (.rankCommitted 0)))) original ∧
+      MoveWith .writesForeignRank before .daemon (.base (.engine (.engine (.rankCommitted 0)))) mutant ∧
+      mutant.read (.core .committedRank) ≠ before.read (.core .committedRank) := by
+  let w := granted.engine.world
+  let proposed := { w with controller := { w.controller with proposedRank := put w.controller.proposedRank 0 (some 1) } }
+  let before := start { granted with engine := { granted.engine with world := proposed } }
+  have step : Step (start granted) .controller (.base (.engine (.engine (.rankProposed 0)))) before :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.proposeRank w 0 1) rfl) trivial trivial) trivial trivial
+  refine ⟨before, _, _, .next reachedGranted step,
+    .native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.commitRank proposed 0 1 rfl) rfl) trivial trivial)
+      trivial trivial), .writesForeignRank before 0 1 rfl rfl, ?_⟩
+  intro same
+  have changed := congrFun same 0
+  cases changed
+
+private def pendingFleet : Fleet.State := { granted with engine := { granted.engine with world := {
+  granted.engine.world with daemon := { granted.engine.world.daemon with
+    attempts := put granted.engine.world.daemon.attempts 8 (some ⟨root, .architect, .pending⟩) } } } }
+private def clock : StartClock := ⟨root, .architect, 1⟩
+private def pending : State := { start pendingFleet with starts := put (fun _ => none) 8 (some clock) }
+private def sentFleet : Fleet.State := { pendingFleet with engine := { pendingFleet.engine with world := {
+  pendingFleet.engine.world with daemon := { pendingFleet.engine.world.daemon with
+    runtimeOutbox := put pendingFleet.engine.world.daemon.runtimeOutbox 8 (some root) } } } }
+private def sent : State := { pending with fleet := sentFleet, sent := put pending.sent 8 (some ()) }
+private def runningFleet : Fleet.State := { sentFleet with engine := { sentFleet.engine with world := {
+  sentFleet.engine.world with daemon := { sentFleet.engine.world.daemon with
+    attempts := put sentFleet.engine.world.daemon.attempts 8 (some ⟨root, .architect, .running⟩)
+    architectAuthority := put sentFleet.engine.world.daemon.architectAuthority root (some 8) } } } }
+private def running : State := { sent with
+  fleet := runningFleet
+  results := put sent.results 8 (some (.running 0))
+  deliveries := fun (key, reader) =>
+    if reader = 8 ∧ clock.role = .architect ∧ key.parent = clock.key ∧
+        (sent.fleet.engine.owed key).isSome then some () else sent.deliveries (key, reader) }
+private theorem reachedRunning : Reachable running := by
+  have noLive : ¬ LiveOrReplacing granted.engine.world root := by
+    rintro ⟨_, _, h, _⟩
+    cases h
+  obtain ⟨_, reservation, held, same, _, _, _, noWait, grant⟩ := grantWanted
+  have openSlot : granted.hasAdmittedSlot root := ⟨reservation, held, same, grant⟩
+  have intent : Step (start granted) .daemon (.start root 8) pending :=
+    .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ root 8 active 0 rfl rfl (Or.inl rfl)
+      (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, openSlot⟩)
+      (Nat.le_refl 0) noLive rfl rfl
+  have send : Step pending .daemon (.send 8) sent :=
+    .send _ _ clock _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  have connected : Step sent .daemon (.connected 8) running := by
+    exact Step.connected sent 8 clock runningFleet ⟨rfl, rfl, rfl⟩ rfl
+      (.engine _ _ _ _ (.engine _ _ _ _ (.receiveRunning _ 8 ⟨root, .architect, .pending⟩ active
+        rfl rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  exact .next (.next (.next reachedGranted intent) send) connected
+
+private def deliveryCheck : CheckSubject := ⟨1, 1⟩
+private def basis : CloseBasis := {
+  issueRevision := 2
+  verification := some ⟨0, [], .noRepository deliveryCheck⟩
+  results := put (fun _ => none) deliveryCheck (some .holds) }
+private def workDone : Issue := { active with closeBasis := basis }
+private def verified : State := { running with fleet := { running.fleet with engine := {
+  running.fleet.engine with world := { running.fleet.engine.world with dispatch := {
+    running.fleet.engine.world.dispatch with issues := put running.fleet.engine.world.dispatch.issues 0 (some workDone) } } } } }
+private def closeReq : TerminalRequest := .close root 0 0 8
+private def submitted : State := { verified with fleet := { verified.fleet with
+  finalRequests := put verified.fleet.finalRequests 2 (some closeReq) } }
+private theorem reachedSubmitted : Reachable submitted := by
+  have verify : Step running .dispatch (.base (.engine (.engine (.basisRecorded 0)))) verified :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.recordBasis _ 0 active basis rfl rfl) rfl) trivial trivial)
+      trivial trivial
+  have submit : Step verified .agent (.base (.terminal (.submit 2))) submitted :=
+    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 2 closeReq rfl) trivial) trivial trivial
+  exact .next (.next reachedRunning verify) submit
+
+private theorem closeReady : closeReq.ready submitted.fleet.engine.world := by
+  refine ⟨workDone, rfl, rfl, Or.inl rfl, rfl, ⟨rfl, _, rfl, ?_, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
+  intro _ h
+  cases h
+
+private def afterAnswer {variant : Variant} (before after : State)
+    (answer : MoveWith variant before .dispatch (.base (.terminal (.answer 2))) after) : Run variant where
+  state | 0 => before | n + 1 => { after with now := after.now + n }
+  owner | 0 => .dispatch | n + 1 => .daemon
+  event | 0 => .base (.terminal (.answer 2)) | n + 1 => .tick
+  valid n := by
+    cases n with
+    | zero => exact answer
+    | succ k => exact .native (.tick { after with now := after.now + k })
+
+private theorem fairAfterReply {variant : Variant} (before after : State)
+    (answer : MoveWith variant before .dispatch (.base (.terminal (.answer 2))) after)
+    (outbox : after.fleet.finalRequests = put (fun _ => none) 2 (some closeReq))
+    (reply : ∃ r, after.fleet.finalReplies 2 = some r) : (afterAnswer before after answer).terminalFair := by
+  intro id n enabled
+  obtain ⟨t, step⟩ := enabled (n + 1) (Nat.le_succ n)
+  have needs {s t : State} (step : MoveWith variant s .dispatch (.base (.terminal (.answer id))) t) :
+      (∃ req, s.fleet.finalRequests id = some req) ∧ s.fleet.finalReplies id = none := by
+    cases step
+    case native actual =>
+      have premise {a b : TerminalState} {p : Part} (h : TerminalStep a p (.answer id) b) :
+          (∃ req, a.outbox id = some req) ∧ a.replies id = none := by
+        cases h <;> exact ⟨⟨_, by assumption⟩, by assumption⟩
+      exact premise (Fleet.stepProjectsTerminal (projectsFleet actual))
+    case refusesReadyClose => exact ⟨⟨_, by assumption⟩, by assumption⟩
+  obtain ⟨⟨req, sent⟩, pending⟩ := needs step
+  change after.fleet.finalRequests id = some req at sent
+  change after.fleet.finalReplies id = none at pending
+  by_cases same : id = 2
+  · subst id
+    obtain ⟨_, written⟩ := reply
+    rw [written] at pending
+    cases pending
+  · rw [outbox] at sent
+    simp [put, same] at sent
+
+/-- Both infinite runs handle the authorized request immediately and satisfy
+    the same scheduling fairness; only the planted refusal fails termination. -/
+theorem refusesAuthorizedCloseControl :
+    ∃ original : Run .original, ∃ mutant : Run .refusesReadyClose,
+      Reachable (original.state 0) ∧ mutant.state 0 = original.state 0 ∧
+      original.terminalFair ∧ mutant.terminalFair ∧ closeReq.ready (mutant.state 0).fleet.engine.world ∧
+      original.event 0 = mutant.event 0 ∧ closeReq.completed (original.state 1).fleet.engine.world ∧
+      ∀ n, ¬ closeReq.completed (mutant.state n).fleet.engine.world := by
+  obtain ⟨world, commit⟩ := readyTerminalCommit closeReq submitted.fleet.engine.world closeReady
+  let positive : TerminalState := { submitted.fleet.terminal with
+    engine := { submitted.fleet.engine with world }
+    replies := put submitted.fleet.finalReplies 2 (some .committed) }
+  let okay := submitted.afterBase (.terminal (.answer 2)) (submitted.fleet.applyTerminal positive)
+  have accept : MoveWith .original submitted .dispatch (.base (.terminal (.answer 2))) okay :=
+    .native (.base _ _ _ _ (.terminal _ _ _ positive (.accept _ 2 closeReq world rfl rfl commit) trivial) trivial trivial)
+  let bad := submitted.afterBase (.terminal (.answer 2)) { submitted.fleet with
+    finalReplies := put submitted.fleet.finalReplies 2 (some .refused)
+    refusalActs := put submitted.fleet.refusalActs 2 (some 0) }
+  have refuse : MoveWith .refusesReadyClose submitted .dispatch (.base (.terminal (.answer 2))) bad :=
+    .refusesReadyClose _ 2 closeReq rfl rfl rfl closeReady
+  refine ⟨afterAnswer submitted okay accept, afterAnswer submitted bad refuse, reachedSubmitted, rfl,
+    fairAfterReply _ _ accept rfl ⟨.committed, rfl⟩, fairAfterReply _ _ refuse rfl ⟨.refused, rfl⟩,
+    closeReady, rfl, ?_, ?_⟩
+  · exact commit.completed
+  · have unfinished : ¬ closeReq.completed submitted.fleet.engine.world := by
+      rintro ⟨x, found, closed | stopped⟩
+      · have same : workDone = x := Option.some.inj found
+        subst x
+        cases closed
+      · obtain ⟨_, receipt, _⟩ := stopped
+        have same : workDone = x := Option.some.inj found
+        subst x
+        cases receipt
+    intro n
+    cases n <;> exact unfinished
+
+private theorem liftWorld {s : State} {p : Part} {e : V6.Event} {w : World}
+    (move : Move s.fleet.engine.world p e w) (current : V7.Event.currentV7 e = true)
+    (allowed : Fleet.allowCore (V7.Action.engine e))
+    (gate : s.fleet.engineGate (V7.Action.engine e)) (ordinary : regular (.engine (.engine e)))
+    (guard : s.baseGuard (.engine (.engine e))) :
+    Step s p (.base (.engine (.engine e))) { s with fleet := { s.fleet with engine := { s.fleet.engine with world := w } } } := by
+  cases e <;>
+    exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current) allowed gate) ordinary guard
+
+private def humanAsk : PersonAsk := ⟨root, 4, .workDecision 7⟩
+private def withWorld (s : State) (world : World) : State :=
+  { s with fleet := { s.fleet with engine := { s.fleet.engine with world } } }
+
+private def askedIntent : State := withWorld running { running.fleet.engine.world with
+  agents := { running.fleet.engine.world.agents with personAskIntents := put (fun _ => none) 3 (some humanAsk) } }
+private def asked : State := withWorld askedIntent { askedIntent.fleet.engine.world with
+  dispatch := { askedIntent.fleet.engine.world.dispatch with personAsks := put (fun _ => none) 3 (some humanAsk) } }
+private def declared : State := withWorld asked { asked.fleet.engine.world with
+  agents := { asked.fleet.engine.world.agents with personWaitIntents := put (fun _ => none) 0 (some 3) } }
+private def waits : State := withWorld declared { declared.fleet.engine.world with
+  daemon := { declared.fleet.engine.world.daemon with personWaits := put (fun _ => none) 0 (some 3) } }
+private def alone : State := withWorld waits { waits.fleet.engine.world with
+  daemon := { waits.fleet.engine.world.daemon with
+    attempts := put waits.fleet.engine.world.daemon.attempts 8 (some ⟨root, .architect, .ended⟩) } }
+private def answered : State := withWorld alone { alone.fleet.engine.world with
+  dispatch := { alone.fleet.engine.world.dispatch with
+    personAnswers := put (fun _ => none) 3 (some ())
+    obligations := put (fun _ => none) 7 (some ⟨root, 0, 1⟩) } }
+
+private theorem reachedDeclared : Reachable declared := by
+  have author : Step running .agent (.base (.engine (.engine (.authorAsk 3)))) askedIntent :=
+    liftWorld (.authorAsk _ 3 0 humanAsk active rfl rfl rfl rfl) rfl trivial trivial trivial trivial
+  have commit : Step askedIntent .dispatch (.base (.engine (.engine (.commitAsk 3)))) asked :=
+    liftWorld (.commitAsk _ 3 humanAsk active rfl rfl rfl rfl) rfl trivial trivial trivial trivial
+  have declare : Step asked .agent (.base (.engine (.engine (.declarePersonWait 0)))) declared :=
+    liftWorld (.declarePersonWait _ 3 0 humanAsk active rfl rfl rfl rfl) rfl trivial trivial trivial trivial
+  exact .next (.next (.next reachedRunning author) commit) declare
+
+private theorem waitStep : Step declared .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) waits :=
+  liftWorld (.acceptPersonWait _ 0 3 rfl rfl) rfl trivial trivial trivial trivial
+
+private theorem aloneStep : Step waits .daemon (.base (.engine (.engine (.attemptEnded 8)))) alone :=
+  liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial ⟨_, rfl, rfl⟩
+
+private theorem answerStep : Step alone .dispatch (.base (.engine (.engine (.answerAsk 3)))) answered :=
+  liftWorld (.answerAsk _ 3 7 0 1 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
+
+theorem waitSlotRetentionControl :
+    Reachable declared ∧
+    MoveWith .original declared .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) waits ∧
+    waits.fleet.engine.world.daemon.slots = [0] ∧
+    ∃ t, MoveWith .releasesSlotOnWait declared .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) t ∧
+      t.fleet.engine.world.openPersonWait root ∧ t.fleet.engine.world.daemon.slots = [] :=
+  ⟨reachedDeclared, .native waitStep, rfl, _, .releasesSlotOnWait _ _ 0 rfl waitStep,
+    ⟨3, humanAsk, rfl, rfl, rfl, rfl⟩, rfl⟩
+
+private theorem aloneNoArchitect : ¬ LiveOrReplacing alone.fleet.engine.world root := by
+  rintro ⟨id, a, found, _, _, phase⟩
+  change (if id = 8 then some (⟨root, .architect, .ended⟩ : Attempt)
+    else if id = 8 then some ⟨root, .architect, .running⟩
+    else if id = 8 then some ⟨root, .architect, .pending⟩ else none) = some a at found
+  by_cases same : id = 8
+  · have eq : (⟨root, .architect, .ended⟩ : Attempt) = a := Option.some.inj (by simpa [same] using found)
+    subst a
+    rcases phase with h | h <;> cases h
+  · simp [same] at found
+
+theorem replacementDuringPersonSilenceControl :
+    Reachable alone ∧ (∀ t, ¬ MoveWith .original alone .daemon (.start root 9) t) ∧
+    ∃ t, MoveWith .replacesPersonWait alone .daemon (.start root 9) t ∧
+      t.fleet.engine.world.openPersonWait root ∧
+      t.fleet.engine.world.daemon.attempts 9 = some ⟨root, .architect, .pending⟩ := by
+  have openAsk : alone.fleet.engine.world.openPersonWait root := ⟨3, humanAsk, rfl, rfl, rfl, rfl⟩
+  have reservedSlot : alone.fleet.hasAdmittedSlot root :=
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+  exact ⟨.next (.next reachedDeclared waitStep) aloneStep,
+    fun _ moved => personWaitSuppressesArchitectStart openAsk (originalStep moved),
+    _, .replacesPersonWait _ root 9 rfl openAsk ⟨active, rfl, rfl, Or.inl rfl⟩ reservedSlot
+      ⟨0, rfl⟩ aloneNoArchitect rfl (Nat.le_refl 0) rfl rfl, openAsk, rfl⟩
+
+private def wakeEvent : Event := .base (.engine (.engine (.wakePersonWait 0)))
+
+def Run.wakeFair {variant : Variant} (run : Run variant) : Prop :=
+  ∀ n, (∀ m ≥ n, ∃ t, MoveWith variant (run.state m) .daemon wakeEvent t) →
+    ∃ m ≥ n, run.event m = wakeEvent
+
+theorem answeredWaitWithoutArchitectControl :
+    Reachable answered ∧ ¬ LiveOrReplacing answered.fleet.engine.world root ∧
+    (∃ awake, MoveWith .original answered .daemon wakeEvent awake ∧
+      awake.fleet.admission.wanted root) ∧
+    ∃ mutant : Run .dropsWake, mutant.state 0 = answered ∧ mutant.wakeFair ∧
+      ∀ n, (mutant.state n).fleet.engine.world.daemon.personWaits 0 = some 3 := by
+  have reached := Reachable.next (.next (.next reachedDeclared waitStep) aloneStep) answerStep
+  have ready : answered.wakeReady 0 := ⟨3, humanAsk, active, rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩
+  have held : answered.fleet.hasAdmittedSlot root :=
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+  obtain ⟨awake, woke, wanted, _⟩ := answeredWaitWithNoArchitectEnablesRestart answered root ready
+    ⟨active, rfl, rfl, Or.inl rfl⟩ held aloneNoArchitect
+  let broken : Run .dropsWake := {
+    state _ := answered
+    owner _ := .daemon
+    event _ := wakeEvent
+    valid _ := .dropsWake _ _ 0 rfl woke }
+  exact ⟨reached, aloneNoArchitect, ⟨awake, .native woke, wanted⟩, broken, rfl,
+    fun n _ => ⟨n, Nat.le_refl _, rfl⟩, fun _ => rfl⟩
+
+private def releasing : State :=
+  { pending with fleet := { pending.fleet with release := .active 1 }, releaseActor := some (.operator 4) }
+private def completedRelease : State :=
+  { pending with fleet := { pending.fleet with release := .ready 1 } }
+private def releaseSent : State :=
+  { sent with fleet := { sent.fleet with release := .ready 1 } }
+
+theorem releaseDrainControl :
+    Step pending .daemon (.beginRelease 1) releasing ∧
+    Step releasing .daemon (.finishRelease 1) completedRelease ∧
+    (∀ t, ¬ Step completedRelease .daemon (.beginRelease 2) t) ∧
+    Step completedRelease .daemon (.send 8) releaseSent ∧
+    ∃ t, Step releaseSent .daemon (.beginRelease 2) t := by
+  have begin : Step pending .daemon (.beginRelease 1) releasing :=
+    .beginRelease _ _ (.operator 4) _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+  have complete : Step releasing .daemon (.finishRelease 1) completedRelease :=
+    .finishRelease _ _ (.operator 4) _ rfl (.releaseFinished _ _ rfl)
+  have owed : completedRelease.unsentStartOwed :=
+    Or.inl ⟨8, clock, ⟨rfl, rfl, rfl⟩, rfl, active, rfl, rfl, Or.inl rfl⟩
+  have send : Step completedRelease .daemon (.send 8) releaseSent :=
+    .send _ _ clock _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _
+      (.engine _ _ _ _ (.sendStart _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl) rfl)
+      trivial ⟨1, rfl⟩)
+  refine ⟨begin, complete, fun _ => releaseCanPauseOnlyAfterOwedStartsAreSent rfl (by decide : 0 < 1) rfl owed,
+    send, daemonCanPauseAfterDraining releaseSent 1 2 (.operator 4) rfl (by decide) ?_⟩
+  intro unpaid
+  rcases unpaid with pending | architect | worker
+  · obtain ⟨id, ticket, known, notSent, _⟩ := pending
+    have registered := known.1
+    change (if id = 8 then some clock else none) = some ticket at registered
+    by_cases same : id = 8
+    · subst id
+      cases notSent
+    · simp [same] at registered
+  · obtain ⟨key, wanted, notStarted, _⟩ := architect
+    obtain ⟨_, r, member, same, _⟩ := wanted
+    change r ∈ [_] at member
+    simp only [List.mem_singleton] at member
+    subst r
+    have eq : root = key := same
+    subst key
+    exact notStarted ⟨8, ⟨root, .architect, .pending⟩, rfl, rfl, rfl, Or.inr rfl⟩
+  · obtain ⟨_, _, _, _, _, impossible, _⟩ := worker
+    cases impossible
+
+private theorem reserveGuard {s t : State} {id : Nat}
+    (step : Step s .daemon (.base (.admission (.reserve id))) t) :
+    s.fleet.occupied.length < s.fleet.engine.capacity ∧
+      ∃ i x route, s.fleet.admission.candidate i x route := by
+  have move := Fleet.stepProjectsAdmission (projectsFleet step)
+  have readGuard {a b : Admission.State} {p : Part}
+      (m : Admission.Step a p (.reserve id) b) :
+      a.occupied.length < a.capacity ∧ ∃ i x route, a.candidate i x route := by
+    cases m
+    exact ⟨by assumption, _, _, _, by assumption⟩
+  exact readGuard move
+
+private def todoIssue : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+private def eligibilityBlocked : State := { start eligible with fleet := {
+  eligible with eligibility := put eligible.eligibility 0 (some ⟨todoIssue.row.basis, false⟩) } }
+
+theorem staleBlockerVerdictControl :
+    Reachable eligibilityBlocked ∧
+    (∀ t, ¬ MoveWith .original eligibilityBlocked .daemon (.base (.admission (.reserve 3))) t) ∧
+    ∃ t, MoveWith .ignoresBlockerVerdict eligibilityBlocked .daemon (.base (.admission (.reserve 3))) t ∧
+      t.fleet.engine.world.daemon.slots = [0] ∧
+      t.fleet.eligibility 0 = some ⟨todoIssue.row.basis, false⟩ := by
+  have ready := Reachable.next (Reachable.next (.initial 1)
+    (Step.base (start empty) .dispatch _ created createStep trivial trivial))
+    (Step.base (start created) .dispatch _ eligible eligibilityStep trivial trivial)
+  have invalidate : Step (start eligible) .dispatch (.base (.admission (.eligibility 0))) eligibilityBlocked :=
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 todoIssue false rfl) trivial trivial) trivial trivial
+  refine ⟨.next ready invalidate, ?_, _, .staleVerdict _ 0 3 todoIssue rfl rfl rfl rfl rfl
+    (by simp [eligibilityBlocked, start, eligible, created, empty]) (by decide : 0 < 1) rfl ⟨0, rfl⟩, rfl, rfl⟩
+  intro t step
+  obtain ⟨_, i, x, route, candidate⟩ := reserveGuard (originalStep step)
+  obtain ⟨found, _, verdict⟩ := candidate.1
+  change (if i = 0 then some todoIssue else none) = some x at found
+  by_cases same : i = 0
+  · subst i
+    have equal : todoIssue = x := Option.some.inj found
+    subst x
+    cases verdict
+  · simp [same] at found
+
+private def secondTodo : State := withWorld (start reserved) { reserved.engine.world with
+  dispatch := { reserved.engine.world.dispatch with
+    issues := put reserved.engine.world.dispatch.issues 1 (some todoIssue)
+    parents := put reserved.engine.world.dispatch.parents 1 none } }
+private def secondEligible : State := { secondTodo with fleet := { secondTodo.fleet with
+  eligibility := put secondTodo.fleet.eligibility 1 (some ⟨todoIssue.row.basis, true⟩) } }
+
+theorem lastSlotCannotBeSpentTwiceControl :
+    Reachable secondEligible ∧
+    (∀ t, ¬ MoveWith .original secondEligible .daemon (.base (.admission (.reserve 4))) t) ∧
+    ∃ t, MoveWith .oversubscribes secondEligible .daemon (.base (.admission (.reserve 4))) t ∧
+      t.fleet.engine.capacity < t.fleet.occupied.length := by
+  have createSecond : Step (start reserved) .dispatch (.base (.engine (.engine (.create 1)))) secondTodo :=
+    liftWorld (.create _ 1 none todoIssue.row rfl rfl) rfl trivial trivial trivial trivial
+  have publish : Step secondTodo .dispatch (.base (.admission (.eligibility 1))) secondEligible :=
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 1 todoIssue true rfl) trivial trivial) trivial trivial
+  have candidate : secondEligible.fleet.admission.candidate 1 todoIssue .needsGrant := by
+    refine ⟨⟨rfl, rfl, rfl⟩, rfl, ?_⟩
+    intro r held
+    change r ∈ [_] at held
+    simp only [List.mem_singleton] at held
+    subst r
+    decide
+  have first : ∀ j x route, secondEligible.fleet.admission.candidate j x route →
+      secondEligible.fleet.admission.precedesOrTies 1 .needsGrant j route := by
+    intro j x route competing
+    have found := competing.1.1
+    change (if j = 1 then some todoIssue else if j = 0 then some todoIssue else none) = some x at found
+    by_cases one : j = 1
+    · subst j
+      have same : todoIssue = x := Option.some.inj found
+      subst x
+      cases route
+      · exact Or.inr ⟨rfl, Or.inr ⟨rfl, Nat.le_refl _⟩⟩
+      · rcases competing.2.1 with h | h | h | h <;> cases h
+    · by_cases zero : j = 0
+      · subst j
+        exact ((competing.2.2 _ (List.mem_cons_self ..)) rfl).elim
+      · simp [one, zero] at found
+  refine ⟨.next (.next reachedReserved createSecond) publish, ?_, _,
+    .oversubscribes _ 1 4 todoIssue rfl candidate rfl first ⟨0, rfl⟩, by decide⟩
+  intro t step
+  exact (by decide : ¬ 1 < 1) (reserveGuard (originalStep step)).1
+
+private def parkedRow : Issue := { todoIssue with
+  row := todoIssue.row.edit .backlog true
+  stopped := some ⟨root, .controller, 1⟩ }
+private def stoppedReserved : State := withWorld (start reserved) { reserved.engine.world with dispatch := {
+  reserved.engine.world.dispatch with issues := put reserved.engine.world.dispatch.issues 0 (some parkedRow) } }
+
+theorem stopRacingReservationControl :
+    Reachable stoppedReserved ∧
+    (∃ free, MoveWith .original stoppedReserved .daemon (.base (.admission (.release 3))) free ∧
+      free.fleet.occupied = []) ∧
+    MoveWith .losesStopRelease stoppedReserved .daemon (.base (.admission (.release 3))) stoppedReserved ∧
+    stoppedReserved.fleet.occupied.length = 1 := by
+  have stop : Step (start reserved) .dispatch (.base (.admission (.stopWaiting 0))) stoppedReserved :=
+    .base _ _ _ _ (.admission _ _ _ _ (.stopWaiting _ 0 todoIssue .controller rfl rfl trivial)
+      trivial trivial) trivial trivial
+  let held : Admission.Reservation := ⟨3, root, todoIssue.row.basis, .needsGrant⟩
+  have release := Admission.Step.release stoppedReserved.fleet.admission held (List.mem_cons_self ..)
+    (Or.inr ⟨parkedRow, rfl, Or.inr (Or.inr (Or.inl rfl))⟩)
+  have actual := Step.base stoppedReserved .daemon (.admission (.release 3)) _
+    (.admission _ _ _ _ release trivial trivial) trivial trivial
+  exact ⟨.next reachedReserved stop, ⟨_, .native actual, rfl⟩,
+    .losesStopRelease _ _ _ rfl actual, rfl⟩
+
+private theorem pauseRecordsActor {s t : State} {episode : Nat}
+    (step : Step s .daemon (.beginRelease episode) t) :
+    t.fleet.release = .active episode ∧ ∃ actor, t.releaseActor = some actor := by
+  cases step
+  have phase {s t : Fleet.State} (step : Fleet.Step s .daemon (.releaseBegan episode) t) :
+      t.release = .active episode := by cases step; rfl
+  exact ⟨phase (by assumption), _, rfl⟩
+
+theorem staleReleaseReopenControl :
+    ∃ s, Step releaseSent .daemon (.beginRelease 2) s ∧
+      (∀ t, ¬ MoveWith .original s .daemon (.finishRelease 1) t) ∧
+      (∃ okay, MoveWith .original s .daemon (.finishRelease 2) okay ∧ okay.fleet.release = .ready 2) ∧
+      ∃ faulty, MoveWith .staleReleaseCompletion s .daemon (.finishRelease 1) faulty ∧
+        faulty.fleet.release = .ready 1 := by
+  obtain ⟨s, pause⟩ := releaseDrainControl.2.2.2.2
+  obtain ⟨phase, actor, recorded⟩ := pauseRecordsActor pause
+  refine ⟨s, pause, ?_, ⟨_, .native (.finishRelease _ 2 actor _ recorded (.releaseFinished _ _ phase)), rfl⟩,
+    _, .staleReleaseCompletion _ 1 2 actor rfl phase recorded (by decide), rfl⟩
+  intro t faulty
+  have step := originalStep faulty
+  cases step
+  exact Fleet.staleReleaseCannotReopen phase (by decide : 1 ≠ 2) (by assumption)
+
+end Engine.V7.TimedFleet.Audit

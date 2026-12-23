@@ -30,10 +30,11 @@ inductive TerminalCommit : TerminalRequest → World → World → Prop where
         issues := put s.dispatch.issues key.issue (some { x with
           row := x.row.edit .done true
           closed := some key }) } }
-  | stop (s : World) (key : EscalationKey) (actor : StopActor) (mode : Nat) (x : Issue)
+  | stop (s : World) (key : EscalationKey) (actor : StopActor) (mode : Nat) (session : SessionId) (x : Issue)
       (found : s.dispatch.issues key.issue = some x) (epoch : key = x.key key.issue)
-      (active : x.active) (authority : x.custody.authorizesStop actor) (currentMode : mode = x.modeEpoch) :
-      TerminalCommit (.stop key actor mode) s { s with dispatch := { s.dispatch with
+      (active : x.active) (authority : x.custody.authorizesStop actor) (currentMode : mode = x.modeEpoch)
+      (currentAuthority : ∀ a, actor = .architect a → s.currentArchitect key session) :
+      TerminalCommit (.stop key actor mode session) s { s with dispatch := { s.dispatch with
         issues := put s.dispatch.issues key.issue (some { x with
           row := x.row.edit .backlog true
           stopped := some ⟨key, actor, key.epoch + 1⟩ }) } }
@@ -48,8 +49,8 @@ theorem TerminalCommit.completed {req : TerminalRequest} {s t : World}
     (commit : TerminalCommit req s t) : req.completed t := by
   cases commit <;> simp [TerminalRequest.completed, TerminalRequest.key, put]
 
-theorem TerminalCommit.stopKeepsActor {s t : World} {key : EscalationKey} {actor : StopActor} {mode : Nat}
-    (commit : TerminalCommit (.stop key actor mode) s t) :
+theorem TerminalCommit.stopKeepsActor {s t : World} {key : EscalationKey} {actor : StopActor}
+    {mode session : Nat} (commit : TerminalCommit (.stop key actor mode session) s t) :
     ∃ x, t.dispatch.issues key.issue = some x ∧ x.stopped = some ⟨key, actor, key.epoch + 1⟩ := by
   cases commit
   simp [put]
@@ -60,9 +61,9 @@ theorem readyTerminalCommit (req : TerminalRequest) (s : World) (ready : req.rea
   | close key actor mode authority =>
     obtain ⟨x, found, epoch, active, custody, basis, stepless, currentMode, currentAuthority⟩ := ready
     exact ⟨_, .close s key actor mode authority x found epoch active custody basis stepless currentMode currentAuthority⟩
-  | stop key actor mode =>
-    obtain ⟨x, found, epoch, active, allowed, currentMode⟩ := ready
-    exact ⟨_, .stop s key actor mode x found epoch active allowed currentMode⟩
+  | stop key actor mode session =>
+    obtain ⟨x, found, epoch, active, allowed, currentMode, currentAuthority⟩ := ready
+    exact ⟨_, .stop s key actor mode session x found epoch active allowed currentMode currentAuthority⟩
 
 inductive TerminalStep : TerminalState → Part → TerminalAction → TerminalState → Prop where
   | engine (s : TerminalState) (owner : Part) (action : Action) (next : State)

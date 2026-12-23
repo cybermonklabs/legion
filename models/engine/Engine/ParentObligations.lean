@@ -37,6 +37,17 @@ inductive FailureCause where
   | runtimeRefused | firstTurnTimedOut | endedWithoutAct
   deriving DecidableEq, Repr
 
+structure ParentChoice where
+  actor : Nat
+  authority : SessionId
+  mode : Nat
+  choice : ParentDecision
+  deriving DecidableEq, Repr
+
+inductive ParentCancellation where
+  | childMoved | childAdmitted | staleRun
+  deriving DecidableEq, Repr
+
 structure State where
   world : World
   pending : Table ParentDutyKey ParentDuty := fun _ => none
@@ -46,6 +57,9 @@ structure State where
   failures : Table SessionId FailureCause := fun _ => none
   eligibleSince : Table EscalationKey Nat := fun _ => none
   refused : Table ParentDutyKey Unit := fun _ => none
+  parentChoices : Table ParentDutyKey ParentChoice := fun _ => none
+  cancelledChoices : Table ParentDutyKey ParentCancellation := fun _ => none
+  parentEffects : Table ParentDutyKey ParentDecision := fun _ => none
   capacity : Nat := 1
 
 inductive Action where
@@ -59,6 +73,10 @@ inductive Action where
   | eligibleChild (key : EscalationKey)
   | reserveV7 (issue : IssueId)
   | refuseStaleDuty (key : ParentDutyKey)
+  | commitParentChoice (key : ParentDutyKey)
+  | cancelParentChoice (key : ParentDutyKey)
+  | stopForChild (key : ParentDutyKey)
+  | commitParentEffect (key : ParentDutyKey)
   deriving DecidableEq, Repr
 
 def Action.worldEvent : Action → Event
@@ -66,10 +84,11 @@ def Action.worldEvent : Action → Event
   | .failedAttempt id => .attemptEnded id
   | .retryArchitect key id | .workerIntent key id => .intent key.issue id
   | .reserveV7 i => .reserve i
+  | .stopForChild key => .stop key.parent.issue
   | _ => .reboot
 
 def Action.worldOwner (action : Action) (owner : Part) : Part :=
-  match action with | .engine _ => owner | _ => .daemon
+  match action with | .engine _ | .stopForChild _ => owner | _ => .daemon
 
 def ParentDutyKey.current (key : ParentDutyKey) (s : World) : Prop :=
   s.dispatch.parents key.child.issue = some key.parent.issue ∧
@@ -78,6 +97,12 @@ def ParentDutyKey.current (key : ParentDutyKey) (s : World) : Prop :=
       s.dispatch.issues key.child.issue = some child ∧
       parent.key key.parent.issue = key.parent ∧ child.key key.child.issue = key.child ∧ parent.active ∧
       (key.cause = .childOverdue → key.child.issue ∉ s.daemon.slots)
+
+def ParentCancellation.matches (reason : ParentCancellation) (key : ParentDutyKey) (s : World) : Prop :=
+  match reason with
+  | .childMoved => s.dispatch.parents key.child.issue ≠ some key.parent.issue
+  | .childAdmitted => key.cause = .childOverdue ∧ key.child.issue ∈ s.daemon.slots
+  | .staleRun => key.current s → False
 
 def State.firstOrRearmed (s : State) (key : ParentDutyKey) (now : Nat) : Prop :=
   key.episode = 0 ∨ ∃ k earlier,
@@ -129,11 +154,46 @@ inductive Step : State → Part → Action → State → Prop where
       (unanswered : s.refused key = none) :
       Step s .dispatch (.refuseStaleDuty key) { s with refused := put s.refused key (some ()) }
   | parentDecides (s : State) (key : ParentDutyKey) (duty : ParentDuty)
-      (actor : Nat) (parent : Issue) (choice : ParentDecision)
+      (parent : Issue) (choice : ParentChoice)
       (recorded : s.owed key = some duty) (current : key.current s.world)
       (found : s.world.dispatch.issues key.parent.issue = some parent)
-      (custody : actor = parent.custody.architect) (fresh : s.decisions key = none) :
-      Step s .agent (.decide key) { s with decisions := put s.decisions key (some choice) }
+      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
+      (session : s.world.currentArchitect key.parent choice.authority) (fresh : s.parentChoices key = none) :
+      Step s .agent (.decide key) { s with parentChoices := put s.parentChoices key (some choice) }
+  | commitParentChoice (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
+      (sent : s.parentChoices key = some choice) (current : key.current s.world)
+      (found : s.world.dispatch.issues key.parent.issue = some parent)
+      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
+      (session : s.world.currentArchitect key.parent choice.authority)
+      (fresh : s.decisions key = none) (notCancelled : s.cancelledChoices key = none)
+      (notStop : choice.choice ≠ .stopParent) :
+      Step s .dispatch (.commitParentChoice key) { s with decisions := put s.decisions key (some choice.choice) }
+  | cancelParentChoice (s : State) (key : ParentDutyKey)
+      (reason : ParentCancellation) (received : (s.owed key).isSome)
+      (stale : ¬ key.current s.world) (because : reason.matches key s.world)
+      (notApplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
+      Step s .dispatch (.cancelParentChoice key) { s with
+        cancelledChoices := put s.cancelledChoices key (some reason) }
+  | commitParentEffect (s : State) (key : ParentDutyKey) (choice : ParentDecision)
+      (decided : s.decisions key = some choice) (current : key.current s.world)
+      (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none)
+      (notStop : choice ≠ .stopParent) :
+      Step s .dispatch (.commitParentEffect key) { s with parentEffects := put s.parentEffects key (some choice) }
+  | stopForChild (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
+      (sent : s.parentChoices key = some choice) (intended : choice.choice = .stopParent)
+      (current : key.current s.world)
+      (found : s.world.dispatch.issues key.parent.issue = some parent) (epoch : key.parent = parent.key key.parent.issue)
+      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
+      (session : s.world.currentArchitect key.parent choice.authority) (active : parent.active)
+      (fresh : s.decisions key = none) (unapplied : s.parentEffects key = none)
+      (notCancelled : s.cancelledChoices key = none) :
+      Step s .dispatch (.stopForChild key) { s with
+        decisions := put s.decisions key (some .stopParent)
+        parentEffects := put s.parentEffects key (some .stopParent)
+        world := { s.world with dispatch := { s.world.dispatch with
+          issues := put s.world.dispatch.issues key.parent.issue (some { parent with
+            row := parent.row.edit .backlog true
+            stopped := some ⟨key.parent, .architect choice.actor, key.parent.epoch + 1⟩ }) } } }
   | failAttempt (s : State) (id : SessionId) (a : Attempt) (now cap : Nat) (why : FailureCause)
       (found : s.world.daemon.attempts id = some a) (live : a.phase ≠ .ended) :
       Step s .daemon (.failedAttempt id) { s with
@@ -193,21 +253,50 @@ theorem projectsWorldStep {s t : State} {p : Part} {e : Action} (step : Step s p
   | exact .endAttempt _ _ _ (by assumption) (by assumption)
   | exact .reserve _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
   | exact worldIntentAtKey _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  | exact .stop _ _ _ (.architect _) _ (by assumption) (by assumption) (by assumption) (by assumption)
 
 theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Step s p e t) :
     (∀ f : Fact, p ≠ f.owner → t.world.read f = s.world.read f) ∧
     (p ≠ .daemon → t.pending = s.pending ∧ t.retries = s.retries ∧
       t.failures = s.failures ∧ t.eligibleSince = s.eligibleSince) ∧
-    (p ≠ .dispatch → t.owed = s.owed ∧ t.refused = s.refused) ∧
-    (p ≠ .agent → t.decisions = s.decisions) := by
+    (p ≠ .dispatch → t.owed = s.owed ∧ t.refused = s.refused ∧
+      t.decisions = s.decisions ∧ t.cancelledChoices = s.cancelledChoices ∧ t.parentEffects = s.parentEffects) ∧
+    (p ≠ .agent → t.parentChoices = s.parentChoices) := by
   cases step <;> refine ⟨?_, ?_, ?_, ?_⟩
   all_goals first
   | intro f other; exact everyWriteUsesFactOwner (by assumption) f other
+  | intro f other; exact everyWriteUsesFactOwner (Move.stop _ _ _ (.architect _) _
+      (by assumption) (by assumption) (by assumption) (by assumption)) f other
   | intro f other; cases f <;> first | rfl | exact (other rfl).elim
   | intro other; exact (other rfl).elim
   | intro; exact ⟨rfl, rfl, rfl, rfl⟩
+  | intro; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   | intro; exact ⟨rfl, rfl⟩
   | intro; rfl
+
+/-- Currency is checked on the source of each committing transition. The
+    stop has no separately replayable effect after the disposition. -/
+def ParentCommitCurrent (s : State) (action : Action) (t : State) : Prop :=
+  match action with
+  | .commit key | .commitParentChoice key | .commitParentEffect key => key.current s.world
+  | .stopForChild key => key.current s.world ∧ t.decisions key = some .stopParent ∧
+      t.parentEffects key = some .stopParent ∧ ∃ parent actor,
+        t.world.dispatch.issues key.parent.issue = some parent ∧
+        parent.stopped = some ⟨key.parent, .architect actor, key.parent.epoch + 1⟩
+  | .cancelParentChoice key => ¬ key.current s.world ∧
+      ∃ reason, t.cancelledChoices key = some reason ∧ reason.matches key s.world
+  | _ => True
+
+theorem parentCommitsUseCurrentPremise {s t : State} {owner : Part} {action : Action}
+    (step : Step s owner action t) : ParentCommitCurrent s action t := by
+  cases step <;> simp only [ParentCommitCurrent] <;> try assumption
+  case cancelParentChoice key reason _ stale evidence _ _ =>
+    exact ⟨stale, reason, by simp [put], evidence⟩
+  case stopForChild key choice parent _ _ current _ _ _ _ _ _ _ _ _ =>
+    exact ⟨current, by simp [put], by simp [put],
+      { parent with row := parent.row.edit .backlog true,
+        stopped := some ⟨key.parent, .architect choice.actor, key.parent.epoch + 1⟩ },
+      choice.actor, by simp [put]⟩
 
 structure Run where
   state : Nat → State

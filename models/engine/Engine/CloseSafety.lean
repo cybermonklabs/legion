@@ -32,6 +32,10 @@ theorem onlyAuthorizedCloseWritesDone {s t : World} {p : Part} {e : Event} (i : 
     change row.status = .done at bad
     rw [active] at bad
     cases bad
+  case reparent =>
+    obtain ⟨same, done⟩ := changedToDoneAt before after
+    subst i
+    exact (before (by simp_all [statusAt, V3.IssueRow.edit])).elim
   case recordBasis j x _ found _ =>
     obtain ⟨same, done⟩ := changedToDoneAt before after
     subst j
