@@ -462,6 +462,46 @@ test("a held Conversation card waits until near to read its GitHub snippet and p
   }
 });
 
+test("a Conversation card that came near keeps its references read after it leaves the screen", async () => {
+  const viewport = installIntersectionObserver();
+  const pullRead = spyOn(api, "githubRest").mockImplementation(async () =>
+    Response.json({ title: "Conversation pull request" })
+  );
+  const stub = stubLists({
+    messages: [
+      thread(
+        message("pull", {
+          body: "https://github.com/acme/conversation/pull/42",
+          created_at: "2026-09-09T00:00:00Z",
+        })
+      ),
+      ...Array.from({ length: 21 }, (_, index) =>
+        thread(message(`new-${index}`, { created_at: "2026-09-09T00:05:00Z" }))
+      ),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const card = await waitFor(() => {
+      const card = view.container.querySelector('[data-turn="message:pull"]');
+      if (card === null) throw new Error("the Conversation card is missing");
+      expect(viewport.observed()).toContain(card);
+      return card;
+    });
+    await act(async () => viewport.show(card));
+    expect(await screen.findByText("Conversation pull request")).toBeTruthy();
+
+    await act(async () => viewport.hide(card));
+
+    expect(screen.getByText("Conversation pull request")).toBeTruthy();
+  } finally {
+    view.unmount();
+    stub.restore();
+    viewport.restore();
+    pullRead.mockRestore();
+  }
+});
+
 test("Conversation holds Reply while its composer sends", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Comment>();
