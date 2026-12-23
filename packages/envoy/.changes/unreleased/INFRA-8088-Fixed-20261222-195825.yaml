@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  `agent-secrets register --wait N` takes whole seconds from 0 to 9223368436
+  (`helper.MaxWaitSeconds`, about 292 years). It refuses any other wait the platform's `int` holds
+  as a usage error (exit 2) before it asks the helper anything, in a line that names `--wait` and
+  the range and not the value; a wait the `int` does not hold still fails at parsing, with
+  `invalid value for flag -wait`. `agent-secrets-helper` answers a register whose `wait_seconds` is
+  an `int` outside that range `BAD_REQUEST`, naming `wait_seconds` and the range and not the value,
+  and registers nothing; a `wait_seconds` beyond the `int` is refused when the line is decoded, as
+  before, with `one JSON object per line`.
+  Before, a wait too long for a `time.Duration` wrapped: `--wait 4611686018427387904` gave the
+  client a 10 s call timeout and the helper no wait at all, and `--wait 9223372027` gave the
+  client's call a negative timeout. A wait from -10 down to -9223372046 gave the call a timeout of
+  zero or less, and one further down wrapped as well: `--wait -4611686018427387904` gave 10 s.
+time: 2026-12-22T19:58:25Z
+custom:
+  Issue: INFRA-8088
