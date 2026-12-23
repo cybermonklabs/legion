@@ -204,6 +204,8 @@ func TestTscPlanWithNoTypeScriptInTheLockfileIsUnreadable(t *testing.T) {
 	}
 }
 
+// Recording at the process boundary catches duplicate queries without replacing adapter logic.
+// Solution-only stand-ins keep discovery isolation tests independent of a TypeScript install.
 func tscRecordConfigQueries(t *testing.T, execute string) string {
 	t.Helper()
 	bin := t.TempDir()
