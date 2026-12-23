@@ -1237,4 +1237,3 @@ once an apply has finished: like `serviceAccountUid`, it resolves only after the
 readiness waits, which need the seed's grants by name already in place.
 With `natsAudience`, where no pod mounts the seed and nothing reads that uid, and with
 `clusterOnly`, it is `""`.
-

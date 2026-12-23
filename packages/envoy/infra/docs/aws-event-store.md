@@ -215,4 +215,3 @@ pulumi.export("eventStoreUrl", store.http_url)
 
 The store needs no rule on the NATS service: the network the NATS service makes admits its own VPC
 on 4222.
-

@@ -48,4 +48,3 @@ a connection marked with `Connect`/`Fixture` for a store opened in the test's ow
 `internal/testnats/cmd/fixturebuckets` command in a script, which refuses a server that is not on
 loopback. Provisioning marks the server (`ENVOY_TEST_FIXTURE`), and refillrig's commands that create
 or recreate a copied bucket refuse a server without that mark.
-

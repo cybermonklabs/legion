@@ -64,4 +64,3 @@ Neither command writes a lower generation.
 `advance` refuses, with exit 1 and before any upload, a write whose body would be over 64 KiB, such as one with a recovery id that long, so no write stores a body the commands then refuse to read; its error identifies a refused write and the encoded size, not an unreadable object.
 
 Both commands read the body whole and refuse, with exit 1, a body that is not exactly this, and neither writes over it: anything but valid UTF-8 holding one JSON object with exactly the five keys, each once, then only white space; a `generation` that is not an integer literal of digits alone from 1 to 9007199254740991; a `from` that is neither null nor such a literal from 0 to 9007199254740991; an empty `recovery_id`; a `state` other than `moving` or `serving`; a `stamp` that is neither null nor a string; and a body over 64 KiB.
-

@@ -235,4 +235,3 @@ def retain_census_logs(args: pulumi.ResourceTransformArgs):
 
 and add `transforms=[retain_census_logs]` to the component's `pulumi.ResourceOptions`, beside its
 `providers`.
-

@@ -844,4 +844,3 @@ With `aws:region` and the secret `apiToken` set, `pulumi preview` plans `+ 47 to
 the explicit provider, the token's secret and version, the two components and their 22 and 19
 children. Its outputs are `natsUrl: "nats://example-bus.example-namespace.internal.example:4222"`
 and `listenerUrl: "http://example-hooks.example-namespace.internal.example:9020"`.
-

@@ -310,4 +310,3 @@ const listener = new envoyInfra.host.Listener(
 
 export const containerName = listener.containerName;
 ```
-

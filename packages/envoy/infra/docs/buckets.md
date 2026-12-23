@@ -284,4 +284,3 @@ closed, except for `envoy_known_sessions`, which it serves without:
   1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
-

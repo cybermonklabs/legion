@@ -21,4 +21,3 @@ pulumi preview --json --show-sames | jq -r '.steps[] | select(.op != "same") | "
 
 It does not show a changed stack output, since that leaves the stack's own step `same`. A plain
 `pulumi preview` lists each changed output under `Outputs:`.
-

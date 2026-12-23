@@ -273,4 +273,3 @@ and port 0 opens no listener where no argument opens one (nats-server v2.15.1 `s
 since their monitoring answers health checks from outside the server, which their own rules bound.
 Each of its refusals is a `core.InputError` naming the input it refuses: `authorization`,
 `configPath`, `serverArgs` or `configHeader`.
-

@@ -364,4 +364,3 @@ no longer be trusted, and its cutover rows are deleted rather than re-signed, si
 signed one no conversion wrote. When a hold is live, do steps 1 and 2 first, end the live hold
 with the new key (`hold release`, or `hold abort` once a command stopped), and only then run both
 reads in step 3 with the leaked key's id and follow step 4 as written.
-

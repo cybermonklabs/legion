@@ -341,4 +341,3 @@ resources:
 
 The Secret `event-store-reader-seed` holds, under `nats-seed`, the seed whose public key the hub's
 `clickhouse` user names.
-

@@ -366,8 +366,13 @@ func TestGCPGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 		code, out, errs := runGCP(t, f, "generate")
 		require.Equal(t, 1, code, errs)
 		require.Equal(t, "public key: "+publicKeyOfSeed(t, f.versions[0].value)+"\nversion id: 1\n", out)
-		require.Equal(t, "error after writing: version 1 was written, but "+gcpSecret+" did not show it within 3ms: "+
-			"the store has not caught up. Run check, then verify with the public key above\n", errs)
+		require.True(t, strings.HasPrefix(errs, "error after writing:"), errs)
+		require.Contains(t, errs, "version 1 was written")
+		require.Contains(t, errs, gcpSecret)
+		require.Contains(t, errs, "the store has not caught up")
+		requests := f.recorded()
+		require.Equal(t, 1, countOf(requests, "AddSecretVersion"))
+		require.Equal(t, 4, countOf(requests[slices.Index(requests, "AddSecretVersion")+1:], "ListSecretVersions"))
 	})
 }
 

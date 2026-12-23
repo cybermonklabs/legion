@@ -768,4 +768,3 @@ For the identity mode, replace the `tailnetAuthKey` line with these properties:
 The hub takes no `providers` option. Its listener runs as machine `envoy-hub`, the default from
 `tailnet.serviceName`, and clients on the tailnet reach `nats://envoy-hub.example-tailnet.ts.net:4222`
 and `http://envoy-hub.example-tailnet.ts.net:9020`.
-

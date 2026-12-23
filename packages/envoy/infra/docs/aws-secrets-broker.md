@@ -113,4 +113,3 @@ program what is tied to your accounts: the certificate and its validation, which
 `certificateArn`; the policy that lets your people manage agent secrets, whose roles you pass in
 `keyUserRoleArns`; and the resource policies on secrets you hold, built from the role names above.
 Use the [Pulumi preview](pulumi-adoption.md) to check the move on the live stack before applying it.
-
