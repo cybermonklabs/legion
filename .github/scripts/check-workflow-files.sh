@@ -82,9 +82,6 @@
 #      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
-#      its conditions fail (as in the fallback names of `ci-ok` and `pr-title` in ci.yaml) posts
-#      the expression's text when the job skips, so it is held to nothing here. Names built by
-#      interpolation, `format()` or a matrix value are checked in review, not by this rule.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -115,10 +112,7 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12, 14 and 18 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
-# full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
 # change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call. The numbers 13, 15 to 17 and 19 are not used.
 #  12. where ci.yaml has no push trigger, a job or step of ci.yaml, or of a workflow only ci.yaml
 #      calls, gated on a push event, which then decides nothing;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
@@ -133,7 +127,6 @@
 #      REPORT_FORMS.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12, 14 and 18 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
@@ -148,7 +141,6 @@ set -euo pipefail
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
-# is bun_test_steps.py and rules 12, 14 and 18 are ci_workflow_rules.py; rule 7 also reads the command
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's

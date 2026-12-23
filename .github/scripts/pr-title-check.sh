@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Check each pull request in queue order so a bad title on an earlier entry cannot escape the
-# group's verdict. Read the member list on fd 3 so a check that reads stdin cannot consume it.
 set -euo pipefail
 shopt -s inherit_errexit
 set +x
@@ -33,7 +31,6 @@ if ! [[ $head_ref =~ ^(refs/heads/)?gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-
   exit 1
 fi
 
-# Read the whole range before checking any title: a failed range read gives no verdict.
 entries=$("$script_dir/merge-group-entries.sh" "${BASH_REMATCH[2]}")
 failed=0
 while read -r -u 3 _ number; do

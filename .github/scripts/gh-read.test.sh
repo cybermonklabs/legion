@@ -785,7 +785,6 @@ rm -rf "$work/tmpcase"
 # gh release view, edit and upload send a GraphQL lookup and a REST request together, so both are
 # open at once. The helper reads gh's request trace (GH_DEBUG=api) for `gh api` alone, which has
 # one request open at a time: a trace of two open requests let the second answer's headers and
-# body through to the log, including the draft's unpublished name and body.
 echo "case: gh release view through the helper prints the release and nothing on stderr"
 github never
 touch "$work/state/release"

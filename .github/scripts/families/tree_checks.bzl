@@ -192,6 +192,8 @@ def tree_checks_targets():
 
     harness_test(
         name = "check_pr_title_test",
+        size = "small",
+        timeout = "short",
         src = "check-pr-title.test.sh",
         data = [
             "check-pr-text.sh",

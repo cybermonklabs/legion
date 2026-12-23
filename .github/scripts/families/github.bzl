@@ -110,8 +110,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: reads GitHub merge-group and merge bot staging ranges in a checkout that
-    # fetch-main-history.sh made whole, with controls for missing history and invalid ranges.
     harness_test(
         name = "merge_group_entries_test",
         src = "merge-group-entries.test.sh",

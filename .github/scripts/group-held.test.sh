@@ -296,7 +296,6 @@ check "it exits 2" "$(is "$status" 2)"
 check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \[--withhold\]')"
 
 # The wiring: each job that starts work for a group runs group-held.sh: targets before it selects,
-# pr-title before its title check, each test leg before its first
 # setup step and again right before its ordinary bazel test, and ci-ok, with --withhold under
 # always(), right before it judges, holding actions: write. A check that cannot stop its job is a
 # fault too: one with continue-on-error, or with an if: other than pr-title's checkout's own (no

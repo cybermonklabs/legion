@@ -40,12 +40,7 @@
 # entry says no docker) runs only the leg's own steps, and off a pull request leg 1 of test-arm64
 # the graph checks' setup and the checks too, whatever restores' docker says; a leg with
 # empty=false runs its setup, and the check of the test Docker's contract exactly where docker is
-# true, in test-arm64 and test-x86_64 alone. A staging push on an automation/merge-bot/ branch
-# takes the group route and is never cancelled; a push of any other branch is refused.
-# The test jobs a route starts must match the jobs its manifest says owe artifacts:
-# ci-targets/targets.py's started_jobs, with none on a pull request whose gate did not decide check.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
-# pr-title, independently of the title check's draft eligibility and verdict.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'

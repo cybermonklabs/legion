@@ -139,9 +139,6 @@
 #            through GitHub's REST route for a tag, which answers a published
 #            release alone: its 404 (a draft, or no release), any other failed
 #            read and an answer whose draft is not false are each an ::error::
-#            and exit 1, with nothing written. `gh release upload` runs
-#            without --clobber: gh refuses a name the release holds, and
-#            GitHub refuses one an upload took after that read (422,
 #            already_exists), so neither replaces an asset. After a failed
 #            upload the release is read again, and when it holds an asset of
 #            that name the command says so and exits 3, for the caller to
@@ -167,20 +164,6 @@
 #            ('## ' and a title), the one shape a later run finds again, and the
 #            content must be a file that is not empty, or the heading would
 #            stand over nothing: either is an ::error:: naming it, with nothing
-#            written. It runs gh, awk, sha256sum, cut, sleep and the shell
-#            alone, as every caller is a job holding a credential. GitHub can
-#            answer a read of a release it has just created as no release, or
-#            a read of a body it has just edited with the body before the edit,
-#            so the body is read up to six times, with waits of 1, 2, 4, 8 and
-#            16 seconds between the reads, until a read succeeds and, with
-#            --after <heading> <sha256>, the body it gives holds that heading's
-#            section with the content whose `section-sha256` that is: a section
-#            an earlier step wrote, which a write over an older body would drop
-#            or roll back. A body no read gives so is an ::error:: naming why,
-#            and nothing is written. The --after heading is held to the same
-#            shape as <heading>, and its digest must be 64 lower-case hex and
-#            not the digest of no text, which a body without that section
-#            would match.
 # section-sha256: print the digest release-section --after compares, of
 #            <content-file>, which must hold a line of text: the sha256 of its
 #            text with a carriage return dropped from each line's end and the
@@ -937,7 +920,6 @@ readonly pin_tag_prefix=legion-envoy-v
 # github-actions[bot], both its dates are the release commit's, it is never signed, and its
 # message names the release, so one release has one pin commit wherever it is written: push-pin
 # pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
-# anything is written. It also sets release_commit and pinned (the commit the release's file pins).
 pin_commit_for() {
   local tag=$1 listed mode text blob scratch tree date pin_message
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||

@@ -102,8 +102,6 @@ TREE=.github/workflows/release-tree-tested.yaml
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
 # on main (`packages: write`, download, login, skopeo) and release_publish with
 # `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
-# package get-schema`, tripwire) and a publish job. The backfill has a render job
-# (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
 # (`contents: write`, a sparse checkout, download, `gh release download` and `release-push.sh
 # add-asset`) whose `if:` calls `always()` and tests render's result.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
@@ -963,8 +961,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "requires the intake pin" "$(contains "$out" "job 'listener' must pass the verified release_sha")"
 
-# Both calls pass the deploy key alone, so in release.yaml the listener's is the first occurrence
-# of these lines and the infra call's the second.
 listener_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 infra_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 secrets_message="must pass its publisher exactly the release Environment secrets its jobs read, each by its own name"

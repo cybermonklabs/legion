@@ -189,7 +189,6 @@ for percent in 150 1000; do
   check "and the report gives the limit as its threshold" "$(is "$(reports)" "$(expected_reports actions-token 100)")"
 done
 
-# Callers can replace their EXIT trap without losing the rate report.
 cat > "$work/later-trap.sh" <<'SH'
 set -euo pipefail
 shopt -s inherit_errexit
@@ -336,7 +335,6 @@ check "three posts, each answered with the rate headers" "$(is "$(calls /repos/o
 check "one warning and one report line" \
   "$(is "$(rate_warnings)|$(reports)" "$(warning actions-token core 1000 15000 3000 "$reset" "$(served_at 1)")|$(expected_reports actions-token 20)")"
 
-# The title checker refuses NOT_FOUND without logging the response or dropping its rate report.
 rate_case "a refused title read reports its rate headers once and preserves failure"
 printf '%s\n' '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"],"message":"Could not resolve to a PullRequest with the number of 7."}]}' \
   > "$work/state/body"

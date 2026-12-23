@@ -995,7 +995,6 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # where the case wrote $GH_TEST_DIR/views, answers its n-th read with the n-th
 # line of that file (the last line again once they run out): `404` refuses the
 # read as gh refuses a release GitHub does not show, and any other line names
-# the file under $GH_TEST_DIR that read prints. An upload, edit or create fails
 # when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
 # asset name taken since gh read the release (422, already_exists) where it is
 # upload-taken. An upload without --clobber of a file named as one of
@@ -1683,7 +1682,6 @@ check "no file: refused naming what is needed" \
 echo
 echo "Case 11c2: release-gaps names what the provider's publish uploads, and add-asset replaces no published file"
 # The stub gh of Case 11c, whose release directory is the published release of $apd_tag.
-# $apd/built holds the six files a build hands over, each archive a gzipped tar. Each case makes the published release from them, copies them to $apd/out as this
 # run's build, changes one thing, and runs release-gaps there; where it names files to upload,
 # gaps_upload puts each on the release with add-asset, as aws-provider-publish's last step does.
 mkdir -p "$apd/built" "$apd/tar"

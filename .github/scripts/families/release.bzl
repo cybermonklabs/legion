@@ -9,7 +9,6 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# The scripts the release checks below run and the files those scripts read.
 _RELEASE_PUSH = [
     "release-build-legion.sh",
     "release-push.sh",

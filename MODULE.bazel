@@ -148,11 +148,6 @@ go_deps.module_override(
     path = "github.com/pganalyze/pg_query_go/v6",
 )
 
-# The private-name pre-push hook (packages/daemon/docker/githooks/private-names) refuses any gitleaks
-# but 8.30.1, read from `gitleaks version`, and the worker image links that version into its
-# binary (worker.Dockerfile's go stage). The binary Gazelle writes for the module root prints no
-# version, so the patch links the same one into it, for //packages/daemon:private_names_test.
-# The patch edits the BUILD.bazel Gazelle writes, after Gazelle has run.
 go_deps.module_override(
     patch_strip = 1,
     patches = ["//patches:gitleaks-version.patch"],

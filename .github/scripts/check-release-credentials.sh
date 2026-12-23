@@ -93,11 +93,6 @@
 # DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
 # past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
 # `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than the checkout's own `.github/scripts/release-push.sh`.
-# Its `fold-notes` command runs changie and counts as dependency code at any path. Other
-# release-push.sh commands are exempt only behind `$GITHUB_WORKSPACE/` (or
-# `${GITHUB_WORKSPACE}/`): a relative path might run another file once a working-directory or
-# `cd` moves the shell.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's

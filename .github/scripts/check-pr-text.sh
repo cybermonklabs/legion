@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# The title becomes the squash commit subject: release versioning reads it, and a CI skip marker
-# would stop the main push workflows. Read the current title because an older run at the same head
-# could otherwise post a pass after a title edit failed. Never put the title in the log.
 set -euo pipefail
 set +x
 
@@ -17,7 +14,6 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/gh-read.sh"
 
 read_title() {
-  # Keep the rate-limit helper's diagnostics, not API error text that may quote returned data.
   gh api graphql -f 'query=query PrTitle($owner: String!, $repo: String!, $number: Int!) {
     repository(owner: $owner, name: $repo) { pullRequest(number: $number) { title } }
   }' -f "owner=${repository%%/*}" -f "repo=${repository#*/}" -F "number=$number" 2> /dev/null

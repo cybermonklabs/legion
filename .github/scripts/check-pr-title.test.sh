@@ -2,7 +2,6 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-# The queue fixture uses its own repository, not the git environment Legion gives the job.
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
@@ -15,7 +14,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/runner-temp"
 
-# Record and refuse every GitHub request that is not the live title query.
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -138,7 +136,6 @@ group_git -C "$group_fixture" push -q "$group_origin" "$group_main:refs/heads/ma
 group_checkout="$work/group-checkout"
 group_git clone -q --depth=1 --no-tags --single-branch --branch "$group_branch" \
   "file://$group_origin" "$group_checkout"
-# The history step's process cleanup must not touch the host's other git processes.
 mkdir "$work/history-stubs"
 for tool in pkill pgrep; do
   printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"
@@ -210,7 +207,6 @@ check 'the error names the unread title without printing the API response' \
   "$(is "$(contains "$out" "could not read the title of #6\$")|$(contains "$out" 'zebracorn-fixture')" 'true|false')"
 rm -f "$work/pr-6.error"
 
-# A checker that reads stdin must not be able to consume the next group member's number.
 echo 'case: reading stdin in one check leaves the other member numbers available'
 stdin_dir="$work/pr-title-stdin"
 mkdir "$stdin_dir"

@@ -42,6 +42,8 @@ rig_binaries(
 # keep
 harness_test(
     name = "private_names_test",
+    size = "small",
+    timeout = "short",
     src = "docker/githooks/private-names.test.sh",
     data = [
         "docker/githooks/pre-push",
@@ -54,6 +56,8 @@ harness_test(
 # keep
 harness_test(
     name = "gitleaks_version_test",
+    size = "small",
+    timeout = "short",
     src = "docker/githooks/gitleaks-version.test.sh",
     data = [
         "docker/githooks/private-names",

@@ -21,8 +21,6 @@
 # non-zero exits are hits (1) and a search that failed (2).
 #
 # Run from anywhere: .github/scripts/check-plugin-names.sh
-# CI runs it as //.github/scripts:check_plugin_names, and its tests as
-# //.github/scripts:check_plugin_names_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

@@ -64,7 +64,6 @@ refused() {
 install_hook() {
   case $1 in
     composed)
-      # Repoint only the installed Legion executable, as the Go wrapper harness does.
       sed "s|exec '/opt/legion/bin/legion'|exec '$scratch/bin/legion'|" \
         "$here/pre-push" > "$scratch/hooks/pre-push"
       if [[ -f $here/private-names ]]; then
@@ -116,7 +115,6 @@ check_many_known_refs() {
   git init -q --bare "$public"
   known=$(git rev-parse HEAD)
   git --git-dir="$public" fetch -q --no-tags "$PWD" HEAD
-  # Unrelated advertised tags must not grow the hook's revision arguments.
   {
     printf '# pack-refs with: sorted\n'
     for ((i = 1; i <= 25000; i++)); do
@@ -161,7 +159,6 @@ check_unavailable_promisor() (
   git commit -qam 'Left parent'
   left=$(git rev-parse HEAD)
 
-  # Only the merge itself is new to the destination, so a failed patch read cannot come from a parent commit.
   git push "$public" main:refs/heads/left side:refs/heads/right > "$push_log" 2>&1 || fail 'could not seed both parent refs'
   landed "$public" refs/heads/left "$left"
   landed "$public" refs/heads/right "$right"
@@ -190,7 +187,6 @@ check_unavailable_promisor() (
     fail 'the blobless clone already has the left parent blob'
   fi
 
-  # The scanner can log the Git read failure without a nonzero exit status.
   LC_ALL=C GIT_NO_LAZY_FETCH=0 gitleaks git --no-banner --no-color --redact --verbose --log-level=warn \
     --config="$PRIVATE_NAMES_GITLEAKS_CONFIG" --ignore-gitleaks-allow \
     --log-opts="--no-ext-diff --no-textconv --no-color --text --remerge-diff --no-walk $merge" . \
@@ -255,7 +251,6 @@ check_cold_conflict_resolution() (
   git config user.email fixture@example.invalid
   git config uploadpack.allowFilter true
 
-  # Spread conflicting blobs across loose-object shards so Git can reproduce the cold remerge.
   for side in base left right; do
     case $side in
       base) printf '%s\n' 'Original public line' > public.txt ;;
@@ -317,7 +312,6 @@ check_cold_conflict_resolution() (
 
     case $side in
       scan)
-        # The transport can request its own blobs. Check fetch scope independently of git push.
         printf 'refs/heads/cold-clean %s refs/heads/left %s\n' "$commit" "$left" |
           "$scratch/hooks/pre-push" "$public" "$public" > "$push_log" 2>&1 ||
           fail 'the hook refused the clean cold resolution'
@@ -388,8 +382,6 @@ check_live_proof() (
   git commit -qam zebracorn-fixture
   published=$(git rev-parse HEAD)
 
-  # Publish the commit with the term in the destination directly, with no tracking ref for it:
-  # only the hook's live lookup shows that the destination holds it.
   git --git-dir="$public" fetch -q "$PWD" refs/heads/prior:refs/heads/prior
   git push origin HEAD:refs/heads/reuse > "$push_log" 2>&1 || fail 'the already-public commit did not push'
   landed "$public" refs/heads/reuse "$published"
@@ -409,9 +401,6 @@ check_live_proof() (
   landed "$public" refs/heads/scratch "$base"
 )
 
-# A finding in a commit that a live branch reaches below its tip passes: the live lookup lists the
-# branch, and the walk from its tip shows the commit public. The destination gets the branch
-# directly, with no tracking ref for it here, so only the live lookup can prove it.
 check_live_history_proof() (
   local public=$scratch/live-history-$1/github.com/cybermonklabs/legion.git
   local planted tip
@@ -434,9 +423,6 @@ check_live_history_proof() (
     fail 'the push did not report its finding as public in the history of a live branch'
 )
 
-# A gitleaks that reports another version is refused before any scan, with the version to install:
-# the hook's metadata layout relies on how 8.30.1 cuts its input. The stand-in runs the real
-# gitleaks for every other command, so a hook that skipped the check would scan and push.
 check_wrong_gitleaks_version() (
   local public=$scratch/version-$1/github.com/cybermonklabs/legion.git stub=$scratch/version-bin-$1
   new_guarded_fixture "$scratch/version-source-$1" "$public"
@@ -481,7 +467,6 @@ check_five_cold_merges() (
   tip=$(git rev-parse HEAD)
   resolved=$(git rev-parse HEAD:note.txt)
   first_parent=$(git rev-parse HEAD^1:note.txt)
-  # The topic commit's patch reads the note's base version beside its own.
   base_note=$(git rev-parse topic^:note.txt)
   main_tip=$(git rev-parse main)
 
@@ -497,9 +482,6 @@ check_five_cold_merges() (
     if GIT_NO_LAZY_FETCH=1 git cat-file -e "$oid" > /dev/null 2>&1; then fail "cold clone already has $oid"; fi
   done
 
-  # Trace the hook alone so pack generation cannot add unrelated fetch requests. As a push to main,
-  # git's update line names main's tip, which leaves out main's own five commits; the topic commit
-  # is in the range.
   printf 'refs/heads/five %s refs/heads/main %s\n' "$tip" "$main_tip" |
     GIT_TRACE_PACKET="$trace" "$scratch/hooks/pre-push" guarded "$public" > "$push_log" 2>&1 ||
     fail 'the cold five-merge scan refused a clean push'
@@ -512,36 +494,25 @@ check_five_cold_merges() (
   landed "$public" refs/heads/topic "$tip"
 )
 
-# empty_commits <count>: <count> empty commits on the current branch.
 empty_commits() {
   local i
   for ((i = 1; i <= $1; i++)); do git commit -q --allow-empty -m "Wide commit $i"; done
 }
 
-# live_branch_lists <trace> <public>: how many times the hook listed the live branches of <public>,
-# read from the GIT_TRACE2_EVENT file <trace>.
 live_branch_lists() {
   grep -F '"event":"start"' "$1" |
     grep -cF ",\"ls-remote\",\"--symref\",\"$2\",\"HEAD\",\"refs/heads/*\"" || true
 }
 
-# live_branch_fetches <trace>: how many times the hook fetched a live branch's commits, read from
-# the GIT_TRACE2_EVENT file <trace>.
 live_branch_fetches() {
   grep -F '"event":"start"' "$1" | grep -F '"fetch"' | grep -cF '"--filter=tree:0"' || true
 }
 
-# patch_scanned <trace>: the commits whose patches gitleaks read (its `git log -p ... --no-walk`),
-# one a line and sorted, read from the GIT_TRACE2_EVENT file <trace>.
 patch_scanned() {
   grep -F '"event":"start"' "$1" | grep -F '"log","-p",' | grep -F '"--no-walk"' |
     grep -oE '"[0-9a-f]{40}"' | tr -d '"' | sort -u || true
 }
 
-# The hook runs its live lookup and its fetch of a live branch under timeout. This one, first on
-# PATH, refuses `git $REFUSE_GIT` as a remote that cannot be read does, and records that in
-# $REFUSED_GIT; the push itself still reaches the destination. Every other command runs under the
-# real timeout, $REAL_TIMEOUT.
 refusing_timeout=$scratch/refusing-timeout
 mkdir -p "$refusing_timeout"
 cat > "$refusing_timeout/timeout" <<'SH'
@@ -557,9 +528,6 @@ SH
 chmod +x "$refusing_timeout/timeout"
 real_timeout=$(command -v timeout) || fail 'no timeout on PATH'
 
-# A push of 33 commits, the fewest that start the live lookup. With every branch tip the lookup
-# reports held here, it leaves out the published side branch and the default branch, so only the
-# one new commit is scanned, and nothing is fetched.
 check_wide_range_narrows() (
   local public=$scratch/wide-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-trace-$1 tip
   new_guarded_fixture "$scratch/wide-source-$1" "$public"
@@ -584,9 +552,6 @@ check_wide_range_narrows() (
     fail "the wide push scanned $(patch_scanned "$trace" | wc -l) commits, not its one new commit"
 )
 
-# A branch the destination moved away from a commit with the term (stale), or deleted, keeps its
-# tracking ref here at that commit. The tracking ref hides nothing: the 34-commit push still scans
-# the commit and is refused.
 check_wide_range_gone_branch() (
   local public=$scratch/wide-gone-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-gone-trace-$1
   local base planted rewritten variant log
@@ -603,7 +568,6 @@ check_wide_range_gone_branch() (
     git push -q --no-verify origin "prior-$variant" > "$push_log" 2>&1 || fail "could not publish prior-$variant"
     case $variant in
       stale)
-        # The destination moves the branch to a newer commit without the term.
         rewritten=$(git commit-tree -p "$base" -m 'Rewrite prior' "$base^{tree}")
         git branch -f rewrite "$rewritten"
         git --git-dir="$public" fetch -q "$PWD" "+refs/heads/rewrite:refs/heads/prior-$variant"
@@ -633,10 +597,6 @@ check_wide_range_gone_branch() (
   done
 )
 
-# A live lookup that fails proves nothing. A side branch of 32 commits, the first with the term, is
-# published; a 34-commit push on top of it is refused at once while the lookup fails, with no
-# commit scanned, and pushes once the lookup works, which leaves the published side branch,
-# finding and all, out of the scan.
 check_wide_range_failed_lookup() (
   local public=$scratch/wide-lookup-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-lookup-trace-$1
   local refused_git=$scratch/wide-lookup-refused-$1 tip expected log
@@ -676,8 +636,6 @@ check_wide_range_failed_lookup() (
   [[ $(patch_scanned "$trace") == "$tip" ]] || fail 'the working lookup did not narrow the scan to the new commit'
 )
 
-# When this clone lacks the tip of the destination's default branch, the hook fetches that branch.
-# A failed fetch refuses even a clean push, and the same push goes through once the fetch works.
 check_wide_range_failed_fetch() (
   local public=$scratch/wide-fetch-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-fetch-trace-$1
   local refused_git=$scratch/wide-fetch-refused-$1 ahead tip
@@ -686,7 +644,6 @@ check_wide_range_failed_fetch() (
   git remote add origin "$public"
   empty_commits 32
   git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the fetch fixture'
-  # Someone else moves the destination's main ahead; this clone never sees that commit.
   ahead=$(git --git-dir="$public" -c user.name=Other -c user.email=other@example.invalid \
     commit-tree -p main -m 'Move main ahead' 'main^{tree}')
   git --git-dir="$public" update-ref refs/heads/main "$ahead"
@@ -718,7 +675,6 @@ check_early_hook_exit() {
     printf 'refs/heads/main %s refs/heads/fixture-%04d %040d\n' "$oid" "$i" 0
   done > "$scratch/large-update"
 
-  # Git ignores SIGPIPE when it runs a hook.
   if ! log=$(trap '' PIPE; LEGION_TEST_SKIP_INPUT=1 "$scratch/hooks/pre-push" unrelated "$other" \
     < "$scratch/large-update" 2>&1); then
     fail "early exit changed the hook's success: $log"

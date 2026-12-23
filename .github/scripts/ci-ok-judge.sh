@@ -28,8 +28,6 @@
 # needs keep that skip fails it the same way.
 #
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
-# DECISION, CHECK and WHY (the gate's outputs, empty off a pull request) and GITHUB_EVENT_NAME.
-# A NEEDS that is not one non-empty JSON object fails before anything is judged: an
 # empty NEEDS or an empty object would judge no job and pass, and any other such NEEDS gets the
 # same named error rather than a bare jq error.
 set -euo pipefail

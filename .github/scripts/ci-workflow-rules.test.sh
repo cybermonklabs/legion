@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tests for rules 12, 14 and 18 of check-workflow-files.sh: push conditions, cache save and
-# restore pairs, and the go test lines of results jobs.
-#
 # Each case builds a miniature repository and runs the real check-workflow-files.sh in it.
 #
 # It needs python3 with PyYAML.
