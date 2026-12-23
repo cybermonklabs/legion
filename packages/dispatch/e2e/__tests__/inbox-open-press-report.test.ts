@@ -89,6 +89,14 @@ const askReplies: readonly AskReplySeen[] = Array.from({ length: 335 }, (_, inde
 const askThreads: RecordedSeed["askThreads"] = {
   [rows["answered-ask"].row]: askReplies.map(({ id }) => id),
 };
+/** The text the seed wrote in each post of its threads: one paragraph of each turn's words, and
+ *  each reply of the long answered ask. */
+const texts: RecordedSeed["texts"] = Object.fromEntries([
+  ...Object.values(members)
+    .flat()
+    .map((id) => [id, [`Words of ${id}`]]),
+  ...askReplies.map(({ id, words }) => [id, [words]]),
+]);
 /** The reader's row of the ask before they read any reply of it, and after reading every one. */
 const unreadRow: ThreadRowSeen = {
   read_through: "2026-01-01T23:59:59Z",
@@ -167,7 +175,8 @@ function bodyEnd(row: string, at: number, generation = 1): MarkEndEntry {
 
 /** One press of `kind` whose page marked `context` (null: no mark), with its receiver's copy. A
  *  mark ends on its body's paint, and shows every turn it holds drawn with a closed fold over the
- *  rest, unless `changes` names what the page kept at it. */
+ *  rest, each in view with its byline and its body's one paragraph, the whole of the text the seed
+ *  wrote in it, unless `changes` names what the page kept at it. */
 function open(
   layout: Layout,
   kind: Kind,
@@ -184,6 +193,7 @@ function open(
   const inputAt = 1_000 + index * 2_000;
   const ms = typeof context?.duration_ms === "number" ? context.duration_ms : 0;
   const turns = (members[row.row] ?? []).slice(0, -1);
+  const words = (id: string) => `Words of ${id}`;
   const marked =
     changes.atMark !== undefined
       ? changes.atMark
@@ -199,11 +209,30 @@ function open(
               turns.map((id) => ({
                 created_at: "2026-01-02T00:00:00Z",
                 id,
-                words: `Words of ${id}`,
+                words: words(id),
               }))
             ),
             turns,
             visible: true,
+            holders: turns.flatMap((id) => [
+              {
+                part: "byline",
+                post: id,
+                question: false,
+                tag: "span",
+                whole: true,
+                words: "alice",
+              },
+              {
+                part: "markdown",
+                post: id,
+                question: false,
+                tag: "p",
+                whole: true,
+                words: words(id),
+              },
+            ]),
+            posts: turns.map((id) => ({ body: 1, id })),
           };
   const press: PressRecord = {
     atBound: null,
@@ -436,6 +465,7 @@ function judge(
     seed: {
       ...seedShape,
       askThreads: options.askThreads ?? askThreads,
+      texts,
       lists: options.lists ?? grownLists,
       members: options.members ?? members,
       size: options.size ?? "production",
@@ -829,6 +859,182 @@ for (const [kept, ending] of [
     ]);
   });
 }
+
+/** The issue comment thread's fifth first press, whose mark ended on a byline's paint with each
+ *  turn in view holding its byline alone (`bylinesAlone`), as a page that marked before it put the
+ *  turns' bodies in, or its byline and its body's paragraph, the whole of the text the seed wrote
+ *  in it. */
+function turnsAtMark(bylinesAlone: boolean): Open {
+  const { press, rum } = open("desktop", "issue-comment", "first", 4, native(108));
+  const { atMark } = press;
+  const thread = atMark?.thread;
+  if (atMark == null || thread == null) throw new Error("the fixture drew no thread");
+  const { turns } = atMark;
+  return {
+    press: {
+      ...press,
+      atMark: {
+        ...atMark,
+        ending: [
+          {
+            header: true,
+            holder: "byline",
+            identifier: "inbox-open:1:issue-comment-row:byline-1",
+            renderTime: markedAt,
+            tag: "span",
+            words: "alice",
+          },
+        ],
+        holders: turns.flatMap((id) => [
+          { part: "byline", post: id, question: false, tag: "span", whole: true, words: "alice" },
+          ...(bylinesAlone
+            ? []
+            : [
+                {
+                  part: "markdown",
+                  post: id,
+                  question: false,
+                  tag: "p",
+                  whole: true,
+                  words: `Words of ${id}`,
+                },
+              ]),
+        ]),
+        posts: turns.map((id) => ({ body: bylinesAlone ? 0 : 1, id })),
+        thread: bylinesAlone
+          ? { ...thread, replies: thread.replies.map((reply) => ({ ...reply, text: "" })) }
+          : thread,
+      },
+    },
+    rum,
+  };
+}
+
+test("a native mark whose turns in view held their bylines alone fails whole, though native readiness finds it ready", () => {
+  const judgement = judge(replace(caseOf("desktop", "issue-comment"), turnsAtMark(true)));
+
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    completeness: [],
+    native: "ready",
+    whole: { verdict: "short" },
+  });
+  expect(failed(judgement)).toEqual([
+    { gate: "whole", kind: "issue-comment", layout: "desktop", sequence: "first" },
+  ]);
+  expect(judgement.failures[0]?.detail).toBe(
+    "first-4 (root-1 in view held its byline alone; reply-1 in view held its byline alone)"
+  );
+});
+
+test("the same mark with each turn's body in view, the whole of the text the seed wrote in it, passes whole and keeps its time", () => {
+  const judgement = judge(replace(caseOf("desktop", "issue-comment"), turnsAtMark(false)));
+
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    ms: 108,
+    native: "ready",
+    whole: { verdict: "whole", why: [] },
+  });
+  expect(failed(judgement)).toEqual([]);
+  expect(judgement.verdict).toBe("pass");
+});
+
+test("a native mark that showed a paragraph short of its block's words, or one whose words grew after it went into the page, fails whole", () => {
+  const { press, rum } = turnsAtMark(false);
+  if (press.atMark?.holders === undefined) throw new Error("the fixture kept no holders");
+  const holders = press.atMark.holders.map((holder) =>
+    holder.post !== "root-1" || holder.part !== "markdown"
+      ? holder
+      : { ...holder, words: "Words of" }
+  );
+  const partial = { press: { ...press, atMark: { ...press.atMark, holders } }, rum };
+  const grown = {
+    press: {
+      ...press,
+      atMark: {
+        ...press.atMark,
+        holders: press.atMark.holders.map((holder) =>
+          holder.post === "reply-1" && holder.part === "markdown"
+            ? { ...holder, whole: false }
+            : holder
+        ),
+      },
+    },
+    rum,
+  };
+
+  expect(
+    judge(replace(caseOf("desktop", "issue-comment"), partial)).failures.map(({ detail }) => detail)
+  ).toEqual([`first-4 (p "Words of" of root-1 is not the whole of a block the seed wrote there)`]);
+  expect(
+    judge(replace(caseOf("desktop", "issue-comment"), grown)).failures.map(({ detail }) => detail)
+  ).toEqual([`first-4 (p "Words of reply-1" changed after it went into the page)`]);
+});
+
+/** The decision's fifth first press, whose mark held its question, its two seeded options and the
+ *  form's own Other row in view, the Other row holding `other`. */
+function askAtMark(other: string): Open {
+  const { press, rum } = open("desktop", "decision", "first", 4, native(108));
+  if (press.atMark == null) throw new Error("the fixture made no mark");
+  const holder = (part: "markdown" | "option", words: string) => ({
+    part,
+    post: null,
+    question: part === "markdown",
+    tag: part === "option" ? "span" : "p",
+    whole: true,
+    words,
+  });
+  const holders = [
+    holder("markdown", "Ship it?"),
+    holder("option", "Yes"),
+    holder("option", "No"),
+    holder("option", other),
+  ];
+  return { press: { ...press, atMark: { ...press.atMark, holders, posts: [] } }, rum };
+}
+
+test("a decision's mark whose options hold the seed's labels and the form's own Other row passes whole, and one whose Other row is cut short fails it", () => {
+  const shape = { texts: { ...texts, [rows.decision.row]: ["Ship it?", "Yes", "No"] } };
+  const decided = (other: string) =>
+    pressOf(
+      judge(replace(caseOf("desktop", "decision"), askAtMark(other)), { shape }),
+      "desktop",
+      "decision",
+      "first",
+      4
+    ).whole;
+
+  expect(decided("Other")).toEqual({ verdict: "whole", why: [] });
+  expect(decided("Othe")).toEqual({
+    verdict: "short",
+    why: [`span "Othe" of ${rows.decision.row} is not the whole of a block the seed wrote there`],
+  });
+});
+
+test("a native mark whose record kept no holders, or whose seed kept no texts, as ones made before they were kept, fails no gate and has unknown time", () => {
+  const { press, rum } = turnsAtMark(true);
+  if (press.atMark === null) throw new Error("the fixture made no mark");
+  const { holders: _holders, posts: _posts, ...atMark } = press.atMark;
+  const opens = replace(caseOf("desktop", "issue-comment"), { press: { ...press, atMark }, rum });
+
+  for (const [judgement, why] of [
+    [judge(opens), "the record kept no holders at the mark"],
+    [
+      judge(replace(caseOf("desktop", "issue-comment"), { press, rum }), {
+        shape: { texts: undefined },
+      }),
+      "the seed kept no texts",
+    ],
+  ] as const) {
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+      ms: null,
+      whole: { verdict: "unchecked", why: [why] },
+    });
+    expect(failed(judgement)).toEqual([]);
+    expect(
+      judgement.sequences.find(({ sequence }) => sequence === "first")?.counts.wholeUnchecked
+    ).toBe(why === "the seed kept no texts" ? 20 : 1);
+  }
+});
 
 test("a completed open with no mark fails the marks gate", () => {
   const judgement = judge(
@@ -1749,7 +1955,8 @@ for (const [document, end, anchored] of [
 }
 
 /** A press of the long answered ask whose mark found `view` of its thread, over the reader's
- *  unread row, with the context's read of the ask holding all 335 replies. */
+ *  unread row, with the context's read of the ask holding all 335 replies, and each reply in view
+ *  holding the whole of its text. */
 function askOpen(
   sequence: Sequence,
   index: number,
@@ -1757,9 +1964,28 @@ function askOpen(
   changes: Partial<PressRecord> = {}
 ): Open {
   const ms = 120 + index;
+  const said = new Map(askReplies.map(({ id, words }) => [id, words]));
+  const inView = view.replies.flatMap(({ id, inView: seen }) =>
+    id === null || !seen ? [] : [{ id, words: said.get(id) ?? "" }]
+  );
   return open("desktop", "answered-ask", sequence, index, native(ms), {
     askRead: { replies: askReplies },
-    atMark: { at: 1_000 + index * 2_000 + ms, folded: 0, thread: view, turns: [], visible: true },
+    atMark: {
+      at: 1_000 + index * 2_000 + ms,
+      folded: 0,
+      holders: inView.map(({ id, words }) => ({
+        part: "markdown",
+        post: id,
+        question: false,
+        tag: "p",
+        whole: true,
+        words,
+      })),
+      posts: inView.map(({ id }) => ({ body: 1, id })),
+      thread: view,
+      turns: [],
+      visible: true,
+    },
     threadRow: unreadRow,
     ...changes,
   });

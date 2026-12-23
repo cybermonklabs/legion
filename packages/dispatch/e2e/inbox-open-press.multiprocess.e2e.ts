@@ -34,14 +34,20 @@
  * `dispatch.inbox.open` mark the page makes, with what the selected result showed at that mark
  * (the RUM SDK's `addAction` is wrapped to note it, after the page computed the mark). What it
  * showed includes the element entries kept since navigation whose elements stood in view and
- * demanded there (`MARK_END_SCRIPT`), from which the report finds the element that ended the mark.
+ * demanded there (`MARK_END_SCRIPT`), from which the report finds the element that ended the mark,
+ * and every element of the open or of the result a holder kind names that stood in view and
+ * demanded there, tagged or not, painted or not, with all its words, whether it held them when it
+ * last went into the page, and the post it stands in, and each post of the result in view with how
+ * much of it besides its byline is in the page (`MARK_HOLDERS_SCRIPT`).
  * Where the result holds a thread, what it showed includes each reply drawn outside the fold
  * with its ID and the start of its text, the fold, and the stand-ins, pending bodies and raw
  * Markdown in view (`drawnThread`, `inbox-open-press-record.ts`). The driver keeps the ID of
  * every comment each comment read answered, each read of a thread (an ask, a comment thread, an
  * issue message or an Agent conversation), and, from each `GET /api/v1/me/replies`, the reader's
  * row of each seeded thread; `seed.json` holds the reply IDs of each answered ask, and of each
- * thread figure's row that names no members, as the API read them once seeded. A press that
+ * thread figure's row that names no members, as the API read them once seeded, and the words of
+ * each block of each post of each pressed row's thread and of each pressed ask's question and
+ * options, as alice's reads with display trees answered them then (`seedTexts`). A press that
  * reaches the bound keeps the pane's state and a screenshot.
  *
  * Every run keeps, from before each press until its record is read, the read-only record of the
@@ -74,14 +80,25 @@ import type {
   Response as PlaywrightResponse,
 } from "@playwright/test";
 import { RENDER_SOURCE } from "../web/src/lib/timing-contract";
-import { baseUrl, createArtifactComment, createComment, createMessage, getAsk } from "./api";
+import {
+  baseUrl,
+  createArtifactComment,
+  createComment,
+  createMessage,
+  getAsk,
+  getComment,
+  getMessage,
+  listAgentMessages,
+} from "./api";
 import { responseAttributionHeader } from "./harness-processes";
 import {
   type AfterEstimate,
   type AskThreadSeen,
+  askOfRow,
   BOUND_MS,
   type BoundEvidence,
   type BuildSide,
+  COMMENT_KINDS,
   COMMENT_READ,
   DRAWN_THREAD_SCRIPT,
   deferredResponseBody,
@@ -97,6 +114,7 @@ import {
   type LayoutMoveRecord,
   type LayoutMoveRecorder,
   MARK_END_SCRIPT,
+  MARK_HOLDERS_SCRIPT,
   MARK_PRESSED_SINCE_SCRIPT,
   type MarkEndEntry,
   type Mode,
@@ -122,6 +140,7 @@ import {
   readProxyBody,
   type SeedSize,
   type Sequence,
+  seededTextsOf,
   THREAD_FIGURE_KINDS,
   type ThreadRowSeen,
   type ThreadView,
@@ -134,7 +153,7 @@ import {
   restoreReaderMarks,
   seedInboxOpenPress,
 } from "./inbox-open-press-seed";
-import { asSession, replyRowId } from "./inbox-threads";
+import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { pause } from "./issue-layout-seed-support";
 import { sql } from "./psql";
 import { test } from "./test";
@@ -223,6 +242,8 @@ declare global {
     };
     /** Installed by `MARK_END_SCRIPT`, from the page's navigation. */
     __markEnd: () => MarkEndEntry[];
+    /** Installed by `MARK_HOLDERS_SCRIPT`, from the page's navigation. */
+    __markHolders: (target: string) => Pick<ResultSnapshot, "holders" | "posts">;
     /** Installed by `LAYOUT_MOVE_SCRIPT`, in every run. */
     __layoutMoveRecord: LayoutMoveRecorder;
     __probe:
@@ -360,7 +381,11 @@ function instrument(measureJson: boolean): void {
             atMark:
               state.target === null
                 ? null
-                : { ...window.__snapshot(state.target, true), ending: window.__markEnd() },
+                : {
+                    ...window.__snapshot(state.target, true),
+                    ending: window.__markEnd(),
+                    ...window.__markHolders(state.target),
+                  },
             context: JSON.parse(JSON.stringify(context ?? {})),
           });
         }
@@ -547,6 +572,7 @@ async function openSession(
   await context.addInitScript({ content: RESULT_SHOWN_SCRIPT });
   await context.addInitScript({ content: RESULT_COUNTS_SCRIPT });
   await context.addInitScript({ content: MARK_END_SCRIPT });
+  await context.addInitScript({ content: MARK_HOLDERS_SCRIPT });
   await context.addInitScript({ content: MARK_PRESSED_SINCE_SCRIPT });
   await context.addInitScript({ content: LAYOUT_MOVE_SCRIPT });
   if (probeSide !== null) {
@@ -1063,6 +1089,42 @@ async function leave(session: Session, seed: PressSeed, target: string): Promise
   await page.locator(seed.decoy.drawn).waitFor({ timeout: 60_000 });
 }
 
+/** What a read asks for to be answered as the page's reads are, with display trees. */
+const WITH_TREES = { headers: { "Dispatch-Trees": "1" } } as const;
+
+/** `RecordedSeed.texts` over the rows of `kinds`: each ask row's read, each comment thread's and
+ *  issue message's own read by its root, and alice's conversations with the session, of which it
+ *  keeps the Agent rows' messages alone, each read as alice with display trees (`seededTextsOf`). */
+async function seedTexts(
+  seed: PressSeed,
+  kinds: readonly PressKind[]
+): Promise<Record<string, string[]>> {
+  const texts: [string, string[]][] = [];
+  for (const kind of kinds) {
+    for (const row of new Set(seed.rows[kind].map(({ row }) => row))) {
+      const ask = askOfRow(kind, row);
+      const root = seed.members[row]?.[0];
+      const body =
+        ask !== null
+          ? await getAsk(ask, WITH_TREES)
+          : root === undefined
+            ? undefined
+            : COMMENT_KINDS[kind]
+              ? await getComment(root, WITH_TREES)
+              : kind === "issue-message"
+                ? await getMessage(seed.issue, root, WITH_TREES)
+                : undefined;
+      if (body !== undefined) texts.push(...seededTextsOf(body));
+    }
+  }
+  if (kinds.includes("agent")) {
+    const agentPosts = new Set(seed.rows.agent.flatMap(({ row }) => seed.members[row] ?? []));
+    const conversations = await listAgentMessages(THREAD_SESSION.session_id, WITH_TREES);
+    texts.push(...seededTextsOf(conversations).filter(([id]) => agentPosts.has(id)));
+  }
+  return Object.fromEntries(texts);
+}
+
 test("the Inbox open press of each kind of row, recorded", async ({ browser }) => {
   test.skip(out === undefined, "only e2e/acceptance/inbox-open-press.sh runs this");
   if (out === undefined) return;
@@ -1096,6 +1158,7 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
         })
       )
     ),
+    texts: await seedTexts(seed, kinds),
   };
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "seed.json"), JSON.stringify(recorded, null, 1));
