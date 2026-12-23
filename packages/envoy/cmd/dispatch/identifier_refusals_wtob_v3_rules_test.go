@@ -2047,6 +2047,20 @@ func wtobV3TestWB36SearchPage(t *testing.T) {
 	wtobFxExpect(t, "another error after it", false, wtobFxAnswers(compareWToB, read(w, head+`page after "": status 500: R4LASTSEARCHAA`), wtobWB36Answer))
 	wtobV3ExpectNamed(t, "two pages where W has one", `B's text names 2 failed pages in B's words`,
 		wtobFxAnswers(compareWToB, read(w, head+`page after "": page after "": `+tail), wtobWB36Answer))
+
+	// A search page whose answer names a GraphQL error is in every build's words, which are B's for
+	// a failed page, beside the runs page each side names in its own words, as
+	// r4/last-error/repair-shrinks wrote it at H 3d119549 (run 20261223T061300Z-3d1195491db5-021c).
+	const searched = "reconcile merged pull requests: search merged pull requests: 1 of 1 installations failed: installation 1 (acme): search merged PRs for acme/deploy in [2026-12-20T22:47:54Z, 2026-12-20T23:47:55Z]: "
+	const runs = "; reconcile deploy workflow runs: list deploy workflow runs: .github/workflows/deploy.yaml workflow runs for acme/deploy in [2026-12-20T22:47:54Z, 2026-12-20T23:47:55Z]: "
+	const graphQL, runsTail = `page after "": R4P10CAL0REPAIRSHRINKS`, "status 422: R4P10CAL1REPAIRSHRINKS"
+	wRuns, bRuns := searched+graphQL+runs+"page 1 (after 3 attempts): "+runsTail, searched+graphQL+runs+"list workflow runs (page 1): "+runsTail
+	wtobFxExpect(t, "a GraphQL error's search page in every build's words beside the runs page", true, wtobFxAnswers(compareWToB, read(wRuns, bRuns), wtobWB36Answer))
+	wtobFxExpect(t, "the same text in the window row", true, wtobFxEffects(compareWToB, window(wRuns, bRuns), wtobWB36Answer))
+	wtobV3ExpectNamed(t, "every build's search words on B where W's text names no search page", `B's text names 1 failed pages in B's words`,
+		wtobFxAnswers(compareWToB, read(searched+"R4P10CAL0REPAIRSHRINKS"+runs+"page 1 (after 3 attempts): "+runsTail, bRuns), wtobWB36Answer))
+	wtobV3ExpectNamed(t, "another cursor in every build's search words", `B's failed page "Y3Vyc29y" is not W's page ""`,
+		wtobFxAnswers(compareWToB, read(wRuns, searched+`page after "Y3Vyc29y": R4P10CAL0REPAIRSHRINKS`+runs+"list workflow runs (page 1): "+runsTail), wtobWB36Answer))
 }
 
 // wtobV3TestWB36PullRequests holds WB-36's words for a pull request GitHub answered gone to the
