@@ -21,6 +21,7 @@ inductive Variant where
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
   | acceptsSelfPass
+  | releasesSlotOnRegisteredWait
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where
@@ -42,6 +43,23 @@ def restoreObligations (before after : State) : State :=
   { after with fleet := { after.fleet with engine := { after.fleet.engine with world := {
     after.fleet.engine.world with dispatch := { after.fleet.engine.world.dispatch with
       obligations := before.fleet.engine.world.dispatch.obligations } } } } }
+
+def releaseRegisteredSlot (s : State) (reservation : Admission.Reservation) : State :=
+  let w := s.fleet.engine.world
+  { s with fleet := { s.fleet with
+    occupied := s.fleet.occupied.filter (fun held => held != reservation)
+    engine := { s.fleet.engine with world := { w with daemon := { w.daemon with
+      slots := w.daemon.slots.filter (· != reservation.key.issue) } } } } }
+
+theorem releasedRegisteredSlotNotAdmitted (s : State) (reservation : Admission.Reservation)
+    (unique : ∀ other ∈ s.fleet.occupied, other.key.issue = reservation.key.issue →
+      other = reservation) :
+    ¬ (releaseRegisteredSlot s reservation).fleet.hasAdmittedSlot reservation.key := by
+  rintro ⟨other, held, key, _⟩
+  have kept := List.mem_filter.mp held
+  have same := unique other kept.1 (congrArg EscalationKey.issue key)
+  subst other
+  simpa using kept.2
 
 -- Original and mutant schedules use the same fleet states and events. Each
 -- alternative below replaces one rule at the point of the real event.
@@ -120,6 +138,19 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
   | losesStopRelease (s t : State) (id : Nat) (mutant : variant = .losesStopRelease)
       (actual : Step s .daemon (.base (.admission (.release id))) t) :
       MoveWith variant s .daemon (.base (.admission (.release id))) s
+  | releasesSlotOnRegisteredWait (s : State) (reservation : Admission.Reservation)
+      (mutant : variant = .releasesSlotOnRegisteredWait)
+      (registered : s.fleet.engine.world.openPersonWait reservation.key)
+      (authored : ∃ id ask, s.fleet.engine.world.daemon.personWaits reservation.key.issue = some id ∧
+        s.fleet.engine.world.agents.personWaitIntents reservation.key.issue = some id ∧
+        s.fleet.engine.world.dispatch.personAsks id = some ask ∧
+        s.fleet.engine.world.agents.personAskIntents id = some ask)
+      (current : s.current reservation.key) (held : reservation ∈ s.fleet.occupied)
+      (admitted : reservation.route = .alreadyWorking ∨
+        ∃ grant, s.fleet.grantReplies reservation.id = some (.committed grant))
+      (unique : ∀ other ∈ s.fleet.occupied, other.key.issue = reservation.key.issue → other = reservation) :
+      MoveWith variant s .daemon (.base (.admission (.release reservation.id)))
+        (releaseRegisteredSlot s reservation)
   | staleReleaseCompletion (s : State) (old current : Nat) (actor : ReleaseActor)
       (mutant : variant = .staleReleaseCompletion) (release : s.fleet.release = .active current)
       (recorded : s.releaseActor = some actor) (stale : old < current) :
