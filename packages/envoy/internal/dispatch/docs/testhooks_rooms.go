@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The test hooks let a test of several server processes (cmd/dispatch's multiprocess suite) see
-// and steer what one process's rooms do: which rooms it holds, how often a room failed, compacted
-// waiting for the document lock or was closed by the service, what another process's
-// notifications carried to its rooms, when the settlement resumption armed a document's
-// settlement, a room's persistence held back, and an agent's open write parked at a named point.
-// A service built without Deps.TestHooks holds none of this: s.hooks is nil, every seam below is a
-// nil check, and every exported hook answers ErrTestHooksOff.
-
 var (
 	// ErrTestHooksOff refuses a test hook on a service built without Deps.TestHooks.
 	ErrTestHooksOff = errors.New("document test hooks are off")
@@ -59,85 +51,24 @@ const (
 )
 
 type RoomCounters struct {
-	RoomFailures int64 `json:"room_failures"`
-	// LockWaitingCompactions counts the compactions of a failed room, the one compaction that
-	// waits for the document's lock rather than leaving a busy room for later
-	// (servicePersistenceAdapter.Compact).
-	LockWaitingCompactions int64 `json:"lock_waiting_compactions"`
-	// RoomCloses counts the rooms of the document the service closed (roomServer.closeHeld): a
-	// room whose stored history was replaced, a room of an issue that closed or reopened, a failed
-	// room's eviction, a room live at shutdown. ygo's retirement of an idle room is not the
-	// service's close and is not counted.
-	RoomCloses int64 `json:"room_closes"`
-	// NotifiedHead is the highest version of the document this process's room held every update
-	// through (roomCursor.heldThrough) after a catch-up that carried another process's
-	// notification (roomCatchUps.headNotified, changed) brought the room to the stored head or
-	// found it there; 0 before any. A notification's cause goes to the next catch-up of the room
-	// to start (roomCatchUps.request): the one its request queued, or another that started first,
-	// such as a sweep's. A catch-up that leaves the room to a later try - a try that reached no
-	// verdict, a look again for a room still loading, a replaced history the locked read did not
-	// confirm (roomCatchUps.closeReplaced) - carries its causes on the same way, and one that found
-	// no room while ygo was loading one leaves them to the catch-up that room's instance schedules
-	// (keepForLoadingRoom). A room instance's start (schedule) and its retries raise neither this
-	// nor SweptHead, except where they carry such a cause.
-	NotifiedHead int64 `json:"notified_head"`
-	// SweptHead is NotifiedHead for the sweep each LISTEN that stands runs (roomCatchUps.sweep):
-	// what carries a change whose notification was sent while this process's listener had no
-	// connection, and so reached nobody here. A catch-up that carries both causes raises both.
-	SweptHead int64 `json:"swept_head"`
-	// ListenStands counts the LISTENs this process's listener has stood up, each followed by the
-	// sweep (roomSync.connected): the first as room sync starts, and one more for each redial. It
-	// is the process's count, the same whatever the document.
-	ListenStands int64 `json:"listen_stands"`
-	// NotifiedIssueCloses counts the notifications that the document's issue closed or reopened
-	// which this process's issue-open lane applied to the document (issueOpenChanged), each of
-	// which closes its room of the document when one is resident here (setRoomIssueOpen). The
-	// recheck after a LISTEN (recheckResidentIssues) and the append gate's close of a room whose
-	// append it refused (refuseClosedIssueAppend) are not counted.
-	NotifiedIssueCloses int64 `json:"notified_issue_closes"`
-	// RecheckedIssueCloses counts the closes of this process's room of the document that the
-	// recheck after a LISTEN made (recheckResidentIssues, setRoomIssueOpen), each for an issue
-	// that closed or reopened while the room's record still held its earlier state: what carries
-	// a close or a reopen whose notification was sent while this process's listener had no
-	// connection, and so reached nobody here. A recheck that finds the record matching the issue
-	// closes nothing and is not counted.
-	RecheckedIssueCloses int64 `json:"rechecked_issue_closes"`
-	// RelayedAwareness is, per awareness client, what this process's rooms of the document took
-	// of that client from another process's notification (awarenessRelay.received, touched): a
-	// state each time a room added or updated the client, a removal each time it took the client
-	// away. An entry a room dropped as stale changed nothing and is not counted, and nor is a
-	// change a room made itself - a local peer's frame or departure - except one: Expired counts
-	// a room's removal, with no notification, of a client it had taken a state of from another
-	// process: its expiry of that client (awarenessExpiry), or a local peer's frame that removes
-	// it. It is empty, never nil, in what RoomCounters answers.
-	RelayedAwareness map[uint64]RelayedAwarenessChanges `json:"relayed_awareness"`
-	// SettlementResumptions holds the time of each settlement-resumption pass of this process that
-	// armed the document's owed settlement (resumeOwedSettlements), on the service's clock, oldest
-	// first.
-	SettlementResumptions []time.Time `json:"settlement_resumptions"`
-	// AwarenessClients is how many client entries this process's room of the document holds now
-	// - the clients present and the tombstones of the ones that left, whoever sent them - which
-	// is what maxAwarenessClientsPerRoom bounds. It is 0 when no room of the document is
-	// resident here. Unlike the counters above it is a gauge, read as the hook answers.
-	AwarenessClients int `json:"awareness_clients"`
-	// FlushReleasedHolds counts the holds of the document's appends that another process's flush
-	// query ended before their duration ran out (HoldRoomPersistenceUntilFlush): each such query
-	// read the room's not-yet-stored updates while the hold still kept them unstored.
-	FlushReleasedHolds int64 `json:"flush_released_holds"`
+	RoomFailures           int64                              `json:"room_failures"`
+	LockWaitingCompactions int64                              `json:"lock_waiting_compactions"`
+	RoomCloses             int64                              `json:"room_closes"`
+	NotifiedHead           int64                              `json:"notified_head"`
+	SweptHead              int64                              `json:"swept_head"`
+	ListenStands           int64                              `json:"listen_stands"`
+	NotifiedIssueCloses    int64                              `json:"notified_issue_closes"`
+	RecheckedIssueCloses   int64                              `json:"rechecked_issue_closes"`
+	RelayedAwareness       map[uint64]RelayedAwarenessChanges `json:"relayed_awareness"`
+	SettlementResumptions  []time.Time                        `json:"settlement_resumptions"`
+	AwarenessClients       int                                `json:"awareness_clients"`
+	FlushReleasedHolds     int64                              `json:"flush_released_holds"`
 }
 
 type RelayedAwarenessChanges struct {
-	States int64 `json:"states"`
-	// Removals counts the times a room took the client away.
+	States   int64 `json:"states"`
 	Removals int64 `json:"removals"`
-	// Expired counts the times a room took the client away with no notification, after taking a
-	// state of it from another process's: the room's expiry of a client it stopped hearing from
-	// (awarenessExpiry), or a frame of a local peer that removes the client, which ygo applies for
-	// any client a peer names (a browser's provider sends such a removal once its own timeout for
-	// the client passes). A room's closes and its peers' departures remove only this process's own
-	// clients. It is what carries a removal whose notification was sent while this process's
-	// listener had no connection, and so reached nobody here.
-	Expired int64 `json:"expired"`
+	Expired  int64 `json:"expired"`
 }
 
 type awarenessChange int
@@ -149,37 +80,18 @@ const (
 )
 
 type testHooks struct {
-	mu       sync.Mutex
-	counters map[string]*RoomCounters
-	// listenStands is RoomCounters.ListenStands, the process's own count.
-	listenStands int64
-	// catchUpCauses holds, for each room, the causes the next catch-up of the room to start takes
-	// on (roomCatchUps.catchUpFor, carryCatchUpCause): those of the requests made since the last
-	// one started (roomCatchUps.request), and those of a catch-up that left the room to a later try
-	// - a retry (armRetry), a look again (takeLoading), a catch-up asked again in place of a close
-	// (closeReplaced).
+	mu            sync.Mutex
+	counters      map[string]*RoomCounters
+	listenStands  int64
 	catchUpCauses map[string]catchUpCause
-	// forLoads holds, for each room ygo is loading, the causes of a catch-up that found no room
-	// before the load started the room's instance, and the load's record they wait for
-	// (keepForLoadingRoom). A catch-up a request queues takes them on while that record is still
-	// the room's: the one the load's instance schedules (roomCatchUps.schedule), or one a
-	// notification asks for while it loads. Once the load has ended without an instance, its
-	// record is gone or a later load's stands, and the catch-up drops them (takeKeptForLoad): no
-	// catch-up they asked for carries the change to the next room.
-	forLoads map[string]keptForLoad
-	// holds is, per document, the time until which its rooms' appends of browser updates wait.
-	holds map[string]time.Time
-	// flushHolds is, per document whose hold another process's flush query ends
-	// (HoldRoomPersistenceUntilFlush), the channel that query closes (releaseFlushHold).
+	forLoads      map[string]keptForLoad
+	holds         map[string]time.Time
 	flushHolds    map[string]chan struct{}
 	pauses        map[livePauseKey]*livePause
 	recoveryHolds map[string]func()
-	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
-	taskProgress *taskProgressWorker
+	taskProgress  *taskProgressWorker
 }
 
-// keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
-// (keepForLoadingRoom): the load's record (roomLoad), held weakly, and the catch-up's causes.
 type keptForLoad struct {
 	load  weak.Pointer[roomLoad]
 	cause catchUpCause
@@ -190,8 +102,6 @@ type livePauseKey struct {
 	point      LiveWritePausePoint
 }
 
-// livePause is one armed pause: the first write to reach its point parks there (parked closes)
-// until the test releases it (released closes).
 type livePause struct {
 	taken    bool
 	parked   chan struct{}
@@ -312,9 +222,6 @@ func (s *Service) RoomCounters(artifactID string) (RoomCounters, error) {
 	return counted, nil
 }
 
-// heldAwarenessClients is how many client entries this process's room of artifactID holds now,
-// the tombstones of the clients that left included: the clients a full awareness update of the
-// room encodes. A document with no room here holds none.
 func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 	aw, resident := s.srv.GetAwareness(artifactID)
 	if !resident {
@@ -359,9 +266,6 @@ func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time
 	return nil
 }
 
-// releaseFlushHold ends the hold HoldRoomPersistenceUntilFlush put on artifactID's appends, for
-// the flush query from another process that has just read the room's not-yet-stored updates, and
-// counts it (RoomCounters.FlushReleasedHolds) where the hold's duration had not run out first.
 func (h *testHooks) releaseFlushHold(artifactID string) {
 	if h == nil {
 		return
@@ -507,16 +411,6 @@ func (h *testHooks) takeCatchUpCauses(room string) catchUpCause {
 	return cause
 }
 
-// keepForLoadingRoom keeps cause, the causes of a catch-up of room that found no room, for the
-// load of room ygo is running (forLoads), where ygo holds a room of room (Service.roomHeld): ygo
-// hands out no document of a room it is still loading, and a load that had scheduled its
-// instance's catch-up (keepInstance, roomCatchUps.schedule) would have been looked for again
-// (takeLoading), so that catch-up is still to come. The load is named by the record it began
-// before it read the store (beginRoomLoad). The catch-up the load's instance schedules takes cause
-// on (takeKeptForLoad), and carries it through its own look again while ygo has not published the
-// room, so it records the heads this catch-up would have. A room ygo does not hold has gone, and
-// cause goes with it; so does cause where no load's record stands yet, since that load reads the
-// store after this. Without the hooks it keeps nothing and asks ygo nothing.
 func (h *testHooks) keepForLoadingRoom(s *Service, room string, cause catchUpCause) {
 	if h == nil || cause == catchUpAsked || !s.roomHeld(room) {
 		return
@@ -536,12 +430,6 @@ func (h *testHooks) keepForLoadingRoom(s *Service, room string, cause catchUpCau
 	h.forLoads[room] = kept
 }
 
-// takeKeptForLoad takes room's causes kept for a load (keepForLoadingRoom) out of forLoads, and
-// returns them while that load's record is still the room's (Service.roomLoads): the load is the
-// one whose instance this catch-up catches up, or it is still loading. A load that ended without
-// an instance dropped its record (failRoomLoad, onLoadDocument), or ygo dropped its room and the
-// next load's record replaced it (beginRoomLoad): that load's causes go then, carried by no
-// catch-up of the room that follows.
 func (h *testHooks) takeKeptForLoad(s *Service, room string) catchUpCause {
 	if h == nil {
 		return catchUpAsked
@@ -586,10 +474,6 @@ func (h *testHooks) countRecheckedIssueClose(artifactID string) {
 	h.countersLocked(artifactID).RecheckedIssueCloses++
 }
 
-// countAwarenessChange counts change, which a room of artifactID's awareness made to client
-// (RoomCounters.RelayedAwareness). A removal the room made itself counts, as Expired, only for a
-// client the hooks have counted a relayed state of: the room's expiry of that client, or a local
-// peer's frame that removes it. This process's own clients take no entry.
 func (h *testHooks) countAwarenessChange(artifactID string, client uint64, change awarenessChange) {
 	if h == nil {
 		return
@@ -636,8 +520,6 @@ func (h *testHooks) countersLocked(artifactID string) *RoomCounters {
 	return counters
 }
 
-// awaitPersistenceHold waits out a hold HoldRoomPersistence or HoldRoomPersistenceUntilFlush put
-// on artifactID's appends, until the flush query that ends the latter, or until ctx ends.
 func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string) {
 	if h == nil {
 		return
@@ -659,9 +541,6 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	}
 }
 
-// parkLiveWrite parks the calling write of artifactID at point when a pause is armed there and
-// no write has taken it yet, until the test releases it, and logs the park and the release to
-// logger, the writing service's (logTo).
 func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) {
 	if h == nil {
 		return

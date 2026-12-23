@@ -34,14 +34,12 @@ type nativeFollowRig struct {
 	follower *nativeFollower
 	idle     chan int64
 	finished chan struct{}
-	result   nativeFollowRun // published by closing finished
+	result   nativeFollowRun
 }
 
 func newNativeFollowRig(t *testing.T, initial []byte) *nativeFollowRig {
 	t.Helper()
 	ctx := t.Context()
-	// This is only a hang guard. All synchronization below waits for notification,
-	// callback, or temporary-EOF facts, never for elapsed time.
 	if deadline, ok := t.Deadline(); ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-time.Second))
@@ -95,7 +93,7 @@ func (r *nativeFollowRig) start(t *testing.T, labels []string, onWrite func([]by
 	}()
 	t.Cleanup(func() {
 		r.cancel()
-		<-r.finished // includes the cancellation callback's join
+		<-r.finished
 	})
 }
 
@@ -124,10 +122,8 @@ func (r *nativeFollowRig) finish(t *testing.T) nativeFollowRun {
 		select {
 		case <-r.finished:
 			return r.result
-		case <-r.idle: // acknowledge any stale queued filesystem notification
+		case <-r.idle:
 		case <-r.ctx.Done():
-			// Cancellation is an expected result in some rows. The goroutine must
-			// return and join its owned resources, not wait for control stdin EOF.
 			<-r.finished
 			return r.result
 		}
@@ -146,7 +142,7 @@ func TestNativeFollowPreservesFramingAndCompletion(t *testing.T) {
 			}
 			r := newNativeFollowRig(t, nil)
 			r.start(t, labels, nil)
-			r.awaitOffset(t, 0) // watch is installed before the first producer write
+			r.awaitOffset(t, 0)
 			written := 0
 			for _, size := range []int{1, 7, 19, 103, 4093} {
 				end := min(written+size, len(data))
@@ -160,7 +156,6 @@ func TestNativeFollowPreservesFramingAndCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.awaitOffset(t, int64(len(data)))
-			// Closing the data writer is NOT producer completion (IN_CLOSE_WRITE).
 			if err := r.writer.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -298,7 +293,6 @@ func TestNativeFollowPreservesFramingAndCompletion(t *testing.T) {
 		if status := execute(t.Context(), args, &stdout, &stderr); status != 1 || stdout.Len() != 0 {
 			t.Fatalf("startup marker open: status %d, stdout %q, stderr %q", status, stdout.String(), stderr.String())
 		}
-		// A successful empty marker open must never turn the evidence file into its sink.
 		same := filepath.Join(dir, "same")
 		if err := os.WriteFile(same, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -320,7 +314,6 @@ func TestNativeFollowPreservesFramingAndCompletion(t *testing.T) {
 	})
 }
 
-// Two captured native failed events, the second with a distinct selected identity.
 func nativeQueuedFailures(t *testing.T) ([]byte, []byte) {
 	t.Helper()
 	for _, line := range bytes.Split(nativeFixture(t, "failure"), []byte("\n")) {
@@ -361,7 +354,6 @@ func TestNativeFollowStopsAtCancellation(t *testing.T) {
 		if !errors.Is(got.err, context.Canceled) || len(got.stdout) != 0 || len(records) != 1 || records[0].Label != "//:fail_test" {
 			t.Fatalf("post-cutoff evidence/output: %+v, records %+v", got, records)
 		}
-		// The caller still owns its control fd after follow has joined and returned.
 		if _, err := r.control.Stat(); err != nil {
 			t.Fatalf("follow closed shared stdin: %v", err)
 		}
@@ -428,8 +420,6 @@ func TestNativeFollowRefusesFileInvalidation(t *testing.T) {
 			}
 			r := newNativeFollowRig(t, initial)
 			if kind == "overflow" {
-				// Inject the exact kernel record at the nonblocking notification-read
-				// seam, without depending on a machine's inotify queue-size limit.
 				original := r.follower.readNotify
 				injected := false
 				r.follower.readNotify = func(p []byte) (int, error) {
@@ -493,7 +483,6 @@ func TestNativeFollowRefusesFileInvalidation(t *testing.T) {
 		r := newNativeFollowRig(t, data[:half])
 		r.start(t, labels, nil)
 		r.awaitOffset(t, int64(half))
-		// Every sibling name shares the BEP name's prefix, but none is the BEP entry.
 		sibling, renamed, subdir := r.path+".sibling", r.path+".renamed", r.path+".d"
 		for _, step := range []func() error{
 			func() error { return os.WriteFile(sibling, data, 0o600) },
@@ -501,16 +490,12 @@ func TestNativeFollowRefusesFileInvalidation(t *testing.T) {
 			func() error { return os.Remove(renamed) },
 			func() error { return os.Mkdir(subdir, 0o700) },
 			func() error { return os.Remove(subdir) },
-			// Metadata change of the followed inode, whose path still names it.
 			func() error { return os.Chmod(r.path, 0o640) },
 		} {
 			if err := step(); err != nil {
 				t.Fatal(err)
 			}
 		}
-		// Hard-link aliases are not benign here: under gVisor, unlinking an alias
-		// removes the file watch even while the BEP path still names its original
-		// inode. That real watch loss must be incomplete, as the rows below require.
 		if _, err := r.writer.Write(data[half:]); err != nil {
 			t.Fatal(err)
 		}
@@ -557,8 +542,6 @@ func TestNativeFollowRefusesFileInvalidation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Do not call notify.Fd(): it changes the owned pollable fd to
-				// blocking mode. Remove the actual watch without changing its mode.
 				var removeErr error
 				if err := raw.Control(func(fd uintptr) {
 					_, removeErr = syscall.InotifyRmWatch(int(fd), uint32(wd))
@@ -568,8 +551,6 @@ func TestNativeFollowRefusesFileInvalidation(t *testing.T) {
 				if removeErr != nil {
 					t.Fatal(removeErr)
 				}
-				// Control stdin remains open. IN_IGNORED must itself wake and end
-				// observation, never rearm the watch or wait for producer completion.
 				got := r.finish(t)
 				var report nativeReport
 				if err := json.Unmarshal(got.stdout, &report); err != nil {

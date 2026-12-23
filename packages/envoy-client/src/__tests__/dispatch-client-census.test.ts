@@ -6,16 +6,6 @@ import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
-// Every POST or PATCH the `dispatch` command makes carries one key, but those `UNKEYED` names
-// with why, and every read, PUT or DELETE carries none, because every request DispatchClient makes
-// goes through its one request function. This drives every method of the class through a
-// recording fetch, so a method added later that reaches Dispatch any other way - its own fetch,
-// the global one, a POST or a PATCH without the key - fails here, as does a method that `CALLS`
-// (dispatch-client-calls.ts) leaves out. The fetch answers a write as Dispatch does, behind its
-// keyed layer: the route's least answer, naming the write's key back, which every write reads as
-// its answer.
-
-/** The methods whose POST or PATCH carries no `Idempotency-Key`, each with why. */
 const NO_REQUEST_KEY_REASON =
   "its read-only route declares NoRequestKey, so Dispatch neither stores nor replays its answer";
 const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
@@ -26,11 +16,9 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 };
 
 test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH keyed and answered", async () => {
-  // Every method of the class: a method `CALLS` leaves out, or names that the class lacks, fails.
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
-  /** Each write call that did not end in the answer Dispatch gave it, with what it ended in. */
   const unanswered: { readonly name: string; readonly error: string }[] = [];
   try {
     for (const [name, call] of Object.entries(CALLS)) {
@@ -82,7 +70,6 @@ test("every DispatchClient method reaches Dispatch through its one request funct
   } finally {
     global.mockRestore();
   }
-  // One key per write call: no two calls shared one, and the writes are many.
   expect(new Set(keys).size).toBe(keys.length);
   expect(keys.length).toBeGreaterThan(20);
 });

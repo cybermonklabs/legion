@@ -48,7 +48,6 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 		if err != nil {
 			return fmt.Errorf("patches %s: %w", refuse.Path(p), err)
 		}
-		// Only index headers are inspected here. Git parses and applies the diff itself.
 		section, indexed := false, false
 		for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 			if bytes.HasPrefix(line, []byte("diff --git ")) {
