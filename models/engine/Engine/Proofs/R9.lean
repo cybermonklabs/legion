@@ -49,3 +49,4 @@ import Engine.Proofs.R9.WakeAnswerSource
 import Engine.Proofs.R9.LateDrainGrantPrefix
 import Engine.Proofs.R9.LateDrainCausal
 import Engine.Proofs.R9.WakeCurrentFrame
+import Engine.Proofs.R9.WorkerRetention
