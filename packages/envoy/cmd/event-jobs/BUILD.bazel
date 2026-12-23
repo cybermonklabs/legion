@@ -68,7 +68,7 @@ go_test(
 [
     go_test_part(
         name = name,
-        timeout = "moderate",
+        deadline = 120,
         of = "event-jobs_test",
         args = [
             "-test.run",
@@ -78,6 +78,7 @@ go_test(
             "clickhouse",
             "nats_event_store",
         ],
+        size = "medium",
         tags = [
             "resources:memory:1500",
         ],

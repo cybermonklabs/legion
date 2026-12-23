@@ -54,7 +54,7 @@ go_tagged_test(
         "//bazel/clickhouse:wget",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
     ],
-    deadline = 300,
+    deadline = 180,
     env = {
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",

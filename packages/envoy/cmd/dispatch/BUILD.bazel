@@ -928,7 +928,7 @@ go_test_part(
         anchored(EVENT_STORE),
     ],
     data = _DISPATCH_TEST_DATA,
-    deadline = 1800,
+    deadline = 180,
     env = {
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
@@ -937,6 +937,7 @@ go_test_part(
         "nats_event_store",
         "postgres",
     ],
+    size = "medium",
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a

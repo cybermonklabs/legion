@@ -1078,7 +1078,7 @@ go_test_part(
         anchored(EVENT_STORE),
     ],
     data = _LISTENER_TEST_DATA,
-    deadline = 1800,
+    deadline = 180,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
@@ -1086,6 +1086,7 @@ go_test_part(
         "clickhouse",
         "nats_event_store",
     ],
+    size = "medium",
 )
 
 # These guards read the listener's dependency graph with go list -deps, which they run with the

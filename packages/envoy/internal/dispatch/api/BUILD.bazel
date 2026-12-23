@@ -587,7 +587,7 @@ go_test_part(
         anchored(BOARD_TELEMETRY),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 900,
+    deadline = 150,
     env = _API_ENV,
     services = [
         "clickhouse",
@@ -595,6 +595,7 @@ go_test_part(
         "postgres",
     ],
     shared = True,
+    size = "medium",
     tags = [
         "resources:memory:5500",
     ],

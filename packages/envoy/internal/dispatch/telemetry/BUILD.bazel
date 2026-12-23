@@ -150,20 +150,21 @@ CONTAINER_PARTS = {
     ],
 }
 
-# The parts that need more than telemetry_test's timeout: the stored timeline's case, which waits
-# out the refresh's margin at each step (274 to 462 s on a dev box), long (900 s); the volume case,
-# eternal (3,600 s).
+# The regular parts took at most 205.2 s in an uncached native run. Give the shorter
+# parts less time. The volume part took 451.8 s and needs a large test's budget.
 # keep
-CONTAINER_PART_TIMEOUTS = {
-    "telemetry_containers_timeline_refresh_test": "long",
-    "telemetry_containers_timeline_volume_test": "eternal",
+_PART_BUDGETS = {
+    "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_issue_prs_test": ("small", 60),
+    "telemetry_containers_prerequisite_edges_test": ("medium", 120),
+    "telemetry_containers_project_deploys_test": ("medium", 120),
+    "telemetry_containers_timeline_volume_test": ("large", 840),
 }
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
 # packages/envoy/scripts/telemetry-rig.sh --replicas 2 runs, each list a part of its own below.
-# TestNoLoss holds both servers down for 5 minutes on top of its 1,150 messages, two server starts
-# and a reader's kill, and TestNoLossCICases waits out the CI stream's 2-minute duplicate window,
-# so each part has a deadline of 30 minutes rather than the long timeout.
+# TestNoLoss holds both servers down for five minutes. The replica diagnostics
+# measured 471.9 s for that part and less than 261 s for each of the other two.
 # keep
 TWO_REPLICA_PARTS = {
     "telemetry_containers_no_loss_test": [
@@ -279,9 +280,7 @@ filegroup(
 [
     go_test_part(
         name = name,
-        # A part CONTAINER_PART_TIMEOUTS names takes its timeout from there; every other part gets
-        # None, the test's default.
-        timeout = CONTAINER_PART_TIMEOUTS.get(name),
+        deadline = _PART_BUDGETS.get(name, ("medium", 300))[1],
         of = "telemetry_test",
         args = [
             "-test.run",
@@ -292,6 +291,7 @@ filegroup(
             "clickhouse_volume" if name == "telemetry_containers_timeline_volume_test" else "clickhouse",
             "nats_event_store",
         ],
+        size = _PART_BUDGETS.get(name, ("medium", 300))[0],
         tags = [
             "resources:memory:1500",
         ],
@@ -311,11 +311,12 @@ filegroup(
             anchored(cases),
         ],
         data = ["REFERENCE.md"],
-        deadline = 1800,
+        deadline = 840 if name == "telemetry_containers_no_loss_test" else 480,
         services = [
             "clickhouse_replicas",
             "nats_event_store",
         ],
+        size = "large",
         tags = [
             "resources:memory:3000",
         ],
