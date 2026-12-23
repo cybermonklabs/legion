@@ -61,6 +61,7 @@ import (
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	t.Run("owner", func(t *testing.T) {
+		t.Parallel()
 		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
@@ -73,6 +74,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	})
 
 	t.Run("default", func(t *testing.T) {
+		t.Parallel()
 		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
@@ -85,6 +87,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	})
 
 	t.Run("shares", func(t *testing.T) {
+		t.Parallel()
 		declared := planningExperiment(config.ExperimentRandom, "")
 		issues := tenIssuesUnder(t, []config.Experiment{declared})
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
@@ -119,6 +122,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	// the engine draws from experiment.CryptoSource, and so does admission, which draws with the
 	// engine's source; the comparison fails on the first issue the two disagree on.
 	t.Run("children", func(t *testing.T) {
+		t.Parallel()
 		declared := planningExperiment(config.ExperimentRandom, "")
 		issues := childrenUnder(t, declared)
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
@@ -128,6 +132,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	})
 
 	t.Run("control-no-experiment", func(t *testing.T) {
+		t.Parallel()
 		issues := tenIssuesUnder(t, nil)
 		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
 		if err == nil {

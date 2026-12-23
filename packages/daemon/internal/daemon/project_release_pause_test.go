@@ -247,15 +247,23 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
 	answers := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}, AnswerRelease: true}
-	rig := newIdleRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, configure: pauseReleaseConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{
+		configure: func(cfg *config.Config) {
+			pauseReleaseConfiguration(cfg)
+			cfg.WorkerWakeBurst = 2
+		},
+		releaseTiming: projectReleaseTiming{reread: idleRigTick},
+		Clock:         supervise.RealClock{},
+	},
 		idleRigSeed{name: "waiting", roles: implementer, plan: &answers},
 		idleRigSeed{name: "clean", roles: implementer, plan: &idleRigPlan{TakeTurn: true}})
 	legion := buildLegion(t)
-	rig.launchAll()
+	rig.launchIssues(rig.issues...)
 	waiting := rig.issue("waiting")
 	token := rig.token(waiting)
-	idleRigEventually(t, "the waiting role's first turn to end", func() bool {
-		return rig.api.claim(token).LastTurnEnd != nil
+	clean := rig.issue("clean")
+	idleRigEventually(t, "both roles' first turns to end", func() bool {
+		return rig.api.claim(token).LastTurnEnd != nil && rig.api.claim(rig.token(clean)).LastTurnEnd != nil
 	})
 	working := answers
 	working.Background = []string{"async-job"}

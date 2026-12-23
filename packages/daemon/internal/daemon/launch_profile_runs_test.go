@@ -38,6 +38,7 @@ import (
 func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch with no setting", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.wantProfileAnswers("the planner's launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
@@ -46,6 +47,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 1})
 	})
 	t.Run("a relaunch keeps its session and run", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.restart()
@@ -59,6 +61,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	})
 	for _, refused := range []int{0, 1} {
 		t.Run(fmt.Sprintf("%d refused tries before a held launch", refused), func(t *testing.T) {
+			t.Parallel()
 			r := newProfileRig(t, nil)
 			planner, first := r.plannerTakes()
 			release := r.holdResumes(refused)
@@ -81,6 +84,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		})
 	}
 	t.Run("a legacy Claude Code transcript starts a fresh rebuilt session", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		oldSession := planner.session
@@ -105,6 +109,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	// is held until the split has ended planning attempt 1 not knowing its calls. Once it lands, the
 	// daemon counts it into that record (supervision.countLateFinal).
 	t.Run("a profile split counts the ended launch's final totals kept after it", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		kept := make(chan struct{})
@@ -138,6 +143,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
 	t.Run("a Claude Code migration survives a crash before its locator write", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		oldSession := planner.session
@@ -182,6 +188,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
 	t.Run("an unknown final preserves a rebuilt Claude Code transcript", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		session := planner.session
@@ -211,6 +218,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
 	t.Run("a process dies before registration or ready", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		planner.exit(true)
@@ -225,6 +233,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", unknown: true})
 	})
 	t.Run("a launch's final totals before its locator write", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		release := r.holdResumes(0)
@@ -242,6 +251,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
 	})
 	t.Run("a stored launch from before profile recording stays unknown", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.restartWith(func() { r.asTheReleaseBefore(planner.token, first) })

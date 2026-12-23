@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -34,14 +35,25 @@ func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, token
 	return r.awaitSettled(ctx, tokens, false, r.stopDeadline(run), refused)
 }
 
+func (r *projectReleaser) settlementClock() clock.Clock {
+	if r.settleOnBoundClock {
+		return r.boundClock
+	}
+	return clock.Real()
+}
+
 // stopDeadline is when the release stops waiting for a stop it asks now to be stored: the stop
 // timeout after the later of now and the bound. The machine holds a suspension that reaches a
 // claim in a turn until the turn ends or until the deadline the release names, its bound
 // (holdSuspension), so a role or the controller whose turn is still allowed to run is waited for,
 // and the runtime's stop of the process takes up to the stop timeout after that.
 func (r *projectReleaser) stopDeadline(run *releaseRun) time.Time {
-	from := time.Now()
-	if bound := r.wallBound(run.bound); bound.After(from) {
+	from := r.settlementClock().Now()
+	bound := run.bound
+	if !r.settleOnBoundClock {
+		bound = r.wallBound(bound)
+	}
+	if bound.After(from) {
 		from = bound
 	}
 	return from.Add(r.stopTimeout)
@@ -107,11 +119,21 @@ func requestSuspend(ctx context.Context, m *supervise.Machine, token claim.Token
 // require its stored row to confirm settlement.
 func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token, byOperator bool, until time.Time,
 	refused *refusals) map[claim.Token]string {
+	if len(tokens) == 0 {
+		return nil
+	}
+	settleClock := r.settlementClock()
+	var deadline <-chan time.Time
+	if r.settleOnBoundClock {
+		timer := settleClock.NewTimer(until.Sub(settleClock.Now()))
+		defer timer.Stop()
+		deadline = timer.C()
+	}
 	// stored holds, for each claim the store was read holding settled, how its machine stood at
 	// that reading (claimStanding): while it stands so, the row the machine owes is written.
 	stored := map[claim.Token]string{}
 	for {
-		last := !time.Now().Before(until) || ctx.Err() != nil
+		last := !settleClock.Now().Before(until) || ctx.Err() != nil
 		pending := map[claim.Token]string{}
 		var settled []supervise.Claim
 		unsettled := map[claim.Token]supervise.Claim{}
@@ -151,9 +173,13 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 			if len(unsettled) == 0 {
 				wait = r.reread
 			}
+			if deadline == nil {
+				wait = min(wait, time.Until(until))
+			}
 			select {
 			case <-ctx.Done():
-			case <-time.After(min(wait, time.Until(until))):
+			case <-deadline:
+			case <-time.After(wait):
 			}
 			continue
 		}
