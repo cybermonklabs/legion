@@ -79,9 +79,11 @@ YAML
 # A stand-in bazel: `bazel query --output=<output> --query_file=<file>`, answered from $STANDIN.
 set -euo pipefail
 expression=""
+explicit_only=false
 for arg in "$@"; do
   case "$arg" in
     --query_file=*) expression=$(cat "${arg#--query_file=}") ;;
+    --noimplicit_deps) explicit_only=true ;;
   esac
 done
 printf '%s\n' "$expression" >> "$STANDIN/queries"
@@ -95,7 +97,11 @@ case $expression in
   *'deps(labels(data, '*)
     label=${expression#*labels(data, }
     label=${label%%[ )]*}
-    cat "$STANDIN/data/${label//[\/:]/_}" ;;
+    data="$STANDIN/data/${label//[\/:]/_}"
+    cat "$data"
+    if [[ $explicit_only == false && -f "$data.implicit" ]]; then
+      cat "$data.implicit"
+    fi ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
 esac
 SH
@@ -2690,6 +2696,16 @@ image_data "$root" //docker:image docker/Dockerfile .dockerignore package.json p
   packages/app/src/index.ts packages/app/src/deep/nested.ts packages/app/BUILD.bazel
 run_check "$root"
 check "data that hold it pass" "$(is "$status" 0)"
+
+echo "case: image data do not include implicit analysis tools"
+root=$(fixture image-target-implicit-tool)
+printf '%s\n' //image:nogo.go > "$root/.standin/data/__image_image.implicit"
+run_check "$root"
+check "a source reachable only through an implicit tool edge does not count as image data" "$(is "$status" 0)"
+printf '%s\n' //image:nogo.go >> "$root/.standin/data/__image_image"
+run_check "$root"
+check "the same source still fails when explicitly declared as image data" "$(is "$status" 1)"
+check "the diagnostic names the extra input" "$(contains "$out" 'holds image/nogo.go in its data')"
 
 echo "case: args this check cannot read are refused, not passed over"
 root=$(fixture image-target-unreadable)
