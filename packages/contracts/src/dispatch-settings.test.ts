@@ -27,6 +27,14 @@ const OMITTED: Record<string, string> = {
     "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
   "GET /api/v1/credentials/capabilities":
     "Relays the broker's RFC 8414 capabilities, not a setting owned by Dispatch.",
+  "GET /api/v1/projects/{key}/access":
+    "Who sees the project, the access record its owners and administrators manage; access control, not a setting.",
+  "PUT /api/v1/projects/{key}/access":
+    "Writes who sees the project, the access record its owners and administrators manage; access control, not a setting.",
+  "PUT /api/v1/projects/{key}/access/persons/{email}":
+    "Grants one person sight of the project; access control, not a setting.",
+  "DELETE /api/v1/projects/{key}/access/persons/{email}":
+    "Removes one person's sight of the project; access control, not a setting.",
 };
 
 const OMITTED_V2: Record<string, string> = {
@@ -47,6 +55,12 @@ const OMITTED_V2: Record<string, string> = {
     "Searches related issues without writing a setting.",
   "POST /api/v2/projects/{key}/legion-outages":
     "The daemon's outage report, an operational publication rather than a setting.",
+  "PUT /api/v2/projects/{key}/access":
+    "Writes who sees the project, the access record its owners and administrators manage; access control, not a setting.",
+  "PUT /api/v2/projects/{key}/access/persons/{email}":
+    "Grants one person sight of the project; access control, not a setting.",
+  "DELETE /api/v2/projects/{key}/access/persons/{email}":
+    "Removes one person's sight of the project; access control, not a setting.",
 };
 
 // Project v2 combines these v1 writes; listing with the default-assignee option is its read twin.

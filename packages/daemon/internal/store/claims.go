@@ -75,7 +75,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
-	c.boot_token_hash, c.capability_hash, c.uncertain_streak, c.last_start_row, c.serving_generation,
+	c.boot_token_hash, c.capability_hash, c.terminal_capability_hash, c.terminal_capability_generation,
+	c.uncertain_streak, c.last_start_row, c.serving_generation,
 	c.given_entry, c.served_entry, c.role_entries, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
 	c.handshake_confirmed_at, c.serving_check_look, c.serving_check_opened_at, c.serving_retro_run,
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation,
@@ -740,14 +741,15 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, step_suspended, launch_failure_times, readmissions,
 		retired_at_write_mark, stopped_at, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation, wake_place, answered_model, start_obligation)
+		start_owed_since, process_ended_incarnation, start_owed_generation, wake_place, answered_model, start_obligation,
+		terminal_capability_hash, terminal_capability_generation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
-		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb)
+		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb, $95, $96)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -771,6 +773,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		boot_token_hash = case when claims.boot_token_hash is not distinct from excluded.boot_token_hash
 			then claims.boot_token_hash else excluded.boot_token_hash end,
 		capability_hash = excluded.capability_hash, uncertain_streak = excluded.uncertain_streak,
+		terminal_capability_hash = excluded.terminal_capability_hash,
+		terminal_capability_generation = excluded.terminal_capability_generation,
 		last_start_row = excluded.last_start_row,
 		-- The number outbox_write_mark_seq hands this write, taken on the transition into
 		-- retired and left alone by every other write (this function's doc).
@@ -922,7 +926,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, wakePlace,
-		answeredModel, startObligation,
+		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1840,12 +1844,14 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		endedTurnClosed, turnBefore                          *time.Time
 		startOwed                                            *time.Time
 		wakePlace, answeredModel                             []byte
+		terminalCapabilityGeneration                         int64
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
 		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &c.LeakCheckCause,
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
-		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.UncertainStreak,
+		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.TerminalCapabilityHash, &terminalCapabilityGeneration,
+		&c.UncertainStreak,
 		&c.LastStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
 		&c.Handshake.Entry, &handshakeGeneration, &handshakeQueued, &handshakeConfirmed,
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
@@ -1877,6 +1883,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim: %w", err)
 	}
+	c.TerminalCapabilityGeneration = uint64(terminalCapabilityGeneration)
 	c.WorkRevision = supervise.WorkRevision(workRevision)
 	c.CompletedPhase.Revision = supervise.WorkRevision(completionRevision)
 	if len(wakePlace) != 0 {

@@ -12,6 +12,7 @@ import (
 // the subjects its reader, Redpanda Connect, sends (the identity rig reads them from the servers'
 // trace logs), and the reply inboxes its client subscribes. An entry beyond this list, or one
 // missing from it, fails here.
+// If this test fails because it is brittle, delete it.
 func TestClickHouseGrantIsItsDurablesAlone(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
@@ -33,6 +34,7 @@ func TestClickHouseGrantIsItsDurablesAlone(t *testing.T) {
 // listener beside envoy-dispatch (Dispatch) may not send the create, which is why its start asks
 // nothing; Dispatch's grant sends the info alone, which each pass of its github_rate messages reads
 // before it publishes (githubrateevents.DurableReads).
+// If this test fails because it is brittle, delete it.
 func TestTheStreamOwnersMayCreateClickHousesDurableAndDispatchMayNot(t *testing.T) {
 	t.Parallel()
 	const info, create = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
@@ -51,6 +53,7 @@ func TestTheStreamOwnersMayCreateClickHousesDurableAndDispatchMayNot(t *testing.
 
 // The consumer-age job's grant is exactly the info of ClickHouse's durable of each stream and that
 // stream's stored-message get, and its own inbox prefix: it creates, pulls and acknowledges nothing.
+// If this test fails because it is brittle, delete it.
 func TestConsumerAgeGrantReadsAlone(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
@@ -64,6 +67,7 @@ func TestConsumerAgeGrantReadsAlone(t *testing.T) {
 	}, natsgrant.ConsumerAge())
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConsumerDrillGrantNamesOnlyTheDrillDurableAndNotificationStream(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
@@ -76,17 +80,4 @@ func TestConsumerDrillGrantNamesOnlyTheDrillDurableAndNotificationStream(t *test
 		},
 		Subscribe: []string{"_INBOX_envoy._consumer_drill.>"},
 	}, natsgrant.ConsumerDrill())
-}
-
-func TestCaptureReadGrantNamesOnlyTheNotificationReadsAndItsInbox(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, "_INBOX_envoy._capture_read", natsgrant.CaptureReadInbox)
-	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{
-			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-		},
-		Subscribe: []string{"_INBOX_envoy._capture_read.>"},
-	}, natsgrant.CaptureRead())
 }

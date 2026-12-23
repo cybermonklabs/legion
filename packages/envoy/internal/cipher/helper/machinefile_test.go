@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/machinefile_test.go
-
 package helper
 
 import (
@@ -65,8 +63,6 @@ func TestTheMachineFileRoundTripsAndIsPrivate(t *testing.T) {
 		t.Fatalf("machine file directory mode %o; want 700", mode)
 	}
 
-	// A save that fails after writing part of the new file: the old file is still the login, and
-	// the error says why without the temporary file's path.
 	replacement := testMachineFile(t, "cred-2", "refresh-2")
 	failing := func(f *os.File, data []byte) (int, error) {
 		n, _ := f.Write(data[:len(data)/2])

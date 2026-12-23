@@ -30,11 +30,6 @@ test("takes the key an unconfirmed send named, ahead of the target", async () =>
   expect(() => parseSendArguments(["--idempotency-key"])).toThrow()
 })
 
-// h2 (the review of 2fa6fbf7cf): a resend carries ENVOY_URL as it was set, and the scrub of held
-// secrets takes out only a held value of 10 characters or more, so a URL whose user info is
-// shorter printed whole. A URL setting prints only where it is a plain http(s) URL with no place
-// a credential can sit (`isCleanUrl`), as every client names a configured URL; otherwise no
-// command is printed, and no part of the URL.
 test("a resend whose URL setting carries user info of any length prints no command", () => {
   const resend = {
     script: "envoy-send.ts",
@@ -59,16 +54,10 @@ test("a resend whose URL setting carries user info of any length prints no comma
   })
 })
 
-/** The zsh this row runs the resend command under: `LEGION_TEST_ZSH`, else the one on PATH.
- *  CI's `test-arm64` leg installs one (`.github/actions/install-zsh`), so there a missing zsh
- *  fails the row rather than skipping it. */
 const zsh = process.env["LEGION_TEST_ZSH"] ?? Bun.which("zsh")
 
-/** The directory of each row's stand-in `bun`, removed after the row (`temporaryDirectories`). */
 const standInBunDirectory = temporaryDirectories("resend-bun")
 
-/** A stand-in `bun` that writes the ENVOY_CONFIG_FILE it was given and then its arguments, each
- *  ended by a NUL, so the row reads back exactly what the shell handed it. */
 function standInBun(): string {
   const bin = standInBunDirectory()
   writeFileSync(join(bin, "bun"), `#!/bin/sh\nprintf '%s\\0' "$ENVOY_CONFIG_FILE" "$@"\n`)
@@ -76,8 +65,6 @@ function standInBun(): string {
   return bin
 }
 
-/** Words each shell would expand or split if they stood bare: zsh's `=word`, quotes, command
- *  substitution, history, a leading dash, a tilde, globs, a line break, an empty message. */
 const AWKWARD = [
   "=ls",
   "=",
@@ -123,16 +110,10 @@ async function sameWordsUnder(shell: string, argv: (command: string) => string[]
   }
 }
 
-// F7 (the review of 215510405b): the printed command must give the resend exactly the words the
-// send had, under bash and under zsh alike. A bare leading `=` is read by zsh's EQUALS option as a
-// command's path (`=ls` becomes `/usr/bin/ls`), so it is quoted.
 test("the resend command gives the same words under bash", async () => {
   await sameWordsUnder("bash", (command) => ["bash", "-c", command])
 }, 20_000)
 
-// Skipped, and reported as skipped, where no zsh is found, except on GitHub Actions
-// (`GITHUB_ACTIONS`), whose job installs one, so there a missing zsh fails the row. `CI` is no
-// such sign: an agent's tool shell sets `CI=true` on a dev box with no zsh.
 test.skipIf(zsh === null && process.env["GITHUB_ACTIONS"] !== "true")(
   "the resend command gives the same words under zsh",
   async () => {

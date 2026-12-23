@@ -104,6 +104,43 @@ test(
   rowLimit("short", "short", "short")
 );
 
+test(
+  "the Bazel visual run passes the seed and projects to Node without calling Docker",
+  async () => {
+    const dir = mkdtempSync(join(stubs, "bazel-"));
+    const nodeArgs = join(dir, "node-args");
+    const dockerArgs = join(dir, "docker-args");
+    writeFileSync(
+      join(dir, "node"),
+      '#!/bin/sh\nprintf "%s\\n" "$DISPATCH_E2E_VISUAL_SEED" "$@" > "$STUB_NODE_ARGS"\nexit 23\n',
+      { mode: 0o755 }
+    );
+    const run = await visualRun(0, ["--bazel", "--output", "test-shots"], {
+      PATH: `${dir}:${stubs}:/usr/bin:/bin`,
+      PLAYWRIGHT_BROWSERS_PATH: dir,
+      STUB_DOCKER_ARGS: dockerArgs,
+      STUB_NODE_ARGS: nodeArgs,
+    });
+    expect(run.code, run.stderr).toBe(23);
+    expect(existsSync(dockerArgs)).toBe(false);
+    const [seed, ...args] = readFileSync(nodeArgs, "utf8").trim().split("\n");
+    expect(seed).toMatch(/\/dispatch-visual-seed\.\d+\.json$/);
+    expect(args).toEqual([
+      "--require",
+      "./e2e/tools/module-timing-preload.cjs",
+      "node_modules/@playwright/test/cli.js",
+      "test",
+      "--config",
+      "e2e/playwright.config.ts",
+      "--project=visual",
+      "--project=visual-phone",
+      "--output",
+      "test-shots",
+    ]);
+  },
+  rowLimit("short")
+);
+
 /** A tree of its own holding the script and the library source it builds, with its root's
  *  node_modules/.bun made by `store`, and the path of its packages/dispatch. */
 function treeWithStore(store: (bun: string) => void): string {

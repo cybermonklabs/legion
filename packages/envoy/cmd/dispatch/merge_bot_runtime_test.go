@@ -384,9 +384,11 @@ func runtimeLandTestedHeads(t *testing.T) {
 }
 
 // runtimeLandOpenGatesOnly runs the real process while the ruleset does not require Legion
-// verification: only a head whose issue published an open gate is grouped, staged and merged.
+// verification: a Legion pull request whose issue published a closed gate is not grouped, staged or
+// merged beside a head the gate does not hold. #2 is on its issue's Legion branch, the pull request
+// whose gate the bot reads.
 func runtimeLandOpenGatesOnly(t *testing.T) {
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", Members: 2, Gates: map[int]bool{1: true, 2: false}})
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", Members: 2, Gates: map[int]bool{1: true, 2: false}, LegionBranches: map[int]bool{2: true}})
 	var group mergebot.Group
 	testwait.Until(t, "both heads to be judged", func() (withOutput[string], bool) {
 		g, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)

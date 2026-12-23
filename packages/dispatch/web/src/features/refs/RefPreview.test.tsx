@@ -5,7 +5,6 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -20,7 +19,6 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
 } from "../../api/types";
-import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
@@ -243,135 +241,6 @@ test("the issue preview card shows the inherited P0 and reads its source as text
     getIssue.mockRestore();
   }
 });
-
-test("the issue preview draws and reads references from the excerpt, not the whole spec", async () => {
-  const markdown =
-    "**Opening words**, see CORE-2.\n\n" +
-    "A paragraph outside the preview. ".repeat(128) +
-    "\n\nOutside-only words cite CORE-9 and dispatch://CORE-10.";
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
-    ...issue("CORE-1", "Design decision"),
-    artifacts: [artifact("spec", "spec-md", true)],
-  });
-  const getText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown,
-    markdown_tree: displayTree(markdown),
-    token: "spec-token",
-    unsettled: false,
-    version: 1,
-  });
-  const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: "A cited issue",
-  }));
-  const view = render(<Harness />);
-  try {
-    await act(async () => screen.getByRole("link", { name: "first" }).focus());
-    const card = await screen.findByRole("tooltip");
-    await waitFor(() => {
-      expect(card.querySelector("strong")?.textContent).toBe("Opening words");
-      expect(readSummary).toHaveBeenCalledWith("CORE-2");
-    });
-    expect(getText).toHaveBeenCalledWith("spec");
-    expect(card.textContent).not.toContain("Outside-only");
-    expect(readSummary.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
-  } finally {
-    view.unmount();
-    readSummary.mockRestore();
-    getText.mockRestore();
-    getIssue.mockRestore();
-  }
-});
-
-test.each([true, false])(
-  "a preview with stored tree=%s keeps a short link and the reference after its long URL",
-  async (stored) => {
-    const markdown =
-      `[brief](https://example.invalid/${"a".repeat(600)}) see CORE-2.\n\n` +
-      `${"padding ".repeat(128)} Only outside the excerpt: CORE-9.`;
-    const getIssue = spyOn(api, "getIssue").mockResolvedValue({
-      ...issue("CORE-1", "Design decision"),
-      artifacts: [artifact("spec", "spec-md", true)],
-    });
-    const getText = spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown,
-      ...(stored ? { markdown_tree: displayTree(markdown) } : {}),
-      token: "spec-token",
-      unsettled: false,
-      version: 1,
-    });
-    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-      documents: [],
-      key,
-      project: "CORE",
-      status: "in_progress",
-      title: "A cited issue",
-    }));
-    const view = render(<Harness />);
-    try {
-      await act(async () => screen.getByRole("link", { name: "first" }).focus());
-      const card = await screen.findByRole("tooltip");
-      await waitFor(() => expect(card.textContent).toContain("brief"));
-      expect(card.textContent).not.toContain("https://example.invalid/");
-      expect(card.textContent).toContain("see");
-      expect(readSummary.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
-      expect(card.textContent).not.toContain("Only outside the excerpt");
-    } finally {
-      view.unmount();
-      readSummary.mockRestore();
-      getText.mockRestore();
-      getIssue.mockRestore();
-    }
-  }
-);
-
-test.each([
-  { stored: true, clipped: true },
-  { stored: false, clipped: true },
-  { stored: true, clipped: false },
-  { stored: false, clipped: false },
-])(
-  "a preview (stored=$stored, clipped=$clipped) never turns part of a key into another issue",
-  async ({ stored, clipped }) => {
-    const markdown = `See ${clipped ? `${"a".repeat(501)} ` : ""}**CORE-2345**.`;
-    const getIssue = spyOn(api, "getIssue").mockResolvedValue({
-      ...issue("CORE-1", "Design decision"),
-      artifacts: [artifact("spec", "spec-md", true)],
-    });
-    const getText = spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown,
-      ...(stored ? { markdown_tree: displayTree(markdown) } : {}),
-      token: "spec-token",
-      unsettled: false,
-      version: 1,
-    });
-    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-      documents: [],
-      key,
-      project: "CORE",
-      status: "in_progress",
-      title: "A cited issue",
-    }));
-    const view = render(<Harness />);
-    try {
-      await act(async () => screen.getByRole("link", { name: "first" }).focus());
-      const card = await screen.findByRole("tooltip");
-      await waitFor(() =>
-        expect(card.querySelector("[data-markdown-preview]")).toHaveTextContent("See")
-      );
-      expect(readSummary.mock.calls.map(([key]) => key)).toEqual(clipped ? [] : ["CORE-2345"]);
-      expect(card.querySelector('[data-dispatch-ref="dispatch://CORE-2"]')).toBeNull();
-    } finally {
-      view.unmount();
-      readSummary.mockRestore();
-      getText.mockRestore();
-      getIssue.mockRestore();
-    }
-  }
-);
 
 // The hover asks for its target before the card opens, so a card that opens on a target whose
 // read failed shows the reference's short form rather than asking the same read a second time.

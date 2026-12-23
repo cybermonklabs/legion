@@ -1643,10 +1643,11 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 // Dispatch's dedicated route, under the key of the effect that raised it, so a retry replays or
 // recovers Dispatch's first answer and never opens a second issue; a join that comes after its
 // item ended is answered ended and posts nothing. Dispatch's 503 OUTAGE_NOT_READY (an end before
-// its join, a second item while one is open), a credential answer and an outage are retried. The
-// router's 404 of a Dispatch older than the route (waitsForTheRoute) is a wait. A refusal Dispatch
-// makes for good, KEY_REUSED among them, ends the row with a line that names it (permanentRefusal,
-// finishRefused).
+// its join, a second item while one is open), a credential answer, 403 ISSUE_CREATE_SCOPE_REQUIRED
+// (an outage issue the deployment has not granted the project, whose key Dispatch releases) and
+// an outage are retried. The router's 404 of a Dispatch older than the route (waitsForTheRoute)
+// is a wait. A refusal Dispatch makes for good, KEY_REUSED among them, ends the row with a line
+// that names it (permanentRefusal, finishRefused).
 func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error {
 	if outage.Action == "end" {
 		return r.dispatch.OutageEnd(ctx, outage.Project, outage.Item, outage.Effect)
@@ -2951,7 +2952,7 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
 		if task.Attesters != nil {
 			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
@@ -2978,6 +2979,7 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 	if payload.Step != "" {
 		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
 		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+			TaskBlockID: payload.TaskBlockID, AttesterBlockID: payload.AttesterBlockID,
 			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
 		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}

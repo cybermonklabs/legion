@@ -2321,6 +2321,7 @@ type ArtifactHumanEditedEventPayload struct {
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
 	ID            string                `json:"id"`
+	BlockID       string                `json:"block_id,omitempty"`
 	Type          string                `json:"type"`
 	From          int                   `json:"from"`
 	To            int                   `json:"to"`
@@ -3496,13 +3497,26 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string 
 	return commentID + ":" + target + ":" + mentionMode
 }
 
+// MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
+// under, <message>:<mode>. It is scoped to the message and the mode and stable across every
+// attempt of that pair, so a retry of a send that already landed repeats the key of the one that
+// landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in
+// packages/contracts); the listener scopes it further by recipient, which is what lets a role's
+// new holder still be reached. A direct message's writer, a broadcast copy's, a Retry's and the
+// outbox's adoption of an attempt an older build left all spell it through this one function, as
+// D2 asks of them (dispatch://INFRA-7343, plan v9).
+func MessageIdempotencyKey(messageID, mode string) string {
+	return messageID + ":" + mode
+}
+
 // DeliveryClaimLapse is the lease on a pending delivery attempt (a comment_deliveries or
 // message_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
-// records its outcome. The API's claim transactions and mention sender and the outbox's mention
-// rule read it through the delivery predicates below, so they agree on it: each predicate reads it
-// as DeliveryClaimLapseInterval. Go-side reads of the lease - the mention sender's claim refresh
-// period, the outbox's unnamedForwardBound - read this constant itself.
+// records its outcome. The API's writers and claim transactions, its relay, and the outbox's
+// mention rule read it through the delivery predicates below, so they agree on it: each predicate
+// reads it as DeliveryClaimLapseInterval. Go-side reads of the lease - the outbox's renewal of the
+// claims of pending intents (intentClaimRenewEvery, a sixth of it) and its unnamedForwardBound -
+// read this constant itself.
 const DeliveryClaimLapse = time.Minute
 
 // DeliveryClaimLapseSetting is the database setting DeliveryClaimLapseInterval reads first.
@@ -3608,24 +3622,12 @@ var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + Deli
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
 // after it. A claim only moves forward, and another sender takes one only once the claim on the
 // row has lapsed (DeliveryClaimFreeSQL), so the claim it writes is more than a lease past every
-// claim the row carried before it, param among them; and the mention sender writes a claim again
-// only while the one it names is live (refreshMentionClaims in internal/dispatch/api), so each of
-// its own is less than a lease past the one before. A claim inside the lease after param is
-// therefore its holder's own, whether or not param is still live - a refresh that wrote the row
-// just before param lapsed leaves it the holder's. The mention sender's bound sends read it beside
-// DeliveryClaimFreeSQL (claimCommentDeliveryAttempt), with the claim it recorded as param: each
-// holds a claim from the moment its attempt was committed, so the attempt its lane finally sends is
-// claimed, and claimed by it. So does its re-read of a claim a refresh whose answer was lost may
-// have written (rereadMentionClaims).
+// claim the row carried before it, param among them. A claim inside the lease after param is
+// therefore its holder's own, whether or not param is still live. The delivery sweep's settle of
+// a superseded attempt reads it beside DeliveryClaimFreeSQL (supersedeCommentDelivery in
+// internal/dispatch/api), with the claim it recorded as param.
 func DeliveryClaimSinceSQL(param string) string {
 	return `(claimed_at >= ` + param + ` and claimed_at < ` + param + ` + ` + DeliveryClaimLapseInterval + `)`
-}
-
-// DeliveryClaimLiveSQL is true of the claim param names while it is live: written less than
-// DeliveryClaimLapse ago. The mention sender's refresh writes a claim again only while the one it
-// names is (refreshMentionClaims in internal/dispatch/api), so it never revives a lapsed one.
-func DeliveryClaimLiveSQL(param string) string {
-	return `(` + param + ` > now() - ` + DeliveryClaimLapseInterval + `)`
 }
 
 // mentionLaterAttemptSQL is true of the comment_deliveries row named row when a later attempt of
@@ -3674,10 +3676,24 @@ func MentionAttemptIsTheMentionsSQL(row string) string {
 	return `(` + MentionAttemptStandsSQL(row) + ` and ` + row + `.created_at > now() - ` + MentionSweepWindowInterval + `)`
 }
 
-// deliveryClaimFreeSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that reads
-// the attempts of the same target beside it and so must qualify its columns.
-func deliveryClaimFreeSQL(row string) string {
+// DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
+// reads the attempts of the same target beside it and so must qualify its columns.
+func DeliveryClaimFreeRowSQL(row string) string {
 	return `(` + row + `.claimed_at is null or ` + row + `.claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+}
+
+// OwedMessageAttemptSQL is true of an owed attempt of a targeted message, read as the row named
+// row, with windowSeconds the statement's parameter holding contracts.DeliveryDuplicateWindow in
+// seconds: its message's latest attempt, pending, held by no sender, opened more than
+// DeliveryClaimLapse ago and less than that duplicate window ago. The delivery sweep's reads, the
+// outbox's adoption of an attempt a build before the delivery intents left, and the test that
+// reads what an older build's sweep would take all spell it here, so none of them can come to a
+// different answer about which attempt is owed (dispatch://INFRA-7343).
+func OwedMessageAttemptSQL(row, windowSeconds string) string {
+	return `(` + row + `.state = 'pending' and ` + DeliveryClaimFreeRowSQL(row) + `
+			  and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `
+			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
+			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
 }
 
 // mentionAttemptPastClaimLapseSQL is true of a pending attempt that is the mention's
@@ -3689,28 +3705,32 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 		` and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `)`
 }
 
-// OwedMentionAttemptSQL is true of a pending attempt the delivery sweep sends now: the mention's,
-// created at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no
-// sender, so an attempt its own process opened is left to that process for its first minute. The
-// sweep reads it, and the outbox counts it resumed beside every other pending attempt past that
-// same lease that is not abandoned, which it cannot tell from it (MentionResumedSQL).
+// OwedMentionAttemptSQL is true of a pending attempt the relay sends now: the mention's, created
+// at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no sender, so an
+// attempt its own process opened is left to that process for its first minute. An attempt a build
+// before the delivery intents left with no intent of its own is adopted by the outbox's intent
+// pass, which gives it the intent the relay sends it under (adoptOldBuildAttempts in
+// internal/dispatch/outbox); the delivery sweep's settle passes read it too, and the outbox counts
+// it resumed beside every other pending attempt past that same lease that is not abandoned, which
+// it cannot tell from it (MentionResumedSQL).
 func OwedMentionAttemptSQL(row string) string {
-	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + deliveryClaimFreeSQL(row) + `)`
+	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was
 // created more than DeliveryClaimLapse ago - the lease an attempt is left to the process that
 // opened it for - and is not abandoned (MentionAbandonedSQL). That is one of three sends the
-// outbox cannot tell apart: the mention's own, held by no sender, which the delivery sweep sends
-// next pass (OwedMentionAttemptSQL) under the mention's one idempotency key, which the listener
-// drops as a repeat when an earlier send landed; one a sender holds still, a send queued behind a
-// lane held longer than a lease, whose claim its process writes again every mentionClaimRefresh;
-// and one a later attempt overtook while its sender held it, which that sender sends when its
-// lane reaches it - a later attempt that failed may have landed, and this send repeats its key if
-// it did, so this one stands (MentionAttemptStandsSQL) - or settles superseded, once a later
-// attempt has been sent. The outbox waits for none of them, whoever holds the attempt and whether
-// or not a retry overtook it: it holds that session's copy as a comment_fallback_copies row, which
-// the fallback pass publishes should the send fail and settles with nothing sent once it lands.
+// outbox cannot tell apart: the mention's own, held by no sender, which the relay sends once the
+// intent pass has adopted it (OwedMentionAttemptSQL) under the mention's one idempotency key,
+// which the listener drops as a repeat when an earlier send landed; one a sender holds still, a
+// send queued behind a lane held longer than a lease, whose claim its process writes again every
+// mentionClaimRefresh; and one a later attempt overtook while its sender held it, which that
+// sender sends when its lane reaches it - a later attempt that failed may have landed, and this
+// send repeats its key if it did, so this one stands (MentionAttemptStandsSQL) - or settles
+// superseded, once a later attempt has been sent. The outbox waits for none of them, whoever
+// holds the attempt and whether or not a retry overtook it: it holds that session's copy as a
+// comment_fallback_copies row, which the fallback pass publishes should the send fail and settles
+// with nothing sent once it lands.
 func MentionResumedSQL(row string) string {
 	return `(` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval +
 		` and not ` + MentionAbandonedSQL(row) + `)`
@@ -3733,17 +3753,18 @@ func MentionResumedSQL(row string) string {
 // first decides it: an outbox pass that settles it failed takes it from the sweep, and a sweep
 // that sends it leaves the outbox nothing to settle.
 func MentionAbandonedSQL(row string) string {
-	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + deliveryClaimFreeSQL(row) + `)`
+	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
 // MentionLiveSQL is true of a pending mention attempt whose send is live and the outbox still
 // waits on: neither past the lease a send is waited out for (MentionResumedSQL) nor abandoned
 // (MentionAbandonedSQL), which is to say created within DeliveryClaimLapse and claimed, or
 // unclaimed and the mention's still. That is the mention's own attempt in the DeliveryClaimLapse
-// after its comment committed - claimed, which the mention sender does when the attempt is
-// committed and keeps doing while the send waits on its recipient's lane, or unclaimed, the shape
-// of an attempt whose send the sender refused - and, within that same lease, an attempt a later
-// one overtook while a sender holds it. The outbox holds a mentioned session's copy back while
+// after its comment committed - claimed, which the comment's write does as it commits the attempt
+// beside its delivery intent and the outbox's claim renewal keeps doing while the intent is
+// pending, or unclaimed, the shape of an attempt whose send an older build's sender refused - and,
+// within that same lease, an attempt a later one overtook while a sender holds it. The outbox holds
+// a mentioned session's copy back while
 // its attempt is live, so that wait is bounded by the lease, whoever holds the attempt.
 func MentionLiveSQL(row string) string {
 	return `(not ` + MentionResumedSQL(row) + ` and not ` + MentionAbandonedSQL(row) + `)`
@@ -3807,8 +3828,8 @@ const (
 // topic family would.
 //
 // It is the order the outbox keeps for its own sends (planChains), asked by the two roads a
-// mention's copy takes outside the outbox's chains: the API's send of the mention
-// (deliverResolvedCommentMention in internal/dispatch/api) and the outbox's fallback pass
+// mention's copy takes outside the outbox's chains: the relay's lane of delivery intents
+// (relayIntentLane) and the outbox's fallback pass
 // (decideFallbackCopy), each through copyrule.Holder and MentionCopyRuleSQL. The read walks the
 // partial index events_outbox_owner, whose predicate the query's own clauses spell, so it reads
 // the owner's unpublished events and no other, and the owner's newest seq backwards over its
@@ -4674,32 +4695,37 @@ type StepPlanDocument struct {
 // AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
 // or review step of the Legion daemon gave on the work of one task (PUT
 // /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
-// the attested task, the attesting task and the place of the attesting step in that task. Step is
-// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
+// both serve, writes it). The key names the issue and the plan's generation, the attested
+// and attesting task slugs, and the place of the attesting step in its task. The optional
+// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
+// attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
 // the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
 // (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
 // null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
 type AttestationRecord struct {
-	Issue      string    `json:"issue"`
-	Generation int64     `json:"generation"`
-	Task       string    `json:"task"`
-	Attester   string    `json:"attester"`
-	Place      int       `json:"place"`
-	Step       string    `json:"step"`
-	Entry      int64     `json:"entry"`
-	Attempt    int64     `json:"attempt"`
-	SourceHead string    `json:"source_head"`
-	ReadHead   string    `json:"read_head"`
-	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
-	Report     *string   `json:"report"`
-	Writer     Actor     `json:"writer"`
-	WrittenAt  time.Time `json:"written_at"`
+	Issue           string    `json:"issue"`
+	Generation      int64     `json:"generation"`
+	Task            string    `json:"task"`
+	Attester        string    `json:"attester"`
+	TaskBlockID     string    `json:"task_block_id,omitempty"`
+	AttesterBlockID string    `json:"attester_block_id,omitempty"`
+	Place           int       `json:"place"`
+	Step            string    `json:"step"`
+	Entry           int64     `json:"entry"`
+	Attempt         int64     `json:"attempt"`
+	SourceHead      string    `json:"source_head"`
+	ReadHead        string    `json:"read_head"`
+	Verdict         string    `json:"verdict" enum:"pass,fail,read"`
+	Report          *string   `json:"report"`
+	Writer          Actor     `json:"writer"`
+	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
-// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
-// and place; [] for an issue no daemon attested.
+// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
+// verdicts by generation, attested task, attesting task and place. If the latest plan of a
+// generation gives any task a block ID, a verdict needs both block IDs and both must match.
+// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
+// An issue with no matching evidence answers [].
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
@@ -4761,6 +4787,7 @@ type IssueSteps struct {
 // workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs"`
 	Attesters *[]PlanAttester `json:"attesters"`

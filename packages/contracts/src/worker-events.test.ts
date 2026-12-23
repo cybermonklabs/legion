@@ -299,7 +299,7 @@ test("role notices and send-backs carry a digest but no text", () => {
 });
 
 test("a tick names the published state sequence and no issue, role or session", () => {
-  const message = {
+  const message: api.LegionWorkerMessage = {
     project: "LEGION",
     run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
     at: "2026-01-01T00:05:00Z",
