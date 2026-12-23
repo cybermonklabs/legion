@@ -1115,10 +1115,6 @@ const RESULT_CARRY_REFUSED = [
   ["surface", "--surface"],
   ["observed", "--observed"],
   ["negative_control", "--negative-control"],
-  ["failed", "--failed"],
-  ["skipped", "--skipped"],
-  ["excluded", "--excluded"],
-  ["screenshots", "--screenshot or --clear-screenshots"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =

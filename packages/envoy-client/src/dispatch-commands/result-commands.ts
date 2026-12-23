@@ -83,7 +83,15 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
           ],
         };
   const carriedFrom = optionalString(args, "carried_from");
-  const target = { actor, check: stringArg(args, "check"), commit: stringArg(args, "commit") };
+  const target = {
+    actor,
+    check: stringArg(args, "check"),
+    commit: stringArg(args, "commit"),
+    ...defined("failed", optionalNumber(args, "failed")),
+    ...defined("skipped", optionalNumber(args, "skipped")),
+    ...defined("excluded", optionalNumber(args, "excluded")),
+    ...defined("screenshots", optionalStringArray(args, "screenshots")),
+  };
   const input =
     carriedFrom === undefined
       ? {
@@ -93,10 +101,6 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
           ...defined("run", optionalString(args, "run")),
           ...defined("observed", optionalString(args, "observed")),
           ...defined("negative_control", optionalString(args, "negative_control")),
-          ...defined("failed", optionalNumber(args, "failed")),
-          ...defined("skipped", optionalNumber(args, "skipped")),
-          ...defined("excluded", optionalNumber(args, "excluded")),
-          ...defined("screenshots", optionalStringArray(args, "screenshots")),
         }
       : {
           ...target,

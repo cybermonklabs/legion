@@ -120,6 +120,14 @@ for (const dryRun of [false, true]) {
   });
 }
 
+test("dispatch result forwards ordinary optional fields when carrying a pass", async () => {
+  const screenshot = "dispatch://ACME-1/artifact/proof";
+  const { code, stdout } = await run([...argv, "--failed", "0", "--screenshot", screenshot]);
+  expect(code, stdout).toBe(0);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.body).toMatchObject({ failed: 0, screenshots: [screenshot] });
+});
+
 for (const [flag, value] of [
   ["--verdict", "pass"],
   ["--run", "bun test"],

@@ -16,7 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const resultCarryDescription = "To carry a pass, send carried_from (the earlier commit), reason (one nonblank line of at most 300 characters), and verdict pass. Omit run, surface, observed and negative_control. Both distinct commits must be heads or former heads of the same open or merged pull request of the issue. Dispatch uses stored pull request heads and checks for a standing pass at the earlier commit at the current check revision. It refuses a CI or live check. It copies the earlier pass's evidence and records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
+const resultCarryDescription = "To carry a pass, send carried_from (the earlier commit), reason (one nonblank line of at most 300 characters), and verdict pass. Omit run, surface, observed and negative_control. Dispatch refuses malformed carries with 400 RESULT_INPUT. " +
+	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). " +
+	"The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
+	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
+	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
+	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
 func (input checkResultInput) refuseCarryInput() error {
 	if input.CarriedFrom == nil {
@@ -101,15 +106,21 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 		return nil, errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
 	}
-	for i := range atSource.Results {
-		source := &atSource.Results[i]
-		if !*source.CheckWordsMoved {
-			input.Run, input.Surface, input.NegativeControl = &source.Run, &source.Surface, &source.NegativeControl
-			observed := fmt.Sprintf("carried from %s: %s", from, input.Reason)
-			input.Observed = &observed
-			break
+	var source *displaymodel.CheckResult
+	if len(state.Results) > 0 {
+		for i := range atSource.Results {
+			if atSource.Results[i].ID == state.Results[0] {
+				source = &atSource.Results[i]
+				break
+			}
 		}
 	}
+	if source == nil {
+		return nil, fmt.Errorf("standing pass of %s at %s was not found in its source rows", check.BlockID, from)
+	}
+	input.Run, input.Surface, input.NegativeControl = &source.Run, &source.Surface, &source.NegativeControl
+	observed := fmt.Sprintf("carried from %s: %s", from, input.Reason)
+	input.Observed = &observed
 	ownRepo, err := refs.IssueRepository(ctx, q, check.IssueKey)
 	if err != nil {
 		return nil, err

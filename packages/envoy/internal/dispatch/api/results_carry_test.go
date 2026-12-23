@@ -82,6 +82,9 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			r := newCarryRig(t, twoChecks)
+			recordResultAsSession(t, r.handler, carryIssue, carrySession, resultBody("k1", "pass", formerA, map[string]any{
+				"run": "go test older_copy.go", "surface": "cli",
+			}))
 			r.carrySourceResult(t, formerA, "pass")
 			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
 			dry := bearerRequest(t, r.handler, http.MethodPost, path+"/dry-run", carryBody(formerA, formerB))
@@ -97,6 +100,9 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 			got := stored.Result
 			if got.Verdict != "pass" || got.CommitSHA != formerB || got.Session != carrySession || got.Role != "tester" || got.Run != "bun test source.test.ts" || got.Surface != "api" || got.NegativeControl != "Removed the guard and the run failed." {
 				t.Fatalf("stored carry has wrong provenance or evidence: %+v", got)
+			}
+			if !strings.Contains(res.Body.String(), `"carried_from":"`+formerA+`"`) {
+				t.Fatalf("carry response does not show its source: %s", res.Body)
 			}
 			if want := "carried from " + formerA + ": " + carryReason; got.Observed != want {
 				t.Fatalf("stored observed = %q, want %q", got.Observed, want)
@@ -224,7 +230,6 @@ func TestACarryAfterTheMergeIsTaken(t *testing.T) {
 		t.Fatalf("carry to merged head = HTTP %d %s, want 201", res.Code, res.Body)
 	}
 	requireCarryAt(t, r.handler, formerB, decodeBody[recordedResult](t, res).Result.ID)
-	closeIssue(t, r.handler, carryIssue)
 }
 
 func TestALookalikeObservedTextIsNoCarry(t *testing.T) {
