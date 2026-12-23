@@ -10,6 +10,27 @@ var (
 	MigrateThrough     = migrateThrough
 )
 
+// Helpers for placement tests that must register through processes.Register.
+var (
+	PlacementTestExec            = keyExec
+	PlacementTestReadKeys        = readKeys
+	PlacementTestCheckCensus     = checkCensusOf
+	PlacementTestWithoutTriggers = placeWithNoTrigger
+	PlacementTestCitation        = citationOf
+	PlacementTestCommitBeside    = commitBeside
+	PlacementTestStatements      = statements
+	PlacementTestInTransaction   = inTransaction
+)
+
+func PlacementTestEventCensus() []string {
+	for _, f := range keyFills {
+		if f.Table == "outbox_role_copy_expiries" {
+			return []string{eventsCensus, f.Census}
+		}
+	}
+	panic("copy expiry fill missing")
+}
+
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 

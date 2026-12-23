@@ -202,6 +202,13 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
+	// A generation-bearing broker's token-local start is emitted only for the exact
+	// personal claim saved with this UUID. A legacy start without a mint UUID proves
+	// nothing here. Do not compare timestamps or use an account's acting person alone.
+	caller.MintBindingID = answer.SessionBindingID
+	if caller.MintBindingID != "" && answer.SessionBoundAt != nil && !answer.SessionBoundAt.IsZero() {
+		caller.MintBindingPerson = answer.Person
+	}
 	if answer.NotHeldUntil > 0 {
 		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()
 	}

@@ -79,7 +79,7 @@ var ErrKeyFillsGone = errors.New("the key fills have no key_fills table to recor
 // TestAnUnfilledRowTakesTheOldWritersUpdates, TestTheKeyFillChangesNothingElse) take it in with
 // them. A keyset column whose type is not text is written `name::type`, the type its cursor's text
 // is read back as.
-var keyFills = []keyFill{
+var keyFills = append([]keyFill{
 	keyedFromIssue("check_results", []string{"id::uuid"}, "issue_key", "check_issue_key"),
 	{
 		Table: "check_result_retractions",
@@ -283,10 +283,9 @@ var keyFills = []keyFill{
 		Census: `select count(*) from public.search_term_queue t
 			cross join lateral public.dispatch_search_term_queue_owner(t.kind, t.issue_key, t.artifact_id, t.item_id) k
 			where num_nonnulls(t.project_key, t.owner) <> 1
-				or (not (t.kind = 'message' and t.issue_key is null)
-					and (t.project_key, t.owner, t.parties) is distinct from (k.project_key, k.owner, k.parties))`,
+				or (t.project_key, t.owner, t.parties) is distinct from (k.project_key, k.owner, k.parties)`,
 	},
-}
+}, messageFamilyFills()...)
 
 // agentSessionsFill places each session the proven project records place in exactly one
 // project: a project daemon's published sessions (project_controllers.session and
@@ -353,7 +352,9 @@ var eventsFill = `
 		limit $2
 	), keyed as (
 		update public.events t
-		set subject_project = s.subject_project, subject_owner = s.subject_owner, subject_parties = s.subject_parties
+		set subject_project = s.subject_project, subject_owner = s.subject_owner,
+			subject_parties = case when t.writer_generation is not null and t.writer_person is not null
+				then public.dispatch_author_parties(s.subject_parties, t.writer_person) else s.subject_parties end
 		from batch b cross join lateral ` + eventSubjectOf("b", "b.payload") + `
 		where t.id = b.id and t.subject_project is null and t.subject_owner is null
 			and num_nonnulls(s.subject_project, s.subject_owner) > 0
@@ -366,13 +367,8 @@ var eventsFill = `
 // eventSubjectMismatch is the census's rule for a row keyed by the subject of an event e, its key in
 // the column project and its owner and parties in owner and parties, over e's parents as
 // eventParents joins them: the row is counted where it holds not exactly one of key and owner, or
-// where its key is not its subject: the named child or its known project prefix for a child event,
-// with the event's own issue as fallback; otherwise e's project_key, its issue's project, its
-// document's stored subject (a), the stored subject of the document a references.published event
-// names (r), its session's base key (s), and the deployment for the named deployment events.
-// Document and session events follow placement, not later ties. A message's event keeps the
-// key it was written with until slice 6k re-keys it together with its message; its copy must
-// match the event's stored subject.
+// where its key does not match the child, issue, document, session, message, or deployment
+// subject. Message events follow the exact stamped message, and each expiry follows its event.
 func eventSubjectMismatch(project, owner, parties string) string {
 	return `num_nonnulls(` + project + `, ` + owner + `) <> 1
 				or case when e.type in ` + childEventTypes + `
@@ -380,12 +376,21 @@ func eventSubjectMismatch(project, owner, parties string) string {
 					else (e.project_key is not null and ` + project + ` is distinct from e.project_key)
 						or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
 					end
-				or (a.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (a.subject_project, a.owner, a.parties))
-				or (r.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (r.subject_project, r.owner, r.parties))
-				or (s.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (s.project_key, s.owner, s.parties))
+				or (a.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from
+					(a.subject_project, a.owner, ` + eventWriterParties("a.parties") + `))
+				or (r.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from
+					(r.subject_project, r.owner, ` + eventWriterParties("r.parties") + `))
+				or (s.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from
+					(s.project_key, s.owner, ` + eventWriterParties("s.parties") + `))
+				or (m.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (m.subject_project, m.subject_owner, m.subject_parties))
 				or (num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
 					and e.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')
 					and ` + owner + ` is distinct from 'deployment')`
+}
+
+func eventWriterParties(base string) string {
+	return `case when e.writer_generation is not null and e.writer_person is not null
+		then public.dispatch_author_parties(` + base + `, e.writer_person) else ` + base + ` end`
 }
 
 // eventParents joins the event's issue i, document a, payload-named document r, and session key s.
@@ -401,7 +406,11 @@ const eventParents = `left join public.issues i on i.key = e.issue_key
 				public.dispatch_document_reference_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload)
 			left join lateral (select true as found, k.project_key, k.owner, k.parties
 				from public.dispatch_session_owner(public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload)) k
-				where public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) is not null) s on true`
+				where public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) is not null) s on true
+			left join lateral (select true as found, k.*
+				from public.messages source cross join lateral
+					public.dispatch_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) k
+				where source.id = public.dispatch_message_event_id(e.type, e.payload)) m on true`
 
 var eventsCensus = `select count(*) from public.events e
 			` + eventParents + `
@@ -439,6 +448,12 @@ var keyPasses = []keyFill{
 		Batch: keyPassBatch,
 		Fill: `select r.written, case when r.last_id is null then null else jsonb_build_array(r.last_id)::text end,
 			'{}'::text[] from public.dispatch_reread_item_write_suggestions(($1::jsonb ->> 0)::uuid, $2) r`,
+	},
+	{
+		Table: "message_dependents_reread",
+		Batch: keyPassBatch,
+		Fill: `select r.written, case when r.last_id is null then null else jsonb_build_array(r.last_id)::text end,
+			'{}'::text[] from public.dispatch_fill_message_dependents(($1::jsonb ->> 0)::uuid, $2) r`,
 	},
 }
 

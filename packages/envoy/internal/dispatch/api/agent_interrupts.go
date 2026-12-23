@@ -377,6 +377,12 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
 	}
+	// Withdrawals may name several threads. Take their union in session ID order
+	// before locking any message or attempt that placement can re-key.
+	if _, err := tx.Exec(ctx, `select public.dispatch_share_item_session_keys(
+		array_fill('message'::text, array[cardinality($1::text[])]), $1::text[])`, valid); err != nil {
+		return nil, withdrawalCounts{}, fmt.Errorf("lock placement of withdrawn messages: %w", err)
+	}
 	// A session reply can hold its attempt and need KEY SHARE on the message through its FK.
 	if _, err := tx.Exec(ctx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)

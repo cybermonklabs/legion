@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -14,11 +16,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -546,6 +551,115 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	}
 	if got := sends.targets(); !equalStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want one frame", got)
+	}
+}
+
+// A direct Retry must take the placement lock before the message row even when
+// there is no attempt to lock yet. Its thread may name the placed session as the
+// author, not the session to which Retry is about to deliver.
+func TestDirectRetryBesideSessionPlacementOpensItsFirstAttempt(t *testing.T) {
+	for _, party := range []string{"target", "author"} {
+		t.Run(party, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			listener, _ := newBroadcastListener(t, agentSessions)
+			database := storetest.Open(t)
+			const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			r, err := processes.Register(ctx, database.Pool, processes.Instance{Commit: commit, SigningKeys: []string{"placement-test"}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.Deregister(context.Background()) })
+			if err := store.FillKeys(ctx, database, slog.Default()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.ActivatePlacement(ctx, store.PlacementBounds{Lock: time.Second, Transaction: 30 * time.Second}, []string{commit}); err != nil {
+				t.Fatal(err)
+			}
+			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: listener.URL})
+			id := commitKeyedMessage(t, database, "not-yet-delivered", "Open the first attempt", "aside", 0, nil)
+			session := "s1"
+			if party == "author" {
+				session = "s2"
+				if _, err := database.Pool.Exec(ctx, `update messages set author = '{"kind":"session","id":"s2"}' where id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PRIV', 'Placement destination', 'alice')`); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from message_deliveries where message_id = $1`, id).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("initial attempt count = %d, err = %v; want zero", count, err)
+			}
+			placement, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer placement.Rollback(context.Background())
+			var placer int32
+			if err := placement.QueryRow(ctx, `select pg_backend_pid()`).Scan(&placer); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := placement.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-session-key'), hashtext($1))`, session); err != nil {
+				t.Fatal(err)
+			}
+			answer := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/messages/"+id+"/deliveries",
+					strings.NewReader(`{"delivery":"aside"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Dispatch-User", "alice")
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				answer <- rec
+			}()
+			testwait.Until(t, "Retry waits on placement's exact session lock", func() (int32, bool) {
+				select {
+				case response := <-answer:
+					t.Fatalf("Retry finished before its wait: %d %s", response.Code, response.Body)
+				default:
+				}
+				var waiter int32
+				if err := database.Pool.QueryRow(ctx, `select coalesce(min(l.pid), 0) from pg_locks l
+					where l.locktype = 'advisory' and l.mode = 'ShareLock' and not l.granted
+					  and l.classid = hashtext('dispatch-session-key')::oid and l.objid = hashtext($2)::oid
+					  and l.objsubid = 2 and $1::int = any(pg_blocking_pids(l.pid))`, placer, session).Scan(&waiter); err != nil {
+					t.Fatal(err)
+				}
+				return waiter, waiter != 0
+			})
+			// The same transaction now executes real placement. First use NOWAIT to
+			// show whether Retry has already taken the exact row it will re-key.
+			if _, err := placement.Exec(ctx, `select 1 from messages where id = $1 for no key update nowait`, id); err != nil {
+				var pg *pgconn.PgError
+				if errors.As(err, &pg) && pg.Code == "55P03" {
+					t.Fatal("Retry held the exact message row while waiting for placement (55P03)")
+				}
+				t.Fatal(err)
+			}
+			var held, kept string
+			if err := placement.QueryRow(ctx, recordSessionProjectQuery, session, "PRIV", []string{"PRIV"}, "", nil, "retry-placement-test").
+				Scan(&held, &kept); err != nil || held != "PRIV" || kept != "PRIV" {
+				t.Fatalf("place %s: held=%q kept=%q err=%v", session, held, kept, err)
+			}
+			if err := placement.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			response := testwait.Receive(t, "Retry commits after placement", answer)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("Retry: %d %s; want 201", response.Code, response.Body)
+			}
+			attempt := decodeBody[model.MessageDelivery](t, response)
+			if attempt.MessageID != id || attempt.Attempt != 1 || attempt.State != "sent" || attempt.SessionID != "s1" {
+				t.Fatalf("Retry: %+v; want the first sent attempt of %s for s1", attempt, id)
+			}
+			var parentKey, attemptKey string
+			if err := database.Pool.QueryRow(ctx, `select m.project_key, d.project_key from messages m
+				join message_deliveries d on d.message_id = m.id and d.attempt = 1
+				where m.id = $1`, id).Scan(&parentKey, &attemptKey); err != nil || parentKey != "PRIV" || attemptKey != "PRIV" {
+				t.Fatalf("message/attempt keys = %q/%q, err = %v; want PRIV/PRIV", parentKey, attemptKey, err)
+			}
+		})
 	}
 }
 

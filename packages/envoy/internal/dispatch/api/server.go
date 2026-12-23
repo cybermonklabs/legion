@@ -3548,6 +3548,18 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
+	if caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller); ok && caller.err == nil {
+		if c := caller.actor.Credential; c != nil && c.MintBindingID != "" {
+			// The source-row trigger also checks that this session is the recorded writer.
+			// Local settings end with the transaction and are never read by access gates.
+			if _, err := tx.Exec(ctx, `select set_config('dispatch.mint_session', $1, true),
+				set_config('dispatch.mint_binding', $2, true), set_config('dispatch.mint_person', $3, true)`,
+				c.Session, c.MintBindingID, c.MintBindingPerson); err != nil {
+				_ = tx.Rollback(ctx)
+				return nil, fmt.Errorf("record authenticated writer binding: %w", err)
+			}
+		}
+	}
 	return tx, nil
 }
 

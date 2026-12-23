@@ -245,6 +245,10 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := lockMessagePlacement(ctx, tx, message); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// Every attempt is opened, resumed and accepted under this lock, so what the checks below
 	// read cannot move before the update. It is FOR NO KEY UPDATE, which serialises it against
 	// the claim's, and not FOR UPDATE: the session's reply takes the attempt row first and then,
@@ -468,6 +472,8 @@ func (s *server) recordPendingMessageDelivery(
 		if _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {
 			return pendingMessageDelivery{}, err
 		}
+	} else if err := lockMessagePlacement(ctx, tx, message); err != nil {
+		return pendingMessageDelivery{}, err
 	}
 	// FOR NO KEY UPDATE, as the accept's is: the session's reply takes an attempt row and then
 	// this row FOR KEY SHARE through its insert's foreign key, and FOR UPDATE would wait for that
@@ -826,6 +832,9 @@ func (s *server) completeMessageDelivery(
 	}
 	return s.settleMessageDelivery(ctx, message, actor, pending, reported,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
+			if err := lockMessagePlacement(ctx, tx, message); err != nil {
+				return model.MessageDelivery{}, err
+			}
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
 			written, writtenFailure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, messageTarget(message.Target),
 				reported.State, reported.Error, reported.EnvelopeID)
@@ -1263,6 +1272,17 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 	s.answerMessageDelivery(w, r, input, followUp, followUpErr)
 }
 
+// lockMessagePlacement takes the thread parties' shared locks before the writer
+// takes message or attempt rows. Placement takes the same locks exclusive before
+// re-keying either kind of row. An issue's messages follow the issue instead.
+func lockMessagePlacement(ctx context.Context, tx pgx.Tx, message model.Message) error {
+	if message.IssueKey != nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select public.dispatch_lock_message($1::text::uuid)`, message.ID)
+	return err
+}
+
 // answerMessageDelivery is the targeted session's answer to one delivery attempt of the message
 // the path's {id} names - a reply's body, or the error the session met - once the route has read
 // its body and its follow_up: the work of POST /api/v1/messages/{id}/reply and POST
@@ -1395,6 +1415,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	if err := lockMessagePlacement(r.Context(), tx, message); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if input.InReplyToBlock != nil {
 		// Before the attempt row, as the accept route takes them: issue, message, attempt.

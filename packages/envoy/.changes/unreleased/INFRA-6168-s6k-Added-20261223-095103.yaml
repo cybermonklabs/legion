@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch stores ownership keys for session rows, messages, and broadcasts without changing their read rules. A message records the authenticated token's original broker binding when proved. A later tie does not add a person to earlier messages or their copies.
+time: 2026-12-23T09:51:03Z
+custom:
+    Issue: INFRA-6168

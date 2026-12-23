@@ -114,6 +114,7 @@ var subcommands = []subcommand{
 	}},
 	{"config", configCommand},
 	{"migrate", migrateCommand},
+	{"placement", placementCommand},
 	{"key-census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyCensus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},

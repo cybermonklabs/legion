@@ -208,6 +208,10 @@ type Caller struct {
 	// person but is never the person themselves: a reader that takes an act as the person's own
 	// decision refuses it (Dispatch's answers, approvals, declines and hand-ons of the person's asks).
 	PersonPod bool
+	// MintBindingID and MintBindingPerson describe the token's original binding, not the
+	// current holder. A nonperson binding may still have an acting Person above.
+	MintBindingID     string
+	MintBindingPerson string
 	// Service is the service a caller that names no person is, as the broker's own
 	// configuration names it: the fleet the machine presenting the token belongs to, the
 	// service a read entry names, the account of an account entry naming no person, which the

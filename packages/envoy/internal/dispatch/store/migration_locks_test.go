@@ -805,6 +805,7 @@ var (
 		`(?:\s+on\s+(?:delete|update)\s+(?:cascade|restrict|set\s+null|set\s+default|no\s+action))*\s+not\s+valid$`)
 	keyLockTimeout = regexp.MustCompile(`(?is)^set\s+local\s+lock_timeout\s*(?:=|to)\s*'500ms'$`)
 	keyParentLock  = regexp.MustCompile(`(?is)^lock\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+in\s+share\s+row\s+exclusive\s+mode$`)
+	keyBroadcastTargets = regexp.MustCompile(`(?is)^alter\s+table\s+public\.broadcasts\s+add\s+column\s+target_project_keys\s+text\s*\[\s*\]\s+not\s+null\s+default\s+'\{\}'$`)
 )
 
 // keyForeignKeyTargets is each parent a key migration's foreign key may name, with the columns it
@@ -854,6 +855,9 @@ type keyStatement struct {
 // statement where it is none.
 func keyStatementOf(statement string) (read keyStatement, problem string) {
 	inPublic := func(schema string) bool { return schema == "" || foldedIdentifier(schema) == "public" }
+	if keyBroadcastTargets.MatchString(statement) {
+		return keyStatement{table: "broadcasts", kind: keyColumnAdded}, ""
+	}
 	if match := keyAddColumn.FindStringSubmatch(statement); match != nil {
 		table, column := foldedIdentifier(match[2]), foldedIdentifier(match[3])
 		deploymentDefault := match[5] != ""
@@ -1076,6 +1080,9 @@ func TestAKeyMigrationLocksTheParentOfItsForeignKeyFirst(t *testing.T) {
 		{"a lock of another schema's table", timeout + "lock table other.issues in share row exclusive mode;\n" + column + key, ""},
 		{"a second table", timeout + lock + column + trigger + key + "alter table public.design_gates add column project_key text;\n", ""},
 		{"no statement", "-- " + column, ""},
+		{"only the broadcast has the empty project target list", "alter table public.broadcasts add column target_project_keys text[] not null default '{}';", "broadcasts"},
+		{"a different broadcast default", "alter table public.broadcasts add column target_project_keys text[] not null default '{PUB}';", ""},
+		{"the broadcast default on another table", "alter table public.messages add column target_project_keys text[] not null default '{}';", ""},
 	} {
 		if got := keyMigrationTableOf(row.sql); got != row.want {
 			t.Errorf("%s: keyMigrationTableOf = %q, want %q", row.name, got, row.want)

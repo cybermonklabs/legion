@@ -60,7 +60,7 @@ var keyTablesWithoutRowKey = map[string]string{
 // keyTablesWithoutRowKey, in an order in which each row's parent is written first: the issue-owned
 // rows (issueKeySeeds), the documents and their rows (documentKeySeeds), the event rows
 // (eventKeySeeds), the asks and comments and their rows (itemSeeds), then the queued search terms.
-var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds(), eventKeySeeds, itemSeeds, searchTermKeySeeds)
+var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds(), eventKeySeeds, itemSeeds, searchTermKeySeeds, sessionMessageSeeds())
 
 var searchTermKeySeeds = []keySeed{
 	{
@@ -414,6 +414,13 @@ func TestEveryKeyIsItsParents(t *testing.T) {
 		t.Errorf("check_state_serials moved to PRIV-1 holds project_key %v, want PRIV: an update of the parent column derives the key again", got)
 	}
 	checkSessionItemRekeys(t, ctx, database)
+	keyExec(t, ctx, database.Pool, "place the session whose seven child tables were written already",
+		`update agent_sessions set project_key = 'PRIV' where id = 'ses_seed_keys'`)
+	for _, seed := range sessionMessageSeeds()[:7] {
+		if got, want := readKeys(t, ctx, database.Pool, seed.table, seed.where, seed.keys), []string{"PRIV", keyNull, keyNull}; !slices.Equal(got, want) {
+			t.Errorf("placed session's %s keys = %v, want %v", seed.table, got, want)
+		}
+	}
 }
 
 func TestTheSearchTermQueueKeepsItsMessagesOwner(t *testing.T) {
@@ -754,7 +761,8 @@ func TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom(t *testing.T) {
 		where not g.tgisinternal and c.relnamespace = 'public'::regnamespace
 			and g.tgname::text = c.relname::text || '_keys'
 			and p.proname like 'dispatch\_keys\_%'
-			and p.proname not in ('dispatch_keys_from_issue_unlocked', 'dispatch_keys_of_word_question')
+			and p.proname not in ('dispatch_keys_from_issue_unlocked', 'dispatch_keys_of_word_question',
+				'dispatch_keys_from_session', 'dispatch_keys_of_broadcast', 'dispatch_keys_from_message')
 		order by 1`)
 	if err != nil {
 		t.Fatalf("read the tables whose key trigger locks an issue: %v", err)

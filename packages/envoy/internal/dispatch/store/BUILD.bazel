@@ -38,6 +38,7 @@ go_library(
         "issue_sessions_fill.go",
         "kept_delivery_expiries.go",
         "key_fill.go",
+        "key_fill_messages.go",
         "large_arguments.go",
         "machine_login_revocations.go",
         "meaning_vectors_fill.go",
@@ -48,6 +49,7 @@ go_library(
         "moment.go",
         "operating_limits.go",
         "ownerlock.go",
+        "placement_activation.go",
         "pool.go",
         "pool_cut.go",
         "priority_members_fill.go",
@@ -76,7 +78,7 @@ go_library(
     ],
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
     # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
-    embedsrcs = glob(["migrations/**"]),  # keep
+    embedsrcs = ["placement_reconcile.sql"] + glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -191,6 +193,7 @@ go_test(
         "key_fill_test.go",
         "key_migration_cycle_test.go",
         "large_arguments_test.go",
+        "message_key_order_test.go",
         "lease_callers_test.go",
         "lock_discipline_test.go",
         "machine_login_revocations_sendable_test.go",
@@ -317,6 +320,7 @@ go_test(
         "search_text_test.go",
         "search_text_upgrade_test.go",
         "search_vector_test.go",
+        "session_key_fill_test.go",
         "session_key_order_test.go",
         "session_owner_key_test.go",
         "session_projects_test.go",
@@ -417,6 +421,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/specresults",

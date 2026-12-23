@@ -138,6 +138,9 @@ type Credential struct {
 	// Session is the session a broker-issued token proved, and is empty for every other
 	// credential, none of which proves one.
 	Session string
+	// MintBindingID and MintBindingPerson are write metadata, never a scope or recipient proof.
+	MintBindingID     string
+	MintBindingPerson string
 	// TokenID and TokenName name a personal token, and are empty for every other credential.
 	TokenID   string
 	TokenName string

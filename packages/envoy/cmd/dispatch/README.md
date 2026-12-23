@@ -101,6 +101,54 @@ The `child.added`, `child.status`, and `child.removed` events use the project of
 
 Before deploying the release that adds this fill, record current free disk bytes and the result of `select pg_total_relation_size('public.events')` with their observation time in the deploy note. Do not deploy unless free bytes are at least twice that size. The fill writes a new row version and new index entries until vacuum reclaims the old ones.
 
+### Activating session placement
+
+Ordinary boot leaves the four message-placement triggers detached. Deploy the
+6k writer build with the triggers detached and let a compatible process register
+and finish the key fills. Use the Dispatch migration owner and the same
+`DATABASE_URL` as `migrate`.
+
+Before production activation, require the mounted writer-generation red and
+green receipts, the released-writer stale-key control, and a rehearsal with
+representative row counts. Set both time limits from that rehearsal. Supply one
+`--compatible-commit` per verified floor-compatible build from the release
+provenance, using the full commit recorded by its normal process registration.
+Do not add a commit because its heartbeat is old or because its hash sorts after
+another. The command requires a nonempty registry and refuses every row whose
+build is outside that exact set.
+
+```bash
+envoy-dispatch placement activate --compatible-commit "$verified_commit" \
+  --lock-timeout "$rehearsed_lock_timeout" --transaction-timeout "$rehearsed_transaction_timeout"
+```
+
+Activation drains writes under table locks, repairs placement keys, and
+requires the production key census to report finished fills and zero
+mismatches. The four triggers and the activation record commit together.
+Ordinary reads can continue during the transaction.
+
+After activation, or if the command lost the commit response, read the record
+and all four live definitions before trying another write:
+
+```sql
+begin isolation level repeatable read read only;
+select activated_at, registered_commits from public.session_placement_activation;
+select name, actual, actual = expected as matches, enabled
+from public.dispatch_placement_trigger_state() order by name;
+commit;
+```
+
+A committed activation has one record and four definitions that match and are
+enabled (`O`). A retry on that state reads and reports it without repeating the
+repair. An empty record and four absent definitions mean activation did not
+commit. Any other state requires a forward fix, not an image rollback or a
+manual reattachment.
+
+After activation, recover only by fixing forward. The slice 6 release requires
+the committed activation and a fresh zero `envoy-dispatch key-census`. For a new
+database, boot the pinned detached 6k build first, let it register and complete
+fills, activate it, and only then boot the build with the slice 6 guard.
+
 ### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
 
 ### [The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)

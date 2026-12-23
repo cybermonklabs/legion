@@ -550,10 +550,11 @@ func TestAnUnstampedEventAndItsCopyDoNotFollowALaterPersonTie(t *testing.T) {
 		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
 			select id, 'reviewer', 2, id, 'copy after placement', now(), now()
 			from events where payload->>'seed' = 'before tie explicit'`)
-	check("after placement re-key", "before tie bare", []string{"PRIV", keyNull, keyNull})
-	check("after placement re-key", "before tie explicit", explicit)
-	if got := readKeys(t, ctx, database.Pool, "outbox_role_copy_expiries", `dedupe_key = 'copy after placement'`, expiry); !slices.Equal(got, explicit) {
-		t.Errorf("after placement: new copy of the earlier message event has subject %v, want exact source subject %v", got, explicit)
+	placed := []string{"PRIV", keyNull, keyNull}
+	check("after placement re-key", "before tie bare", placed)
+	check("after placement re-key", "before tie explicit", placed)
+	if got := readKeys(t, ctx, database.Pool, "outbox_role_copy_expiries", `dedupe_key = 'copy after placement'`, expiry); !slices.Equal(got, placed) {
+		t.Errorf("after placement: new copy of the earlier message event has subject %v, want exact source subject %v", got, placed)
 	}
 	checkCensusOf(t, ctx, database, "after placement re-key", "events", "outbox_role_copy_expiries")
 }

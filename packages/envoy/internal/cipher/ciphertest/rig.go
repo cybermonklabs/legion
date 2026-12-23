@@ -220,10 +220,12 @@ type rigConfig struct {
 	maxConns            int
 	minters             map[string]requests.Minter
 	accessLifetime      time.Duration
+	googleWorkspace     *oidctest.Issuer
 	personPods          []personPod
 	exchangeAccounts    string
 	exchangeJobAccounts string
 	podRegistrars       api.PodRegistrars
+	sessionHandovers    []oauthstore.SessionHandover
 	projectAccess       *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
@@ -317,9 +319,10 @@ type ProviderOption func(*providerConfig)
 type providerConfig struct {
 	// accessLifetime is how long the access tokens the provider issues live; zero is fifteen
 	// minutes, as main sets it where BROKER_ACCESS_TOKEN_SECONDS is unset.
-	accessLifetime time.Duration
-	projectAccess  projectaccess.Access
-	hold           *hold.Gate
+	accessLifetime   time.Duration
+	projectAccess    projectaccess.Access
+	hold             *hold.Gate
+	sessionHandovers []oauthstore.SessionHandover
 	// identities is the identity registry NewRig built and whose listed identities it gives the
 	// request machine too; nil has NewOAuthProvider build its own (newIdentities).
 	identities *identity.Registry
@@ -356,6 +359,28 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 // Google issuer.
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
+}
+
+// WithGoogleWorkspace gives the mounted rig a Google issuer for personal sign-in exchanges.
+// Its people must belong to the rig's existing SignInDomain.
+func WithGoogleWorkspace(issuer *oidctest.Issuer) Option {
+	return func(c *rigConfig) { c.googleWorkspace = issuer }
+}
+
+// WithExchangeAccounts supplies the mounted rig's BROKER_EXCHANGE_ACCOUNTS setting.
+func WithExchangeAccounts(entries string) Option {
+	return func(c *rigConfig) { c.exchangeAccounts = entries }
+}
+
+// WithPersonToPodHandover declares a handover from a Google person to a pod account,
+// as BROKER_SESSION_HANDOVERS does. The registrar must already be allowed to register
+// that account and must register the pod over HTTP before it can take the name.
+func WithPersonToPodHandover(session, person, account, registrar string) Option {
+	return func(c *rigConfig) {
+		c.sessionHandovers = append(c.sessionHandovers, oauthstore.SessionHandover{
+			Session: session, From: "person:" + person, To: "account:" + account, Registrar: registrar,
+		})
+	}
 }
 
 // WithLease sets the enrollment lease the broker grants, an hour by default, for a test whose
@@ -654,9 +679,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	booted := newIdentities(t, issuer, nil, second, map[string]string{
+	booted := newIdentities(t, issuer, config.googleWorkspace, second, map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
 		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
+		"BROKER_SIGNIN_DOMAIN":         SignInDomain,
 	})
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
@@ -697,7 +723,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.projectAccess != nil {
 		reqMachine.Projects = config.projectAccess
 	}
-	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
+	providerOptions := []ProviderOption{func(c *providerConfig) {
+		c.identities, c.google = identities, config.googleWorkspace
+		c.sessionHandovers = config.sessionHandovers
+	}}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
 	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
 	// the deadline rule where WithHoldRequiresDeadline sets it, as BROKER_HOLD_REQUIRES_DEADLINE
@@ -878,7 +907,11 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 // own had made (INFRA-6469).
 func bootIdentities(t testing.TB, env map[string]string) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(t.Context(), identitySettings(t, env),
+	settings := identitySettings(t, env)
+	if domain := env["BROKER_SIGNIN_DOMAIN"]; domain != "" {
+		settings = settings.WithShared(identity.Shared{SignInDomain: domain})
+	}
+	b, err := identityboot.Open(t.Context(), settings,
 		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
@@ -962,8 +995,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	if config.identities != nil && (config.google != nil || config.secondCluster != nil) {
-		t.Fatal("ciphertest.WithGoogleIssuer or WithSecondCluster beside a registry NewRig built: that registry holds neither")
+	if config.identities != nil && config.secondCluster != nil {
+		t.Fatal("ciphertest.WithSecondCluster beside a registry NewRig built")
 	}
 	identities := config.identities
 	if identities == nil {
@@ -978,6 +1011,9 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enrollments.RevokeReusedCredential
+	if len(config.sessionHandovers) != 0 {
+		oauthStore.SetSessionHandovers(config.sessionHandovers)
+	}
 	secret, err := oauthStore.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)

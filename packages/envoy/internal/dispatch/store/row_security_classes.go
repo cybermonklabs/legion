@@ -1,8 +1,9 @@
 package store
 
 // RowSecurityClass is one class of row security, slice 1a's grouping of the tables of schema public
-// by the rows their policies will hold. Every class but RowSecurityNone has row security enabled, not
-// forced, and three policies (migrations/*_row_security_<table>.up.sql): viewer, for all commands to
+// by the rows their policies will hold. Except for RowSecurityNone and
+// RowSecurityOwnerOnly, each class has row security enabled, not forced,
+// and three policies (migrations/*_row_security_<table>.up.sql): viewer, for all commands to
 // dispatch_app, the role every request runs as from slice 1c; other_roles, for all commands to
 // public, which admits every statement that is not the request role's (`not
 // dispatch_request_role()`), so the owner and the release before read and write as they did; and
@@ -108,6 +109,9 @@ const (
 	// sections touch, on which dispatch_app holds no privilege once slice 10's revokes land. The three
 	// policies as class W has them, with dispatch_rule_x() and dispatch_limited_rule_x().
 	RowSecurityNoPrivilege RowSecurityClass = "X"
+	// RowSecurityOwnerOnly: row security on with no policy. Only the table owner
+	// and roles that bypass row security can see rows despite default grants.
+	RowSecurityOwnerOnly RowSecurityClass = "O"
 	// RowSecurityNone (N): no policy; row security stays off. Only a table none of whose rows names
 	// a project's row, so the read login reads every row of it from slice 11 too.
 	RowSecurityNone RowSecurityClass = "N"
@@ -340,12 +344,12 @@ const (
 // holds, each in exactly one class, with its reason, the rule its policies call, and the viewer
 // policy its flip slice gives it (Live). TestEveryTableIsClassedForRowSecurity holds it against the
 // catalog of a freshly migrated database: each table the catalog holds is here and each name here
-// is a table, each table of a class but RowSecurityNone has row security on, not forced, and the
-// three policies, each calling the wrapper this list names with the columns it names but the viewer
-// policy of a table whose Live is set, which holds Live's predicate, and each class-N table has row
-// security off and no policy. A partition takes its parent's class. A table a later migration adds
-// fails that test until it is classed here, with the reason it is in that class, and a migration
-// that makes a table classes it (cmd/dispatch/README.md, "Database migrations"). An entry whose
+// is a table, and each class has the required row-security state. Class O
+// has row security on, not forced, and no policies; class N has row security off
+// and no policies. Other classes have the three policies and named wrappers,
+// except where an entry's Live supplies its viewer predicate. A partition takes
+// its parent's class. A migration that adds a table must class it here with its
+// reason (cmd/dispatch/README.md, "Database migrations"). An entry whose
 // reason starts with UNREVIEWED is a table no review has classed yet, and the test fails on it.
 var RowSecurityClasses = map[string]RowSecurityTable{
 	// P: a project's own rows.
@@ -691,6 +695,9 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_items":                 {RowSecurityNoPrivilege, "holds searchable text of every project, written on the system pool by the search items worker, synchronous drain and fill; request searches read it directly through its bm25 indexes as the table's owner (api/search_bm25.go), and slice 10 moves that read off the request role before its revokes land, after which dispatch_app holds no table privilege on it", "", "", nil},
 	"word_records_cursor":          {RowSecurityNoPrivilege, "the reserved deployment-wide event-classification cursor, no request reader or writer; only owner work may advance it", "", "", nil},
 	"writing_check_events":         {RowSecurityNoPrivilege, "owner-run writing and rewrite audit rows containing actor, session, reader and project details; InsertWritingCheckEvent writes them outside the request transaction", "", "", nil},
+
+	// O: only the migration owner uses this ledger.
+	"session_placement_activation": {RowSecurityOwnerOnly, "only the migration owner can record committed placement activation", "", "", nil},
 
 	// N: no policy, row security off.
 	"access_events_scrubbed":                   {RowSecurityNone, reasonMachinery, "", "", nil},

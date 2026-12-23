@@ -102,13 +102,13 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	var unreviewed, missing []string
 	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
 		entry := RowSecurityClasses[name]
-		if entry.Class != RowSecurityNone && RowSecurityClassLetters[entry.Class] == "" {
-			t.Errorf("store.RowSecurityClasses puts %s in class %q, which is neither RowSecurityNone nor a class store.RowSecurityClassLetters names", name, entry.Class)
+		if entry.Class != RowSecurityNone && entry.Class != RowSecurityOwnerOnly && RowSecurityClassLetters[entry.Class] == "" {
+			t.Errorf("store.RowSecurityClasses puts %s in unknown class %q", name, entry.Class)
 		}
 		if live := entry.Live; live != nil {
 			switch {
-			case entry.Class == RowSecurityNone:
-				t.Errorf("store.RowSecurityClasses gives %s, of class N, a Live policy, where class N has no policy", name)
+			case entry.Class == RowSecurityNone || entry.Class == RowSecurityOwnerOnly:
+				t.Errorf("store.RowSecurityClasses gives %s, of class %s, a Live policy, where the class has no policy", name, entry.Class)
 			case !rlsLiveForms[live.Form]:
 				t.Errorf("store.RowSecurityClasses gives %s the Live form %q, which is none of %s", name, live.Form, strings.Join(slices.Sorted(maps.Keys(rlsLiveForms)), ", "))
 			}
@@ -154,6 +154,10 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			}
 			if len(held.policies) > 0 {
 				problems = append(problems, "it holds the policies "+strings.Join(slices.Sorted(maps.Keys(held.policies)), ", ")+", where class N has none")
+			}
+		} else if entry.Class == RowSecurityOwnerOnly {
+			if !held.rowSecurity || held.forced || len(held.policies) != 0 {
+				problems = append(problems, "owner-only table must have non-forced row security with no policies")
 			}
 		} else {
 			problems = append(problems, rowSecurityPolicyProblems(held, entry, by)...)
@@ -931,8 +935,8 @@ func TestEachTableHoldsItsSlicesPolicy(t *testing.T) {
 	for _, table := range slices.Sorted(maps.Keys(catalog)) {
 		held := catalog[table]
 		entry, by, ok := rlsClassOf(catalog, table)
-		if !ok || entry.Class == RowSecurityNone {
-			// TestEveryTableIsClassedForRowSecurity names a table no class holds, and holds class N's.
+		if !ok || entry.Class == RowSecurityNone || entry.Class == RowSecurityOwnerOnly {
+			// TestEveryTableIsClassedForRowSecurity checks the policy-free classes.
 			continue
 		}
 		label := fmt.Sprintf("%s (class %s)", table, entry.Class)
