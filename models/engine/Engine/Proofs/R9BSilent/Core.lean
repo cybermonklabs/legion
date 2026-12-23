@@ -40,3 +40,5 @@ import Engine.Proofs.R9BSilent.AdmittedTypedCoverage
 import Engine.Proofs.R9BSilent.ParentQuiet
 import Engine.Proofs.R9BSilent.ReaderEndEvent
 import Engine.Proofs.R9BSilent.AdmittedParentReady
+import Engine.Proofs.R9BSilent.RestoredDrainOutcome
+import Engine.Proofs.R9BSilent.CrossDutyControl
