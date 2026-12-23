@@ -32,6 +32,7 @@ go_test(
         "lock_test.go",
         "main_test.go",
         "record_test.go",
+        "replay_publish_test.go",
         "runs_order_test.go",
         "runs_test.go",
     ],
