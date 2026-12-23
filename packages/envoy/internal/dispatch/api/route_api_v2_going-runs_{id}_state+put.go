@@ -13,10 +13,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight:       sightOwn,
 		Description: "Set state to stopped on the caller's run and release its lease. An ended run is returned unchanged.",
 		Handler:     s.stopMyGoingRun, Resource: "state", Kind: kindState,
-		Body:     requestBody{Kind: bodyStateUnion, Arms: map[string]any{"stopped": stopGoingRunStateInput{}}},
-		Scope:    scopeDeployment,
-		Shape:    routeShape{Status: http.StatusOK, Response: goingrun.Run{}},
-		IDs:      &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal},
+		Body:        requestBody{Kind: bodyStateUnion, Arms: map[string]any{"stopped": stopGoingRunStateInput{}}},
+		OAuthScopes: v2PersonScope,
+		Scope:       scopeDeployment,
+		Shape:       routeShape{Status: http.StatusOK, Response: goingrun.Run{}},
+		IDs:         &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal},
 	}
 })
