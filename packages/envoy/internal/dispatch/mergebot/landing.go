@@ -192,24 +192,25 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if err := l.store.ConfirmMerge(ctx, id, layers, found); err != nil {
 		return unitOpen, "", err
 	}
-	l.noteMissingTrailers(unit, layers, commits)
+	l.b.noteMissingTrailers(l.s, layers, commits)
 	return unitLanded, layers[len(layers)-1].Commit, nil
 }
 
-// noteMissingTrailers logs, at Info, each layer of a unit the bot counted as its own whose squash
-// commit's message does not end with that layer's own trailer pair (landMessage): a pull request
-// GitHub's auto-merge merged on the bot's post, before the bot's call sent its message; a stack's
-// layer, since merge-async sends none; or any squash sent with no message. A merge whose answer the
-// bot lost went out with its message and logs nothing. commits are the layers' squash commits as
-// ownMerge read them.
-func (l *landing) noteMissingTrailers(unit []Member, layers []MergeLayer, commits []Commit) {
-	for i, m := range unit {
-		want := landMessage(l.s, m)
-		if want != "" && i < len(commits) && strings.HasSuffix(strings.TrimRight(commits[i].Message, "\n"), "\n"+want) {
+// noteMissingTrailers logs, at Info, each layer of a unit of staging s the bot counted as its own
+// whose squash commit's message does not end with that layer's own trailer pair (landMessage): a
+// pull request GitHub's auto-merge merged on the bot's post, before the bot's call sent its
+// message; a stack's layer, since merge-async sends none; or any squash sent with no message. A
+// merge whose answer the bot lost went out with its message and logs nothing. commits are the
+// layers' squash commits as the bot read them (readChain), one for each layer. Both the landing
+// (landed) and the settling of a journal (settleMerges) call it as they confirm a unit.
+func (b *Bot) noteMissingTrailers(s Staging, layers []MergeLayer, commits []Commit) {
+	for i, layer := range layers {
+		want := landMessage(s, Member{Number: layer.Number, Head: layer.Head})
+		if want != "" && strings.HasSuffix(strings.TrimRight(commits[i].Message, "\n"), "\n"+want) {
 			continue
 		}
-		l.b.log().Info("dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer",
-			"repo", l.s.Repo, "staging", l.s.ID, "number", m.Number, "head", m.Head, "commit", layers[i].Commit, "run", lastRun(l.s))
+		b.log().Info("dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer",
+			"repo", s.Repo, "staging", s.ID, "number", layer.Number, "head", layer.Head, "commit", layer.Commit, "run", lastRun(s))
 	}
 }
 
@@ -247,16 +248,9 @@ func mergeParent(merges []MergeAction, unit []Member, mainAt string) string {
 	return mainAt
 }
 
-// chainedOn is whether the squash commits of layers, bottom first, are each one commit on the one
-// before it, the first on parent, as the bot's merge of a unit makes them. reason says which is
-// not.
-func chainedOn(ctx context.Context, reads LandReads, repo, parent string, layers []MergeLayer) (bool, string, error) {
-	_, reason, err := readChain(ctx, reads, repo, parent, layers)
-	return err == nil && reason == "", reason, err
-}
-
-// readChain reads the squash commits of layers as chainedOn judges them, and answers them where
-// each is one commit on the one before it, the first on parent, else why one is not.
+// readChain reads the squash commits of layers, bottom first, and answers them where each is one
+// commit on the one before it, the first on parent, as the bot's merge of a unit makes them, else
+// why one is not.
 func readChain(ctx context.Context, reads LandReads, repo, parent string, layers []MergeLayer) ([]Commit, string, error) {
 	commits := make([]Commit, 0, len(layers))
 	for _, layer := range layers {
@@ -417,13 +411,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 // repository's squash setting writes: `Train-Run: <run>`, the run of ci.yaml that tested the
 // staging on its last push, whose result the staging ended on (lastRun), then `Train-Member:
 // #<number> <head>`, the member at the head that run tested, with no newline after. That is the
-// pair main-bypass-check.sh's part 14 reads (main-bypass-check.sh:77-81) and its test helper
-// trailers() writes (main-bypass-check.test.sh:877); part 14 takes a squash that carries exactly
-// one Train-Run trailer and one Train-Member trailer, so it names one run. With no run found for
-// the last push it is empty, and the repository's setting writes the message; the bot logs that
-// (mergeUnit). A landing with no trailers is no train squash to main-bypass-check, and the release
-// relay of legion#12457 judges each landing by its run membership as it reads it from GitHub, not
-// by its trailers.
+// pair main-bypass-check.sh's part 14 reads and the trailers() helper of its test writes; part 14
+// takes a squash that carries exactly one Train-Run trailer and one Train-Member trailer, so it
+// names one run. With no run found for the last push it is empty, and the repository's setting
+// writes the message; the bot logs that (mergeUnit). Under legion#12457, main-bypass-check.sh
+// proves a bot landing from these trailers and the bot's single-parent staging chain, whose
+// subjects name each staged head (mergewindow/conflicts' stage), against GitHub's merge record and
+// the run; a bot landing with no trailers gets main CI, and the release check matches its tree
+// exactly.
 func landMessage(s Staging, m Member) string {
 	run := lastRun(s)
 	if run == 0 {
@@ -469,9 +464,8 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 // docs/src/content/docs/reference/merge-api.md), while the layers land as one squash commit each,
 // so one message cannot name each layer's member. For an operator, the bot logs at Info, before
 // the call and whatever GitHub answers, that the layers are sent with no trailer, naming them and
-// the run; landed logs each layer as it confirms it (noteMissingTrailers). The layers are no train
-// squash to main-bypass-check, and the release relay of legion#12457 judges them by their run
-// membership as it reads it from GitHub.
+// the run; each layer is logged as it is confirmed (noteMissingTrailers). Under legion#12457, a
+// layer with no trailers gets main CI.
 func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	layers := make([]int, len(unit))
@@ -670,14 +664,21 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if judge {
 				continue
 			}
-			own, reason, err := chainedOn(ctx, reads, repo, a.Main, layers)
+			commits, reason, err := readChain(ctx, reads, repo, a.Main, layers)
 			if err != nil {
 				return settlement{}, err
 			}
-			if own {
+			if reason == "" {
+				// The staging names the run whose trailers each layer's squash should carry.
+				s, _, err := b.Stagings.Staging(ctx, repo, a.Staging)
+				if err != nil {
+					return settlement{}, err
+				}
+				s.Repo, s.ID = repo, a.Staging
 				if err := store.ConfirmMerge(ctx, a.ID, layers, !found.merged[a.Request]); err != nil {
 					return settlement{}, err
 				}
+				b.noteMissingTrailers(s, layers, commits)
 				continue
 			}
 			if err := store.RefuseMerge(ctx, a.ID, RefusedMergedOutside, "merged outside the landing: "+reason); err != nil {

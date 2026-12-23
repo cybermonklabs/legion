@@ -9,7 +9,9 @@ body: |-
   message for every layer, so a stack's layers carry no trailers. The bot logs at Info each
   squash and each stack it sends with no trailers, and each pull request it counts as landed
   whose squash commit does not end with its own trailers, such as a merge GitHub's auto-merge
-  made on the bot's post.
+  made on the bot's post, whether the landing or a later settling of its journal counts it. Each
+  staging commit's subject now names the member's whole head, `merge bot staging: <head>
+  (#<number>)`, where it named the head's first 12 hex digits.
 time: 2026-12-23T02:16:57Z
 custom:
   Issue: INFRA-7964
