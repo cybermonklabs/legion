@@ -1074,8 +1074,8 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 // the listener begins, each on its own socket: a 4403 the check writes (the token revoked) and a
 // 1003 the reader writes (a binary frame). The client answers the close as gorilla/websocket does,
 // and the row reads the end of the connection after the close frame. The grace is raised past the
-// run (withCloseGrace), so before the test's give-up only the drop at the client's answer can end
-// the connection, and no clock decides the row. Control: the reader leaving the connection to
+// run (withCloseGrace), so before the test's give-up only the reader's drop can end the connection,
+// not end's timer, and no clock decides the row. Control: the reader leaving the connection to
 // end's grace once end has run (read's conn.Close removed); each case's connection outlasts the
 // run, and the row fails at its give-up naming the wait.
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
