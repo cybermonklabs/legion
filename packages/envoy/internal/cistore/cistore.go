@@ -2092,6 +2092,9 @@ func (s *Store) applyAttributedCheckRun(st *State, observation contracts.CIObser
 	changed := s.applyNamedRun(st, observation, false)
 	if !owned {
 		run := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
+		if name == checknames.DispatchVerificationCheck {
+			run.VerificationUpdatedAt = s.verificationUpdateTime(run, st.ChecksByApp[name][observation.AppID])
+		}
 		runs = foldAppRun(runs, observation.AppID, run, appRunMayReplace)
 	}
 	if !keepAppRuns(st, name, runs) {
@@ -2217,7 +2220,9 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation, ve
 		foldBeforeCIOKEnd(key, &next, current)
 		foldBeforeCIOKEnd(key, &next, incoming)
 	}
-	next.VerificationUpdatedAt = s.verificationUpdateTime(next.appRun(), current.appRun())
+	if key == checknames.DispatchVerificationCheck {
+		next.VerificationUpdatedAt = s.verificationUpdateTime(next.appRun(), current.appRun())
+	}
 	if held {
 		if current == next {
 			return false
@@ -2459,7 +2464,7 @@ func verificationResultChanged(next, previous AppRun) bool {
 }
 
 func (s *Store) verificationUpdateTime(next, previous AppRun) int64 {
-	if !next.Verification {
+	if !next.Verification && (len(s.verificationApps) != 0 || next.Status != "completed") {
 		return 0
 	}
 	if previous.VerificationUpdatedAt != 0 && !verificationResultChanged(next, previous) {
@@ -2706,7 +2711,7 @@ func MergeStates(states ...State) State {
 		for _, st := range states {
 			var key string
 			keep := func(run AppRun) {
-				if !run.Verification {
+				if !verificationOrderApplies(run) {
 					return
 				}
 				if generations == nil {
@@ -2724,6 +2729,15 @@ func MergeStates(states ...State) State {
 			}
 		}
 	}
+	var dated map[checkRunID]bool
+	noteDated := func(run AppRun) {
+		if verificationOrderApplies(run) && !verificationResultTime(run.ObservedAt).IsZero() {
+			if dated == nil {
+				dated = make(map[checkRunID]bool)
+			}
+			dated[run.CheckRunID] = true
+		}
+	}
 	for _, st := range states {
 		var key string
 		olderVerification := func(id checkRunID) bool {
@@ -2737,8 +2751,11 @@ func MergeStates(states ...State) State {
 			return (VerificationUpdate{Generation: st.Generation}).CompareRecordGeneration(current) < 0
 		}
 		for name, check := range st.Checks {
-			if name == verification && check.Verification && olderVerification(check.CheckRunID) {
-				continue
+			if name == verification {
+				if verificationOrderApplies(check.appRun()) && olderVerification(check.CheckRunID) {
+					continue
+				}
+				noteDated(check.appRun())
 			}
 			held, ok := merged.Checks[name]
 			if !ok || checkOrder(name, check, held) > 0 {
@@ -2757,8 +2774,11 @@ func MergeStates(states ...State) State {
 			runs := byApp[name]
 			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
-				if name == verification && run.Verification && olderVerification(run.CheckRunID) {
-					continue
+				if name == verification {
+					if verificationOrderApplies(run) && olderVerification(run.CheckRunID) {
+						continue
+					}
+					noteDated(run)
 				}
 				runs = foldAppRun(runs, app, run, ranksAbove)
 			}
@@ -2806,6 +2826,16 @@ func MergeStates(states ...State) State {
 	for name, runs := range byApp {
 		keepAppRuns(&merged, name, runs)
 	}
+	if check, ok := merged.Checks[verification]; ok && check.Verification {
+		check.Conclusion = (VerificationUpdate{ObservedAt: check.ObservedAt}).ReadConclusion(check.Conclusion, dated[check.CheckRunID])
+		merged.Checks[verification] = check
+	}
+	for app, run := range merged.ChecksByApp[verification] {
+		if run.Verification {
+			run.Conclusion = (VerificationUpdate{ObservedAt: run.ObservedAt}).ReadConclusion(run.Conclusion, dated[run.CheckRunID])
+			merged.ChecksByApp[verification][app] = run
+		}
+	}
 	return merged
 }
 
@@ -2846,15 +2876,17 @@ func appRunOrder(a, b AppRun, verification bool) int {
 		return id
 	}
 	if verification {
-		if ranked := boolOrder(a.Verification, b.Verification); ranked != 0 {
+		orderedA, orderedB := verificationOrderApplies(a), verificationOrderApplies(b)
+		if ranked := boolOrder(orderedA, orderedB); ranked != 0 {
 			return ranked
 		}
-	}
-	if verification && a.Verification {
-		if order := compareVerificationResults(a.ObservedAt, a.VerificationUpdatedAt, a.Conclusion, b.ObservedAt, b.VerificationUpdatedAt, b.Conclusion); order != 0 {
-			return order
+		if orderedA {
+			if order := compareVerificationResults(a.ObservedAt, a.VerificationUpdatedAt, a.Conclusion, b.ObservedAt, b.VerificationUpdatedAt, b.Conclusion); order != 0 {
+				return order
+			}
 		}
-	} else if order := observedOrder(a.ObservedAt, b.ObservedAt); order != 0 {
+	}
+	if order := observedOrder(a.ObservedAt, b.ObservedAt); order != 0 {
 		return order
 	}
 	return cmp.Or(
@@ -2865,24 +2897,36 @@ func appRunOrder(a, b AppRun, verification bool) int {
 		strings.Compare(a.ObservedAt, b.ObservedAt))
 }
 
-// verificationResultTime gives each observation one time, so sorting several records cannot
-// create a cycle when one record lacks GitHub's time.
-func verificationResultTime(observed string, updated int64) time.Time {
-	if at, err := time.Parse(time.RFC3339, observed); err == nil {
-		return at
+// verificationOrderApplies leaves ordinary, unfinished unmarked copies in the ordinary CI fold.
+// Completed copies recorded with the App setting unset can join their marked copies.
+func verificationOrderApplies(run AppRun) bool {
+	return run.Verification || run.Status == "completed" &&
+		(run.VerificationUpdatedAt > 0 || !verificationResultTime(run.ObservedAt).IsZero())
+}
+
+func verificationResultTime(observed string) time.Time {
+	at, _ := time.Parse(time.RFC3339, observed)
+	return at
+}
+
+func verificationTimeRank(at time.Time, conclusion string) int {
+	if !at.IsZero() {
+		return 1
 	}
-	if updated <= 0 {
-		return time.Time{}
+	if conclusion == "success" {
+		return 0
 	}
-	return time.UnixMicro(updated)
+	return 2
 }
 
 // compareVerificationResults is the common order for the same verification run in the record
-// fold and in the window. The result's own time decides first. A tie uses recorder time, then
-// prefers a non-pass, then the literal values so even replicas' exact ties are deterministic.
+// fold and in the window. A missing GitHub time cannot prove a success over a dated result,
+// and an undated non-pass keeps the check from passing. Recorder time breaks ties.
 func compareVerificationResults(observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {
+	at, heldAt := verificationResultTime(observed), verificationResultTime(heldObserved)
 	return cmp.Or(
-		verificationResultTime(observed, updated).Compare(verificationResultTime(heldObserved, heldUpdated)),
+		cmp.Compare(verificationTimeRank(at, conclusion), verificationTimeRank(heldAt, heldConclusion)),
+		at.Compare(heldAt),
 		cmp.Compare(updated, heldUpdated),
 		boolOrder(conclusion != "success", heldConclusion != "success"),
 		strings.Compare(conclusion, heldConclusion),

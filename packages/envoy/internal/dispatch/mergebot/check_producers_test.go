@@ -291,7 +291,7 @@ func TestWindowAndBotReadThePinnedVerificationAppAfterCutover(t *testing.T) {
 		}
 	}
 	run := contracts.CIObservation{Owner: "o", Repo: "r", Number: "1", SHA: w.head, CheckName: name,
-		AppID: first, CheckRunID: 200, Status: "completed", Conclusion: "success"}
+		AppID: first, CheckRunID: 200, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T00:10:00Z"}
 	newer := run
 	newer.AppID, newer.CheckRunID = second, 300
 	for _, observation := range []contracts.CIObservation{run, newer} {

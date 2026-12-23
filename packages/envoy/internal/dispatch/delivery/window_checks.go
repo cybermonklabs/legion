@@ -93,7 +93,7 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 		view := windowView(in.CheckRuns, appRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
 		view.VerificationUpdates = updates
-		view.VerificationAlternates = alternates
+		view.VerificationRecords = alternates
 		return view
 	}
 	known := windowCheckRuns(*held)
@@ -114,7 +114,7 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	appRuns = windowViewAppRuns(held.CheckRuns, appRuns)
 	statusNews := windowStatusNews(held.Statuses, in.Statuses)
 	if !statusNews && slices.Equal(appRuns, held.CheckRunsByApp) && maps.Equal(updates, held.VerificationUpdates) &&
-		slices.Equal(alternates, held.VerificationAlternates) {
+		slices.Equal(alternates, held.VerificationRecords) {
 		return *held
 	}
 	view := *held
@@ -123,7 +123,7 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	}
 	view.CheckRunsByApp = appRuns
 	view.VerificationUpdates = updates
-	view.VerificationAlternates = alternates
+	view.VerificationRecords = alternates
 	return view
 }
 
@@ -323,7 +323,7 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 			records[k] = cistore.VerificationResult{Run: ref, Order: order}
 		}
 	}
-	for _, alt := range held.VerificationAlternates {
+	for _, alt := range held.VerificationRecords {
 		_, ref := keyOf(alt.Run)
 		keepRecord(ref, alt.Order)
 	}
@@ -332,7 +332,9 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		if kept, found := runs[k]; !found || ref.ID > kept.ID {
 			runs[k] = ref
 		}
-		keepRecord(ref, held.VerificationUpdates[ref.ID])
+		if len(held.VerificationRecords) == 0 {
+			keepRecord(ref, held.VerificationUpdates[ref.ID])
+		}
 	}
 	for _, ref := range incomingRuns {
 		k, ref := keyOf(ref)
@@ -345,10 +347,17 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		return nil, nil, nil
 	}
 	var winners map[uint64]cistore.VerificationResult
+	var dated map[uint64]bool
 	for _, result := range records {
 		k, ref := keyOf(result.Run)
 		if runs[k].ID != ref.ID {
 			continue
+		}
+		if result.Order.Dated() {
+			if dated == nil {
+				dated = make(map[uint64]bool)
+			}
+			dated[ref.ID] = true
 		}
 		if winners == nil {
 			winners = make(map[uint64]cistore.VerificationResult)
@@ -365,11 +374,14 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		updates = make(map[uint64]cistore.VerificationUpdate, len(winners))
 		for id, winner := range winners {
 			updates[id] = winner.Order
+			k, ref := keyOf(winner.Run)
+			ref.Conclusion = winner.Order.ReadConclusion(ref.Conclusion, dated[id])
+			runs[k] = ref
 		}
 	}
 	var alternates []cistore.VerificationResult
 	for _, result := range records {
-		if winner, ok := winners[result.Run.ID]; ok && result.Order.Repo != winner.Order.Repo {
+		if _, ok := winners[result.Run.ID]; ok {
 			alternates = append(alternates, result)
 		}
 	}
@@ -454,7 +466,7 @@ func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cist
 		decided(kept(in.Cancelled.Checks, held.Cancelled.Checks), windowRunCancelled),
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
 	view.VerificationUpdates = updates
-	view.VerificationAlternates = alternates
+	view.VerificationRecords = alternates
 	return view
 }
 

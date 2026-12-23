@@ -239,18 +239,24 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 	t.Run("same_record", func(t *testing.T) {
 		check(t, "failure", "o/R", clockAhead, datedFailure)
 		check(t, "failure", "o/R", datedFailure, clockAhead)
+		undatedFailure := record("R", "failure", "", 1, 30)
+		datedSuccess := record("R", "success", "2026-11-22T00:10:00Z", 2, 31)
+		check(t, "success", "o/R", undatedFailure, datedSuccess)
+		check(t, "success", "o/R", datedSuccess, undatedFailure)
 	})
 	t.Run("earlier_spelling", func(t *testing.T) {
 		losingFailure := record("R", "failure", "2026-11-22T00:10:00Z", 2, 12)
 		winner := record("r", "failure", "2026-11-22T00:20:00Z", 1, 22)
-		check(t, "failure", "o/r", losingFailure, winner, clockAhead)
+		stale := record("R", "success", "2026-11-22T00:30:00Z", 1, 30)
+		check(t, "failure", "o/r", losingFailure, winner, stale)
 	})
 	t.Run("three_observations", func(t *testing.T) {
 		other := record("r", "success", "2026-11-22T00:20:00Z", 1, 22)
+		stale := record("R", "success", "2026-11-22T00:30:00Z", 1, 30)
 		for _, states := range [][3]cistore.State{
-			{clockAhead, other, datedFailure}, {clockAhead, datedFailure, other},
-			{other, clockAhead, datedFailure}, {other, datedFailure, clockAhead},
-			{datedFailure, clockAhead, other}, {datedFailure, other, clockAhead},
+			{stale, other, datedFailure}, {stale, datedFailure, other},
+			{other, stale, datedFailure}, {other, datedFailure, stale},
+			{datedFailure, stale, other}, {datedFailure, other, stale},
 		} {
 			check(t, "success", "o/r", states[:]...)
 		}

@@ -144,12 +144,12 @@ type Summary struct {
 	// each App's newest runs. check_runs, the groups and failing_checks are as without it, each
 	// name once, so a consumer of the release before, which ignores the field, decides as it did.
 	CheckRunsByApp []CheckRunRef `json:"check_runs_by_app,omitempty"`
-	// VerificationUpdates orders marked verification results for each run ID, independent of
-	// the primary run's App and the generation of a different record.
+	// VerificationUpdates orders verification results for each run ID, independent of the
+	// primary run's App and the generation of a different record.
 	VerificationUpdates map[uint64]VerificationUpdate `json:"verification_updates,omitempty"`
-	// VerificationAlternates is retained only by the window's stored view, never by the publisher.
-	// It keeps the current results of records that did not win the fold.
-	VerificationAlternates []VerificationResult `json:"verification_alternates,omitempty"`
+	// VerificationRecords holds the raw current copies in the window's stored view, not in
+	// published settlements. A raw undated pass must not become a non-pass in the next fold.
+	VerificationRecords []VerificationResult `json:"verification_records,omitempty"`
 }
 
 type VerificationResult struct {
@@ -157,18 +157,33 @@ type VerificationResult struct {
 	Order VerificationUpdate `json:"order"`
 }
 
-// VerificationUpdate carries the facts of one marked run and its record-local generation.
+// VerificationUpdate carries the facts of one run copy and its record-local generation.
 // Repo is the spelling used for the physical CI record, not a window row key.
 type VerificationUpdate struct {
 	Repo       string `json:"repo"`
 	Generation uint64 `json:"generation"`
 	ObservedAt string `json:"observed_at,omitempty"`
 	UpdatedAt  int64  `json:"updated_at"`
+	Unmarked   bool   `json:"unmarked,omitempty"`
 }
 
 // Compare orders the results without comparing generations from different records.
 func (u VerificationUpdate) Compare(v VerificationUpdate, conclusion, heldConclusion string) int {
 	return compareVerificationResults(u.ObservedAt, u.UpdatedAt, conclusion, v.ObservedAt, v.UpdatedAt, heldConclusion)
+}
+
+// Dated reports whether GitHub supplied a usable observation time.
+func (u VerificationUpdate) Dated() bool {
+	return !verificationResultTime(u.ObservedAt).IsZero()
+}
+
+// ReadConclusion leaves ordinary CI alone. A marked result without a date cannot prove a pass,
+// and when no dated copy exists the pinned read has no usable conclusion.
+func (u VerificationUpdate) ReadConclusion(conclusion string, hasDatedCopy bool) string {
+	if !u.Unmarked && !u.Dated() && (conclusion == "success" || !hasDatedCopy) {
+		return ""
+	}
+	return conclusion
 }
 
 // CompareRecordGeneration compares generations only within one physical record.
@@ -348,7 +363,7 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
 	const verification = checknames.DispatchVerificationCheck
 	addVerificationUpdate := func(run AppRun) {
-		if run.VerificationUpdatedAt <= 0 {
+		if run.CheckRunID == 0 || !verificationOrderApplies(run) || (readVerificationMarks && !run.Verification && run.VerificationUpdatedAt == 0) {
 			return
 		}
 		if sum.VerificationUpdates == nil {
@@ -356,6 +371,7 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		}
 		sum.VerificationUpdates[uint64(run.CheckRunID)] = VerificationUpdate{
 			Repo: sum.Repo, Generation: s.Generation, ObservedAt: run.ObservedAt, UpdatedAt: run.VerificationUpdatedAt,
+			Unmarked: !run.Verification,
 		}
 	}
 	addVerificationUpdate(s.Checks[verification].appRun())
