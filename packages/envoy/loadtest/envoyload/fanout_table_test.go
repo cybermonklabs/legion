@@ -519,8 +519,9 @@ func fanoutKillOf(m jobj) jobj {
 // Each arm's readings pool every run of the arm, each partition count and seed: the p99 of a
 // takeover request's round trip, over each survivor's requests answered from each kill at ten times
 // on, and the p99.9 of the answers to fan-out's mailbox-fence deletes that each run's trace holds
-// inside its phases at ten times, each by nearest rank. Below 1,000 times a reading is short: its
-// count stands and its value is null, never one that could pass.
+// inside its phases at ten times, each by nearest rank. A phase at scale "10" that climbs a margin
+// ladder raises a partition past ten times, so neither pool takes it. Below 1,000 times a reading
+// is short: its count stands and its value is null, never one that could pass.
 func TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes(t *testing.T) {
 	t.Parallel()
 	kill := NativeLayoutScan + fanoutMadeKillSuffix
@@ -574,6 +575,37 @@ func TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenT
 		table := fanoutPooledTable(t, load, fanoutSeedRun(t, NativeLayoutScan, 20904), fanoutSeedRun(t, kill, 20903), fanoutSeedRun(t, kill, 20904))
 		if got, want := fanoutArmOf(t, table, NativeLayoutScan).MailboxFenceDelete, pooled(1400, 700); !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
 			t.Errorf("the scanning arm's mailbox-fence delete answers are %s, want %s", workloadRaw(got), workloadRaw(want))
+		}
+	})
+	t.Run("a phase that climbs a margin ladder is in neither pool", func(t *testing.T) {
+		t.Parallel()
+		// The arm's margin run answers 350 deletes in its margin phase at scale "10", each slowed
+		// here to 9 seconds; beside two seeds' load and kill runs, whose 1,400 answers read a
+		// p99.9 of 700, they leave the count and the value as they are.
+		margin := fanoutMadeRun(t, NativeLayoutScan+fanoutMadeMarginSuffix)
+		slowed := 0
+		for i, q := range margin.trace {
+			if q.Subject == fanoutMailboxFenceDelete && q.ReplyAt != nil {
+				margin.trace[i].ReplyAt = new(q.ReadAt.Add(9 * time.Second))
+				slowed++
+			}
+		}
+		if slowed < 350 {
+			t.Fatalf("the margin run's trace holds %d answered deletes, want its margin phase's 350 among them", slowed)
+		}
+		table := fanoutPooledTable(t, fanoutSeedRun(t, NativeLayoutScan, 20903), fanoutSeedRun(t, NativeLayoutScan, 20904),
+			fanoutSeedRun(t, kill, 20903), fanoutSeedRun(t, kill, 20904), margin)
+		if got, want := fanoutArmOf(t, table, NativeLayoutScan).MailboxFenceDelete, pooled(1400, 700); !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
+			t.Errorf("beside the margin run the scanning arm's mailbox-fence delete answers are %s, want %s", workloadRaw(got), workloadRaw(want))
+		}
+		// A kill in a phase that climbs a ladder is no ten-times takeover: the other two kills'
+		// 700 requests are short.
+		climbing := fanoutSeedRun(t, kill, 20905)
+		phase := fanoutPhaseOf(t, climbing.record, fanoutKillScanPhase)
+		phase["events"] = append(phase["events"].([]any), raisePartition)
+		table = fanoutPooledTable(t, fanoutSeedRun(t, kill, 20903), fanoutSeedRun(t, kill, 20904), climbing)
+		if got, want := fanoutArmOf(t, table, NativeLayoutScan).TakeoverRoundTrip, short(700); !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
+			t.Errorf("with one kill in a phase that climbs a ladder the takeover round trip is %s, want the other two kills' %s", workloadRaw(got), workloadRaw(want))
 		}
 	})
 	t.Run("a pooled count below 1,000 is short and has no value", func(t *testing.T) {

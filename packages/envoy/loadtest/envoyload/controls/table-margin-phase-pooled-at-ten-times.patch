@@ -1,0 +1,18 @@
+Control table-margin-phase-pooled-at-ten-times of the fan-out table's pooled readings: every phase
+at scale "10" is at ten times, a phase that climbs a margin ladder past it among them, so a margin
+run's mailbox-fence delete answers, and a kill in its phase, join the arm's ten-times pools.
+It must fail the margin-phase row of TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes$/^a_phase_that_climbs_a_margin_ladder' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -461,7 +461,8 @@
+ // tenTimes reports whether p ran at ten times the profile: at scale "10", climbing no margin
+ // ladder, which raises a partition past it.
+ func (p fanoutTablePhaseRecord) tenTimes() bool {
+-	return p.Profile.Scale != nil && *p.Profile.Scale == "10" && !slices.Contains(p.Events, raisePartition)
++	// Control table-margin-phase-pooled-at-ten-times: a phase that climbs a margin ladder counts as ten times.
++	return p.Profile.Scale != nil && *p.Profile.Scale == "10"
+ }
+ 
+ // takeoverRoundTrips is the round trip of each request that a survivor of one of r's kills in a

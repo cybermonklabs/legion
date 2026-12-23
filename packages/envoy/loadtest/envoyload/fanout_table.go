@@ -53,9 +53,11 @@ type FanoutTable struct {
 
 // FanoutTableArm is an arm's readings pooled across every record of it, each partition count and
 // seed: the p99 of a takeover request's round trip, from its proxy's read to its answer, over each
-// survivor's requests from each kill in a phase at scale "10" on (takeover_requests); and the p99.9
+// survivor's requests from each kill in a phase at ten times on (takeover_requests); and the p99.9
 // of the answers to fan-out's mailbox-fence deletes that each record's trace holds from the start
-// to the end of each of its phases at scale "10". A request no answer came for has no time.
+// to the end of each of its phases at ten times. A phase at ten times runs at scale "10" and
+// climbs no margin ladder (fanoutTablePhaseRecord.tenTimes). A request no answer came for has no
+// time.
 type FanoutTableArm struct {
 	Arm                string              `json:"arm"`
 	TakeoverRoundTrip  FanoutPooledReading `json:"takeover_round_trip_p99"`
@@ -260,6 +262,7 @@ type fanoutTablePhaseRecord struct {
 	Profile struct {
 		Scale *string `json:"scale"`
 	} `json:"profile"`
+	Events                  []string                    `json:"events"`
 	StartedAt               time.Time                   `json:"started_at"`
 	RampEndAt               time.Time                   `json:"ramp_end_at"`
 	EndedAt                 time.Time                   `json:"ended_at"`
@@ -447,21 +450,22 @@ func FanoutBenchTable(runs []FanoutRun) (FanoutTable, error) {
 	return table, nil
 }
 
-// atTenTimes reports whether at falls in one of r's phases at scale "10", from its start to its
-// end.
+// atTenTimes reports whether at falls in one of r's phases at ten times (tenTimes), from its start
+// to its end.
 func (r *fanoutTableRecord) atTenTimes(at time.Time) bool {
 	return slices.ContainsFunc(r.phases, func(p fanoutTablePhaseRecord) bool {
 		return p.tenTimes() && !at.Before(p.StartedAt) && !at.After(p.EndedAt)
 	})
 }
 
-// tenTimes reports whether p ran at scale "10", ten times the profile.
+// tenTimes reports whether p ran at ten times the profile: at scale "10", climbing no margin
+// ladder, which raises a partition past it.
 func (p fanoutTablePhaseRecord) tenTimes() bool {
-	return p.Profile.Scale != nil && *p.Profile.Scale == "10"
+	return p.Profile.Scale != nil && *p.Profile.Scale == "10" && !slices.Contains(p.Events, raisePartition)
 }
 
 // takeoverRoundTrips is the round trip of each request that a survivor of one of r's kills in a
-// phase at scale "10" sent from the kill on and had answered.
+// phase at ten times sent from the kill on and had answered.
 func (r *fanoutTableRecord) takeoverRoundTrips() []float64 {
 	var ms []float64
 	for _, k := range r.kills {
