@@ -205,7 +205,7 @@ theorem configuredFirstTurnBeforeGrant (merge : OpaqueMerge.State) :
   have consumes : Move (world s) .daemon (.receiveRunning 8) (runningWorld merge) :=
     .receiveRunning _ 8 attempt row rfl rfl rfl rfl rfl
   refine ⟨staged merge, sent merge, s, running, stageActual merge, sendActual merge, .ingress _ _ rfl,
-    .acceptReady _ _ _ _ rfl ⟨rfl, rfl, rfl⟩ rfl allowed (by decide) consumes
+    .acceptReady _ _ _ _ rfl ⟨rfl, rfl, rfl⟩ rfl allowed (by change 0 < 1; decide) consumes
       (by intro _ h; cases h) (capturesReady merge), rfl, ⟨rfl, rfl, rfl⟩, rfl, ?_⟩
   intro candidate member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
