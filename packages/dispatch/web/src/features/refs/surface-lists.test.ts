@@ -2278,18 +2278,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "first.reason",
   },
   {
-    file: `${FEATURES}/inbox/InboxPanels.tsx`,
-    holds:
-      "the host's own word for the chosen option of a View field, one display menu section's choice (`DisplayMenuOption`)",
-    written: "current?.label",
-  },
-  {
-    file: `${FEATURES}/inbox/InboxPanels.tsx`,
-    holds:
-      "the host's own word for one choice of a View field's display menu section (`DisplayMenuOption`)",
-    written: "option.label",
-  },
-  {
     file: `${FEATURES}/issue-page/IssueActionsMenu.tsx`,
     holds:
       "the page's own words for one of the issue's actions, or for its write while it saves (`CONTROL_LABELS`, `ANSWER_LINES`), as the old header's Pin, Close and Reopen draw theirs",
