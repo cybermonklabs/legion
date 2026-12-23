@@ -27,6 +27,8 @@ private theorem authoringDoesNotPause (r : Runner Original) (author id : Nat) (t
   intro next begins
   have stamp := startWrittenHasLabel r author id ticket written
   change timedEvent (r.event author) = some (.beginRelease next) at begins
+  change timedEvent (r.event author) = some (.start ticket.key id) ∨
+    timedEvent (r.event author) = some (.worker ticket.key id) at stamp
   rw [begins] at stamp
   rcases stamp with impossible | impossible <;> cases impossible
 
