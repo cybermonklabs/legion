@@ -210,16 +210,19 @@ private def reserveSample (s : RuleRunner.State) (r : Admission.Reservation) : R
 private theorem authoredReservation {s : RuleRunner.State} {r : Admission.Reservation}
     (fresh : s.fleet.fleet.grants r.id = none)
     (row : (world s).dispatch.issues r.key.issue = some contender)
-    (blank : (s.native.drain.rows r.key.issue).effects (.admissionGrant, r.id) = none)
-    (allowed : (s.native.drain.ledger s.fleet r.key.issue).activeAt contender ⟨r.id, .admissionGrant, .a2, 0⟩) :
+    (blank : (s.native.drain.rows r.key.issue).effects (.admissionGrant 0, r.id) = none)
+    (allowed : (s.native.drain.ledger s.fleet r.key.issue).activeAt contender ⟨r.id, .admissionGrant 0, .a2, 0⟩) :
     s.native.drain.permitsFleet s.fleet (.base (.admission (.reserve r.id)))
       (reserveComponent s.fleet r) .original := by
   refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, j⟩ e captured
     cases kind <;> try cases captured
+    expose_names
     change (if decide (r.id = j ∧ s.fleet.fleet.grants j = none) &&
-        ((reserveComponent s.fleet r).fleet.grants j).any (fun res => decide (res.key.issue = i)) then
-      ((world s).dispatch.issues i).map (fun x => ⟨j, .admissionGrant, NativeDrain.issueMode x, x.modeEpoch⟩)
+        ((reserveComponent s.fleet r).fleet.grants j).any (fun res => decide (res.key.issue = i)) &&
+        ((world s).dispatch.issues i).any (fun x => decide (x.modeEpoch = generation)) then
+      ((world s).dispatch.issues i).map
+        (fun x => ⟨j, .admissionGrant generation, NativeDrain.issueMode x, x.modeEpoch⟩)
       else none) = some e at captured
     by_cases atId : j = r.id
     · subst j
@@ -227,10 +230,13 @@ private theorem authoredReservation {s : RuleRunner.State} {r : Admission.Reserv
       rw [request] at captured
       by_cases address : i = r.key.issue
       · subst i
-        have same : (⟨r.id, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = e := by
-          simpa [fresh, row, NativeDrain.issueMode, contender] using captured
-        subst e
-        exact ⟨rfl, blank, contender, row, allowed⟩
+        by_cases freshGeneration : generation = 0
+        · subst generation
+          have same : (⟨r.id, .admissionGrant 0, .a2, 0⟩ : OpaqueModeDrain.Effect) = e := by
+            simpa [fresh, row, NativeDrain.issueMode, contender] using captured
+          subst e
+          exact ⟨rfl, blank, contender, row, allowed⟩
+        · simp [fresh, row, contender, Ne.symm freshGeneration] at captured
       · simp [Ne.symm address] at captured
     · simp [Ne.symm atId] at captured
   · rintro _ ⟨kind, _⟩ captured
@@ -322,10 +328,10 @@ private structure ToldGrant (s : RuleRunner.State) (r : Admission.Reservation) :
   basis : r.basis = contender.row.basis
   issue : (world s).dispatch.issues r.key.issue = some contender
   eligible : (fleet s).eligibility r.key.issue = some ⟨contender.row.basis, true⟩
-  authored : (s.native.drain.rows r.key.issue).effects (.admissionGrant, r.id) = some ⟨r.id, .admissionGrant, .a2, 0⟩
-  live : (s.native.drain.ledger s.fleet r.key.issue).activeAt contender ⟨r.id, .admissionGrant, .a2, 0⟩
-  unreceived : (s.native.drain.rows r.key.issue).receipts (.admissionGrant, r.id) = none
-  undisposed : (s.native.drain.rows r.key.issue).dispositions (.admissionGrant, r.id) = none
+  authored : (s.native.drain.rows r.key.issue).effects (.admissionGrant 0, r.id) = some ⟨r.id, .admissionGrant 0, .a2, 0⟩
+  live : (s.native.drain.ledger s.fleet r.key.issue).activeAt contender ⟨r.id, .admissionGrant 0, .a2, 0⟩
+  unreceived : (s.native.drain.rows r.key.issue).receipts (.admissionGrant 0, r.id) = none
+  undisposed : (s.native.drain.rows r.key.issue).dispositions (.admissionGrant 0, r.id) = none
 
 private theorem grantRecorded {s : RuleRunner.State} {r : Admission.Reservation} (h : ToldGrant s r) :
     ((fleet s).admission.answer r).1 = .committed ⟨0, 2⟩ ∧
@@ -350,7 +356,7 @@ private theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r 
     .base _ _ _ _ (.admission _ _ _ _ (.answer _ r.id r h.request h.route h.pending) trivial trivial) trivial trivial
   refine ⟨.fleet _ (.native move) (by intro i missing; rw [h.attached] at missing; cases missing)
     h.gap trivial (.inl parent) ?_ ?_, replies, rfl⟩
-  · rw [Rules.permitsNativeFleet, h.configured]
+  · simp only [Rules.permitsNativeFleet, h.configured, grantAnswerEvent]
     exact ⟨by simp [Rules.allowsNormal, h.quiet], trivial⟩
   · rw [Rules.permitsDrainFleet, h.configured, mode]
     refine ⟨?_, ?_, ?_⟩
@@ -371,9 +377,11 @@ private theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r 
       cases kind <;> cases captured
     · rintro i ⟨kind, j⟩ recorded
       cases kind <;> try cases recorded
+      expose_names
       change (decide (r.id = j ∧ s.fleet.fleet.grantReplies j = none) &&
         (match t.fleet.grantReplies j with | some (.committed _) => true | _ => false) &&
-        (s.fleet.fleet.grants j).any (fun row => decide (row.key.issue = i))) = true at recorded
+        (s.fleet.fleet.grants j).any (fun row => decide (row.key.issue = i)) &&
+        ((world s).dispatch.issues i).any (fun x => decide (x.modeEpoch = generation))) = true at recorded
       have same : j = r.id := by
         by_cases exactId : j = r.id
         · exact exactId
@@ -381,10 +389,19 @@ private theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r 
       subst j
       have rootKey : r.key.issue = i := by
         have old : s.fleet.fleet.grants r.id = some r := h.request
-        have pending : s.fleet.fleet.grantReplies r.id = none := h.pending
-        simpa [old, pending, replies] using recorded
+        simp only [Bool.and_eq_true] at recorded
+        have address := recorded.1.2
+        rw [old] at address
+        exact of_decide_eq_true address
       have root : i = r.key.issue := rootKey.symm
       subst i
+      have current : (world s).dispatch.issues r.key.issue = some contender := h.issue
+      have generationMatches : generation = 0 := by
+        simp only [Bool.and_eq_true] at recorded
+        have stamp := recorded.2
+        rw [current] at stamp
+        exact (of_decide_eq_true stamp).symm
+      subst generation
       refine ⟨?_, ?_⟩
       · intro e found
         have same := Option.some.inj (h.authored.symm.trans found)

@@ -305,19 +305,26 @@ private theorem directReserveDrain (merge : OpaqueMerge.State) :
   refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, j⟩ effect captured
     cases kind <;> try cases captured
+    expose_names
     change (if decide (9 = j ∧ s.fleet.fleet.grants j = none) &&
-        (f.fleet.grants j).any (fun r => decide (r.key.issue = i)) then
-      ((world s).dispatch.issues i).map (fun x => ⟨j, .admissionGrant, NativeDrain.issueMode x, x.modeEpoch⟩)
+        (f.fleet.grants j).any (fun r => decide (r.key.issue = i)) &&
+        ((world s).dispatch.issues i).any (fun x => decide (x.modeEpoch = generation)) then
+      ((world s).dispatch.issues i).map
+        (fun x => ⟨j, .admissionGrant generation, NativeDrain.issueMode x, x.modeEpoch⟩)
       else none) = some effect at captured
     by_cases same : j = 9
     · subst j
       by_cases root : i = 0
       · subst i
-        have exact := Option.some.inj captured
-        subst effect
-        exact ⟨rfl, rfl, active, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
-      · change (if decide (0 = i) then _ else none) = some effect at captured
-        simp [Ne.symm root] at captured
+        by_cases epoch : generation = 0
+        · subst generation
+          have exact := Option.some.inj captured
+          subst effect
+          exact ⟨rfl, rfl, active, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
+        · have found : (world s).dispatch.issues 0 = some active := rfl
+          simp [found, active, Ne.symm epoch] at captured
+      · have found : f.fleet.grants 9 = some directSlot := rfl
+        simp [found, directSlot, key, Ne.symm root] at captured
     · simp [Ne.symm same] at captured
   · rintro _ ⟨kind, _⟩ recorded
     cases kind <;> cases recorded

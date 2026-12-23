@@ -160,13 +160,17 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
     subst id
     cases bad
     · cases recorded
-    · have issue : i = 0 := by
-        change decide (0 = i) = true at recorded
-        simpa [eq_comm] using recorded
+    · expose_names
+      change (decide (0 = i) &&
+        ((world s).dispatch.issues i).any (fun x => decide (x.modeEpoch = generation))) = true at recorded
+      simp only [Bool.and_eq_true] at recorded
+      have issue : i = 0 := (of_decide_eq_true recorded.1).symm
       subst i
+      have epoch : generation = 0 := (of_decide_eq_true (show decide (0 = generation) = true from recorded.2)).symm
+      subst generation
       refine ⟨?_, fun _ => rfl⟩
       intro effect found
-      have same : (⟨3, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+      have same : (⟨3, .admissionGrant 0, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
       subst effect
       exact ⟨afterRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
 
