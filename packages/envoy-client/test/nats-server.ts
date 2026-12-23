@@ -175,6 +175,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
   const host = loopbackHost();
+  const native = process.env["TESTNATS_SERVER_2_10_29"];
   const journal = path.join(directory, `${name}.log`);
   const store = path.join(directory, `${name}-store`);
   let processUnderTest: Bun.Subprocess | undefined;
