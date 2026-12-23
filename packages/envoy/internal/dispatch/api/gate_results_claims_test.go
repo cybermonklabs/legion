@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // gate_results_claims_test.go holds the gate to the merge bot's issue claims: which open pull
@@ -117,6 +118,8 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.pass(t, "w1", newHeadCommit)
+	acceptancePlan(t, r, []string{"implementer"}, 1)
+	recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, at(15))
 	if results, readiness := r.readinessAt(t, newHeadCommit, 71); !readiness.Ready || len(results.Failing) != 0 {
 		t.Fatalf("the gate let #70's mention hold #71's whole-issue check: results=%+v readiness=%+v", results, readiness)
 	}
@@ -305,6 +308,7 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			}
 			requireGateFailures(t, r, headCommit, 70, []string{own})
 			r.pass(t, own, headCommit)
+			recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 			if results, ready := r.readinessAt(t, headCommit, 70); !ready.Ready || len(results.Failing) != 0 {
 				t.Fatalf("#70's own gate from %s did not take its claim: results=%+v readiness=%+v", tc.headRepo, results, ready)
 			}
@@ -318,6 +322,8 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			if tc.linked || tc.branch {
 				return
 			}
+			acceptancePlan(t, r, []string{"implementer"}, 1)
+			recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, at(15))
 			if _, err := pool.Exec(ctx, `update pull_request_heads set event_at = clock_timestamp() where repo = $1 and number = 70`, r.repo); err != nil {
 				t.Fatal(err)
 			}

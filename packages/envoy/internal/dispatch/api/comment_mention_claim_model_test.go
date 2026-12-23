@@ -43,7 +43,7 @@ import (
 //   - one earlier event of T-1 that s1 must take first, and one written between the comments that
 //     only A-2 waits behind, each until the outbox sends it, at any step;
 //   - the rows' claims, and the statements on them, restated from their SQL (cmOwns, cmFree,
-//     cmRefreshWrites, owed; TestTheClaimModelsRulesAreTheSQLsRules): a send's try
+//     cmRefreshWrites, owed): a send's try
 //     (sendCommentMention), which reads the rule alone for a send that waited before and otherwise
 //     claims the attempt as claimCommentDeliveryAttempt does - a free claim, or one at or past the
 //     send's own and less than a lease after it - then waits for an earlier event or sends; the

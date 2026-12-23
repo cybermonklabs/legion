@@ -26,7 +26,7 @@ func (h Head) problem() string {
 			return "its head names no " + part.name
 		}
 		for _, r := range part.value {
-			if !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '-' || r == '_' || r == '.') {
+			if (r < 'a' || 'z' < r) && (r < 'A' || 'Z' < r) && (r < '0' || '9' < r) && r != '-' && r != '_' && r != '.' {
 				return fmt.Sprintf("its head's %s %q holds %q, which no GitHub name holds", part.name, part.value, r)
 			}
 		}

@@ -179,6 +179,9 @@ daemon_keeper_pid=
 watcher_pid=
 port_daemon=
 port_listener=
+# The address the run's listener serves on, which lib/rig-services.sh's Dispatch and daemon config
+# reach it at: loopback, where start_listener holds its port.
+listener_host=127.0.0.1
 port_dispatch=
 port_pg=
 port_nats=
@@ -349,62 +352,20 @@ resolve_claude_code() {
     fail "the installed Claude Code $claude_bin --version printed '$printed', and $claude_code_pin/package.json pins $want"
 }
 
-# The one setting under test is worker_backends; the design gate is off, so the architect's gate
-# registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
-# plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
-# which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
-# inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
-# state directory, where an agent's configuration, cache, data and state belong to the run rather
-# than to the operator whose environment a pane inherits. A named LEGION_E2E_MODEL_BASE_URL is
-# every pane's ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its
-# profile's own anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO
-# names airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so
-# each pane's git trusts the proxy at a path that outlives the airlock run's own, and the bundle
-# holds CA certificates alone. jq quotes each value as a JSON string, which YAML reads as a
-# double-quoted scalar.
+# The Claude backend is set beside the scratch daemon defaults and the run's App block.
+# The Claude Code pane reads ANTHROPIC_BASE_URL; an Oh My Pi pane uses its profile's own
+# anthropic baseUrl first. On the proxy route each pane's git reads the CA bundle start_daemon
+# copies to airlock_bundle, a path that outlives the airlock run's own.
 write_legion_config() {
-  cat >"$work/legion.yaml" <<EOF
-project: $project
-port: $port_daemon
-postgres_dsn: $pg_url/legion?sslmode=disable
-state_dir: $state
-operator_token_file: $work/operator-token
-omp_invocation: mise x $pin -- omp
-envoy_url: http://127.0.0.1:$port_listener
-envoy_token_file: $work/envoy-token
-nats_urls:
-  - nats://$nats_host:$port_nats
-dispatch_url: http://127.0.0.1:$port_dispatch
-# The daemon's own Dispatch calls present the token it trades at the run's broker
-# (lib/dispatch-broker.sh); dispatch_token_file is the panes' bearer alone.
-dispatch_token_broker: true
-dispatch_token_file: $work/dispatch-token
-# The project's repository is no key of legion.yaml: the PUT below sets $repo as the project's
-# default repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
-projects:
-  $project: {}
-gates:
-  design: off
-admission_cap: 1
-# The wake pacing off (INFRA-976): this proof starts many roles and waits on bounded times, and at
-# the default of 8 wakes a minute every wake after the first would spend those waits queueing.
-worker_wakes_per_minute: 0
-instructions: $work/instructions.md
-worker_backends:
-  implementer: claude
-$(<"$work/github-apps.yaml")
-EOF
-  local -a pane_env=("LEGION_E2E_RUN: $(jq -n --arg value "$work" '$value')")
-  pane_env+=("XDG_CONFIG_HOME: $(jq -n --arg value "$state/home/.config" '$value')")
-  pane_env+=("XDG_CACHE_HOME: $(jq -n --arg value "$state/home/.cache" '$value')")
-  pane_env+=("XDG_DATA_HOME: $(jq -n --arg value "$state/home/.local/share" '$value')")
-  pane_env+=("XDG_STATE_HOME: $(jq -n --arg value "$state/home/.local/state" '$value')")
-  [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
-  [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO: $(jq -n --arg value "$airlock_bundle" '$value')")
+  local -a pane_env=()
+  [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
+  [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO=$airlock_bundle")
   {
-    printf 'runtime:\n  tmux:\n    pane_env:\n'
-    printf '      %s\n' "${pane_env[@]}"
-  } >>"$work/legion.yaml"
+    scratch_legion_config
+    printf 'worker_backends:\n  implementer: claude\n'
+    cat "$work/github-apps.yaml"
+    scratch_pane_env "${pane_env[@]}"
+  } >"$work/legion.yaml"
 }
 
 # write_claude_route gives the implementer's claim its model before the claim exists: the daemon

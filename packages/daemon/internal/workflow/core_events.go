@@ -61,6 +61,7 @@ type CoreEvents interface {
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
+	ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

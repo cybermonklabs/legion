@@ -21,11 +21,88 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts(t *testing.T) {
+	store := migratedStore(t)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PRIVATE", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},
+		{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/public"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var rows strings.Builder
+	insert := func(item contracts.Envelope) {
+		t.Helper()
+		body, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := json.Marshal(map[string]string{"stream": "ENVOY_NOTIFICATIONS", "subject": item.Topic, "body": string(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.Write(row)
+		rows.WriteByte('\n')
+	}
+	for _, name := range []string{"private", "public"} {
+		input := contracts.GithubEnvelopeInput{
+			Event: "check_run", Delivery: name + "-receipt", EventID: name + "-receipt",
+			Body: map[string]any{
+				"action":     "completed",
+				"repository": map[string]any{"full_name": "Acme/" + name, "id": float64(42)},
+				"check_run":  map[string]any{"id": float64(7), "head_sha": "abcdef1234567890abcdef1234567890abcdef12"},
+			},
+		}
+		receipt, err := contracts.GitHubCIReceiptFor(input, 90)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert(receipt)
+		if name == "public" {
+			// A source regression would send the receipt through the same classifier as a delivery.
+			control := receipt
+			control.Source = "github"
+			control.EventID = "github-source-control"
+			insert(control)
+			input.Body["repository"] = map[string]any{"id": float64(43)}
+			if _, err := contracts.GitHubCIReceiptFor(input, 91); err == nil {
+				t.Fatal("producer accepted receipt for an unnamed repository")
+			}
+			receipt.Topic = "notifications.github.unknown.unknown.ci.receipt"
+			receipt.EventID = "unnamed-receipt"
+			receipt.Payload = `{"repository":{},"kind":"check_run"}`
+			insert(receipt)
+		}
+	}
+	if err := store.Client(telemetrytest.Connect).Exec(t.Context(),
+		"INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, store, "SELECT count() FROM events.bus WHERE endsWith(subject, '.ci.receipt')"); got != 4 {
+		t.Fatalf("bus stores %d of the four ingested envelopes", got)
+	}
+	if got := store.Query(t, telemetrytest.Admin, `SELECT JSONExtractString(JSONExtractString(body, 'payload'), 'repository', 'full_name')
+FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`); got != "Acme/private" {
+		t.Fatalf("raw bus lost the private receipt's repository: %q", got)
+	}
+	if got := store.Query(t, telemetrytest.Admin, "SELECT event_id FROM events.github_deliveries"); got != "github-source-control" {
+		t.Fatalf("GitHub deliveries: %q, want the deliberately mis-sourced control only", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.github_deliveries_public WHERE event_id LIKE '%-receipt'"); got != "0" {
+		t.Fatalf("public GitHub deliveries contain %s receipts", got)
+	}
+	for _, table := range []string{"ci_jobs", "ci_runs", "ci_markers"} {
+		if got := count(t, store, "SELECT count() FROM events."+table); got != 0 {
+			t.Fatalf("events.%s materialized %d receipts", table, got)
+		}
+	}
+}
 
 // The runner records when it applied each version: every row of events.legion_schema_versions
 // holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),

@@ -5965,7 +5965,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 // the bucket's maximum age is read, and a record past the gone horizon deleted, only on a reaper
 // pass (session.ReapSessions), so an age another process set reaches a running listener within
 // two whole passes. A1 and A7 give that two minutes, and the setting's documentation
-// (packages/envoy/docs/architecture.md and the docs site's settings table) states one minute.
+// (the settings table of docs/site/src/content/docs/dispatch/envoy.md) states one minute.
 func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 	t.Parallel()
 	if got := 2 * defaultSessionReapInterval; got > 2*time.Minute {

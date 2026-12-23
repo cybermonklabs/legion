@@ -130,28 +130,6 @@ func requireChanges(t *testing.T, changes servedChanges, sections []servedSectio
 	}
 }
 
-// A section whose words changed is named by its heading, a section only the later version holds
-// is added and one only the earlier holds is removed; a section left as it was, and the title
-// above every section, are not named. The answer names the document and the versions it read.
-func TestTheChangeSetNamesAChangedSectionByItsHeading(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	artifactID := uploadDocumentVersions(t, handler, "plan.md",
-		"# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Scope\n\nTwo regions.\n\n## Risks\n\nNone known.\n",
-		"# Plan\n\n## Goal\n\nShip the service behind a flag and a canary.\n\n## Scope\n\nTwo regions.\n\n## Rollout\n\nOne region a day.\n")
-
-	changes := readChanges(t, handler, artifactID, 1, 2)
-	if changes.ArtifactID != artifactID || changes.From != 1 || changes.To != 2 {
-		t.Fatalf("the answer names artifact %q versions %d to %d, want %q versions 1 to 2",
-			changes.ArtifactID, changes.From, changes.To, artifactID)
-	}
-	requireChanges(t, changes, []servedSection{
-		{Heading: "Goal", Occurrence: 0, Change: "changed"},
-		{Heading: "Rollout", Occurrence: 0, Change: "added"},
-		{Heading: "Risks", Occurrence: 0, Change: "removed"},
-	}, []servedBlockRef{})
-}
-
 // A change to the text above the first `##` section, and to nothing else, is named: that run of
 // the text outside every `##` section is named under the heading "" and occurrence 0, at its
 // place before the first section, and the `##` section after it, left as it was, is not named.

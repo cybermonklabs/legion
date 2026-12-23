@@ -937,7 +937,9 @@ var errCheckStatesNotMarked = errors.New("the check states of the issues holding
 // The pull request is named by the repository the envelope names, and
 // check_states_owe_pull_request reads the one row of the pull request that wins across the case
 // spellings of that repository: a pull request whose winning row is not open, or that no issue
-// holds, has no state to change, and nothing is marked. A failure of the mark is
+// holds, has no state to change, and nothing is marked. A parent's pull request read through that
+// repository (read_via), whose row is keyed under the parent while the fork's runs of its head
+// name it under the fork, is marked too (settledPullRequestOwed). A failure of the mark is
 // errCheckStatesNotMarked, which deliver hands back; a number that does not parse is not, since
 // every delivery of the envelope carries it.
 //
@@ -959,11 +961,13 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 		return fmt.Errorf("checks envelope: malformed number %q: %w", payload["number"], err)
 	}
 	repo := payload["repo"]
-	if _, err := in.pool.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, repo, number); err != nil {
+	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
 	return in.keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
 }
+
+var settledPullRequestOwed = recordedPullRequestOwed("true")
 
 // markOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,
 // attributed (its head row's issue) or linked (a link of the issue names it, in any case of its

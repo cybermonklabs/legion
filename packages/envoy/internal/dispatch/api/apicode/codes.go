@@ -381,8 +381,8 @@ var (
 	// attribute to an empty list or one with an invalid entry: a literal Git branch name or
 	// <owner>/<repo>:<branch> with a valid GitHub owner and repository name, the repository's
 	// name not ending in .git in any letter case, entries separated by whitespace. The error names
-	// the block and, if present, the invalid name. This build serves block schema version 19 and
-	// creates branches, so a write may add or change it in any document. A build at version 18
+	// the block and, if present, the invalid name. This build creates branches, so a write may add
+	// or change it in any document. A build at version 18
 	// reads branches and creates none: there a write that adds branches to a document that does
 	// not already hold it is refused earlier as INVALID_MARKDOWN (an element that build cannot
 	// create yet). A markdown round trip without new_document is judged as a replacement over a

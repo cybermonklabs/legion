@@ -8,9 +8,7 @@
 // in it. An anchor of this module may name a package directory instead, written with a trailing /,
 // whose text stands in one of its non-test Go files, so a declaration can move between the files of
 // its package without moving its anchor. go vet gives an analyzer no file outside the module, so
-// Anchors holds the inventory's anchors of this module's files, and
-// TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys
-// (internal/dispatch/api/approval_reader_inventory_test.go) holds them to the inventory's.
+// Anchors holds the inventory's anchors of this module's files.
 //
 // The holding arm reads the declarations at the top level of each non-test file: a function, or a
 // type or variable spec, a spec of a declaration without parentheses with its keyword. A

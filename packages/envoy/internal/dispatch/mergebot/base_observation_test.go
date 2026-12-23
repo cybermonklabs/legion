@@ -134,7 +134,7 @@ func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
 		t.Helper()
 		registration, err := processes.Register(t.Context(), w.h.Store.Pool, processes.Instance{
 			Commit: name, SigningKeys: []string{"same-test-fingerprint"}, MergeableReadSince: since,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

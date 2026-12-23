@@ -1,6 +1,6 @@
 // Package fixtureimports prevents the Dispatch server from importing the offline writers that
-// issuecolumns.Writers marks ServerImportsNone. The fixtures insert historical issue rows without
-// running the server's Legion status guard. No request may reach those writes.
+// issuecolumns.Writers marks ServerImportsNone. The fixtures insert historical issue rows outside
+// the production issue-write paths. No request may reach those writes.
 //
 // The rule is judged in the pass of the server, cmd/dispatch, alone: the server program is every
 // package of the module its non-test files import, directly or through another (package

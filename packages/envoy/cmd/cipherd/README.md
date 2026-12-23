@@ -422,6 +422,29 @@ identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token excha
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
+## Slack login grants
+
+A `slack-login` secret releases a Slack access token, never its refresh token.
+Its seed is one JSON object with `client_id`, `token_url` (either `https://slack.com/api/oauth.v2.user.access` or `https://slack.com/api/oauth.v2.access`) and an `xoxe-` `refresh_token`.
+It can also hold an HTTPS `resource` and a `client_secret`.
+Set `BROKER_SLACK_CHAIN_KMS_KEY` to a symmetric Cloud KMS key's full resource name; the broker needs permission to encrypt and decrypt with that key.
+Without the setting, releases of this type fail with `class=binding`.
+
+The broker records a unique refresh claim before calling Slack. Only that claim can store the
+encrypted pair and clear the in-flight marker before release. If storing fails, the broker retries
+the database write in the background without contacting the Slack token endpoint again.
+When a replacement seed's first pair is stored, the broker retires chains for older seeds. A request
+still holding a retired seed cannot start its chain again.
+
+The broker checks a cached token with Slack's `auth.test` while it has more than an hour left and refreshes it early only if Slack says the token is dead.
+If a refresh claim expires, the exchange outcome is uncertain, or Slack omits a new refresh token,
+the broker stops the chain rather than resend the same token. The operator must sign in again and
+store a new seed. A Slack HTTP `429` or explicit JSON `ratelimited` refusal leaves the refresh token
+unspent. The broker retries once if the `Retry-After` wait and a full attempt fit within the mint's
+deadline. Before resending, it takes the source lock and checks that the claim is still current,
+the seed is not retired, and a full attempt still fits. If there is not enough time or Slack rate
+limits the retry, the live chain remains available for a later mint.
+
 ## User data grants
 
 A `userdata` secret gives a session a Google access token for the prefix `users/<email>/` of one

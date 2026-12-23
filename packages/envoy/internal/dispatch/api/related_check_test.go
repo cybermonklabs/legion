@@ -267,13 +267,6 @@ func (s *server) withRelatedBound(bound time.Duration) *server {
 	return s
 }
 
-// meaningVerdictServer gives a direct check the shared wait's bound so that callers that
-// invoke relatedCheck synchronously can still get an answer if the meaning stage never answers.
-func meaningVerdictServer(t *testing.T, deps Deps) *server {
-	t.Helper()
-	return directServer(deps).withRelatedBound(meaningVerdictBound(t))
-}
-
 // onHeldClock puts srv on a clock that moves only when the case moves it (clocktest.Held), so no
 // bound of a check - its allowance, its meaning deadline, its record's bound - ends on its own.
 func onHeldClock(srv *server) *server {
@@ -284,34 +277,6 @@ func onHeldClock(srv *server) *server {
 // binaryDeadlineMargin is what the shared wait leaves of the test binary's deadline for a failed
 // case's cleanups (testwait's margin), named here for the callers in other files that print it.
 const binaryDeadlineMargin = 30 * time.Second
-
-// binaryDeadlineGuard fires at the moment the shared wait gives up (testwait.GiveUpAt), and never
-// when the binary runs without a deadline (-timeout 0), for the callers in other files that select
-// on a channel. It takes no bound of its own: the moment is the shared wait's.
-func binaryDeadlineGuard(t *testing.T) <-chan time.Time {
-	t.Helper()
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return nil
-	}
-	ch := make(chan time.Time, 1)
-	if !testwait.Now().Before(end) {
-		ch <- end
-		return ch
-	}
-	stop := context.AfterFunc(testwait.Context(t), func() { ch <- end })
-	testcleanup.Add(t, func() { stop() })
-	return ch
-}
-
-// answeredBeforeTheBinaryDeadline runs run on another goroutine and receives its answer
-// through the shared wait. run must not call FailNow.
-func answeredBeforeTheBinaryDeadline[T any](t *testing.T, what string, run func() T) T {
-	t.Helper()
-	answered := make(chan T, 1)
-	go func() { answered <- run() }()
-	return testwait.Receive(t, what+" to answer", answered)
-}
 
 // heldQueryEmbedder reaches the caller's embedding context but never produces a vector.
 type heldQueryEmbedder struct {

@@ -128,9 +128,12 @@ _ENVOY_BINARIES = [
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
 
-# The test binaries the daemon's tests start (_ENVOY_BINARIES), named to them: daemon_test's env,
-# which every part of it carries, since a part runs daemon_test's inner and its wrapper must hold
-# the inner's env (bazel/test-inventory.sh).
+# The test binaries the daemon's tests start (_ENVOY_BINARIES), named to them, and the module tree
+# of the workspace (bazel/go/module_proxy.bzl), the module source behind the job's module cache of
+# their host `go build` of legion (project_move_rig_test.go's moduleSource), so a module the cache
+# lacks, such as one a change adds before main's cache fill has downloaded it, resolves in the
+# sandbox, which reaches no network: daemon_test's env, which every part of it carries, since a part
+# runs daemon_test's inner and its wrapper must hold the inner's env (bazel/test-inventory.sh).
 _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_BAZEL": "1",
     "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
@@ -138,6 +141,7 @@ _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
+    "LEGION_TEST_GO_PROXY": "$(rlocationpath @go_module_proxy//:proxy)",
 }
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
@@ -159,6 +163,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
+    "@go_module_proxy//:proxy",  # keep
 ] + _ENVOY_BINARIES
 
 go_test(

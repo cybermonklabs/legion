@@ -4,6 +4,7 @@ go_library(
     name = "carry",
     srcs = [
         "carry.go",
+        "patch.go",
         "settle.go",
         "whole.go",
     ],

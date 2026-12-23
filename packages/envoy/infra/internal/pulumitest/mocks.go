@@ -2,6 +2,7 @@ package pulumitest
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -30,19 +31,35 @@ type Registration struct {
 // registration. A resource's state is its inputs, less any that is unknown, plus what Computed
 // adds. Preview reads a missing output as unknown, and the SDK fails to unmarshal a secret-wrapped
 // unknown in a mock's state ("malformed RPC secret: missing value for ...").
+//
+// A provider's state also holds version, as the engine records it: the plugin version its
+// registration requests, or ProviderVersions's for its package.
 type Mocks struct {
 	// Computed, when not nil, returns what a resource's provider would compute: its id, "" for
 	// <name>-id, and the outputs it adds to the resource's state.
 	Computed func(args pulumi.MockResourceArgs) (id string, outputs resource.PropertyMap)
+	// RegistrationError refuses a recorded registration before the mock returns its state.
+	RegistrationError func(args pulumi.MockResourceArgs) error
 	// CallResult, when not nil, answers an invoke as the resource provider would.
 	CallResult func(args pulumi.MockCallArgs) (resource.PropertyMap, error)
 	// Preview, when set, makes Run a preview (DryRun) and answers every registration as a preview
 	// of a create does: with no ID, so a resource's ID, and every output built on it, is unknown.
 	// A read keeps its ID, since what it reads exists.
 	Preview bool
+	// ProviderVersions is, by package, the plugin version the engine recorded for a provider of
+	// that package, "" for none: the version a provider registration's state holds, and the state
+	// a Construct reads back (pulumi:pulumi:getResource) for a provider reference it is given,
+	// which only a Construct test names and the mock engine never registered. A package it does not
+	// list keeps the version its registration requests, and Call answers its references as before.
+	ProviderVersions map[string]string
 
 	mu         sync.Mutex
 	registered []Registration
+}
+
+// providerPackage is the package of a provider resource type, pulumi:providers:<package>.
+func providerPackage(typ string) (string, bool) {
+	return strings.CutPrefix(typ, "pulumi:providers:")
 }
 
 func (m *Mocks) NewResource(args pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
@@ -51,10 +68,24 @@ func (m *Mocks) NewResource(args pulumi.MockResourceArgs) (string, resource.Prop
 	m.registered = append(m.registered, Registration{
 		Type: args.TypeToken, Name: args.Name, ID: args.ID, Inputs: args.Inputs, RPC: args.RegisterRPC, ReadRPC: args.ReadRPC,
 	})
+	if m.RegistrationError != nil && args.RegisterRPC != nil {
+		if err := m.RegistrationError(args); err != nil {
+			return "", nil, err
+		}
+	}
 	state := resource.PropertyMap{}
 	for k, v := range args.Inputs {
 		if !v.ContainsUnknowns() {
 			state[k] = v
+		}
+	}
+	if pkg, ok := providerPackage(args.TypeToken); ok {
+		version, listed := m.ProviderVersions[pkg]
+		if !listed {
+			version = args.RegisterRPC.GetVersion()
+		}
+		if version != "" {
+			state["version"] = resource.NewProperty(version)
 		}
 	}
 	id := args.Name + "-id"
@@ -74,6 +105,19 @@ func (m *Mocks) NewResource(args pulumi.MockResourceArgs) (string, resource.Prop
 }
 
 func (m *Mocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	if args.Token == "pulumi:pulumi:getResource" && args.Args["urn"].IsString() &&
+		resource.URN(args.Args["urn"].StringValue()).IsValid() {
+		urn := resource.URN(args.Args["urn"].StringValue())
+		if pkg, ok := providerPackage(string(urn.Type())); ok {
+			if version, listed := m.ProviderVersions[pkg]; listed {
+				state := resource.PropertyMap{}
+				if version != "" {
+					state["version"] = resource.NewProperty(version)
+				}
+				return resource.PropertyMap{"urn": args.Args["urn"], "state": resource.NewProperty(state)}, nil
+			}
+		}
+	}
 	if m.CallResult != nil {
 		return m.CallResult(args)
 	}

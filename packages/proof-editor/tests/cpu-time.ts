@@ -78,7 +78,7 @@ const parseCpuBudgetMs = 12_000;
  * blank lines", took 64.4 s of wall time, and the next three took 61.3 s, 54.8 s and 52.4 s, so
  * this ceiling is about 4.7 times the slowest (bun's junit reporter, one loaded run of the two
  * files, 2026-11-09). In CI it decides a row only when that one row runs past 5 minutes while
- * //packages/proof-editor:bun_test_main is still inside Bazel's
+ * //packages/proof-editor:bun_test_markdown is still inside Bazel's
  * `long` timeout of 900 s. The 24 rows that carry it, 16 in tests/heavy-bodies.test.ts, 4 in
  * tests/nested-directive.test.ts, 3 in tests/parser-patches-cost.test.ts and 1 in
  * tests/parse-order.test.ts, hold 120 minutes of it between them, so a slowdown spread over many

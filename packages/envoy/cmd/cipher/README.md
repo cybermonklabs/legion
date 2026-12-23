@@ -121,8 +121,8 @@ value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
 is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`,
-`google-service-account`, `anthropic-federation` or `userdata`, or `none` for a stored secret.
-The docs site's
+`google-service-account`, `anthropic-federation`, `slack-login` or `userdata`, or `none` for a
+stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
 

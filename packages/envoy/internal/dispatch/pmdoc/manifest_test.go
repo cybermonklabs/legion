@@ -118,7 +118,10 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 // creates nothing, so it is written.
 func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.T) {
 	const markdown = ":::future{#future-1}\nBody.\n:::\n"
-	const instruction = "Remove it from your markdown, or write it again after the next release"
+	shipped := SchemaVersion()
+	// The build that stages future without creating it reads it from the version above the shipped
+	// manifest and creates it from the one after that (UseStagedBlockForTest), which the refusal names.
+	instruction := fmt.Sprintf("Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", shipped+2)
 	refusesFuture := func(t *testing.T, what string, err error) {
 		t.Helper()
 		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `typed block "future"`) || !strings.Contains(err.Error(), instruction) {
@@ -126,7 +129,6 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 		}
 	}
 
-	shipped := SchemaVersion()
 	// The build that stages future reads one version above the shipped manifest, so it also creates
 	// each element the shipped manifest reads and creates only from that version. Its R where future
 	// is not creatable is so the R of the shipped manifest with its version raised by one, which
@@ -295,6 +297,59 @@ func manifestAsOf(t *testing.T, version int) []byte {
 		t.Fatal(err)
 	}
 	return encoded
+}
+
+// The manifest as of an earlier version drops a choice that version does not read together with
+// its versions, as asOfVersion does: compileManifest refuses versions given to a name that is not
+// one of the attribute's choices, so a manifest that kept them would be no build's.
+//
+//nolint:paralleltest // it installs the process-wide schema that ManifestAsOfForTest reads.
+func TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions(t *testing.T) {
+	built := BuiltSchemaVersion()
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		t.Fatal(err)
+	}
+	value.Version = built + 1
+	for index := range value.Types {
+		if value.Types[index].Name != "ask" {
+			continue
+		}
+		for attrIndex := range value.Types[index].Attributes {
+			attr := &value.Types[index].Attributes[attrIndex]
+			if attr.Name != "urgency" {
+				continue
+			}
+			attr.Choices = append(slices.Clone(attr.Choices), "critical")
+			attr.ChoiceVersions = maps.Clone(attr.ChoiceVersions)
+			if attr.ChoiceVersions == nil {
+				attr.ChoiceVersions = map[string]BlockElementVersions{}
+			}
+			attr.ChoiceVersions["critical"] = BlockElementVersions{Since: built + 1, CreatableSince: built + 2}
+		}
+	}
+	restore, err := SetBlockSchemaForTest(value)
+	if err != nil {
+		t.Fatalf("install a schema whose ask urgency reads critical from version %d: %v", built+1, err)
+	}
+	t.Cleanup(restore)
+	encoded := manifestAsOf(t, built)
+	restoreManifest, err := UseManifestForTest(encoded)
+	if err != nil {
+		t.Fatalf("the manifest as of version %d is no build's: %v", built, err)
+	}
+	restoreManifest()
+	var asOf BlockSchema
+	if err := json.Unmarshal(encoded, &asOf); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range asOf.Types {
+		if urgency, declared := typ.Attributes.Lookup("urgency"); typ.Name == "ask" && declared {
+			if _, held := urgency.ChoiceVersions["critical"]; slices.Contains(urgency.Choices, "critical") || held {
+				t.Errorf("ask urgency as of version %d = choices %v, versions %v; want neither to hold critical", built, urgency.Choices, urgency.ChoiceVersions)
+			}
+		}
+	}
 }
 
 // The typed blocks manifest version 3 added are staged by their numbers: a build at version 2,
@@ -838,8 +893,8 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and versions 15 to 18 do the same; only
-// version 19 creates it (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19):
+// Version 14 reads check.ci_repo without creating it, and versions 15 to 18 do the same; version
+// 19 and later create it (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19):
 // version 14 reads a stored check that names a repository and edits a document that holds one, and
 // refuses a write that puts ci_repo into a document that holds none, saying it cannot write it yet.
 // Version 13 reads and writes a check, but it cannot read or write one that holds ci_repo.

@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -197,21 +199,24 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 // gets too (streamMessageReads). So a read whose own request lost its answer, while the connection
 // earned the refusal of the request the other kind of handle sends, reports its own silence and
 // leaves that refusal in the record; and a read whose own request the grant refuses names that
-// refusal, ErrPublishDenied with the server's text, once its request has waited out its own wait
-// (RequestTimeout, 10 s, in a program): nats-server drops a refused request unanswered and
-// reports the refusal only on the connection, so the read does not fail at once. What the handle's kind decides is
-// which refusal the read names after that wait, its own or none (a deadline).
+// refusal, ErrPublishDenied with the server's text. A direct get, and a get from the leader
+// through nats.go's handle, name it once the request has waited out its own wait (RequestTimeout,
+// 10 s, in a program): nats-server drops a refused request unanswered and reports the refusal only
+// on the connection, so such a read does not fail at once. A stream message read ends as that
+// report arrives (leaderGet). What the handle's kind decides is which refusal the read names, its
+// own or none (a deadline).
 //
 // Each row starts a server of its own, whose user may publish to anything but the one subject the
 // row refuses, and the server's admin makes the bucket there. The handle under test is the user's,
 // through a relay that drops the one send of the handle's own request that a lost row drops; the
 // relay's count of that request is the row's proof of which request the handle sent. A read the
-// relay drops or the grant refuses ends at the end of its own wait, which nats.go gives it from the
-// handle's JetStream context, or from the client's request wait for stream message reads, and which
-// takes no context of the read's own: that wait is refusedWait here. A read the row needs answered,
-// the one the relay lets through, is made again until it is answered, and a read whose refusal, or
-// the refusals beside it, the record holds only after its wait is made again until it holds them
-// within it (requireUnansweredBesideInTime, refusedInTime).
+// relay drops ends at the end of its own wait, and so does a read the grant refuses but a stream
+// message read: nats.go gives a read that wait from the handle's JetStream context, and the bus
+// gives a stream message read the client's request wait, and neither takes a context of the read's
+// own: that wait is refusedWait here. A read the row needs answered, the one the relay lets
+// through, is made again until it is answered, and a read whose refusal, or the refusals beside it,
+// the record holds only after its wait is made again until it holds them within it
+// (requireUnansweredBesideInTime, refusedInTime).
 func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 	t.Parallel()
 	const bucket, key = "envoy_read_mode", "key"
@@ -500,5 +505,80 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 				t.Fatalf("sends of %s = %d, want 2: the lost one and the one sent again", row.lost(row.bucket), sends)
 			}
 		})
+	}
+}
+
+// A read from a stream's leader whose watch took a refusal of its subject out of the record either
+// answers that refusal or puts it back (refusedByContext). The send stands in for a get the grant
+// refused: it waits until the watch cancels it, which the watch does once the refusal is recorded
+// after the send began. A send that then ends without an answer, here because its caller's context
+// ended before it returned, answers the refusal and not that context's error. A send that the server
+// answered all the same leaves the refusal in the record, where the read it is owed to takes it.
+// The refusal reaches the client as nats.go hands it a server's -ERR (onAsyncError).
+func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.MSG.GET.KV_refused"
+	subjects := func() []string { return []string{subject} }
+	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
+	awaitCancel := func(t *testing.T, sendCtx context.Context) {
+		if _, ok := testwait.Within(sendCtx.Done(), 30*time.Second); !ok {
+			t.Error("the watch never cancelled the send after the refusal was recorded")
+		}
+	}
+	t.Run("its caller's context ends before the send returns", func(t *testing.T) {
+		t.Parallel()
+		conn := &nats.Conn{}
+		client := &Client{Conn: conn}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		_, err := refusedByContext(client, ctx, subjects, func(sendCtx context.Context) (struct{}, error) {
+			go client.onAsyncError(conn, refusal)
+			awaitCancel(t, sendCtx)
+			cancel()
+			return struct{}{}, sendCtx.Err()
+		})
+		if !errors.Is(err, ErrPublishDenied) || !strings.Contains(err.Error(), subject) {
+			t.Fatalf("the read answered %v, want the refusal of %s", err, subject)
+		}
+	})
+	t.Run("the send is answered", func(t *testing.T) {
+		t.Parallel()
+		conn := &nats.Conn{}
+		client := &Client{Conn: conn}
+		_, err := refusedByContext(client, context.Background(), subjects, func(sendCtx context.Context) (struct{}, error) {
+			go client.onAsyncError(conn, refusal)
+			awaitCancel(t, sendCtx)
+			return struct{}{}, nil
+		})
+		if err != nil {
+			t.Fatalf("the answered read answered %v, want its own answer", err)
+		}
+		if denial := client.deniedPublish(subject, time.Time{}); !errors.Is(denial, ErrPublishDenied) {
+			t.Fatalf("the record holds %v for %s after the answered read, want the refusal it was given back", denial, subject)
+		}
+	})
+}
+
+// A refusal put back in the record keeps its subject's queue within publishDenialDepth, as a
+// recorded one does: past the depth the subject's oldest violation goes.
+func TestARefusalPutBackKeepsItsSubjectsQueueWithinItsDepth(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.MSG.GET.KV_full"
+	conn := &nats.Conn{}
+	client := &Client{Conn: conn}
+	refuse := func() {
+		client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+	}
+	refuse()
+	taken, ok := client.takeDeniedPublishOf([]string{subject}, time.Time{})
+	if !ok {
+		t.Fatalf("the record holds no refusal of %s to take", subject)
+	}
+	for range publishDenialDepth {
+		refuse()
+	}
+	client.putBackDeniedPublish(taken)
+	if got := len(client.deniedPublishes[subject]); got != publishDenialDepth {
+		t.Fatalf("the queue of %s holds %d violations after the put-back, want publishDenialDepth (%d)", subject, got, publishDenialDepth)
 	}
 }

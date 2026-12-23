@@ -17,18 +17,25 @@ import (
 // keeps it from starting the display tree fill.
 const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; this process fills and drops no display tree"
 
+// textTreeFillStartLine is the line a process logs as it starts the display tree fill
+// (startTextTreeFill).
+const textTreeFillStartLine = "dispatch: starting the display tree fill"
+
+// meaningVectorIndexBuildStartLine is the line a process logs as it starts the meaning vector
+// partitions' and indexes' task (startMeaningVectorIndexBuild).
+const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
+
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, decisionStep, appCtx := startup.boot, startup.decisionStep, startup.appCtx
+	boot, decisionStep := startup.boot, startup.decisionStep
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
-	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
+	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
-	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -36,8 +43,8 @@ func (startup *startupState) startStoreLoops() {
 	// numbers it serves now into its registry row, which every process's socket admission reads,
 	// and then closes its document sockets, so each editor connects again and its admission
 	// decides against the schema installed now, rather than writing against types this process
-	// no longer holds. The registration is made later, in serve, once this process holds its
-	// listener, so the installer reaches it through registered.
+	// no longer holds. The installer reaches the registration through registered, which serve
+	// fills; a step-off process registers there only after binding its listener.
 	registered := &startup.registered
 	// Woken loop.
 	go (&schemanodes.Installer{
@@ -81,9 +88,11 @@ func (startup *startupState) startStoreLoops() {
 	// Boot fill.
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
 	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
-	// database connections on which it builds the indexes.
-	// Timer that stays.
-	go api.RunMeaningVectorIndexBuild(ctx, database)
+	// database connections on which it builds the indexes. A step-on process starts it in serve
+	// once its readiness gate has opened (startMeaningVectorIndexBuild).
+	if !boot.MigrateStep {
+		startup.startMeaningVectorIndexBuild()
+	}
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
 	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady),
@@ -105,10 +114,11 @@ func (startup *startupState) startStoreLoops() {
 	// costs one take of the lease and one read of the record.
 	// Boot fill.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-	// The search indexes, where the boot did not build them before serving
+	// The search indexes, where a step-off boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index
-	// is built, by this process or another, and then stops.
+	// is built, by this process or another, and then stops. A step-on process starts nothing here
+	// and starts the same task once it is ready instead (startSearchIndexBuildOnceReady).
 	startup.startSearchIndexBuild()
 	// The indexes this release retires (store.RetiredIndexes), dropped concurrently once the
 	// process serves and never before, so a drop that waits behind maintenance of its table holds
@@ -206,9 +216,8 @@ func (startup *startupState) startStoreLoops() {
 	// still reads the markdown and stores the tree, as it does with the fill on.
 	if boot.TextTreeFillOff {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
-	} else {
-		// Timer that stays.
-		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
+	} else if !boot.MigrateStep {
+		startup.startTextTreeFill()
 	}
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.
@@ -242,16 +251,35 @@ func (startup *startupState) startStoreLoops() {
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, the catch-up of what a process of another build
 	// writes while one lives, and, once the fleet is this one build, the restore of the answered
-	// asks that left their specs and the conversion of every decisions document.
+	// asks that left their specs and the conversion of every decisions document. A step-on
+	// process starts it in serve, once the gate opens.
 	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
+	if !boot.MigrateStep && !boot.HoldDecisionsStep {
 		// Timer that stays.
 		go decisionStep.Run(ctx, decisionsStepInterval(boot))
 	}
-	// The asks a process older than the withdrawal leaves on an issue it closes or
-	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
+}
+
+// startTextTreeFill starts the display tree fill and its retention (texttreefill.Run): a step-off
+// boot with the store loops, a step-on process in serve once its readiness gate has opened. Each
+// pass begins with the partition ensure (store.EnsureTextTreePartition), which makes a missing
+// partition of this version or repairs a detach-pending one, and retention detaches and drops
+// partitions: DDL that is the fill's own work, which a step-on process starts only once it is
+// ready.
+func (startup *startupState) startTextTreeFill() {
+	slog.Info(textTreeFillStartLine)
 	// Timer that stays.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	go texttreefill.Run(startup.ctx, startup.database.Pool, startup.leases.textTreeFill, buildCommit)
+}
+
+// startMeaningVectorIndexBuild starts the task that makes each project's meaning vector partition
+// and builds its HNSW index (api.RunMeaningVectorIndexBuild): a step-off boot with the store loops,
+// a step-on process in serve once its readiness gate has opened. Both are DDL and the task's own
+// work, which a step-on process starts only once it is ready.
+func (startup *startupState) startMeaningVectorIndexBuild() {
+	slog.Info(meaningVectorIndexBuildStartLine)
+	// Timer that stays.
+	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

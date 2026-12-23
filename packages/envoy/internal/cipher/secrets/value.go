@@ -22,6 +22,7 @@ const (
 	typeGoogleServiceAccount = "google-service-account"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
+	typeSlackLogin           = "slack-login"
 	typeUserData             = "userdata"
 )
 
@@ -35,6 +36,7 @@ type Value struct {
 	GoogleServiceAccount GoogleServiceAccountValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
+	SlackLogin           SlackLoginValue
 	UserData             UserDataValue
 }
 
@@ -90,6 +92,16 @@ type AnthropicFederationValue struct {
 	WorkspaceID      string
 }
 
+// SlackLoginValue is the seed of a Slack refresh chain. It holds no access token.
+type SlackLoginValue struct{ ClientID, TokenURL, Resource, RefreshToken, ClientSecret string }
+
+const (
+	slackUserTokenURL = "https://slack.com/api/oauth.v2.user.access"
+	slackTokenURL     = "https://slack.com/api/oauth.v2.access"
+)
+
+var slackLoginKeyRule = &keyRule{keys: []string{"client_id", "token_url", "resource", "refresh_token", "client_secret"}}
+
 // UserDataValue is a userdata secret's value: the Google service account whose token the broker
 // downscopes (an address ValidServiceAccountEmail accepts), the Cloud Storage bucket that holds a
 // prefix for each person (userDataBucket), and the domain whose people get one (userDataDomain).
@@ -101,9 +113,10 @@ type UserDataValue struct {
 }
 
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
-// azureLoginSecret, anthropicFederationSecret and userDataSecret are the JSON objects each type
-// stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a
-// value that holds one, under its name in any case, as encoding/json matches a field.
+// azureLoginSecret, anthropicFederationSecret, slackLoginSecret and userDataSecret are the JSON
+// objects each type stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read
+// only to refuse a value that holds one, under its name in any case, as encoding/json matches a
+// field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
@@ -134,6 +147,13 @@ type (
 		ServiceAccount   string `json:"service_account"`
 		WorkspaceID      string `json:"workspace_id"`
 	}
+	slackLoginSecret struct {
+		ClientID     string          `json:"client_id"`
+		TokenURL     string          `json:"token_url"`
+		Resource     json.RawMessage `json:"resource"`
+		RefreshToken string          `json:"refresh_token"`
+		ClientSecret json.RawMessage `json:"client_secret"`
+	}
 	userDataSecret struct {
 		ServiceAccount string `json:"service_account"`
 		Bucket         string `json:"bucket"`
@@ -162,6 +182,8 @@ type (
 //     federation_rule_id is an fdrl_ id and service_account_id an svac_ id, whose service_account
 //     is one account ValidServiceAccountEmail accepts, and whose workspace_id, when it names one,
 //     is a wrkspc_ id.
+//   - slack-login: a JSON object with a client_id, a Slack token_url and an xoxe- refresh_token.
+//     It can also name an HTTPS resource and a client_secret.
 //   - userdata: a JSON object whose service_account is one account ValidServiceAccountEmail
 //     accepts, whose bucket is one bucket name userDataBucket matches, and whose domain is one
 //     domain name userDataDomain matches.
@@ -192,12 +214,42 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeAnthropicFederation:
 		parsed, err := parseAnthropicFederation(value)
 		return Value{AnthropicFederation: parsed}, err
+	case typeSlackLogin:
+		parsed, err := parseSlackLogin(value)
+		return Value{SlackLogin: parsed}, err
 	case typeUserData:
 		parsed, err := parseUserData(value)
 		return Value{UserData: parsed}, err
 	default:
 		return Value{}, fmt.Errorf("%w: %q is no type a minter reads", ErrMintStoredValue, secretType)
 	}
+}
+
+func parseSlackLogin(value string) (SlackLoginValue, error) {
+	refuse := func(why string) (SlackLoginValue, error) {
+		return SlackLoginValue{}, fmt.Errorf("%w: decode Slack login secret: %s", ErrMintStoredValue, why)
+	}
+	var seed *slackLoginSecret
+	if json.Unmarshal([]byte(value), &seed) != nil || seed == nil {
+		return refuse("not a JSON object of its fields")
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), slackLoginKeyRule); why != "" {
+		return refuse(why)
+	}
+	if strings.TrimSpace(seed.ClientID) == "" || !strings.HasPrefix(seed.RefreshToken, "xoxe-") {
+		return refuse("needs a client_id and a refresh_token starting with xoxe-")
+	}
+	if seed.TokenURL != slackUserTokenURL && seed.TokenURL != slackTokenURL {
+		return refuse("token_url must be a supported Slack token endpoint")
+	}
+	got := SlackLoginValue{ClientID: seed.ClientID, TokenURL: seed.TokenURL, RefreshToken: seed.RefreshToken}
+	if seed.Resource != nil && (json.Unmarshal(seed.Resource, &got.Resource) != nil || !strings.HasPrefix(got.Resource, "https://")) {
+		return refuse("resource must start with https://")
+	}
+	if seed.ClientSecret != nil && (json.Unmarshal(seed.ClientSecret, &got.ClientSecret) != nil || strings.TrimSpace(got.ClientSecret) == "") {
+		return refuse("client_secret must not be empty")
+	}
+	return got, nil
 }
 
 // parseGitHubApp is ParseValue for a github-app value. The JWT it signs proves the key signs
