@@ -1,12 +1,5 @@
 package workflow
 
-// One rule says whether the merge of the head the pull request stands at is owed to a role
-// (record.OwedMergeForward): the hold at each start, the completion fence, the landed message and the delivery of
-// each row read it, so a worker is held exactly while the merge is owed, and is told to wait only
-// if it was held. A merge owed at the head always has its one asked role: a move that ends the ask
-// asks the role of the phase it enters where the merge is owed there, and an asked role whose
-// claim ended keeps it, the ask sent again at the ready of that role's next launch.
-
 import (
 	"context"
 	"reflect"
@@ -81,7 +74,7 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, claim.RoleImplementer, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
 			t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
 		}
 		return nil
@@ -106,7 +99,6 @@ func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEntersOutsideARound(t *testing
 		steps []string
 		to    phase.Phase
 		want  []record.MergeForwardMessage
-		// asked is the role the record's ask names after the move, and in the phase it was made in.
 		asked claim.Role
 		in    phase.Phase
 	}{
@@ -139,16 +131,10 @@ func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEntersOutsideARound(t *testing
 	}
 }
 
-// implementerReady is the ready of the implementer's claim at launch, which the daemon applies once
-// for each launch of the claim (intake.ClaimReady).
 func implementerReady(launch uint64) intake.ClaimReady {
 	return intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Launch: launch}
 }
 
-// asksDelivered is the daemon's executor delivering the record's ask of conflictHead to the
-// asked role's launch: the ask's rows leave the outbox, as a delivered row does, and the record's
-// ask keeps that launch (record.MergeForward.SentLaunch), as the row's end records it
-// (MergeForwardAskEnded).
 func asksDelivered(t *testing.T, pool *pgxpool.Pool, launch uint64) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = $1 and issue = 'LEGION-208' and payload->>'step' = $2`,
@@ -190,9 +176,6 @@ func TestAnAskOwedToAFailedClaimIsSentAgainAtItsNextLaunch(t *testing.T) {
 	if worker, held := heldWorker(issue, nil, pr, record.StandsAt(issue)); !held || worker != claim.RoleTester {
 		t.Errorf("after the failure the fence's held rule names %q (held %t), want the tester: the merge is still owed", worker, held)
 	}
-	// The notice is queued on the issue's row, which the outbox routes to the architect that owns
-	// the issue, as every notice of the issue is routed; the issue is not held, so no held notice
-	// reaches the controller.
 	if died := noticesOfKind(t, pool, "LEGION-208", "worker-died"); len(died) != 1 || died[0].Role != claim.RoleImplementer {
 		t.Errorf("the worker-died notices of LEGION-208 are %+v, want one, naming the implementer's failure", died)
 	}
@@ -282,11 +265,6 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	}
 }
 
-// mergingTaskOfTwo writes the plan of the issue seedConflictIssue left in merging, at
-// generation 1: task b, `implementer tester`, done, and task a, `implementer tester`, which needs
-// b, so a is the task that merges, standing at its merge on the issue's own branch, the branch of
-// #42. Each step is its own agent's (seedTasks), and no task has a step of the merger's: the merger
-// works a's merge, which no plan step names.
 func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedTasks(t, pool, "LEGION-208", 1,
@@ -294,7 +272,6 @@ func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "test-c"}, state: record.TaskWaiting})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		// a takes its branch first, while no other task holds one, so it takes the issue's own.
 		for _, task := range []string{"a", "b"} {
 			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, task)); err != nil {
 				return err
@@ -541,7 +518,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 			t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
 		}
 		return nil

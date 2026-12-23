@@ -47,9 +47,6 @@ func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision u
 	return marked, err
 }
 
-// waitStream is the identity of the stream the bucket is held in (streamIdentity), read within
-// ctx and RecordWait on the store's clock, for a wait to count Dispatch's holds of its request by
-// (verifyWait.stream). A read that fails logs a WARN and answers zero, a stream no hold is of.
 func (z *summarizer) waitStream(ctx context.Context, logger *logging.Logger, head contracts.CIHead) int64 {
 	read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()

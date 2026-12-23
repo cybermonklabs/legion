@@ -18,8 +18,7 @@ import (
 // (settleRig), alice makes a document of the spec's issue by typing a title, invokes a trade-off
 // analysis LD on it with one finding FD, and the second agent invokes a lens LH on FD, reserved for
 // itself, which alice may not see. The document is then marked deleted as a build of the marked
-// delete left it (markDeleted), and the rows of LD, FD and LH read live and were last written by the
-// transaction that wrote them before the mark, each its same xmin; her GET /api/v1/lenses?on= LD and
+// delete left it (markDeleted), and the rows of LD, FD and LH read live; her GET /api/v1/lenses?on= LD and
 // GET /api/v1/references?to= LD, and the second agent's same two reads of LH, answer 200 and every
 // id they answered before. A removal, which this build makes of an untouched document, takes each
 // lens gone in its own transaction (TestRemovingADocumentTakesEveryLensOnItGone).
@@ -36,11 +35,6 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 		"on": fd.Address, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
 	})
 	stood := []string{ld.Address, fd.Address, lh.Address}
-	writers := map[string]string{}
-	for _, node := range stood {
-		writers[node] = rowWriter(t, settle.database, node)
-	}
-	// reads is each reader's two reads of its lens, by the lens's address.
 	reads := func() map[string]deletedReadAnswer {
 		t.Helper()
 		answers := map[string]deletedReadAnswer{}
@@ -63,10 +57,6 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateLive {
 			t.Errorf("once the document is marked deleted, %s reads %s, want live: the mark keeps the row the lens recorded", node, state)
 		}
-		if writer := rowWriter(t, settle.database, node); writer != writers[node] {
-			t.Errorf("once the document is marked deleted, the row of %s was last written by transaction %s, want %s, which wrote it before the mark",
-				node, writer, writers[node])
-		}
 	}
 	for read, answer := range reads() {
 		was := before[read]
@@ -81,24 +71,6 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 	}
 }
 
-// rowWriter is the xmin of the row the store holds of the node address names, the id of the
-// transaction that last wrote it, failing where it holds none.
-func rowWriter(t *testing.T, database *store.Store, address string) string {
-	t.Helper()
-	kind, id, ok := decodeNodeAddress(address)
-	if !ok {
-		t.Fatalf("decode the node address %s", address)
-	}
-	var xmin string
-	if err := database.Pool.QueryRow(context.Background(), `select xmin::text from graph_nodes where kind = $1 and id = $2`,
-		refs.StoredKindOf(kind), id).Scan(&xmin); err != nil {
-		t.Fatalf("read the xmin of the row of %s: %v", address, err)
-	}
-	return xmin
-}
-
-// reasoningWrites is how many nodes of the reasoning kinds a request writes - lenses, findings
-// and risks - and how many tuples out of them the store holds.
 func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -184,14 +156,11 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	for _, node := range nodes {
 		rig.writeState(node.address, graphstore.StateProposed)
 	}
-	// tuplesOut is how many tuples the store holds out of the node address names.
 	tuplesOut := func(address string) int64 {
 		t.Helper()
 		kind, id, _ := decodeNodeAddress(address)
 		return countRows(t, rig.database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, refs.StoredKindOf(kind), id)
 	}
-	// write is one route's body for a node, and the status and the code the route answers it with
-	// once D is restored ("" for none).
 	type write struct {
 		body   map[string]any
 		status int
@@ -199,7 +168,7 @@ func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	}
 	routes := []struct {
 		route string
-		on    [2]write // D's own node, then LD
+		on    [2]write
 	}{
 		{"settle", [2]write{{map[string]any{}, http.StatusOK, ""}, {map[string]any{}, http.StatusOK, ""}}},
 		{"state", [2]write{

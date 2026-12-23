@@ -78,7 +78,7 @@ func TestParseReadsCompleteServerVersions(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		version string
-		read    *reading // nil for a version Parse must not read
+		read    *reading
 	}{
 		{name: "reads 2.15.3", version: "2.15.3", read: &reading{2, 15, 3, false}},
 		{name: "reads v2.15.3", version: "v2.15.3", read: &reading{2, 15, 3, false}},
@@ -121,6 +121,7 @@ func TestParseReadsCompleteServerVersions(t *testing.T) {
 // A version Parse cannot read is refused as one that cannot be read, naming the version as the
 // server reported it and the fixed releases, even when it starts with a fixed release: text after
 // the patch, a sign and a leading zero make a version no release has.
+// If this test fails because it is brittle, delete it.
 func TestRefusalRejectsMalformedServerVersions(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"2.15.3garbage", "+2.15.3", "02.15.3"} {

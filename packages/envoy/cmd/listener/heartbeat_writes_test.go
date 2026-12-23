@@ -17,52 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestHeartbeatKVWritesPerHeartbeat counts the KV writes one heartbeat costs. Twenty sessions,
-// eighteen of them holding one role claimed by the process their registrations name, send
-// identical POST /v1/interests/subscribe calls (same topics, dir, client instance and listener
-// machine every time), the twenty of each round at once, one round every contracts.SessionHeartbeat
-// of a fake clock for 35 fake minutes, through the listener's real /v1 routes on a real nats-server,
-// on a listener that holds its machine's durable binding and relays each session it registers. The
-// interest and role claim registry, the known-session store the routes read (listenerDeps.known)
-// and the session registry stamp and judge every moment on that one fake (store.WithClock,
-// session.WithKnownSessionClock, session.WithSessionClock), and the routes read their moments from
-// it too (clocktest.WithNow), while every bound they arm stays on the clocks nothing moves that
-// holdRouteBounds and holdDeliveryBounds give them, so a move of the fake ends no route's budget.
-// The rounds run past both store.InterestRefreshAge and session.KnownSessionRefreshAge of the
-// first registration, where the full path rewrites an unchanged interest row and known-session
-// record.
-//
-// The test reads how far the session, interest and known-session buckets' streams moved over each
-// round after the first, which registers every session in full. Each heartbeat after it changes
-// nothing, so it writes the session entry once, by compare-and-swap, and neither the interest row
-// nor the known-session record, however old they are: those are the full path's writes
-// (store.Registry.UpsertPlanned through subscribeHandler, and
-// session.KnownSessions.RecordRegistrationWithin through answerRegistration). A heartbeat that
-// takes the full path past either age moves the bucket it rewrites, which fails this test.
-//
-// The role bucket's rate is measured and logged, not asserted: it is the price of a claim saying
-// when its holder last answered for it (store.Registry.RenewRoleClaims, which a heartbeat calls on
-// either path), one conditional write per heartbeat per role the session holds, and a number to
-// read rather than a bound to hold. The read each renewal makes first costs no write and so moves
-// no stream.
 func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	t.Parallel()
 	const (
 		sessionCount = 20
 		roleHolders  = 18
 		unchangedFor = 35 * time.Minute
-		// instance is the process every registration here states, the one each session's
-		// claim names as its holder: a renewal moves only a claim naming the registering
-		// process, so the cost this counts is a holder renewing its own claims.
-		instance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+		instance     = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	)
 	heartbeat := contracts.SessionHeartbeat
 	sessionOf := func(index int) string { return fmt.Sprintf("ses_heartbeat_%02d", index) }
 	roleOf := func(index int) string { return fmt.Sprintf("heartbeat-role-%02d", index) }
 
-	// Each round moves the fake a heartbeat before it, the first round included, so the moment a
-	// route arms its budget at stays ahead of the machine's clock that the held bounds read: a
-	// deadline armed for a moment behind it would end at once.
 	fake := clocktest.New(time.Now().Truncate(time.Millisecond))
 	url := testnats.URL(t)
 	client := relayRigClient(t, url)
@@ -71,10 +37,6 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	rig.deps.known = openKnownSessionsOn(t, client.Conn, fake.Now)
 	holdRouteBounds(rig.deps)
 	rig.deps.clock = clocktest.WithNow(rig.deps.clock, fake.Now)
-	// Each session's first registration makes it live and so hands it the kept lane of the role
-	// whose claim record it read (runKeptRoleDrain). That handover reads the empty lane and writes
-	// no bucket, and the heartbeats counted below, of sessions live already, start none. Its bounds
-	// hold on a clock nothing moves (holdRigDeliveryBounds), as the routes' do (holdRouteBounds).
 	holdRigDeliveryBounds(t, rig)
 	relay := relayRigOver(t, rig, url, relayPauseFirst, relayPauseMax, nil)
 	relay.relays.clock = newRelayBounds()
@@ -98,11 +60,6 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		t.Helper()
 		return bucketWrites{lastSeq(bus.SessionBucket), lastSeq(bus.InterestBucket), lastSeq(bus.KnownSessionBucket), lastSeq(bus.RoleClaimBucket)}
 	}
-	// round sends one registration of each session at once, each through the real routes on a
-	// goroutine of its own, and waits for every answer, failing the test on any but 200. A
-	// registration writes only keys of its own session - its session row, its interest row, its
-	// known-session record, the claim of the one role it holds - so what a round writes, and each
-	// count below, is the same whatever order its registrations land in.
 	type answer struct {
 		sessionID string
 		recorder  *httptest.ResponseRecorder
@@ -127,9 +84,6 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		}
 	}
 
-	// The claims are taken before the first registration, so the role topic each one leaves on
-	// its holder's interest record is written out by that registration, inside the first round
-	// and before anything is counted: the heartbeats counted below are identical to each other.
 	ctx := testwait.Context(t)
 	sessionIDs := make([]string, 0, sessionCount)
 	for index := range sessionCount {
@@ -138,15 +92,13 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 			continue
 		}
 		claim := store.RoleClaimRequest{SessionID: sessionOf(index), MachineID: "test-machine", ClientInstanceID: instance, Role: roleOf(index)}
-		if _, err := registry.SetRoleWithPrevious(ctx, claim); err != nil {
+		if _, _, err := registry.SetRoleWithPrevious(ctx, claim); err != nil {
 			t.Fatalf("claim %s for %s: %v", roleOf(index), sessionOf(index), err)
 		}
 	}
 	fake.Advance(heartbeat)
 	round()
 	registered := fake.Now()
-	// Each session's relay reads its consumer as it starts; it has started once it pulls, so no
-	// relay's start is still under way when the counted rounds begin.
 	awaitPulled(t, rig.consumers, sessionIDs)
 
 	var total bucketWrites

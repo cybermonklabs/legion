@@ -1,17 +1,15 @@
 package consumernames
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errorClass is the class of a decode's answer: none, a malformed record or a malformed sentinel.
 func errorClass(err error) string {
 	switch {
 	case err == nil:
@@ -34,7 +32,7 @@ func errorClass(err error) string {
 // takes another key's record and a sentinel under another key, so it disagrees with the store.
 func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 	live := newLiveStore(t, testnats.URL(t), nil)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	record := func(key string, extra string) string {
 		return `{"key":"` + key + `","start":7` + extra + `}`
 	}
@@ -52,7 +50,6 @@ func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 		{"a newer build's field in a record", "ses_newer", record("ses_newer", `,"epoch":2`), "malformed record"},
 		{"a newer build's field in a sentinel", SentinelKey, `{"key":"envoy.bucket","family":"session","cutover":"done","epoch":2}`, "malformed sentinel"},
 	}
-	// skipKeyCheck is the control: the decode with no check that the value is its key's own.
 	skipKeyCheck := func(key string, data []byte) (Record, StoreState, bool, error) {
 		if key == SentinelKey {
 			var state StoreState
@@ -73,18 +70,13 @@ func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 	disagreements := map[string][]string{}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			if _, err := live.js.Publish(ctx, "$KV."+SessionBucket+"."+row.key, []byte(row.value)); err != nil {
+			ack, err := live.js.Publish(ctx, "$KV."+SessionBucket+"."+row.key, []byte(row.value))
+			if err != nil {
 				t.Fatal(err)
 			}
-			var data []byte
-			var err error
-			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				if data, _, err = live.store.last(ctx, row.key); err == nil && string(data) == row.value || time.Now().After(deadline) {
-					break
-				}
-			}
-			if string(data) != row.value {
-				t.Fatalf("the key %s never held the row's value: %q, %v", row.key, data, err)
+			data, revision, err := live.store.last(ctx, row.key)
+			if err != nil || revision != ack.Sequence || string(data) != row.value {
+				t.Fatalf("read %s = %q at %d, %v; want %q at acknowledged revision %d", row.key, data, revision, err, row.value, ack.Sequence)
 			}
 			var storeRecord Record
 			var storeState StoreState

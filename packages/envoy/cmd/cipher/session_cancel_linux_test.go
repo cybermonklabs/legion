@@ -1,11 +1,5 @@
 package main
 
-// Two agent sessions that sign as one person's sign-in on one machine, through the built
-// agent-secrets against the real broker (ciphertest.NewRig: real handlers, real Postgres). Both
-// sign with the sign-in's one key, so the broker holds one enrollment for them, and each names its
-// session by OMP_SESSION_ID. It skips without BROKER_TEST_DATABASE_URL, as every rig test does.
-// Linux-only: the sign-in rig finds the renewers its commands start through /proc.
-
 import (
 	"encoding/json"
 	"strings"

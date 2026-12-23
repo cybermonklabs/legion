@@ -50,15 +50,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The wait for the service's subscription to reach the server has no bound of its own, as natsd's
-// wait for its server has none: a server that is slow to answer, as on a loaded machine, is waited
-// for for as long as it takes, and the caller's own wait for the "calloutd: ready" line, which is
-// bounded by its test's deadline alone, decides when that is too long. A signal ends the wait.
-//
-// An introspection has no bound of its own either: the service hands each one the context of its
-// decision, whose deadline is the request's budget (natscallout's deliver), so a route that does
-// not answer is refused at that budget as the deployed service refuses it.
-
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "calloutd: %v\n", err)
@@ -66,12 +57,6 @@ func main() {
 	}
 }
 
-// run starts the service on the servers -nats names with the keys in -keys, admitting the services
-// -services lists by the tokens of -service-tokens and ClickHouse's user JWTs -clickhouse-issuer
-// signed, placing every client in the account -account names, prints "calloutd: ready" once its
-// subscription has reached the server, and returns once a signal has stopped it. -clickhouse-grant
-// names a JSON file of a natsgrant.Permissions that ClickHouse's reader is answered with in place
-// of natsgrant.ClickHouse, for a negative control that gives the reader another identity's grant.
 func run(args []string) error {
 	flags := flag.NewFlagSet("calloutd", flag.ContinueOnError)
 	keys := flags.String("keys", "", "the directory natsd -callout-keys keeps service.seed, issuer.seed and xkey.seed in")
@@ -86,8 +71,6 @@ func run(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	// The broker behind this service is told about no Kubernetes issuer, so a listed account names
-	// none (boot.Settings{}), as testnatscallout's hub lists its services.
 	services, err := config.ParseNATSServices(*listed, boot.Settings{})
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
@@ -132,7 +115,6 @@ func run(args []string) error {
 	}
 	defer service.Close()
 	if err := service.Ready(ctx); err != nil {
-		// Only the signal ends Ready before the subscription reaches the server.
 		return fmt.Errorf("stopped before the service reached %s: %w", *server, err)
 	}
 	fmt.Println("calloutd: ready")
@@ -140,9 +122,6 @@ func run(args []string) error {
 	return nil
 }
 
-// clickHouseDecision is natscallout.Decide, or, when path names a file, Decide with the grant that
-// file holds (a natsgrant.Permissions in JSON) in place of the one it answers ClickHouse's reader
-// with: a request of the CONNECT user natscred.ClickHouseUser that Decide admitted.
 func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
 	if path == "" {
 		return natscallout.Decide, nil
@@ -164,26 +143,14 @@ func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
 	}, nil
 }
 
-// serviceTokenLife is how long the caller of a service's token lives from the moment calloutd
-// answers it: within natscallout's longestServiceToken, a token login's hour beside the proof
-// clock skew, past which the service refuses a token as too long-lived, so a listed account's
-// caller is live at its request and admitted.
 const serviceTokenLife = 50 * time.Minute
 
-// serviceTokens answers a service's token (natscallout.Deps.ServiceToken): accounts is the account
-// each token of the -service-tokens directory names, read once at the start, and refuseFor how long
-// after its first service request every service is refused (-refuse-services-for).
 type serviceTokens struct {
 	accounts   map[string]identity.Account
 	refuseFor  time.Duration
 	firstAsked atomic.Pointer[time.Time]
 }
 
-// readServiceTokens reads dir, whose every file is named by an account, written as
-// BROKER_NATS_SERVICES writes one (config.ParseAccount), and holds that account's token, less a
-// trailing newline, and answers each token's account. It refuses a file whose name is no account,
-// and two files that hold one token, which would be no one account's. With no -service-tokens, dir
-// is empty and holds no token.
 func readServiceTokens(dir string) (map[string]identity.Account, error) {
 	accounts := map[string]identity.Account{}
 	if dir == "" {
@@ -214,10 +181,6 @@ func readServiceTokens(dir string) (map[string]identity.Account, error) {
 	return accounts, nil
 }
 
-// caller answers raw: refused while -refuse-services-for has not passed since the first service
-// request, refused when no file holds it, and otherwise the caller of the account whose file holds
-// it, issued now and expiring serviceTokenLife on. No refusal names the token, since the service
-// logs each refusal's cause.
 func (s *serviceTokens) caller(_ context.Context, raw string) (identity.Caller, error) {
 	if s.refusing() {
 		return identity.Caller{}, fmt.Errorf("calloutd refuses every service for -refuse-services-for %s after its first service request", s.refuseFor)
@@ -230,8 +193,6 @@ func (s *serviceTokens) caller(_ context.Context, raw string) (identity.Caller, 
 	return identity.Caller{Account: account, IssuedAt: now, Expiry: now.Add(serviceTokenLife)}, nil
 }
 
-// refusing is whether refuseFor has not yet passed since the first service request, which this
-// call is when no request came before it.
 func (s *serviceTokens) refusing() bool {
 	if s.refuseFor <= 0 {
 		return false
@@ -241,15 +202,10 @@ func (s *serviceTokens) refusing() bool {
 	return time.Since(*s.firstAsked.Load()) < s.refuseFor
 }
 
-// noIntrospection is the introspection of a calloutd started with no -introspect: an error, over
-// which the service refuses every session as it refuses one whose broker it cannot reach.
 func noIntrospection(context.Context, string) (oauthwire.Introspection, error) {
 	return oauthwire.Introspection{}, errors.New("calloutd was started with no -introspect, so it refuses every session")
 }
 
-// introspector asks route what the broker knows of a token: an RFC 7662 form POST, answered by
-// the broker's own wire (oauthwire.Introspection). A route that does not answer 200 with that
-// shape is an error, which the service refuses the connection over as a broker it cannot reach.
 func introspector(route string) func(context.Context, string) (oauthwire.Introspection, error) {
 	client := &http.Client{}
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,19 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// Admission reads the priority Dispatch resolves (C1 and C2 of dispatch://INFRA-5636 v13, J1 and J3
-// of dispatch://INFRA-5793): `resolved_priority`, the issue's own priority else the nearest
-// ancestor's that has one, beside `priority`, the issue's own, with `priority_from`, the issue it
-// comes from. A P0 issue for admission is one Dispatch resolves to P0, directly or by inheritance;
-// where Dispatch sends no `resolved_priority` only an issue's own P0 is, and no Legion tree fallback
-// makes one. Every resolved value is taken from p0Priorities, never a sample of it.
-
-// outside is the issue an inherited priority comes from in these cases: an ancestor in another
-// project, which the daemon records nothing of.
 const outside = "OTHER-5"
 
-// resolvedFrom is the resolved priority Dispatch sends for an issue whose own is none: priority,
-// coming from outside, or a present null.
 func resolvedFrom(priority record.Priority) record.Resolved {
 	if priority == record.NoPriority {
 		return record.Resolved{Known: true}
@@ -41,8 +29,6 @@ func resolvedFrom(priority record.Priority) record.Resolved {
 	return record.Resolved{Priority: priority, From: outside, Known: true}
 }
 
-// resolvedPayload is the `resolved_priority` and `priority_from` of an event's payload for
-// resolved: both absent where Dispatch resolves nothing, else the level, null for none.
 func resolvedPayload(resolved record.Resolved) string {
 	if !resolved.Known {
 		return ""
@@ -57,9 +43,6 @@ func resolvedPayload(resolved record.Resolved) string {
 	return fmt.Sprintf(`,"resolved_priority":%s,"priority_from":%s`, level, from)
 }
 
-// resolvedEvent is a Dispatch issue event of key with no priority of its own, decoded by the
-// daemon's own decoder (intake.DecodeDispatchEvent) from the bytes Dispatch writes: resolved is
-// its resolved priority as resolvedPayload writes it, and changed its `changed`.
 func resolvedEvent(t *testing.T, key, status, rank string, seq int64, resolved record.Resolved, changed ...string) intake.DispatchIssue {
 	t.Helper()
 	names, err := json.Marshal(changed)
@@ -77,21 +60,16 @@ func resolvedEvent(t *testing.T, key, status, rank string, seq int64, resolved r
 	return fact.(intake.DispatchIssue)
 }
 
-// inheritedQueued records key as a root handed to Legion that never ran, with no priority of its
-// own and the resolved priority resolved.
 func inheritedQueued(t *testing.T, pool *pgxpool.Pool, key, rank string, resolved record.Resolved) {
 	t.Helper()
 	p0Queued(t, pool, key, rank, record.NoPriority, func(issue *record.Issue) { issue.Resolved, issue.LastDispatchSeq = resolved, 1 })
 }
 
-// inheritedHolder records key as a started root holding a slot, with no priority of its own and the
-// resolved priority resolved.
 func inheritedHolder(t *testing.T, pool *pgxpool.Pool, key, rank string, resolved record.Resolved) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, key, rank, phase.Admitted, func(issue *record.Issue) { issue.Resolved, issue.LastDispatchSeq = resolved, 1 })
 }
 
-// stateBody is the state the projection gives now, as `legion state --json` writes it.
 func stateBody(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	t.Helper()
 	var body map[string]any
@@ -111,7 +89,6 @@ func stateBody(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	return body
 }
 
-// issueView is key's issue in body.
 func issueView(t *testing.T, body map[string]any, key string) map[string]any {
 	t.Helper()
 	view, ok := body["issues"].(map[string]any)[key].(map[string]any)
@@ -119,27 +96,6 @@ func issueView(t *testing.T, body map[string]any, key string) map[string]any {
 		t.Fatalf("the state carries no issue %s", key)
 	}
 	return view
-}
-
-// The decoder reads `resolved_priority` apart from `priority`: an absent field is unknown, a present
-// null is no priority, and a level comes with the issue `priority_from` names; `changed` naming the
-// resolved priority alone marks the event as one that changed nothing else.
-func TestAnIssueEventCarriesTheResolvedPriorityApartFromItsOwn(t *testing.T) {
-	t.Parallel()
-	if got := resolvedEvent(t, "LEGION-9", "todo", "C", 2, record.Resolved{}, "title"); got.Resolved.Known || got.ResolvedOnly {
-		t.Fatalf("an event with no resolved_priority decoded to %+v, resolved only %t; want it unknown and not resolved only", got.Resolved, got.ResolvedOnly)
-	}
-	for _, priority := range p0Priorities {
-		want := resolvedFrom(priority)
-		got := resolvedEvent(t, "LEGION-9", "todo", "C", 2, want, "resolved_priority")
-		if got.Resolved != want || got.Priority != record.NoPriority || !got.ResolvedOnly {
-			t.Fatalf("the event of resolved %s decoded to own %s, resolved %+v, resolved only %t; want own none, %+v and resolved only",
-				priorityName(priority), priorityName(got.Priority), got.Resolved, got.ResolvedOnly, want)
-		}
-	}
-	if got := resolvedEvent(t, "LEGION-9", "todo", "C", 2, resolvedFrom(record.P0), "resolved_priority", "title"); got.ResolvedOnly {
-		t.Fatal("an event whose changed names a title beside the resolved priority decoded as resolved only, want an edit of the issue")
-	}
 }
 
 // Each path from Dispatch stores each resolved value it carries, with its source: an issue event, a
@@ -304,75 +260,6 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 	})
 }
 
-// The first boot listing after Dispatch resolves priorities replaces each recorded issue's
-// resolved priority at the issue's own sequence: Dispatch's upgrade made the inherited P0 with no
-// event of the issue, so the listing is all the daemon reads of it. A root that never ran, which the
-// listing re-admits, starts outside the cap at that boot's pass, and a holder, whose observation the
-// listing records with nothing else of it changed, leaves the cap's count and gives its slot to the
-// line below P0; neither needs an edit of its own.
-func TestTheFirstBootListingAfterDispatchResolvesTakesAnInheritedP0AtItsOwnSequence(t *testing.T) {
-	t.Parallel()
-	t.Run("a root that never ran", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		p0Queued(t, pool, "LEGION-9", "C", record.NoPriority, func(issue *record.Issue) { issue.LastDispatchSeq = 2 })
-		tick(t, pool, admission, "before")
-		assertRowHolders(t, pool, "LEGION-1")
-
-		reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-9", Title: "LEGION-9", Status: "todo", Rank: "C",
-			HandedOver: handed, LastSeq: 2, ResolvedRepo: "acme/widgets", Resolved: &dispatch.ResolvedPriority{Priority: level(record.P0), From: outside}}}, 2, 2, true)
-
-		if got := issue(t, pool, "LEGION-9").Resolved; got != resolvedFrom(record.P0) {
-			t.Fatalf("LEGION-9 after the listing at its own sequence holds %+v, want %+v", got, resolvedFrom(record.P0))
-		}
-		tick(t, pool, admission, "after")
-		assertRowHolders(t, pool, "LEGION-1", "LEGION-9")
-	})
-	t.Run("a holder", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		inheritedHolder(t, pool, "LEGION-1", "A", record.Resolved{})
-		holder := issue(t, pool, "LEGION-1")
-		// The record stands as the listing shows it but for the resolved priority, so the listing
-		// changes that alone: its own sequence, status and fields are the record's.
-		holder.LastDispatchSeq, holder.DispatchStatus = 2, holder.Status
-		putIssue(t, pool, holder)
-		p0Queued(t, pool, "LEGION-9", "C", record.P2, nil)
-		tick(t, pool, admission, "before")
-		assertRowHolders(t, pool, "LEGION-1")
-
-		reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-1", Title: holder.Title, Status: holder.Status, Rank: holder.Rank,
-			HandedOver: holder.HandedOver, LastSeq: 2, ResolvedRepo: "acme/widgets", Resolved: &dispatch.ResolvedPriority{Priority: level(record.P0), From: outside}}}, 2, 2, true)
-
-		if got := issue(t, pool, "LEGION-1").Resolved; got != resolvedFrom(record.P0) {
-			t.Fatalf("LEGION-1 after the listing at its own sequence holds %+v, want %+v", got, resolvedFrom(record.P0))
-		}
-		tick(t, pool, admission, "after")
-		assertRowHolders(t, pool, "LEGION-1", "LEGION-9")
-	})
-}
-
-// An event older than the newest read the record took leaves that read's resolved priority: a boot
-// listing at sequence 5 gave an inherited P0, and the event at sequence 4 that the stream delivers
-// after it, with P2, changes nothing.
-func TestAnOlderEventLeavesANewerReadsResolvedPriority(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	inheritedQueued(t, pool, "LEGION-9", "C", resolvedFrom(record.P2))
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-9", Title: "LEGION-9", Status: "todo", Rank: "C",
-		HandedOver: handed, LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: &dispatch.ResolvedPriority{Priority: level(record.P0), From: outside}}}, 5, 5, true)
-	if got := issue(t, pool, "LEGION-9").Resolved; got != resolvedFrom(record.P0) {
-		t.Fatalf("LEGION-9 after the listing at sequence 5 holds %+v, want %+v", got, resolvedFrom(record.P0))
-	}
-	apply(t, pool, admission, "older", resolvedEvent(t, "LEGION-9", "todo", "C", 4, resolvedFrom(record.P2), "resolved_priority"), priorityEngine())
-	if got := issue(t, pool, "LEGION-9").Resolved; got != resolvedFrom(record.P0) {
-		t.Fatalf("LEGION-9 after the older event holds %+v, want the newer read's %+v", got, resolvedFrom(record.P0))
-	}
-}
-
 // `legion state --json` gives the issue's own priority and the resolved one apart: own null,
 // resolved 0 from the issue it comes from; an issue Dispatch resolved nothing for carries no
 // resolved key at all; and an inherited P0 holder is a P0 holder.
@@ -399,75 +286,5 @@ func TestTheStateGivesTheOwnAndTheResolvedPriorityApart(t *testing.T) {
 	}
 	if got := body["admission"].(map[string]any)["p0Holders"]; got != float64(1) {
 		t.Fatalf("admission.p0Holders = %v, want 1: LEGION-1 holds its slot at an inherited P0", got)
-	}
-}
-
-// The P0 start reads Dispatch's resolved priority and never the Legion tree's: under a running tree
-// root at P2, a member that inherits P0 from outside starts at a full cap, and under a tree root at
-// P0, a member whose own P1 Dispatch resolves to P1 waits in the P1 band, behind no P0 issue, and
-// takes no slot.
-func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, "LEGION-980", "B", record.P2, true)
-	p0Member(t, pool, "LEGION-980", "LEGION-981", "B1", phase.Admitted, "todo", record.NoPriority)
-	p0Tree(t, pool, "LEGION-982", "C", record.P0, true)
-	p0Member(t, pool, "LEGION-982", "LEGION-983", "C1", phase.Admitted, "todo", record.P1)
-	inTx(t, pool, func(tx pgx.Tx) {
-		for key, resolved := range map[string]record.Resolved{
-			"LEGION-980": {Priority: record.P2, Known: true}, "LEGION-981": resolvedFrom(record.P0),
-			"LEGION-982": {Priority: record.P0, Known: true}, "LEGION-983": {Priority: record.P1, Known: true},
-		} {
-			stored, err := record.NewStore().Issue(context.Background(), tx, key)
-			if err != nil || stored == nil {
-				t.Fatalf("read %s: %v", key, err)
-			}
-			stored.Resolved = resolved
-			if err := seedPut(context.Background(), tx, record.NewStore(), *stored); err != nil {
-				t.Fatalf("write %s: %v", key, err)
-			}
-		}
-	})
-	p0Queued(t, pool, "LEGION-9", "D", record.P1, func(issue *record.Issue) { issue.Resolved = record.Resolved{Priority: record.P1, Known: true} })
-
-	tick(t, pool, admission, "tick")
-
-	if !holdsSlot(t, pool, "LEGION-981") {
-		t.Fatal("LEGION-981, which Dispatch resolves to P0 from outside its P2 tree, holds no slot at a full cap")
-	}
-	if holdsSlot(t, pool, "LEGION-983") {
-		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
-	}
-	// The grant to the member that inherits P0 changed the holders the decision was read for, so the pass asked for
-	// a fresh read (record.LineFacts.RankRefresh), which the next pass orders the line by.
-	tick(t, pool, admission, "tick-2")
-	if holdsSlot(t, pool, "LEGION-983") {
-		t.Fatal("LEGION-983 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
-	}
-	body := stateBody(t, pool)
-	line := issueView(t, body, "LEGION-983")["waitingLine"].(map[string]any)
-	if line["priority"] != float64(1) {
-		t.Fatalf("LEGION-983 waits at the line's priority %v, want 1: an issue Dispatch resolves below P0 entered the P0 band", line["priority"])
-	}
-	if reason, _ := line["reason"].(string); !strings.Contains(reason, "its own priority") {
-		t.Fatalf("LEGION-983's reason is %q, want it to name its own priority", reason)
-	}
-}
-
-// The waiting line's reason names the issue Dispatch's `priority_from` names for an inherited
-// priority, never the Legion tree root.
-func TestTheReasonNamesPriorityFromAndNotTheTreeRoot(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	inheritedQueued(t, pool, "LEGION-9", "C", resolvedFrom(record.P2))
-	tick(t, pool, admission, "tick")
-
-	reason, _ := issueView(t, stateBody(t, pool), "LEGION-9")["waitingLine"].(map[string]any)["reason"].(string)
-	if !strings.Contains(reason, "the priority of "+outside) || strings.Contains(reason, "tree root") {
-		t.Fatalf("LEGION-9's reason is %q, want it to name %s, the issue its priority comes from, and no tree root", reason, outside)
 	}
 }

@@ -19,6 +19,7 @@ go_library(
     srcs = [
         "daemon.go",
         "fixturegit.go",
+        "gitcache.go",
         "githost.go",
         "github.go",
         "httporigin.go",
@@ -28,9 +29,9 @@ go_library(
         "pinned.go",
         "subcommands.go",
     ],
-    # readJJPin reads the jj pin from :jj_rows under Bazel, and never from above the test's
-    # runfiles; in a plain go test, from the checkout's .github/ci-tools.yaml.
+    # readJJPin reads from :jj_rows under Bazel or .github/ci-tools.yaml in a plain go test.
     data = [":jj_rows"],  # keep
+    embedsrcs = ["gitcache.gitconfig"],
     importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -42,7 +43,15 @@ go_library(
     ],
 )
 
-# This test judges just the new manifest lookup; the older fixturegit harness stays deleted.
+go_test(
+    name = "fixturegit_test",
+    srcs = ["gitcache_test.go"],
+    deadline = 900,  # keep
+    embed = [":fixturegit"],
+    tags = ["x86_64"],
+)
+
+# Check the Bazel fixture's pin lookup independently of the Git cache tests.
 # keep
 go_test(
     name = "jj_pin_lookup_test",

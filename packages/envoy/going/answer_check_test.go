@@ -54,9 +54,6 @@ func TestTheShortAnswerOfNoAnswerIsAskedForTheClosestItems(t *testing.T) {
 	})
 }
 
-// checkRow is one run of the check: the words, the model's replies in order, the calls the run
-// makes, the sentence each call that asks again ends with by its index from 0, and the answer the
-// reader is shown.
 type checkRow struct {
 	name    string
 	words   string
@@ -66,7 +63,6 @@ type checkRow struct {
 	shown   string
 }
 
-// runCheckRow runs row and holds it to what it says.
 func runCheckRow(t *testing.T, row checkRow) {
 	t.Helper()
 	replies := make([]goingtest.Reply, 0, len(row.replies))
@@ -318,8 +314,6 @@ func TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused(t *testing.T) {
 	}
 }
 
-// shownAs is text as a text frame carries it: every ASCII punctuation byte behind a backslash
-// (TextData).
 func shownAs(text string) string {
 	var out strings.Builder
 	for i := range len(text) {
@@ -331,9 +325,6 @@ func shownAs(text string) string {
 	return out.String()
 }
 
-// askedAgain checks where a run asked the model again: the call at each index of asked, from 0,
-// ends with the user message that is the sentence at that index, and no other call ends with a
-// user message that begins "Your answer", as every sentence that asks again does.
 func askedAgain(t *testing.T, requests []goingtest.ReceivedRequest, asked map[int]string) {
 	t.Helper()
 	for i, request := range requests {

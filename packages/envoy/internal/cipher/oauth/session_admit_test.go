@@ -310,8 +310,6 @@ func TestAnAdmittedTokenLivesNoLongerThanItsMachinesAuthorizationIsRead(t *testi
 func TestAnAdmittedTokensDeadlineIsFixedAtTheGateAndNotCountedAgain(t *testing.T) {
 	t.Parallel()
 	const session = "entry-person-session"
-	// reads counts the exchange clock's reads once armed: the first, actingMachine's after the
-	// gate's answer, is the wall clock, and every later one three minutes past it.
 	var armed atomic.Bool
 	var reads atomic.Int64
 	moving := clocktest.WithNow(clocktest.Held(), func() time.Time {

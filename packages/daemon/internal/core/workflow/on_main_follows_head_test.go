@@ -3,11 +3,10 @@ package workflow
 import "testing"
 
 // The loader computes PassedHeadOnMain from the task's passed head (WF-OM1), so a pass that records
-// a new passed head drops it: the new head holds work the old one did not (ProgressProof's
-// control_flag_outlives_head; the copy's FlagOutlivesHead). The state is the copy's
-// Witnesses/RevokeInputs doneOut: t's tester failed naming a, which went back to its
-// implementation step at passed head a1, and a person merged a1 to main outside a's own pull
-// request. The control passes a again at a1, where the fact stays.
+// a new passed head drops it: the new head may hold work the old one did not. Task t's tester
+// failed naming a, which went back to its implementation step at passed head a1. A person
+// merged a1 to main outside a's own pull request.
+// The control passes a again at a1, where the fact stays.
 func TestAPassAtANewHeadDropsTheOnMainFact(t *testing.T) {
 	t.Parallel()
 	fail := attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a"})

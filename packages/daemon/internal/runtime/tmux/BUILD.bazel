@@ -158,6 +158,7 @@ go_test(
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 
@@ -171,15 +172,5 @@ go_binary(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/shimwire",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/launch_spec_names.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )

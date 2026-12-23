@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// commitOf is the commit a record's field names, "" for none.
 func commitOf(commit *string) string {
 	if commit == nil {
 		return ""
@@ -21,8 +20,6 @@ func commitOf(commit *string) string {
 	return *commit
 }
 
-// runRecords is the start and the end record of run starts of the step at place of LEGION-208's
-// task a, generation 1, each nil where none was written.
 func runRecords(t *testing.T, pool *pgxpool.Pool, place int, starts int64) (start, end *record.StepRecord) {
 	t.Helper()
 	id := StepID("LEGION-208", 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place}, starts)
@@ -40,8 +37,6 @@ func runRecords(t *testing.T, pool *pgxpool.Pool, place int, starts int64) (star
 	return start, end
 }
 
-// reviewEndCommit is the end commit of the record of the review step's first run, the task's third
-// step; the test fails where no end was written.
 func reviewEndCommit(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	_, end := runRecords(t, pool, 3, 1)
@@ -51,8 +46,6 @@ func reviewEndCommit(t *testing.T, pool *pgxpool.Pool) string {
 	return commitOf(end.EndCommit)
 }
 
-// reviewingRun is LEGION-208 on `implementer tester reviewer`, its pull request #42 open at head
-// (stepRoot), its reviewer at work: the implementer's step and the tester's moved it there.
 func reviewingRun(t *testing.T) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -124,9 +117,6 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewingRun(t)
 		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-		// GitHub reads the head, headOne, clean and mergeable, so the approval ends the round with no
-		// wait on the merge state; the review App's footer names that head, which it must name as a
-		// commit.
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch("LEGION-208"), HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})

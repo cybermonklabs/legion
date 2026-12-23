@@ -20,15 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// owedBound is the silence bound the owner's facts below carry (config.Config.WorkerSilence).
 const owedBound = 30 * time.Minute
 
-// owedIdleSince is the moment the owner last stepped: an hour before stepClock, the moment the
-// steps below start at (stepEngine's clock), so the owner was idle when its acceptance started.
 func owedIdleSince() time.Time { return stepClock.Add(-time.Hour) }
 
-// engineAt is stepEngine with its clock at now and the silence bound owedBound: the pass and the
-// fire that read an owner idle past the bound run after the acceptance's start.
 func engineAt(now time.Time) *Engine {
 	engine := stepEngine(nil)
 	engine.cfg.Clock = func() time.Time { return now }
@@ -36,8 +31,6 @@ func engineAt(now time.Time) *Engine {
 	return engine
 }
 
-// seedIdleOwner writes the claim of key's own architect, idle since owedIdleSince: the owner an
-// owner-step reached no turn of.
 func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
@@ -48,20 +41,15 @@ func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 	}
 }
 
-// dropNotices deletes every notice key's outbox holds: a notice that reached no turn.
 func dropNotices(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	execSQL(t, pool, `delete from outbox where kind = $1 and issue = $2`, string(record.OutboxKindNotice), key)
 }
 
-// ownerSilence is the fact the daemon's sweep mints for key's architect idle since owedIdleSince.
 func ownerSilence(key string, generation uint64) intake.WorkerSilent {
 	return intake.WorkerSilent{Issue: key, Role: claim.RoleArchitect, Generation: generation, LastStep: owedIdleSince(), Bound: owedBound}
 }
 
-// applyOwned applies fact under id through engine on pool counted (testpg.ForProject), failing the
-// test on an error. A pool counted already is used as it is, so a store that writes on the same
-// pool joins the fact's transaction.
 func applyOwned(t *testing.T, pool store.TxPool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", id, fact, engine, admissionStub{})
@@ -71,15 +59,11 @@ func applyOwned(t *testing.T, pool store.TxPool, engine *Engine, id string, fact
 	return result
 }
 
-// ownerSteps is every owner-step notice key's outbox holds, in order.
 func ownerSteps(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
 	return noticesOf(t, pool, key, record.OwnerStepNotice)
 }
 
-// acceptingRoot is LEGION-208 on the default steps, moved into accepting by the review's approval
-// at stepClock, with every notice of that move dropped: an acceptance whose phase-finished and
-// owner-step reached no turn.
 func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
@@ -170,9 +154,6 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 	})
 }
 
-// finishingStore is the record store with a finish of a queued owner-step that commits, on a
-// connection of its own, just before the owed read asks whether that owner-step is still queued:
-// the end of the run's notice at end, as the outbox's finish writes it with the row's delete.
 type finishingStore struct {
 	record.Store
 	pool store.TxPool
@@ -255,7 +236,6 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1",
 					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: stepClock})
 			})
-			// A catch-up that claims the kept decision, as one that reaches no architect would.
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				stored, err := records.Issue(ctx, tx, root.Key)
 				if err != nil {
@@ -335,8 +315,6 @@ func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 	}
 }
 
-// acceptingChildPlan writes the plan of LEGION-209 at generation 3, the default steps as task a,
-// running at its acceptance, step 5: a child whose task stop_task can stop there.
 func acceptingChildPlan(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	const key = "LEGION-209"
@@ -355,9 +333,6 @@ func acceptingChildPlan(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// failOwner applies the failure of LEGION-209's own architect's claim, the n-th of the test, and
-// answers the architect starts and the worker-died notices it queued, then finishes them, as the
-// outbox does once it ran them, so the next failure reads a store with none queued.
 func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts []record.SuperviseRequest, died []record.Notice) {
 	t.Helper()
 	applyOwned(t, pool, engine, "owner-failed:"+string(rune('0'+n)),
@@ -369,10 +344,6 @@ func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts 
 	return starts, died
 }
 
-// failedOwnerChild is a child at generation 3 standing at its acceptance under the root
-// (seedAt), its own architect's claim failed with session: "" for a claim whose session no store
-// holds. The child walks the plan acceptingChildPlan writes where planned, which needs the child's
-// record first, and today's plan otherwise.
 func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned bool) {
 	t.Helper()
 	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
@@ -452,7 +423,6 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
-		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
 		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
 			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
 		}
@@ -466,8 +436,6 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
-	// A failure while the start the one before it queued still waits queues no second start, and
-	// its notice to the controller says the start is queued and how the owner is stopped.
 	for n := 5; n <= 6; n++ {
 		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
 			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})

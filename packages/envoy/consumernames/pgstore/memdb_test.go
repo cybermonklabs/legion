@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// pgRow is one row of memPG: the record's bytes and the revision, or err.
 type pgRow struct {
 	data     []byte
 	revision int64
@@ -32,10 +31,6 @@ func (r pgRow) Scan(dest ...any) error {
 	return nil
 }
 
-// memPG is a database of one intake_consumers table in memory, as Store's statements use it: a
-// select reads a row by key, an insert at revision 0 refuses a row that exists, an update writes
-// only where the row holds the revision given, and List's query reads every row its where clause
-// keeps, in key order.
 type memPG struct{ rows map[string]pgRow }
 
 func newMemPG() *memPG { return &memPG{rows: map[string]pgRow{}} }
@@ -80,8 +75,6 @@ func (m *memPG) Query(_ context.Context, sql string, args ...any) (pgx.Rows, err
 	return &memRows{m: m, keys: keys, at: -1}, nil
 }
 
-// memRows is memPG's answer to a query, one row of (key, record) at a time. It implements only
-// what List calls; the embedded pgx.Rows is nil, so any other call panics.
 type memRows struct {
 	pgx.Rows
 	m    *memPG
@@ -98,7 +91,6 @@ func (r *memRows) Scan(dest ...any) error {
 	return nil
 }
 
-// newStore is New's store of family on db, failing the test when New refuses it.
 func newStore(t testing.TB, family string, db Querier) *Store {
 	t.Helper()
 	store, err := New(family, db)
@@ -108,7 +100,6 @@ func newStore(t testing.TB, family string, db Querier) *Store {
 	return store
 }
 
-// daemonFamily is consumernames.DaemonFamily(project), failing the test when it refuses it.
 func daemonFamily(t testing.TB, project string) string {
 	t.Helper()
 	family, err := consumernames.DaemonFamily(project)

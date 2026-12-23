@@ -2,12 +2,6 @@ package access
 
 import "fmt"
 
-// The read rules of what a thread is made of - an ask, a comment and a message - over the row a
-// statement reads, for the viewer that statement binds at viewerParam. A row a project owns is
-// read through ProjectClause, and a row of a conversation no project owns through PartyClause
-// over that conversation's parties, the ones the node writers are to state, which a later slice
-// adds. Each answers true or false, never NULL, as every clause here does (clause).
-
 // IssueProjectClause passes the issue keyExpr names when the viewer sees the issue's project. An
 // issue no row holds passes nobody.
 func IssueProjectClause(keyExpr, viewerParam string) string {
@@ -41,6 +35,16 @@ func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
 	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
 	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		else `+PartyClause(file, viewerParam)+` end)`)
+}
+
+// ConversationFilePostClause passes an ask or comment of a project when the viewer sees that
+// project (ProjectClause). A projectless post passes every viewer, including restricted members,
+// when it sits on a conversation file (sessionExpr is not null). Without a file it passes no
+// viewer, including the server. It is not OwnedRowClause: a stored file's session can lack a
+// session_owners row, and no writer fills session_projects_filled.
+func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
+	return clause("ConversationFilePostClause", `(case when `+projectExpr+` is null then `+sessionExpr+` is not null
+		else `+ProjectClause(projectExpr, viewerParam)+` end)`)
 }
 
 // DocumentClause passes the artifacts row alias names: a document of an issue or of a project when

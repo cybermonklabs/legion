@@ -193,6 +193,16 @@ type Deps struct {
 	// Deps, so an unready pod serves no route to anyone. Nil is a broker with no proxy, and every
 	// rig that wires none.
 	ProxyReady func() error
+	// PolicyReady reports whether this pod should still take traffic under the committed policy
+	// head: nil while it can decide under the head, or while no pod that can serves at its own
+	// address yet, and an error once the head is of a profile generation, profile file or
+	// configuration its own cannot reach and such a pod serves there. While it errs GET /healthz
+	// answers 503 POLICY_STALE, so readiness hands the pod's traffic, the edge's included, to a
+	// pod that can decide; until then the pod answers each decision 503 POLICY_STALE, which
+	// callers retry, rather than leave its address with no ready pod, which they would not. It is
+	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
+	// last beat read. Nil is a broker that never falls behind a head of that kind.
+	PolicyReady func() error
 	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
 	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
 	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
@@ -315,9 +325,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.LauncherLimits != nil {
 		limits = *deps.LauncherLimits
 	}
-	// The two buckets POST /v1/secrets/{name}/reread is served from. A Deps that carries a rate
-	// is served from the rate's own pair, which it moves at each count the serving clock gives;
-	// one that does not gets a fixed pair, at the limits it pinned or their defaults.
 	var rereadLimiter *ratelimit.Keyed
 	var rereadBucket *ratelimit.Bucket
 	if deps.RereadRate != nil {
@@ -327,10 +334,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.RereadOverallLimit != nil {
 			rereadOverall = *deps.RereadOverallLimit
 		}
-		// Derived from the shared bucket resolved just above, and only when the caller named no
-		// bucket of its own: a caller that passes one - the rows that drive the per-address
-		// bucket on its own - keeps what it passed, exactly as every other optional dep here is
-		// defaulted rather than overridden.
 		reread := RereadLimitFor(rereadOverall)
 		if deps.RereadLimit != nil {
 			reread = *deps.RereadLimit
@@ -367,11 +370,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		// A broker with no provider serves neither the OAuth routes nor the document that names
-		// them, and one whose provider composes no device grant (no BROKER_MACHINE_LOGIN_URL,
-		// so no page for a person to type a code into) serves no device authorization route:
-		// the row is simply not mounted, so the path is a 404 rather than a route answering an
-		// error no client could act on.
 		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
 			continue
 		}
@@ -403,12 +401,9 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 		recorder := answer.FromContext(r.Context())
 		who, ok := s.authenticate(w, r, route)
 		if !ok {
-			// A refusal raised in authentication names no caller, none having been established.
 			recorder.NoteCaller(answer.CallerUnauthenticated, "")
 			return
 		}
-		// The caller is named before the hold step, so its refusal, and the reads it makes, name
-		// the caller the credential proved.
 		recorder.NoteCaller(who.answerCaller(route.Handler))
 		if route.Handler.hold != nil && route.Handler.hold(s, w, r, who) {
 			return
@@ -459,12 +454,6 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if !ok {
 			return caller{}, false
 		}
-		// Being listed is not being allowed: the caller's name answers which powers it holds and
-		// this row declares the one it needs, so a caller listed for introspection alone never
-		// relays a person's decision. ACCOUNT_NOT_LISTED and this are different facts — an
-		// account the broker does not know at all, and a known caller reaching past its own
-		// routes — so each has its own code. The refusal names the caller and the route, and
-		// nothing of the token presented.
 		if refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
 			return caller{}, false
 		}
@@ -485,17 +474,6 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		}
 		return s.edgeListenerCaller(w, r)
 	case authSignIn:
-		// The page's routes and the sign-in's spend the bucket the account class spends, so no
-		// caller drives them unmetered either. GET /approve/{record} with no session does one
-		// record read and hands the caller a valid __Host-broker-signin cookie; GET
-		// /signin/callback with that cookie's own state makes the broker send a token request to
-		// its sign-in provider, with the broker's client credentials, and write the failed
-		// sign-in row; and POST /approve and POST /signin/logout each read and write a session's
-		// row. GET /signin/status spends it in its own handler, being public, and the page's
-		// stylesheet spends nothing: it is bytes of the binary, and every page is read under it.
-		// The spend comes before the page reads anything, and its refusal is the page's own
-		// 429, under the page's headers, since a browser is told nothing about a ServiceAccount
-		// token: only the Retry-After is the one refuseAccountAddress would have written.
 		if !s.accountAddressAllows(r) {
 			s.deps.Approval.WriteRateLimited(w, ratelimit.RetryAfterSeconds(s.accountLimiter.Every()))
 			return caller{}, false
@@ -570,7 +548,6 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
 		return caller{}, false
 	case rosterUnavailable(w, "verify launcher proof", err):
-		// A person's pod's login whose roster group has no fresh read: its enrolment is sent again.
 		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify launcher proof", err)
@@ -580,18 +557,9 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "this route needs a launcher proof, not a session proof")
 		return caller{}, false
 	}
-	// By the key the proof proved and not by the launcher id alone: a login writes its own key
-	// onto the credential row (enroll.Service.IssueTokenLoginTx), so a login landing between the
-	// proof's own lookup and this read moves the row's key out from under the proof. A login
-	// bound to no pod moves its subject's one such row, and a pod's own re-login moves its own
-	// row under the same id, so a read by id alone would hand the handler a credential whose key
-	// the caller no longer holds (enroll.Service.CredentialForKey).
 	cred, err := s.deps.Enroll.CredentialForKey(r.Context(), subject.LauncherID, subject.Thumbprint)
 	switch {
 	case errors.Is(err, enroll.ErrNoCredential):
-		// The key that proved this request holds the row no longer, so it authenticates nothing —
-		// the same answer this call site gives every credential that is not valid, rather than the
-		// 503 of a store that cannot answer.
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
 		return caller{}, false
 	case err != nil:
@@ -608,9 +576,6 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 // stop. Every other bad proof is PROOF_INVALID on both.
 func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCode, notLiveMessage string) (caller, bool) {
 	subject, err := s.proofSubject(r)
-	// A person's pod the roster turns away: proof.Verifier answers it only once the proof's key is
-	// the enrolled one, and the pod's answer says only that its enrollment is not live, so the log
-	// says why, naming the roster group, the namespace and the person.
 	if roster := (*enroll.RosterRefusal)(nil); errors.As(err, &roster) && !roster.Stale {
 		slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
 			"enrollment", roster.Enrollment, "person", roster.Person, "namespace", roster.Namespace, "reason", roster.Reason)
@@ -623,8 +588,6 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", err.Error())
 		return caller{}, false
 	case rosterUnavailable(w, "verify proof", err):
-		// A person's pod whose roster group has no fresh read: 503, which a renewer retries, so a
-		// read that lands before the lease ends keeps the enrollment.
 		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify proof", err)
@@ -1134,7 +1097,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 type stateResponse = wire.StateResponse
 
 // healthResponse is GET /healthz's answer while the broker is not draining, its proxy holds an
-// intermediate and it can reach Postgres. No refusal has a type of its own: each is the ordinary
+// intermediate, it can reach Postgres and the committed policy head is one it can reach. No
+// refusal has a type of its own: each is the ordinary
 // broker error object writeError writes, so this stays the route's one named response type.
 type healthResponse struct {
 	// "ok".
@@ -1142,18 +1106,10 @@ type healthResponse struct {
 }
 
 func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
-	// A draining pod fails its health check before anything else, the Postgres ping included: the
-	// answer has to flip the moment the process begins stopping, whatever the database is doing,
-	// because this is what takes the pod out of its Service's endpoints while it goes on serving
-	// the requests already routed to it. The refusal is an ordinary broker error object rather
-	// than a healthResponse with some other status, so a caller reads the same {code, error}
-	// shape every other refusal has.
 	if s.deps.Draining != nil && s.deps.Draining() {
 		writeError(w, http.StatusServiceUnavailable, "SHUTTING_DOWN", "the broker is shutting down and is no longer taking new traffic")
 		return
 	}
-	// Then a proxy with nothing to sign a bound host's leaf with (Deps.ProxyReady), before the
-	// ping: such a pod would fail every bound handshake whatever its database says.
 	if s.deps.ProxyReady != nil {
 		if err := s.deps.ProxyReady(); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "NO_INTERMEDIATE", err.Error())
@@ -1167,6 +1123,12 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		}
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres", err)
 		return
+	}
+	if s.deps.PolicyReady != nil {
+		if err := s.deps.PolicyReady(); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }

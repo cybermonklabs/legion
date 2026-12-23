@@ -72,9 +72,6 @@ func Of(env listenerwire.Envelope) (Body, error) {
 	return Body{Event: env.GithubEvent, Raw: raw}, nil
 }
 
-// subjectObject is the owner and repository tokens of subject, a subject of GitHub's lane
-// (notifications.github.<owner>.<repo>.<kind>…), and the number it names after pr or issue, "" for
-// a subject that names none, and false for a subject outside the lane.
 func subjectObject(subject string) (owner, repo, number string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
 	if !ok {
@@ -90,16 +87,11 @@ func subjectObject(subject string) (owner, repo, number string, ok bool) {
 	return tokens[0], tokens[1], number, true
 }
 
-// sameRepository reports whether a repository's owner and name, as GitHub names them, are the
-// subject's owner and repo tokens: each name made one subject token as the listener makes it, and
-// compared without case.
 func sameRepository(owner, name, ownerToken, repoToken string) bool {
 	return strings.EqualFold(contracts.SanitizeSubjectSegment(owner), ownerToken) &&
 		strings.EqualFold(contracts.SanitizeSubjectSegment(name), repoToken)
 }
 
-// identity is what Of decodes of a body: its repository, its action, and the objects whose number
-// a subject names.
 type identity struct {
 	Action     string `json:"action"`
 	Repository struct {
@@ -115,13 +107,10 @@ type identity struct {
 	ParentIssue numbered `json:"parent_issue"`
 }
 
-// numbered is an object of a body that GitHub numbers: a pull request or an issue.
 type numbered struct {
 	Number json.Number `json:"number"`
 }
 
-// repository is the body's owner and repository as the listener read them for the subject: its
-// full name, else its owner's login and its name, each "unknown" where the body names none.
 func (i identity) repository() (owner, name string) {
 	owner, name, _ = strings.Cut(i.Repository.FullName, "/")
 	if owner == "" || name == "" {
@@ -136,10 +125,6 @@ func (i identity) repository() (owner, name string) {
 	return owner, name
 }
 
-// number is the number of the object a body of event names in its subject, as the listener reads
-// it: a pull request's for a pull request and its reviews and review comments, an issue's for an
-// issue and a comment on it, and for a sub-issue's change the issue of the repository the delivery
-// came to.
 func (i identity) number(event string) string {
 	switch event {
 	case "pull_request", "pull_request_review", "pull_request_review_comment":

@@ -3,7 +3,7 @@
   "topic": "notifications.legion.lg.state",
   "message": "LG state events 7 to 9",
   "source": "legion",
-  "dedupe_key": "legion-outbox:31",
+  "dedupe_key": "legion-outbox:31:1767225600000000",
   "payload": {
     "project": "LG",
     "run": "8a7f1d2e-3b4c-4d5e-8f60-718293a4b5c6",

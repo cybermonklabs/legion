@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -16,12 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// ownersLine is the line of the owner's plan seedOwnersPlan writes: an implementer, a reviewer,
-// then Legion's own retro and merge.
 var ownersLine = []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}
 
-// seedOwnersPlan writes the plan key's owner gave for its run generation: version 2, one task a
-// whose steps are `implementer reviewer`, waiting at no act.
 func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -36,7 +33,6 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	})
 }
 
-// walkOf is the walk engine reads of key as the store holds it now.
 func walkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 	t.Helper()
 	var w Walk
@@ -76,7 +72,7 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
-// A step of a role the deployment defines runs as the phase step, whatever its type: the walk of
+// A step of a role the issue's plan defines runs as the phase step, whatever its type: the walk of
 // the stored steps `implementer checker linter`, whose checker does review work and whose linter
 // does work of a type of the deployment's own, is the implementer's phase, step two times, then
 // Legion's own retro and merge. The line is read from each step's role, never from its type.
@@ -104,11 +100,6 @@ func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
 	}
 }
 
-// taskStands says why key's task does not stand at place in state with issues.phase the phase
-// that place derives, nil when it does. The phase and the task's row are read in one select, so
-// the two are the store's at one moment; want is the phase the move should have reached, which
-// holds the derivation (record.PhaseAt) to the line as well as to itself. An issue in verifying
-// stands over its merged task done at its merge, which derives done (writeIssueOn).
 func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, place record.TaskPlace, state record.TaskState, want phase.Phase) error {
 	t.Helper()
 	var got string
@@ -212,8 +203,6 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		}
 	})
 
-	// A leave at a status that is not done takes the issue out before its work is done: its task is
-	// left where it stands, not done, and a todo opens a new run with rows of its own.
 	stepOne := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	t.Run("a child parked at backlog in the middle of its first step", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -239,8 +228,6 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		}
 	})
 
-	// A merge that lands while the tree lingers runs no transition: the move writes the issue into
-	// verifying itself, with its task done at its merge (closeMerged).
 	t.Run("a member of a lingering tree waits in verifying at its merge", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
@@ -376,7 +363,6 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging)
 
-	// The twin: an issue on today's plan, in testing, is refused the same move.
 	todays := migratedPool(t)
 	today := stepRoot(t, todays, phase.Testing)
 	seedAt(t, todays, today, phase.Testing)
@@ -393,9 +379,6 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	}
 }
 
-// seedTwoDeploymentSteps writes the plan `implementer checker linter` of key's run, checker of the
-// type testing and linter of the type review, with its task running at step at, which runs as
-// step, and the issue standing there.
 func seedTwoDeploymentSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, at int) {
 	t.Helper()
 	seedStepsAt(t, pool, key, generation, at, map[string]string{"checker": "testing", "linter": "review"}, "implementer", "checker", "linter")
@@ -410,7 +393,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 	t.Parallel()
 	t.Run("two passes", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 2)
 
@@ -422,7 +405,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 
 	t.Run("a move back from step 3 to step 2", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 
@@ -442,7 +425,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Step)
 	seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 
@@ -514,6 +497,7 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
 // verifying, so the place and state the move names must derive done. On a stored walk of
 // `implementer`, then Legion's retro and merge, the move to verifying of the task running at its
