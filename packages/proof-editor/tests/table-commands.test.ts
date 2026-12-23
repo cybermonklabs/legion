@@ -12,6 +12,7 @@ import {
   tableItemTransaction,
 } from "../src/table-commands";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
+import { readerBlockSchema } from "./content-shapes-fixture";
 import { withMarksEditor } from "./marks-editor";
 import {
   documentTable,
@@ -218,14 +219,15 @@ test("B10: a one-column table offers no column delete", async () => {
   });
 });
 
-for (const [parent, fits] of [
-  ["doc", true],
-  ["table_cell", false],
-  ["requirement", false],
-  ["callout", true],
-  ["ask", false],
+for (const [parent, fits, schema, where] of [
+  ["doc", true, blockSchema, ""],
+  ["table_cell", false, blockSchema, ""],
+  ["requirement", true, blockSchema, ""],
+  ["requirement", false, readerBlockSchema, " where the editor creates no widened content"],
+  ["callout", true, blockSchema, ""],
+  ["ask", false, blockSchema, ""],
 ] as const) {
-  test(`tableFitsAt: an empty paragraph in ${parent} ${fits ? "accepts" : "refuses"} a table`, async () => {
+  test(`tableFitsAt: an empty paragraph in ${parent} ${fits ? "accepts" : "refuses"} a table${where}`, async () => {
     await withMarksEditor(
       "Peer",
       ({ view }) => {
@@ -270,7 +272,7 @@ for (const [parent, fits] of [
           expect(inserted?.selection.$head.node(-1).type.name).toBe("table_header");
         }
       },
-      { blockSchema }
+      { blockSchema: schema }
     );
   });
 }
