@@ -1,0 +1,106 @@
+import { expect, test } from "bun:test";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { z } from "zod";
+import { bootConsumer, peer } from "../test/consumer-delivery-session";
+import { settle, useExtensionHarness } from "../test/extension-harness";
+import { inRow, pushNatsStatus } from "../test/listener-stand-in";
+
+useExtensionHarness();
+const socketScratch = temporaryDirectories("admit", {
+  root: socketRoot("admission test", (root) => socketPathRefusal(join(root, "admit-XXXXXX", "s"))),
+});
+
+const response = z.object({
+  turn_running: z.boolean(),
+  background_jobs: z.number().int().nonnegative(),
+  earliest_wakeup: z.number().int().nullable(),
+  mailbox_attached: z.boolean(),
+});
+
+async function request(path: string, command: string) {
+  const socket = createConnection(path, () => socket.write(`${command}\n`));
+  socket.setEncoding("utf8");
+  try {
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    let body = "";
+    socket.on("data", (chunk) => {
+      body += chunk;
+    });
+    socket.once("end", () => resolve(body));
+    socket.once("error", reject);
+    return response.parse(
+      JSON.parse(await settled(`the admission socket's ${command} response`, promise))
+    );
+  } finally {
+    socket.destroy();
+  }
+}
+
+test(
+  "PID 1 can hold a relayed card without starting a turn and then let it through once",
+  inRow(async () => {
+    const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+    const socket = join(socketScratch(), "s");
+    process.env.AGENT_ADMISSION_SOCKET = socket;
+    try {
+      let work: { turnRunning: boolean; backgroundJobs: number; earliestWakeup: number | null } = {
+        turnRunning: true,
+        backgroundJobs: 2,
+        earliestWakeup: 1_800_000_000_000,
+      };
+      const session = await bootConsumer("admission-socket", { pendingWork: () => work });
+      const busy = {
+        turn_running: true,
+        background_jobs: 2,
+        earliest_wakeup: 1_800_000_000_000,
+        mailbox_attached: true,
+      };
+      expect(await request(socket, "status")).toEqual(busy);
+      expect(await request(socket, "close")).toEqual(busy);
+      work = { turnRunning: false, backgroundJobs: 0, earliestWakeup: null };
+
+      const inbox = session.relay(9, peer("wait-for-open"));
+      await until("receipt of the held card", () => session.replies(inbox).includes("received"));
+      await settle();
+      expect(session.cards("peer message wait-for-open")).toHaveLength(0);
+      expect(session.replies(inbox)).not.toContain("done");
+      expect(await request(socket, "status")).toEqual({
+        turn_running: false,
+        background_jobs: 0,
+        earliest_wakeup: null,
+        mailbox_attached: true,
+      });
+
+      await request(socket, "open");
+      await until("the host to write the held card", () => session.replies(inbox).includes("done"));
+      await request(socket, "open");
+      const cards = session.cards("peer message wait-for-open");
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.options).toMatchObject({ triggerTurn: true });
+
+      pushNatsStatus("disconnect");
+      expect(await request(socket, "status")).toMatchObject({ mailbox_attached: false });
+      session.hold();
+      const reconnecting = session.reconnect();
+      try {
+        await settled("the mailbox to request reattachment", reconnecting);
+        expect(await request(socket, "status")).toMatchObject({ mailbox_attached: false });
+      } finally {
+        session.release();
+      }
+      await until(
+        "the mailbox's new registration to be accepted",
+        async () => (await request(socket, "status")).mailbox_attached
+      );
+      await session.stop();
+      await expect(request(socket, "status")).rejects.toThrow();
+    } finally {
+      restore();
+    }
+  })
+);

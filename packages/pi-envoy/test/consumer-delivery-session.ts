@@ -135,6 +135,11 @@ export async function bootConsumer(
     readonly entries?: readonly unknown[];
     readonly turn?: "idle" | "streaming";
     readonly runEphemeralTurn?: HostContextMembers["runEphemeralTurn"];
+    readonly pendingWork?: () => {
+      readonly turnRunning: boolean;
+      readonly backgroundJobs: number;
+      readonly earliestWakeup: number | null;
+    };
     /** The listener's clock, sent as every reply's `Date`; replies carry none without it. */
     readonly listenerClock?: () => number;
     /**
@@ -323,6 +328,7 @@ export async function bootConsumer(
     hasPendingMessages: () => held.length > 0,
     ui: { ...base.ui, notify: (message) => notifications.push(message) },
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
+    ...(options.pendingWork !== undefined && { pendingWork: options.pendingWork }),
   };
   // Waits until `fact` holds, naming it `what`: with `until`, or, in a row on the test's clock
   // (`onPassClock`), held on that `clock`, since `until` is for real timers only.

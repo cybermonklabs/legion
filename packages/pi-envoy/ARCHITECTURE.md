@@ -21,6 +21,9 @@ claude-envoy is the same design for Claude Code.
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
 
+- When an actor supervisor closes turn admission, the relay keeps unhanded frames in its delivery queue and does not answer `done` for them.
+  The same queue resumes on open, so a freeze needs no second copy of the mailbox.
+
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:

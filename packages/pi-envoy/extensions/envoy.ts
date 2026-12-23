@@ -54,6 +54,7 @@ import {
 import {
   type CloseRefusal,
   type ConsumerDelivery,
+  type ConsumerEpoch,
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
@@ -285,6 +286,12 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
+import {
+  AdmissionGate,
+  type AdmissionStatus,
+  type PendingWork,
+  serveAdmissionSocket,
+} from "../src/admission-socket";
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import {
   CardWake,
@@ -1186,6 +1193,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const passDeadlineMs = (): number => active?.settings.passDeadlineMs ?? MIN_PASS_DEADLINE_MS;
   const delivered = createDeliveryDedupe();
   let connection: SessionInbound | undefined;
+  let mailboxDisconnected = false;
   // Stops what keeps `connection` for its life (`SessionInbound.keep`: a NATS connection's broker
   // token keeper): one per connection, replaced with the connection and stopped at shutdown.
   let stopInboundKeeper = (): void => {};
@@ -1668,6 +1676,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
   };
 
+  const admissionPath = process.env.AGENT_ADMISSION_SOCKET;
+  const admission = admissionPath ? new AdmissionGate() : undefined;
+  let stopAdmission: (() => void) | undefined;
+
   // The session's one inbound connection, dialled if it has none. A queued task reaches it through
   // its handle's `connect`, which hands in the task's own fenced dial and checks the task again
   // once this whole call has answered: the wait below, after a dial another caller's connection
@@ -1689,6 +1701,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     }
     connection = dialled;
+    mailboxDisconnected = false;
     void watchReconnects(dialled);
     stopInboundKeeper();
     stopInboundKeeper = dialled.keep();
@@ -1705,7 +1718,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       for await (const status of watched.status()) {
         if (connection !== watched) return;
+        if (status.type === Events.Disconnect) mailboxDisconnected = true;
         if (status.type !== Events.Reconnect) continue;
+        mailboxDisconnected = false;
         // The connection answers again, and nats.js has sent every live subscription on it afresh,
         // so the next open pays its own bound rather than going on unconfirmed.
         unanswered.delete(watched);
@@ -1806,6 +1821,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
   });
 
+  const sendCardMessage: PiApi["sendMessage"] = (message, options) => {
+    const target = sessionID;
+    const sent = pi.sendMessage(message, options);
+    if (admission === undefined || sent === undefined) return sent;
+    holdSession(target);
+    return sent.finally(() => releaseSession(target));
+  };
+
   // How a card that starts a turn goes, and the wake for one the host folds into the context with
   // no turn (`../src/card-wake`). A card the host's dispose flushes at shutdown wakes nothing. The
   // start-turn mark the Legion entry keeps, as published at this build's interface version, holds
@@ -1813,7 +1836,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // the host's live one), never a `task` subagent's.
   const cardWake = new CardWake({
     now: () => Date.now(),
-    sendMessage: (message, options) => pi.sendMessage(message, options),
+    sendMessage: (message, options) => {
+      if (!admission?.closed) return sendCardMessage(message, options);
+      const target = sessionID;
+      return admission.wait().then(() => {
+        if (!shuttingDown && sessionOpen(target)) return sendCardMessage(message, options);
+      });
+    },
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
     // A sent start-turn mark's cap: STARTUP_TURN_CAP_MS, or the shorter one a test sets in
@@ -1892,7 +1921,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       deliverAs === "aside",
       activeSessionContext
     );
-    void pi.sendMessage(
+    void sendCardMessage(
       { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
       options
     );
@@ -3214,6 +3243,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
       const handoff = owner.handoff.then(async () => {
+        if (admission?.closed) await waitForRelayAdmission(owner);
         if (returnBtw?.() === true) return;
         // A removal can change the local follows even if it renders no card. Do not apply
         // removal from a closed relay to the conversation the host has since opened.
@@ -3553,6 +3583,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           await recordTaken({ event_id: identity.event_id });
         }
         if (returnBtw?.() === true) return;
+        if (admission?.closed) {
+          await waitForRelayAdmission(owner);
+          if (returnBtw?.() === true) return;
+        }
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
         const answer = sideTurn(activeSessionContext);
@@ -3639,6 +3673,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             relayed.nak("shutdown");
             return;
           }
+          if (admission?.closed) {
+            await waitForRelayAdmission(owner);
+            if (!relayOpen(owner)) {
+              goBack();
+              return;
+            }
+          }
           const destination = cardSession();
           const outcome = unwritten.sendCard(
             destination,
@@ -3669,6 +3710,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               : input === undefined
                 ? await pictures
                 : await Promise.race([pictures, input.withdrawn]);
+          if (admission?.closed) await waitForRelayAdmission(owner);
           if (input?.cancellation.signal.aborted) return;
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
@@ -4143,6 +4185,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface Relay {
     readonly sessionID: string;
     readonly delivery: ConsumerDelivery;
+    readonly admissionAbort: AbortController | undefined;
+    attachedEpoch: ConsumerEpoch | undefined;
     // Ordered calls into the host, independent of the consumer's serial accept stage.
     handoff: Promise<void>;
     // Claims awaiting handoff or a command reply. Live BTWs and confirmed plain turns have
@@ -4173,11 +4217,40 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
+  const admissionStatus = (): AdmissionStatus | undefined => {
+    const context: (SessionContext & { readonly pendingWork?: () => PendingWork }) | undefined =
+      activeSessionContext;
+    const work = context?.pendingWork?.();
+    if (work === undefined) return undefined;
+    const owner = relay;
+    return {
+      // A frame admitted before close may still be preparing its host turn.
+      turn_running: work.turnRunning || heldSessions.size > 0 || askCheckAbort !== undefined,
+      background_jobs: work.backgroundJobs,
+      earliest_wakeup: work.earliestWakeup,
+      mailbox_attached:
+        owner !== undefined &&
+        relayOpen(owner) &&
+        owner.subscription !== undefined &&
+        owner.attachedEpoch === owner.delivery.epoch() &&
+        !mailboxDisconnected &&
+        connection?.isClosed() === false,
+    };
+  };
+
+  const waitForRelayAdmission = async (owner: Relay): Promise<void> => {
+    while (admission?.closed && relayOpen(owner)) {
+      await admission.wait(owner.admissionAbort?.signal);
+    }
+  };
+
   // A relay frame for a session the host is no longer on (a switch, before the next pass closes
   // its relay), or one that drains in while the session shuts down, is one the session cannot
   // take: `nak`, so the listener sends it again to whoever takes the session next.
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
     const owner = relay;
+    // The consumer keeps a held frame unacknowledged and in order while PID 1 decides.
+    if (admission?.closed && owner?.delivery === delivery) await waitForRelayAdmission(owner);
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
       frame.nak(closedRelayRefusal());
       return;
@@ -4366,6 +4439,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return {
       sessionID: id,
       delivery,
+      admissionAbort: admission === undefined ? undefined : new AbortController(),
+      attachedEpoch: undefined,
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),
@@ -4442,6 +4517,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const owner = relay;
     if (owner === undefined) return;
     relay = undefined;
+    owner.admissionAbort?.abort();
     if (shuttingDown) stoppedRelay = owner;
     for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
@@ -6273,6 +6349,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registeringFor = sessionID;
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
+    const askingEpoch = asking?.delivery.epoch();
     const role = registrationState.heldRole();
     return registerWithRelay({
       relay: asking?.delivery,
@@ -6319,7 +6396,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // such a failure comes at or after the bound's end, and an accepted registration inside
       // the bound ends the hold with nothing said.
       answered: (result) => {
-        if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
+        if (asking === undefined) return;
+        if (asking.delivery.epoch() === askingEpoch) asking.attachedEpoch = askingEpoch;
+        takeDeliveryAnswer(registeringFor, asking, result);
       },
       // An edge listener refused these topics for the projects of the session's token: they stop
       // being followed, here and in the ledger, so no later registration carries them and a
@@ -8031,6 +8110,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
     lastHeard = context.sessionManager.getSessionId();
+    if (admissionPath && admission !== undefined) {
+      const logSocketError = (error: unknown) =>
+        logger.warn("envoy: admission socket failed", { error: messageFor(error) });
+      try {
+        const stop = await serveAdmissionSocket(
+          admissionPath,
+          admission,
+          admissionStatus,
+          logSocketError
+        );
+        if (shuttingDown) stop();
+        else stopAdmission = stop;
+      } catch (error) {
+        logSocketError(error);
+      }
+    }
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     if (askNudge.error !== null) {
       notify(context, `envoy: ${askNudge.error}; ${askNudgeState}`, "warning");
@@ -8247,6 +8342,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    stopAdmission?.();
+    admission?.open();
     clearSubagentTopics();
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
@@ -8847,6 +8944,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (generation === awarenessGeneration) warnAskAvailability(context, error);
       return;
     }
+    while (admission?.closed && !stale() && runSeq === seenRun) await admission.wait();
     if (open === null || stale()) return;
     // A run started while Dispatch answered: the conversation a self-check would read is past
     // this settle. Nothing is spent, so the newer run's own settle is where the check happens.
@@ -8896,6 +8994,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       clearTimeout(expire);
       if (askCheckAbort === abort) askCheckAbort = undefined;
     }
+    while (admission?.closed && !stale() && runSeq === seenRun) await admission.wait();
     if (stale()) {
       // Whatever invalidated this check aborted it already if it could reach it; a host that
       // is still working on an answer nobody will read stops paying here.
@@ -8920,7 +9019,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `deliverAs: "nextTurn"` with `triggerTurn` is the host's documented form for a message
     // sent during prompt teardown; on the pin this steer produced exactly one continuation in
     // every interactive and RPC run, so it stays the channel `deliver` already uses.
-    void pi.sendMessage(
+    void sendCardMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }
     );
