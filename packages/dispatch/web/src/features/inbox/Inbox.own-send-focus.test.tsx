@@ -1161,7 +1161,9 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
       asks: [x, ...ys],
       press: async (user, pane, layout) => {
         const actions = await livePressActions(user, pane, layout);
-        await user.click(actions.getByRole("button", { name: "Un-snooze CORE-1: Which approach?" }));
+        await user.click(
+          actions.getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
+        );
         await waitFor(() => expect(unsnoozeAsk).toHaveBeenCalledTimes(1));
       },
       reach: async (user) => {
@@ -1212,7 +1214,11 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
       asks: [x, ...ys],
       press: async (user, pane, layout) => {
         const actions = await livePressActions(user, pane, layout);
-        await pickIn(user, () => actions.getByLabelText("Snooze CORE-1: Which approach?"), "Tomorrow");
+        await pickIn(
+          user,
+          () => actions.getByLabelText("Snooze CORE-1: Which approach?"),
+          "Tomorrow"
+        );
         await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
       },
       refuse: async () => {
