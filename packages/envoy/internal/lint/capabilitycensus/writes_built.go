@@ -87,7 +87,7 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 	if more {
 		if unproven := w.unprovenPieces(built.pieces); len(unproven) > 0 && !w.admits(statement, at, "", nil) {
 			w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the string literals of the code that builds it call "+
-				strings.Join(unproven, ", ")+", "+unprovenAdvice)
+				strings.Join(unproven, ", ")+", "+unprovenFault, unprovenAdvice)
 		}
 		w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the code that builds it can build more than "+strconv.Itoa(maxBuiltTexts)+
 			" texts, which the census does not read, so it cannot tell each from a write", "build fewer")
