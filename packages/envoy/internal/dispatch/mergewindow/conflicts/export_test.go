@@ -29,6 +29,42 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Cleanup(func() { keepFetchedRefs = old })
 }
 
+// SetStoreBudget makes a pass drop a repository's comparison store where it and maintenanceTrash
+// take more than bytes (storeBudget) until t ends. A test that calls it stays serial: storeBudget
+// is the package's.
+func SetStoreBudget(t testing.TB, bytes int64) {
+	t.Helper()
+	old := storeBudget
+	storeBudget = bytes
+	t.Cleanup(func() { storeBudget = old })
+}
+
+// SetStoreCheckEvery makes each repository measure its comparison store and maintenanceTrash
+// after every n units of work (storeCheckEvery) until t ends. A test that calls it stays serial:
+// storeCheckEvery is the package's.
+func SetStoreCheckEvery(t testing.TB, n int64) {
+	t.Helper()
+	old := storeCheckEvery
+	storeCheckEvery = n
+	t.Cleanup(func() { storeCheckEvery = old })
+}
+
+// SetPackLimits makes a pass drop a repository's comparison store where it holds more than store
+// packs (storePackLimit), and the store check start a pass where the clone holds more than clone
+// packs (clonePackLimit), until t ends. A test that calls it stays serial: both are the package's.
+func SetPackLimits(t testing.TB, store, clone int) {
+	t.Helper()
+	oldStore, oldClone := storePackLimit, clonePackLimit
+	storePackLimit, clonePackLimit = store, clone
+	t.Cleanup(func() { storePackLimit, clonePackLimit = oldStore, oldClone })
+}
+
+// StoreBudget is storeBudget, and StoreCheckEvery is storeCheckEvery, as the package sets them.
+func StoreBudget() int64 { return storeBudget }
+
+// StoreCheckEvery is storeCheckEvery: how many units of work run between two store checks.
+func StoreCheckEvery() int64 { return storeCheckEvery }
+
 // PauseRepack makes each maintenance pass stop just before its repack, where it holds no lock,
 // until release is called or t ends. A pass that stops sends on reached, when reached has room.
 // A test that calls it stays serial: the pause is the package's.
@@ -200,21 +236,6 @@ func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 	return r.collectTrash("")
 }
 
-// HoldObjectStore acquires the object-store read lock for repo on h (the same lock a running
-// comparison holds) and returns an idempotent release function, also registered with t.Cleanup.
-func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
-	t.Helper()
-	r, err := heldRepository(h, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.objects.RLock()
-	var once sync.Once
-	release := func() { once.Do(r.objects.RUnlock) }
-	t.Cleanup(release)
-	return release
-}
-
 // HoldFetch acquires the fetch lock of repo on h (the lock a fetch and a maintenance pass's first
 // stage hold) and returns an idempotent release function, also registered with t.Cleanup.
 func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
@@ -259,8 +280,9 @@ func BeforeMisses(h http.Handler) int64 {
 }
 
 // KeptLandingChange answers the change commit of the landing of (base, below, head) that the
-// repository repo of h keeps, a loose object the landing wrote, and false where it keeps no such
-// landing or the landing names no commit. It counts no miss and moves no entry of the cache.
+// repository repo of h keeps, an object the landing wrote into the comparison store, and false
+// where it keeps no such landing or the landing names no commit. It counts no miss and moves no
+// entry of the cache.
 func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head string) (string, bool) {
 	t.Helper()
 	r, err := heldRepository(h, repo)
