@@ -1039,6 +1039,7 @@ go_source_tree(
 _TWOBUILD_LONG_CASES = [
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+    "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
     "TestTwoBuildsPassMessagesBothWays",
     "TestTwoBuildsReadAndEditEachOthersDocuments",
 ]

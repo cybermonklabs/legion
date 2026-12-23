@@ -426,8 +426,6 @@ func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) s
 	return fmt.Sprintf("delivering to %s (bound %t)", info.Config.DeliverSubject, info.PushBound)
 }
 
-const pullRequestMessages = 50
-
 type messagesRow struct {
 	builds    *twoBuilds
 	js        natsgo.JetStreamContext
@@ -695,7 +693,12 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		t.Fatalf("the %s bound %s while the %s held it:\n%s", builds.previousName(), bus.DispatchDeliveryDurable,
 			builds.currentName(), builds.previous().Output.String())
 	}
-	half := pullRequestMessages / 2
+	window := baseline.Consumers[bus.DispatchDeliveryDurable].MaxAckPending
+	if window <= 0 {
+		t.Fatalf("the delivery durable's in-flight window is %d, want a positive capacity", window)
+	}
+	half := 2*window + 1
+	total := 2 * half
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
@@ -725,7 +728,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	requireStandby()
 	requireBusSettings(t, js, baseline, "after the current build restarted")
 
-	previousHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001+half, pullRequestMessages-half), builds.previous(), builds.current())
+	previousHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001+half, half), builds.previous(), builds.current())
 	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
 	requireBusSettings(t, js, baseline, "after the previous build restarted")
 
@@ -756,15 +759,15 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 			again[index] = append(again[index], described)
 		}
 	}
-	for _, number := range pullRequestNumbers(1001, pullRequestMessages) {
+	for _, number := range pullRequestNumbers(1001, total) {
 		if len(done[number]) == 0 {
 			unhandled = append(unhandled, "#"+strconv.Itoa(number))
 		}
 	}
-	if len(done) != pullRequestMessages || len(twice) > 0 || len(unhandled) > 0 {
+	if len(done) != total || len(twice) > 0 || len(unhandled) > 0 {
 		slices.Sort(twice)
 		t.Errorf("the %d GitHub messages were handled as %d distinct pull requests; handled more than once other than once by a hand-over's stopping build before its process exited and once by its taking build after its stop began, or delivered again by a hand-over at or below the ack floor the durable had just before its stop: %v; never handled: %v",
-			pullRequestMessages, len(done), twice, unhandled)
+			total, len(done), twice, unhandled)
 	}
 	for index, over := range handOvers {
 		slices.Sort(again[index])
