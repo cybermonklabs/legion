@@ -288,9 +288,9 @@ type configCheckException struct {
 	why       string
 }
 
-// configCheckTogetherUnnamed are the cases neither all-at-once run requires named. Each is refused
-// in its own case only by what its governing settings say there, and in the all-at-once runs they
-// say otherwise: most hold another case's refused value, which a fix may change so that this
+// configCheckTogetherUnnamed are the cases the run of every case at once does not require named.
+// Each is refused in its own case only by what its governing settings say there, and in that run
+// they say otherwise: most hold another case's refused value, which a fix may change so that this
 // case's value is taken, as fix does; ENVOY_ALLOW_REMOTE_NATS and DISPATCH_CLICKHOUSE_URL hold a
 // value the run sets for another case, under which this case's value is taken in the run. The test
 // proves each: with fix applied to the run's settings config check still refuses, but names neither

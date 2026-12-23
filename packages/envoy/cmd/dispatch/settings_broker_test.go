@@ -23,6 +23,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_BROKER_CA_FILE":   TestMergeBotBrokerSettings,
 })
 
+const testBrokerURL, testBrokerProxyURL = "https://secrets.internal.example", "http://secrets.internal.example:3128"
+
 // The three broker settings are one group: all unset is no broker, all set is the broker the merge
 // bot's writes take their profiles from, and a partial set, a URL that is no http(s) URL or carries
 // a credential, or a certificate file that holds none, refuses the start naming the setting and
@@ -31,15 +33,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 func TestMergeBotBrokerSettings(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ca := filepath.Join(dir, "ca.crt")
-	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	ca := writeTestAuthority(t, dir)
 	empty := filepath.Join(dir, "empty.crt")
 	if err := os.WriteFile(empty, []byte("no certificate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const brokerURL, proxyURL = "https://secrets.internal.example", "http://secrets.internal.example:3128"
 	for _, row := range []struct {
 		name              string
 		url, proxy, file  string
@@ -47,27 +45,27 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 		refusal, withheld string
 	}{
 		{name: "unset"},
-		{name: "all three", url: brokerURL + "/", proxy: proxyURL, file: ca,
-			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca}},
-		{name: "the broker alone", url: brokerURL,
+		{name: "all three", url: testBrokerURL + "/", proxy: testBrokerProxyURL, file: ca,
+			want: brokertokens.Config{BrokerURL: testBrokerURL, ProxyURL: testBrokerProxyURL, CAFile: ca}},
+		{name: "the broker alone", url: testBrokerURL,
 			refusal: "DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are unset"},
 		{name: "the certificate alone", file: ca,
 			refusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL are unset"},
-		{name: "a broker URL with a password", url: "https://user:hunter2-broker@secrets.internal.example", proxy: proxyURL, file: ca,
+		{name: "a broker URL with a password", url: "https://user:hunter2-broker@secrets.internal.example", proxy: testBrokerProxyURL, file: ca,
 			refusal: "DISPATCH_BROKER_URL", withheld: "hunter2-broker"},
-		{name: "a proxy URL that is no http(s) URL", url: brokerURL, proxy: "socks5://secrets.internal.example:1080", file: ca,
+		{name: "a proxy URL that is no http(s) URL", url: testBrokerURL, proxy: "socks5://secrets.internal.example:1080", file: ca,
 			refusal: "DISPATCH_BROKER_PROXY_URL"},
-		{name: "a plain-http broker on the network", url: "http://secrets.example", proxy: proxyURL, file: ca,
+		{name: "a plain-http broker on the network", url: "http://secrets.example", proxy: testBrokerProxyURL, file: ca,
 			refusal: "DISPATCH_BROKER_URL must be an https URL, or http on a loopback host"},
-		{name: "a plain-http broker on loopback", url: "http://127.0.0.1:8443", proxy: proxyURL, file: ca,
-			want: brokertokens.Config{BrokerURL: "http://127.0.0.1:8443", ProxyURL: proxyURL, CAFile: ca}},
-		{name: "a broker URL with a path", url: "https://secrets.example/v1", proxy: proxyURL, file: ca,
+		{name: "a plain-http broker on loopback", url: "http://127.0.0.1:8443", proxy: testBrokerProxyURL, file: ca,
+			want: brokertokens.Config{BrokerURL: "http://127.0.0.1:8443", ProxyURL: testBrokerProxyURL, CAFile: ca}},
+		{name: "a broker URL with a path", url: "https://secrets.example/v1", proxy: testBrokerProxyURL, file: ca,
 			refusal: "expected an absolute http(s) URL with no path"},
-		{name: "a broker URL with a trailing slash", url: brokerURL + "/", proxy: proxyURL, file: ca,
-			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca}},
-		{name: "a certificate file with no certificate", url: brokerURL, proxy: proxyURL, file: empty,
+		{name: "a broker URL with a trailing slash", url: testBrokerURL + "/", proxy: testBrokerProxyURL, file: ca,
+			want: brokertokens.Config{BrokerURL: testBrokerURL, ProxyURL: testBrokerProxyURL, CAFile: ca}},
+		{name: "a certificate file with no certificate", url: testBrokerURL, proxy: testBrokerProxyURL, file: empty,
 			refusal: "DISPATCH_BROKER_CA_FILE holds no PEM certificate"},
-		{name: "a certificate file that is not there", url: brokerURL, proxy: proxyURL, file: filepath.Join(dir, "missing.crt"),
+		{name: "a certificate file that is not there", url: testBrokerURL, proxy: testBrokerProxyURL, file: filepath.Join(dir, "missing.crt"),
 			refusal: "DISPATCH_BROKER_CA_FILE cannot be read", withheld: "missing.crt"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -77,21 +75,39 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 					env[name] = value
 				}
 			}
-			boot, err := resolveBootConfig(bootEnvironment(env))
-			if row.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), row.refusal) {
-					t.Fatalf("resolveBootConfig = %v; want the refusal %q", err, row.refusal)
-				}
-				if row.withheld != "" && strings.Contains(err.Error(), row.withheld) {
-					t.Fatalf("the refusal prints the value: %v", err)
-				}
-				return
-			}
-			if err != nil || boot.MergeBotBroker != row.want {
-				t.Fatalf("MergeBotBroker = %+v, %v; want %+v", boot.MergeBotBroker, err, row.want)
-			}
+			checkMergeBotBroker(t, env, row.want, row.refusal, row.withheld)
 		})
 	}
+}
+
+// checkMergeBotBroker fails the test unless resolving the boot configuration of env refuses the
+// start, naming refusal and printing no withheld, a part of a value, or, where refusal is "", gives
+// want as the merge bot's broker.
+func checkMergeBotBroker(t *testing.T, env map[string]string, want brokertokens.Config, refusal, withheld string) {
+	t.Helper()
+	boot, err := resolveBootConfig(bootEnvironment(env))
+	if refusal != "" {
+		if err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Fatalf("resolveBootConfig = %v; want the refusal %q", err, refusal)
+		}
+		if withheld != "" && strings.Contains(err.Error(), withheld) {
+			t.Fatalf("the refusal prints the value: %v", err)
+		}
+		return
+	}
+	if err != nil || boot.MergeBotBroker != want {
+		t.Fatalf("MergeBotBroker = %+v, %v; want %+v", boot.MergeBotBroker, err, want)
+	}
+}
+
+// writeTestAuthority is the path of ca.crt, written in dir with testAuthorityPEM's certificate.
+func writeTestAuthority(t *testing.T, dir string) string {
+	t.Helper()
+	ca := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return ca
 }
 
 // testAuthorityPEM is a PEM certificate of an authority of the test's own.

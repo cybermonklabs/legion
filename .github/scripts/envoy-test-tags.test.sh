@@ -14,9 +14,9 @@
 # a guard, or after a later plain assignment of its array, is optional, since it may not add to
 # the array; a command that expands an array holding a go test reads as a call of it, and another
 # assignment of such an array is read where it is made; arrays that expand one another in a cycle
-# are solved once; the committed exception list parses; fixture copies of five fixes of the tree
-# pass with each fix and fail, named at the reverted line, without it; the daemon Go Job's runner
-# tags a step of the Envoy module and fails without the tag; a coverage binary's gotags
+# are solved once; the committed exception list parses; fixture copies of six fixes of the tree,
+# the daemon Go Job runner's tag for a step of the Envoy module among them, pass with each fix and
+# fail, named at the reverted line, without it; a coverage binary's gotags
 # are its go test -c tags, a rule's doc string is not read, and the Envoy module's vets without
 # go_vet_linux_testhooks fail, naming it missing; and --base, over a fixture
 # git repository of a base commit and a head commit, fails on a command, of the Envoy module or of
@@ -285,10 +285,11 @@ check "the list holds entries" "$(is "$((entries > 0))" 1)"
 check "no entry is malformed" "$(is "$(grep -c 'malformed exception' <<<"$out" || true)" 0)"
 check "each entry is stale" "$(is "$(grep -c 'stale exception' <<<"$out")" "$entries")"
 
-# control_files <root>: fixture copies of five fixed files of the tree, each holding its fix as the
+# control_files <root>: fixture copies of six fixed files of the tree, each holding its fix as the
 # tree does, in the context that gives its command its module: a TypeScript spawn, a TypeScript
 # argv Biome wraps across lines, a tag array a helper fills, a wrapper function whose body passes
-# the tag, and a call that passes a wrapper its tags.
+# the tag, a call that passes a wrapper its tags, and the daemon Go Job runner's tag array, which a
+# guard empties for a step of another module.
 control_files() {
   local root=$1
   put "$root/packages/proof-editor/scripts/parity-fuzz.ts" <<'TS'
@@ -358,6 +359,16 @@ go_tests() {
 envoy=$dispatch_tree/packages/envoy
 step go-store c-snippet "$envoy" go_tests -count=1 ./internal/dispatch/store/
 SH
+  script "$root/scripts/e2e/lib/daemon-go-job-run.sh" <<'SH'
+run_step() {
+  local dir=$1 envoy_step=false
+  [ "$dir" != packages/envoy ] || envoy_step=true
+  local -a module_tags=(-tags testhooks)
+  [ "$envoy_step" = true ] || module_tags=()
+  go_test=(go -C "$dir" test "${module_tags[@]}")
+  "${go_test[@]}" -json -list . "${packages[@]}"
+}
+SH
 }
 
 # revert <file> <fixed text> <reverted text>: the file with its fixed text replaced by the text
@@ -386,8 +397,8 @@ echo "case: each fix of the tree passes, and with the fix reverted fails, named 
 root=$(tree controls)
 control_files "$root"
 run_check "$root"
-check "with each fix in place, the check passes the five files, reading each command and each call of the wrapper" \
-  "$(contains "$out" '^envoy_test_tags: 6 commands read, 0 envoy commands, 0 of 0 exceptions used, 0 failures$')"
+check "with each fix in place, the check passes the six files, reading each command and each call of the wrapper" \
+  "$(contains "$out" '^envoy_test_tags: 7 commands read, 0 envoy commands, 0 of 0 exceptions used, 0 failures$')"
 control control-spawn packages/proof-editor/scripts/parity-fuzz.ts '"-c", "-tags", "testhooks", "-o"' '"-c", "-o"'
 check "the spawn without its tags fails at its line, and alone" \
   "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL packages/proof-editor/scripts/parity-fuzz.ts:5: go test -c -o binary .: tags none: module unknown')"
@@ -403,25 +414,9 @@ check "the wrapper's body without its tags fails at its go line, and alone" \
 control control-call scripts/red-at-base.sh 'check_base_package "$dir" "${line_tags[@]}"' 'check_base_package "$dir"'
 check "the wrapper's call without its tags fails at the call, and alone" \
   "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL scripts/red-at-base.sh:21: check_base_package "$dir": tags none: module unknown')"
-
-echo "case: the daemon Go Job's runner tags a step of the Envoy module, and without the tag fails at its line"
-root=$(tree runner)
-script "$root/scripts/e2e/lib/daemon-go-job-run.sh" <<'SH'
-run_step() {
-  local dir=$1 module=$2
-  local -a module_tags=(-tags testhooks)
-  [ "$module" = github.com/sjawhar/envoy ] || module_tags=()
-  go_test=(go -C "$dir" test "${module_tags[@]}")
-  "${go_test[@]}" -json -list . "${packages[@]}"
-}
-SH
-run_check "$root"
-check "the runner's tag array for an Envoy step passes" \
-  "$(contains "$out" '^envoy_test_tags: 1 commands read, 0 envoy commands, 0 of 0 exceptions used, 0 failures$')"
-revert "$root/scripts/e2e/lib/daemon-go-job-run.sh" 'module_tags=(-tags testhooks)' 'module_tags=()'
-run_check "$root"
-check "control: the runner's go test without the tag fails at its line, and alone" \
-  "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL scripts/e2e/lib/daemon-go-job-run.sh:6: go -C "$dir" test "${module_tags[@]}": tags none: module unknown')"
+control control-runner scripts/e2e/lib/daemon-go-job-run.sh 'module_tags=(-tags testhooks)' 'module_tags=()'
+check "the runner's go test without the tag fails at its line, and alone" \
+  "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL scripts/e2e/lib/daemon-go-job-run.sh:7: go -C "$dir" test "${module_tags[@]}": tags none: module unknown')"
 
 # git_in <root> <git argument>...: git in a fixture repository, with an identity of its own and none
 # of the machine's configuration.

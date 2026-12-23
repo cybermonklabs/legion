@@ -2,12 +2,13 @@
 
 package main
 
-import "maps"
-
 // The config check cases of the rows dispatchd-test's table alone holds (settings_testhooks.go),
 // and the exceptions they make in the all-at-once run, added to configCheckCases,
 // configCheckFreeText and configCheckTogetherUnnamed as settings_writing_testhooks_test.go adds its
-// reader cases. Config check runs dispatchd-test in both builds of the tests (releaseCommand); the
+// reader cases. The cases and free-text marks build only with the tag because
+// TestEverySettingRowHasAConfigCheckCase requires exactly one of them for each row of the settings
+// table and none for a name the table lacks, and these rows are in the table only in the tagged
+// build. Config check runs dispatchd-test in both builds of the tests (releaseCommand); the
 // production build's refusal of each of these settings is
 // TestTheProductionBuildRefusesEachTestSetting's.
 func init() {
@@ -18,7 +19,12 @@ func init() {
 		configCheckCases[name] = tc
 	}
 	configCheckFreeText = append(configCheckFreeText, testSettingFreeText...)
-	maps.Copy(configCheckTogetherUnnamed, testSettingTogetherUnnamed)
+	for name, exception := range testSettingTogetherUnnamed {
+		if _, found := configCheckTogetherUnnamed[name]; found {
+			panic("duplicate config check exception for " + name)
+		}
+		configCheckTogetherUnnamed[name] = exception
+	}
 }
 
 var testSettingConfigCheckCases = map[string]configCheckCase{
