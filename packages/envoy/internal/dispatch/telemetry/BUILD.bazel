@@ -165,8 +165,8 @@ _TIMEOUT_FOR_SIZE = {"small": "short", "medium": "moderate", "large": "long"}
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
 # packages/envoy/scripts/telemetry-rig.sh --replicas 2 runs, each list a part of its own below.
-# TestNoLoss holds both servers down for five minutes. The replica diagnostics
-# measured 471.9 s for that part and less than 261 s for each of the other two.
+# TestNoLoss holds both servers down for five minutes. The combined part waits out a two-minute
+# duplicate window after testing replica restarts. Both need more time than the controls alone.
 # keep
 TWO_REPLICA_PARTS = {
     "telemetry_containers_no_loss_test": [
@@ -315,7 +315,7 @@ filegroup(
             anchored(cases),
         ],
         data = ["REFERENCE.md"],
-        deadline = 840 if name == "telemetry_containers_no_loss_test" else 480,
+        deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
         services = [
             "clickhouse_replicas",
             "nats_event_store",
