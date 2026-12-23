@@ -57,6 +57,27 @@ private theorem nativeAbortKeepsBuffer {s t : RuleRunner.State} {p issue epoch}
     (step : RuleRunner.Step Original s p (.drain (.abortSwitch issue epoch)) t) :
     t.native.pendingInput = s.native.pendingInput := by cases step; rfl
 
+/-- The selected abort reflects the same run as native at the restored epoch. -/
+theorem actualAbortRestoresNativeOwnership (r : Runner Original) (m epoch : Nat) (key : EscalationKey)
+    (target : OpaqueModeDrain.Mode) (limits : Limits) (configured : (r.state m).native.limits = some limits)
+    (present : (timed (r.state m)).current key)
+    (aborted : CutoverConclusion r m key.issue epoch .a2 target true) :
+    RuleRunner.nativeDeciderOwns (r.state (m+1)).native.drain (timed (r.state (m+1))) key := by
+  obtain ⟨_, route, phase, _, _, installed, newEpoch, _⟩ := aborted
+  have pinned : r.policy m = Original := by simp [Runner.policy]
+  have row : ∃ x, (world (r.state (m+1))).dispatch.issues key.issue = some x ∧
+      key = x.key key.issue ∧ x.stepless = true ∧ x.modeEpoch = epoch+1 := by
+    rcases route with native | ⟨bound, attached⟩
+    · have move := r.nativeStepAt m _ native (by intro _ impossible; cases impossible)
+      exact (nativeAbortRestoresRow key present phase move.drainEffect).1
+    · have move := r.nativeStepAt m _ attached (by intro _ impossible; cases impossible)
+      rw [pinned] at move
+      exact (attachedAbortRestoresRow key present configured bound phase move).1
+  obtain ⟨x, found, same, stepless, era⟩ := row
+  exact ⟨x, found, same, stepless, installed, newEpoch.trans era.symm⟩
+
+#print axioms actualAbortRestoresNativeOwnership
+
 /-- At a real A2 abort, native ownership is restored in the successor
 state without consuming the old reader, its ticket, or its start stamp.
 The empty urgency buffer makes that exact stale reader immediately retireable. -/
