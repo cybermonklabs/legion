@@ -266,9 +266,10 @@ func rawObject(body json.RawMessage) json.RawMessage {
 }
 
 // RepairMessageID is the message id of a repair message (D19). A read's is
-// repair:<kind>:<owner/repo>:<object id>:<read_at in nanoseconds>, for a status
-// repair:status:<owner/repo>:<sha>:<first 16 hex digits of the SHA-256 of the context>:<read_at in
-// nanoseconds>, so a publish sent again keeps it and each read is new. The backfill's is
+// repair:<kind>:<owner/repo>:<object>:<read_at in nanoseconds>. The object is the ID,
+// <id>/<attempt> for a named workflow attempt, or <sha>:<context digest> for a status.
+// Republishing an answer keeps its ID; distinct objects in the same pass have distinct IDs.
+// The backfill's ID is
 // backfill:<kind>:<owner/repo>:<object>:<first 16 hex digits of the SHA-256 of the answer>:<the run's
 // start in nanoseconds>, its object the id, for a status <sha>:<context digest>, and for a
 // lane_start_cover the head's sha. A replay's is
@@ -290,6 +291,9 @@ func RepairMessageID(in RepairInput) string {
 	case RepairColdStart:
 		return fmt.Sprintf("backfill:%s:%s:%s:%s:%d", in.Kind, in.Repo, object, digest16(in.Body), in.BackfillStartedAt.UnixNano())
 	default:
+		if in.Kind == GithubWorkflowRun && in.Attempt > 0 {
+			object = fmt.Sprintf("%d/%d", in.ObjectID, in.Attempt)
+		}
 		return fmt.Sprintf("repair:%s:%s:%s:%d", in.Kind, in.Repo, object, in.ReadAt.UnixNano())
 	}
 }

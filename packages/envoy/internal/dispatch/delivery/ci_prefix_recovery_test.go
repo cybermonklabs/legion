@@ -197,7 +197,17 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 		t.Errorf("status context reads: got %v", contexts)
 	}
 	if _, answered := r.debts(); answered != len(receipts) {
-		t.Errorf("exact read answers must apply through the receipt arbiter: answered %d of %d", answered, len(receipts))
+		var trace string
+		if err := r.pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(jsonb_build_object(
+			'delivery',delivery_guid,'kind',kind,'object',object_id,'attempt',attempt,'context',context,
+			'raw_seq',raw_seq,'claimed_through',claimed_through,'answered_through',answered_through)
+			order by raw_seq),'[]'::jsonb)::text from ci_receipt_debts where repo=$1 and head_sha=$2`,
+			repairRepo, r.sha).Scan(&trace); err != nil {
+			trace = err.Error()
+		}
+		pos, _ := r.ciRig.position()
+		t.Errorf("exact read answers must apply through the receipt arbiter: answered %d of %d; committed seq %d; receipts %s",
+			answered, len(receipts), pos.lastApplied, trace)
 	}
 	stop()
 	// Only the second receipt batch now exists. A fresh step/process must retain the
