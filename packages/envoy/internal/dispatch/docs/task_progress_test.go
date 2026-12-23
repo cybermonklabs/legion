@@ -311,15 +311,16 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
+// newTaskProgressServiceOn builds a task progress service on a fake clock. Its cleanup does not
+// drain to the give-up (drainToGiveUp): TestTaskProgressRunsNoRoundAfterItsBootRound builds it
+// inside a synctest bubble, where reading the give-up panics (t.Deadline). A caller outside a bubble
+// drains to the give-up itself.
 func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service, fake
 }
 
