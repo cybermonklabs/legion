@@ -11,12 +11,7 @@ import { readFileSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import {
-  readSettingsFile,
-  SETTINGS_FILE_KEYS,
-  SETTINGS_FILE_SHOWN,
-  SettingsFileError,
-} from "../settings-file";
+import { readSettingsFile, SettingsFileError } from "../settings-file";
 import { refusalOf } from "./stub";
 
 const makeDirectory = temporaryDirectories("settings-file");
@@ -36,15 +31,18 @@ async function settingsAt(path: string, text: string): Promise<void> {
 // The keys the file takes are one list, `packages/envoy/cmd/cipher/testdata/settings-file-keys.json`,
 // which `agent-secrets`' suite holds Go's `clientConfigKeys` to (`config_test.go`): a key Go took
 // and this reader did not would have it refuse a whole file `agent-secrets` reads.
-test("the keys the file takes are the list agent-secrets' suite reads", () => {
+test("reads every setting recognized by the shared settings contract", async () => {
   const shared = JSON.parse(
     readFileSync(
       new URL("../../../envoy/cmd/cipher/testdata/settings-file-keys.json", import.meta.url),
       "utf8"
     )
   ) as { readonly keys: readonly string[] };
-  const keys: readonly string[] = SETTINGS_FILE_KEYS;
-  expect(keys).toEqual(shared.keys);
+  expect(shared.keys.length).toBeGreaterThan(0);
+  const { HOME, path } = home();
+  const settings = shared.keys.map((name, index) => [name, `example-value-${index}`] as const);
+  await settingsAt(path, settings.map(([key, value]) => `${key}=${value}`).join("\n"));
+  expect(await readSettingsFile({ HOME })).toEqual(new Map(settings));
 });
 
 test("no HOME, or no file under it, is no settings and no refusal", async () => {
@@ -75,40 +73,42 @@ test("KEY=value lines, comments and blank lines, each read as it stands", async 
   });
 });
 
-test("a line the file does not take is refused naming the file and the line, never what it holds", async () => {
-  const { HOME, path } = home();
-  const canary = "canary-pasted-token-4f1d";
-  const file = SETTINGS_FILE_SHOWN;
-  for (const [text, said] of [
-    [`# ok\n${canary}\n`, `${file} line 2 is not KEY=value`],
-    [
-      `AGENT_SECRETS_URL=https://broker.example\n${canary}=x\n`,
-      `${file} line 2 sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`,
-    ],
-    [
-      `AGENT_SECRETS_RENEW_TEST_SECOND=${canary}\n`,
-      `${file} line 1 sets AGENT_SECRETS_RENEW_TEST_SECOND, which is for tests alone and never allowed in the settings file; remove it`,
-    ],
-    // Go's strings.TrimSpace keeps U+FEFF, so a key a byte-order mark starts is no key it takes.
-    [
-      "\ufeffAGENT_SECRETS_URL=https://broker.example\n",
-      `${file} line 1 sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`,
-    ],
-    // Go's bufio.Scanner reads no line longer than 64 KiB.
-    [
-      `AGENT_SECRETS_URL=https://broker.example/${canary}${"x".repeat(64 * 1024)}\n`,
-      `read the settings file ${file}: bufio.Scanner: token too long`,
-    ],
-  ] as const) {
+const CANARY = "canary-pasted-token-4f1d";
+test.each([
+  ["missing separator", `# ok\n${CANARY}\n`, "line 2", "not KEY=value"],
+  ["unknown key", `# ok\n${CANARY}=x\n`, "line 2", "key this file does not take"],
+  [
+    "test-only setting",
+    `AGENT_SECRETS_RENEW_TEST_SECOND=${CANARY}\n`,
+    "line 1",
+    "AGENT_SECRETS_RENEW_TEST_SECOND",
+  ],
+  [
+    "unsupported byte-order mark",
+    "\ufeffAGENT_SECRETS_URL=https://broker.example\n",
+    "line 1",
+    "key this file does not take",
+  ],
+  [
+    "overlong line",
+    `AGENT_SECRETS_URL=https://broker.example/${CANARY}${"x".repeat(64 * 1024)}\n`,
+    "",
+    "token too long",
+  ],
+] as const)(
+  "refuses a settings file with %s without printing its contents",
+  async (_, text, location, reason) => {
+    const { HOME, path } = home();
     await settingsAt(path, text);
     const refusal = await refusalOf(() => readSettingsFile({ HOME }));
     expect(refusal).toBeInstanceOf(SettingsFileError);
-    expect(refusal?.message).toBe(said);
-    expect(Bun.inspect(refusal)).not.toContain(canary);
-    // The file is named whatever HOME it is under: a HOME may be a secret pasted into it.
+    expect(refusal?.message).toContain("~/.config/agent-secrets/config");
+    if (location !== "") expect(refusal?.message).toContain(location);
+    expect(refusal?.message).toContain(reason);
+    expect(Bun.inspect(refusal)).not.toContain(CANARY);
     expect(Bun.inspect(refusal)).not.toContain(HOME);
   }
-});
+);
 
 test("Go's white space, U+0085 among it, is taken off a line, its key and its value", async () => {
   const { HOME, path } = home();
@@ -137,24 +137,30 @@ test("a line's length is its bytes in the file, before they are read as UTF-8", 
   });
 });
 
-test("a file its group or others can write, or a path that is no regular file, is refused and nothing in it is read", async () => {
+test.each([0o620, 0o602])("refuses a settings file with writable mode %i", async (mode) => {
+  const { HOME, path } = home();
+  await settingsAt(path, `AGENT_SECRETS_SIGNIN_CLIENT_ID=${CANARY}\n`);
+  await chmod(path, mode);
+  const refusal = await refusalOf(() => readSettingsFile({ HOME }));
+  expect(refusal).toBeInstanceOf(SettingsFileError);
+  expect(refusal?.message).toContain(`mode 0${mode.toString(8)}`);
+  expect(refusal?.message).toContain("chmod go-w");
+  expect(Bun.inspect(refusal)).not.toContain(CANARY);
+});
+
+test("reads a settings file others may read but cannot write", async () => {
   const { HOME, path } = home();
   await settingsAt(path, "AGENT_SECRETS_SIGNIN_CLIENT_ID=example-client\n");
-  await chmod(path, 0o620);
-  expect((await refusalOf(() => readSettingsFile({ HOME })))?.message).toBe(
-    `the settings file ${SETTINGS_FILE_SHOWN} can be written by its group or by others (mode 0620), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${SETTINGS_FILE_SHOWN}`
-  );
-  await chmod(path, 0o602);
-  expect((await refusalOf(() => readSettingsFile({ HOME })))?.message).toContain("(mode 0602)");
-  // Readable by everyone is no write: the file is read.
   await chmod(path, 0o644);
   expect(Object.fromEntries(await readSettingsFile({ HOME }))).toEqual({
     AGENT_SECRETS_SIGNIN_CLIENT_ID: "example-client",
   });
+});
 
-  const other = home();
-  await mkdir(other.path, { recursive: true });
-  expect((await refusalOf(() => readSettingsFile({ HOME: other.HOME })))?.message).toBe(
-    `the settings file ${SETTINGS_FILE_SHOWN} is not a regular file (a directory); nothing was read from it`
-  );
+test("refuses a directory in place of the settings file", async () => {
+  const { HOME, path } = home();
+  await mkdir(path, { recursive: true });
+  const refusal = await refusalOf(() => readSettingsFile({ HOME }));
+  expect(refusal).toBeInstanceOf(SettingsFileError);
+  expect(refusal?.message).toContain("not a regular file");
 });

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // wantEndedTold is whether the claim's record of what its last let-go ended has been told, and by
@@ -646,7 +647,7 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 			return id, gated.Conn, func() {
 				gated.FailPrompt(busyRefusal())
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				// Every later prompt goes straight through.
 				gated.FailPrompt(nil)
 				go func() {
@@ -875,7 +876,7 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 					id = waitFor(t, "the ready's send", gated.entered)
 					release = func() {
 						gated.release <- struct{}{}
-						h.m.Wait()
+						testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 					}
 				} else {
 					h.ready()

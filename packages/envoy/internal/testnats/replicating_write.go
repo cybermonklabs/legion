@@ -210,7 +210,7 @@ func (c *Cluster) holdReplicatingWrite(t testing.TB, hooks *Hooks, stream, subje
 	// of a wait on a server's own fact (until, testDeadline). A hold whose wait reaches that end is
 	// released by the cleanup registered above.
 	hold := &replicatingHold{release: release, conn: conn, js: js, subject: subject, last: last}
-	until(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
+	untilErr(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
 		if !leads() {
 			t.Fatalf("%s", moved(fmt.Sprintf("member %s stopped leading it before it held the write in process (%s)", info.Cluster.Leader, c.leaderChange(group, term))))
 		}
