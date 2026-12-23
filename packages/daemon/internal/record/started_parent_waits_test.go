@@ -12,11 +12,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The started parents are the issues whose phases have started: each phase from planning to
-// accepting, a hold from one of them, a start the issue owes its worker, and awaiting_children
-// itself. An issue past its acceptance, one that never started, one waiting on a person and one
-// out of the workflow are none of them, and no design gate is read: a started parent's next start
-// is held by an open child whatever its tree's gate says.
 func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	at := func(key string, p phase.Phase) Issue {
 		return Issue{Key: key, Tree: key, Project: "LEGION", Phase: p, Status: "in_progress"}
@@ -43,10 +38,6 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("StartedParents = %v, want %v", got, want)
 	}
-	// The children-first candidates are a judgement of their own: under every tree's open gate
-	// they are the issues at admitted, LEGION-9 among them, which never started and so is no
-	// started parent, and LEGION-15, whose owed start makes it one; no issue in a started phase is
-	// among them.
 	open := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {LatestVersion: 1, ApprovedVersion: new(1)}}}
 	gates := make(map[string]TreeGate, len(issues))
 	for _, issue := range issues {
@@ -57,16 +48,14 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	}
 }
 
-// A released child is still open when an ancestor is merging. The started-parent wait counts
-// it and an unreleased child, but omits a done child and a parent with no open children.
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	const (
-		root       = "LEGION-700" // merging: accepted
-		parent     = "LEGION-701" // a member in accepting, its own children open
-		readyChild = "LEGION-702" // admitted and ready to start
-		filed      = "LEGION-703" // filed under the parent, never released
-		finished   = "LEGION-704" // done
-		quiet      = "LEGION-710" // a started root whose only child is done
+		root       = "LEGION-700"
+		parent     = "LEGION-701"
+		readyChild = "LEGION-702"
+		filed      = "LEGION-703"
+		finished   = "LEGION-704"
+		quiet      = "LEGION-710"
 		quietChild = "LEGION-711"
 	)
 	ctx := context.Background()
@@ -88,7 +77,6 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		for _, issue := range issues {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		// The root's gate stands open, so the children-first judgement below reads its tree.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-700", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, reading := range []DispatchReading{
 			{Key: readyChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
@@ -119,9 +107,6 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	})
 }
 
-// The held word of a parent in awaiting_children names its open children, as the started
-// parents' judgement reads them, and a parent whose last open child has gone stands with no
-// issue beside it until the pass takes it back.
 func TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren(t *testing.T) {
 	waiting := Issue{Key: "LEGION-801", Tree: "LEGION-800", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-800")}

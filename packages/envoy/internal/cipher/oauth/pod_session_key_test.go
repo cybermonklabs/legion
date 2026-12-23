@@ -16,16 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// The pod both roles run in, and the two roles' sessions.
 const (
 	issuePod = "pod-uid-issue"
 	roleA    = "implementer-g1"
 	roleB    = "reviewer-g1"
 )
 
-// registersBound records that the pod uid of the account of may exchange under session with a
-// DPoP proof of the key whose thumbprint is jkt, as the Legion daemon (registrar) registers each
-// role.
 func (f *exchangeFixture) registersBound(t *testing.T, of, uid, session, jkt string) {
 	t.Helper()
 	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, oauthstore.PodEvidence{Account: of}, uid, session, jkt, 0); err != nil {
@@ -33,15 +29,11 @@ func (f *exchangeFixture) registersBound(t *testing.T, of, uid, session, jkt str
 	}
 }
 
-// podTrade is the issue pod's trade for session, presenting a fresh projected token.
 func (f *exchangeFixture) podTrade(t *testing.T, session string) url.Values {
 	t.Helper()
 	return exchangeForm(f.podToken(t, issuePod, nil), oauthwire.SubjectTokenTypeKubernetes, session)
 }
 
-// TestASiblingRoleCannotTradeForAnotherRolesSession: pod P is registered for A with A's key and
-// for B with B's. A trade presenting P's token for B, proved with A's key, is refused
-// invalid_grant naming B; the same trade proved with B's key is admitted, as is A's own with A's.
 // If this test fails because it is brittle, delete it.
 func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 	t.Parallel()
@@ -110,9 +102,6 @@ func TestASiblingRolesRefusedTradeLogsALineOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestARegistrationWithNoThumbprintIsPodBound: a registration that names no key, as a session
-// watch registers a session pod's one session, admits that pod's trade for that session proved
-// with any key, as every registration did before keys were named.
 func TestARegistrationWithNoThumbprintIsPodBound(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})

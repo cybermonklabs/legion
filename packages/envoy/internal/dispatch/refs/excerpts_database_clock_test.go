@@ -8,23 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Given no moment (nil), as the reconciliation passes in production (docs'
-// reconcileReferenceExcerpts), a backoff is stamped and judged on the database's now(), and the
-// wait to it is measured on that clock: a deferral is due exactly that now() plus its jittered
-// backoff, a document whose backoff is due exactly at now() is listed, and the next retry of a row
-// due an hour past now() is exactly an hour away. A deferral that finds the document's row already
-// there takes the statement's update arm, as every repeated failure and every version change does,
-// and that arm stamps on the same now(), not on the row's due time an hour past it: a second
-// failure at version 1 is due now() plus twice the base, and the first failure at version 2 counts
-// from one, due now() plus the base, each with its jitter. The statements run in one transaction,
-// whose now() is one value, read once here, so each is held to that moment exactly and no verdict
-// waits on the database's clock moving between statements.
-//
-// The rest of the backoff's clock is held in moment_seams_test.go and not repeated here: on a
-// moment of the caller's, a deferral counted from it, its doubling, the drift judged by it and the
-// wait measured from it (TestADeferralAtAMomentFallsDueOnThatMomentsClock); with no moment, a
-// backoff stamped a century ahead of the database's clock held back and one stamped decades past
-// it listed (TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock).
 func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -40,9 +23,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 		t.Fatalf("read the database's now(): %v", err)
 	}
 
-	// A first failure waits least(base, ceiling), the base, times 1 + 0.2 * random(). The base is a
-	// second, so its fifth of jitter is less than a second, and a stamp a second or more off the
-	// database's now() falls outside the bounds.
 	const base, ceiling = time.Second, time.Hour
 	if err := DeferExcerptsAt(ctx, tx, document, 1, base, ceiling, nil); err != nil {
 		t.Fatalf("defer with no moment: %v", err)
@@ -71,7 +51,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 			now, wait, owed, err)
 	}
 
-	// backoff reads the document's row: its version, its attempts and its next attempt.
 	backoff := func(after string) (version, attempts int, retry time.Time) {
 		t.Helper()
 		if err := tx.QueryRow(ctx, `select version, attempts, next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&version, &attempts, &retry); err != nil {
@@ -80,10 +59,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 		return version, attempts, retry
 	}
 
-	// A second failure at version 1 takes the update arm: it waits the base doubled, times
-	// 1 + 0.2 * random(), counted from the database's now(). The row is due an hour past that
-	// now(), so a stamp counted from the row's due time falls outside the bounds, and so does one
-	// that does not double the base, whose fifth of jitter keeps it under twice the base.
 	if err := DeferExcerptsAt(ctx, tx, document, 1, base, ceiling, nil); err != nil {
 		t.Fatalf("defer version 1 again with no moment: %v", err)
 	}
@@ -92,8 +67,6 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 			attempts, retry, retry.Sub(now), now, 2*base, 2*base+2*base/5)
 	}
 
-	// A failure at a new version replaces the row and counts from one: the base again, from the
-	// same now(), not from the second failure's due time.
 	if err := DeferExcerptsAt(ctx, tx, document, 2, base, ceiling, nil); err != nil {
 		t.Fatalf("defer version 2 with no moment: %v", err)
 	}

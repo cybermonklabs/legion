@@ -11,11 +11,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A project keeps the record of every issue it ever finished, so what a fact reads must be the
-// records it can act on: every record of the project not in phase done, a done root a person set
-// back to todo (re-admission reads it from the line), and a done record still holding a slot
-// (the next release of slots frees it, and the cap counts it until then). A finished record, a
-// parked child and another project's record are read only by key.
 func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
@@ -59,11 +54,6 @@ func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
 	})
 }
 
-// A judgement of an issue's blockers reads that issue's mirrored row and the rows of what it waits
-// on, never the whole project's mirror, which keeps a row of every issue the project ever had. A
-// blocker's own blockers are not read. A blocker of another project is, and under the project its
-// own key names: an issue may wait on an issue outside the project, and a blocker whose row the
-// judgement cannot read would count as unfinished for ever.
 func TestDispatchIssuesOfReadsTheKeysAndWhatTheyWaitOn(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()

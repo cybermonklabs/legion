@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// stepOfWalk gives the identity of the agent at each place of a walk (plan.Agent.ID, stepAgentOf),
-// the agent a start of that place's work names (record.SuperviseRequest.Agent): the step at a step
-// place, and for the retro the task's last step of the type implementation, which runs it, not the
-// first. In `implementer reviewer implementer` that is step 3's agent, step:3:a, and in
-// `implementer:a reviewer implementer:b` key b's; the merge and a walk with no plan rows name none.
-// The fault: a start that names no agent, or one that reads a rule of its own for the retro, so the
-// retro runs in an agent its claim does not record.
 func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 	t.Parallel()
 	agentAt := func(w Walk, place record.TaskPlace) plan.AgentID {
@@ -67,13 +60,6 @@ func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 	}
 }
 
-// Each transition's start of a step's worker names the agent of the step the issue moves into
-// (record.SuperviseRequest.Agent), the identity stepAgent gives at that step's place: in
-// `implementer reviewer tester` the implementer's start names step:1:a, the reviewer's step:2:a
-// and the tester's step:3:a, so the claim each start reaches records that agent as its session's
-// (supervise.Claim.SessionAgent) and starts it in a session of its own where its session is another
-// agent's. The fault the new behaviour fixes: a start that names no agent, which takes whatever
-// session its claim holds.
 func TestATransitionStartNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -102,16 +88,6 @@ func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	}
 }
 
-// Each of the four resume paths names the agent of the worker's own step:
-// sendOwedEntry, readyWorkerTask, startSuspendedOwner and repairSilence.
-// The non-joined cases name step:1:a for the implementer and step:3:a for the tester.
-// Both roles of tester+reviewer and reviewer+tester keep their own identities.
-// Each queued start keeps the join's leading phase, including a start of its later step.
-// Each joined case seeds a claim whose session already names the intended step's agent.
-// These assertions inspect the queued start, not a session after delivery.
-// The daemon package's TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim exercises delivery and session reuse.
-// Clearing Agent fails the non-joined cases.
-// Selecting the agent from the original scope gives the later joined step its leading step's identity.
 func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 

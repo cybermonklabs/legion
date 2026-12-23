@@ -22,11 +22,6 @@ func (v agentInputVector) input() native.AgentInput {
 	return native.AgentInput{Token: v.Token, Project: v.Project, Session: v.Session, Kind: v.Kind, Version: v.Version}
 }
 
-// AgentInputSubject builds each family subject and refuses each argument its vector refuses;
-// ParseAgentInputSubject tells the family, a malformed subject under its prefix (v2, an unknown
-// kind, a wildcard, empty or project-less token, a token that names no project, an empty or dotted
-// session and an extra token) and a subject outside it apart, reading the project through the
-// notifications.legion.> row; and ReadOrigin gives each copy its origin or its refusal.
 func TestAgentInputSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

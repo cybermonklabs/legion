@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Which roles are owed work is a question the record answers on its own, with every outbox row
-// of the issue deleted: the run whose start raised the role's entry names that entry and the work
-// it named (Run.Entry: RunEntry.Entry and Task, RoleEntryRun over EntryRuns), and its claim names
-// the entry it was last queued a task of (RoleClaim.GivenEntry, which RoleRuns reads beside the
-// queued rows). A claim below its role's entry is owed that entry's work, whether the claim is
-// live or suspended, and a role the daemon holds no claim row of is owed it with nothing to read
-// but the run.
 func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -59,8 +52,6 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: r.role, Claim: r.token}))
 			seedEntry(t, tx, issue.Key, r.role, RunEntry{Entry: r.entry, Task: r.task}, raised)
 		}
-		// The tester's start is in the outbox before the delete below, so the read answers over
-		// an issue whose rows were there and are gone.
 		queued, err := NewOutboxRow(issue.Key, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 			Generation: issue.Generation, Phase: phase.Testing, Entry: 2, Task: "Test it.", NeedsSlot: true}, time.Now().UTC())
 		must(t, err)

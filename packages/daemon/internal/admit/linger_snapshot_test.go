@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A snapshot that moves a recorded issue's status wrote it
-// straight through recordObservation, with no suspend, no linger, and no linger_close — the
-// engine's own leave/beginLinger never ran, so a root parked while the daemon was down kept its
-// workers with no slot and no linger close, and the record's LastDispatchSeq moved to the
-// snapshot's own sequence, so the real Dispatch event, once it finally arrived, was dropped by
-// Engine.dispatchIssue's sequence check. applySummary now routes a status-changing snapshot
-// through the engine first, exactly as the live event it stands in for would, before recording it.
 func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -68,10 +61,6 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	}
 }
 
-// The same regression, reached through Reconcile's own immediate-apply path (the consumer already
-// caught up at boot, so nothing is deferred): a recreated consumer idle from its first read
-// applies every summary at once, and a status-changing one must reach the engine exactly the same
-// way release's own reapplication does.
 func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheConsumerIsAlreadyCaughtUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -109,13 +98,6 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	}
 }
 
-// Routing a snapshot's status change through the engine only for
-// record.OutOfWorkflow statuses pre-filtered a decision Engine.dispatchIssue already makes on its
-// own sequence fence, which also re-enters a child set back to todo (ReenterChild). A parked
-// child — recorded todo at phase done under a live tree because its own live todo event never
-// arrived (the recreated-consumer case) — was left stranded: recordObservation wrote its status to
-// todo with no generation bump and no re-entry. The condition is now sequence-based
-// (summary.LastSeq > stored.LastDispatchSeq), not status-based, so this reaches the engine too.
 func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -138,14 +120,6 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	}
 }
 
-// A session writes an issue's Dispatch status directly
-// (sessionStatusWrite records a session's own status write, LastDispatchSeq included, but never
-// changes issue.Status — the daemon reasserts its own through the outbox instead). A boot listing
-// taken before that reassert lands still shows the session's own out-of-workflow write, level with
-// what the daemon already recorded (same sequence): not a change to apply, since the daemon's
-// reassert — not the snapshot — is the record's own truth. Before this fix, recordObservation
-// wrote it anyway, releaseInactiveSlots freed the slot, and the next waiting root was admitted
-// alongside the first tree, which kept running unslotted: two trees at cap 1.
 func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfWorkflowWrite(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -173,14 +147,6 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The daemon boots after an outside session's backlog on a running root and a comment after it. The
-// comment advances Dispatch's sequence and reaches no record, so the boot listing, still showing the
-// backlog, is newer than the record and is held for the stream. The stream then delivers the backlog,
-// which is set back; the consumer catches up and the held listing is applied. It shows the status
-// Dispatch already showed at the backlog, so it changes nothing: whether or not the set-back has
-// finished by then, the tree keeps its slot and its status and runs on. Recorded as the listing's
-// backlog, it would free the running tree's slot for the next root (two trees at cap 1); taken as a
-// person's move once the set-back's row is gone, it would end the tree.
 func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -228,11 +194,6 @@ func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 	}
 }
 
-// putNewRoot, called from applySummary's stored==nil branch at release, never carried the
-// summary's own sequence, so a freshly created root's LastDispatchSeq was always 0 regardless of
-// what the summary actually showed. An older, already-superseded event reaching Apply later then
-// passed applyObservation's own sequence fence (record.Issue.Outdates, which a record at sequence
-// 0 says of no event) and overwrote what the newer summary had already established.
 func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

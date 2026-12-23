@@ -13,23 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// ShownDayCount is how many UTC days the Pipeline page shows, ending today (pipeline.py:19).
 const ShownDayCount = 7
 
-// SlowestJobs is how many of the PR-checks workflow's jobs the slowest-jobs table shows: the first
-// of FoldSlowestJobs' ranking.
 const SlowestJobs = 5
 
-// SlowestMinResults is how many timed results a job needs in the shown days to be ranked, so a
-// one-task matrix entry with a handful of results is not (pipeline.py:27-29): the fewest the
-// Pipeline route passes PRChecks.
 const SlowestMinResults = 50
 
-// FailingWindow is how far back the failing-jobs table looks from the moment it is read at, its
-// end (FailingJobs; pipeline.py:30).
 const FailingWindow = 24 * time.Hour
 
-// Outcome is a run or job conclusion as the Pipeline counts it.
 type Outcome string
 
 const (
@@ -38,13 +29,6 @@ const (
 	OutcomeCancelled Outcome = "cancelled"
 )
 
-// OutcomeOf is a conclusion as the Pipeline counts it, by the conclusion's class
-// (cievidence.Conclusion.Class): a pass is a success, a fail a failure and cancelled is cancelled;
-// no result and a run still in progress are not counted, and the second result is false. It reads
-// stored conclusions, which hold only the values their columns take: success, failure and
-// cancelled for a run, and skipped and timed_out too for a job. The intake and the reconcile store
-// any other conclusion as none (delivery.StoredRun and delivery.RunJobs), so startup_failure,
-// action_required and stale reach no measure.
 func OutcomeOf[C ~string](conclusion *C) (Outcome, bool) {
 	if conclusion == nil {
 		return "", false
@@ -63,7 +47,6 @@ func OutcomeOf[C ~string](conclusion *C) (Outcome, bool) {
 
 func (o Outcome) timed() bool { return o == OutcomeSuccess || o == OutcomeFailure }
 
-// Cell is one day's, or the shown days', results of one stage.
 type Cell struct {
 	N             int      `json:"n"`
 	MedianMinutes *float64 `json:"median_minutes"`
@@ -74,14 +57,12 @@ type Cell struct {
 	SuccessRate   *float64 `json:"success_rate"`
 }
 
-// Day is one shown UTC day's Cell; Partial is today's.
 type Day struct {
 	Day     string `json:"day"`
 	Partial bool   `json:"partial"`
 	Cell
 }
 
-// Timing is one stage per shown day, oldest first, and over all of them.
 type Timing struct {
 	Days  []Day `json:"days"`
 	Total Cell  `json:"total"`
@@ -92,21 +73,16 @@ type sample struct {
 	minutes *float64
 }
 
-// JobTiming is one PR-checks job's timing, by its name.
 type JobTiming struct {
 	Name string `json:"name"`
 	Timing
 }
 
-// DeployJobTiming is one deploy-workflow job's timing, by the job names it follows, joined by
-// " or ".
 type DeployJobTiming struct {
 	Job string `json:"job"`
 	Timing
 }
 
-// FailingJob is one PR-checks job that failed in the last FailingWindow: how many of its results
-// there failed, out of how many, and the run of its latest failure.
 type FailingJob struct {
 	Name         string    `json:"name"`
 	Failures     int       `json:"failures"`
@@ -115,8 +91,6 @@ type FailingJob struct {
 	LastRunURL   string    `json:"last_run_url"`
 }
 
-// LeadTimeCell is one day's, or the shown days', lead times in minutes, unrounded as the
-// prototype's web side leaves them.
 type LeadTimeCell struct {
 	N             int      `json:"n"`
 	MedianMinutes *float64 `json:"median_minutes"`
@@ -124,20 +98,17 @@ type LeadTimeCell struct {
 	MaxMinutes    *float64 `json:"max_minutes"`
 }
 
-// LeadTimeDay is one shown UTC merge day's LeadTimeCell; Partial is today's.
 type LeadTimeDay struct {
 	Day     string `json:"day"`
 	Partial bool   `json:"partial"`
 	LeadTimeCell
 }
 
-// LeadTimeTiming is one lead time per shown merge day, oldest first, and over all of them.
 type LeadTimeTiming struct {
 	Days  []LeadTimeDay `json:"days"`
 	Total LeadTimeCell  `json:"total"`
 }
 
-// ShownDays is the ShownDayCount UTC days ending on now's, oldest first (pipeline.py:54-57).
 func ShownDays(now time.Time) []string {
 	first := WindowStart(now)
 	days := make([]string, ShownDayCount)
@@ -147,7 +118,6 @@ func ShownDays(now time.Time) []string {
 	return days
 }
 
-// WindowStart is midnight UTC of the first shown day (pipeline.py:60-63).
 func WindowStart(now time.Time) time.Time {
 	return Midnight(now).AddDate(0, 0, -(ShownDayCount - 1))
 }
@@ -198,9 +168,6 @@ func cellOf(parts []DayPart, series string) Cell {
 	return result
 }
 
-// FoldTiming is a CI eval over parts (pr-ci's runs, staging-e2e, staging-deploy and
-// production-deploy): its SeriesMinutes parts folded into one Cell. Its median, p90 and success
-// rate are nil when no part holds a result.
 func FoldTiming(parts []DayPart) Cell {
 	return cellOf(parts, SeriesMinutes)
 }
@@ -253,15 +220,6 @@ func elapsedMinutes(start, end *time.Time) *float64 {
 	return new(minutesBetween(*start, *end))
 }
 
-// PRChecksDay is pr-ci's parts of one UTC day, from the PR-checks workflow's pull_request runs
-// started that day and their jobs (pipeline.py:113-135): SeriesMinutes, each run's wall time from
-// its start to its completion and its outcome; and one series per job with a result that day
-// (JobSeriesPrefix and its name), whose results come only from runs that ended in success or
-// failure, whose jobs the prototype fetches, and only from jobs that did, the only ones it stores
-// (github_source.py:287-299), each job's minutes its duration rounded to the whole second, as the
-// prototype stores its seconds. A run still running adds nothing until it concludes, when its day
-// is built again. The failing-jobs table is no part of a day: it is FailingJobs' read of the 24
-// hours before a window's end, over the same runs and jobs.
 func PRChecksDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob) []DayPart {
 	runSamples := make([]sample, 0, len(runs))
 	jobSamples := map[string][]sample{}
@@ -311,11 +269,6 @@ func jobTimings(parts []DayPart, days []string) map[string]Timing {
 	return timings
 }
 
-// FoldSlowestJobs is pr-ci's ranking of its jobs over parts (pipeline.py:137-142), the one ranking
-// both the Pipeline's slowest-jobs table, its first SlowestJobs (PRChecks), and pr-ci's items
-// sorted by median read: every job with minResults timed results over the shown days, the job
-// series' min_n, and at least one, by its median over those days, slowest first, then by name,
-// each with its cell of every shown day; never nil.
 func FoldSlowestJobs(parts []DayPart, days []string, minResults int) []JobTiming {
 	slowest := []JobTiming{}
 	for name, timing := range jobTimings(parts, days) {
@@ -341,26 +294,12 @@ func prChecksParts(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.D
 	return parts
 }
 
-// PRChecks is the PR-checks workflow's Pipeline numbers (pipeline.py:113-167), from the parts
-// PRChecksDay builds of each shown day's runs: run, every run's wall time from its start to its
-// completion and its outcome, each day folded alone and the shown days together by FoldTiming;
-// slowest, the first SlowestJobs of FoldSlowestJobs' ranking of the jobs with slowestMinResults
-// timed results; and failing, FailingJobs up to end. A run on no shown day adds to no cell. The
-// caller passes the shown days' runs, each with its event and branch already selected.
 func PRChecks(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, days []string, end time.Time, rollupJob string, slowestMinResults int) (run Timing, slowest []JobTiming, failing []FailingJob) {
 	parts := prChecksParts(runs, jobsByRun, days)
 	ranked := FoldSlowestJobs(parts, days, slowestMinResults)
 	return timingByDay(parts, days, FoldTiming), ranked[:min(len(ranked), SlowestJobs)], FailingJobs(runs, jobsByRun, end, rollupJob)
 }
 
-// FailingJobs is PRChecks' failing tally (pipeline.py:144-157): every job that failed in a run
-// completed in the FailingWindow up to end (a run that completed after end, which a pinned `at`
-// or a range in the past can read, is not counted), most failures first, then by name. It reads
-// only runs that ended in success or failure (a cancelled run's jobs are not the prototype's to
-// count) and only their jobs that did, and leaves out rollupJob (none when empty) and every
-// summary or guard job (delivery.IsSummaryOrGuardJob). It is no day part: the 24 hours it looks
-// back over end at any instant, not at a UTC day's end, so it is read from the run jobs
-// themselves, the rows the PR-checks parts are built from, as an items read is.
 func FailingJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, end time.Time, rollupJob string) []FailingJob {
 	horizon := end.Add(-FailingWindow)
 	var recent []delivery.DeliveryRun
@@ -408,31 +347,19 @@ func FailingJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.Del
 	return failing
 }
 
-// DeployJobCardID identifies one Pipeline deploy card: the key DeployJobsDay answers a card's
-// parts under.
 type DeployJobCardID string
 
-// DeployJobCard is one Pipeline card, identified by CardID. Its embedded production rule gives every
-// name it follows (a renamed job's old and new names, so history and new runs both count) and, for
-// the production card, the apply step whose success makes a successful job a deploy.
 type DeployJobCard struct {
 	CardID DeployJobCardID
 	delivery.Production
 }
 
-// The Pipeline's deploy cards, by the key GET /api/v1/delivery/pipeline answers each under: the
-// production deploy, the staging end-to-end gate and the staging deploy (the CI evals
-// production-deploy, staging-e2e and staging-deploy).
 const (
 	CardProductionApply DeployJobCardID = "production_apply"
 	CardStagingE2E      DeployJobCardID = "staging_e2e"
 	CardStagingApply    DeployJobCardID = "staging_apply"
 )
 
-// DeployCards is the deploy cards under settings, in the order DeployJobsDay gives a name two cards
-// follow to the first: the production deploy, by the settings' production rule, and the staging
-// end-to-end and staging deploy jobs where the settings name them. The Pipeline route builds its
-// cards here, and reads the deploy runs with the jobs these cards follow.
 func DeployCards(settings delivery.DeliverySettings) []DeployJobCard {
 	cards := []DeployJobCard{{CardID: CardProductionApply, Production: settings.Production()}}
 	for _, optional := range []struct {
@@ -449,7 +376,6 @@ func DeployCards(settings delivery.DeliverySettings) []DeployJobCard {
 	return cards
 }
 
-// DeployCardJobNames is every job name cards follow: the jobs a deploy run is read with for them.
 func DeployCardJobNames(cards []DeployJobCard) []string {
 	var names []string
 	for _, card := range cards {
@@ -458,14 +384,6 @@ func DeployCardJobNames(cards []DeployJobCard) []string {
 	return names
 }
 
-// DeployJobsDay is each card's part of one UTC day, keyed by its CardID (staging-e2e,
-// staging-deploy and production-deploy; pipeline.py:170-185), read in one pass from the deploy
-// workflow's push runs on main started that day: each followed job's outcome (its conclusion as
-// the card's delivery.Production reads it, so a job that applied nothing is not counted) and its
-// minutes from its start to its completion when timed. A run without a followed job, or whose job
-// is not counted, adds nothing; every card gets a part. A run adds no more than one result to a
-// card, from its Production.Job. A name two cards follow counts for the first. A run whose job is
-// still running adds nothing until the job concludes, when its day is built again.
 func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, cards []DeployJobCard) map[DeployJobCardID][]DayPart {
 	samples := make([][]sample, len(cards))
 	cardOf := map[string]int{}
@@ -509,11 +427,6 @@ func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int
 	return parts
 }
 
-// DeployJobs is each card's timing keyed by its CardID, from the parts DeployJobsDay builds of each
-// shown day's runs, each day folded alone and the shown days together by FoldTiming. The caller
-// passes the deploy workflow's push runs on main started in the shown days; a run on no shown day
-// adds nothing. Every card gets a timing, all of its days empty when no run lists its jobs, and
-// its job field is its names joined by " or ".
 func DeployJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, cards []DeployJobCard, days []string) map[DeployJobCardID]DeployJobTiming {
 	midnights, byDay := onShownDays(runs, func(run delivery.DeliveryRun) time.Time { return run.StartedAt }, days)
 	parts := make(map[DeployJobCardID][]DayPart, len(cards))
@@ -536,12 +449,6 @@ func leadTimeByDay(parts []DayPart, days []string) LeadTimeTiming {
 	return LeadTimeTiming{Days: perDay, Total: total}
 }
 
-// LeadTimes is the two lead-time cards (pipeline.ts:31-58), each PR on its UTC merge day:
-// mergeToProduction, the DORA lead time, over the PRs that deployed and are lead-timed
-// (PR.LeadTimed: one still waiting has none yet, and one merged before its repository's first
-// deploy has none), and openedToMerge over every PR, deployed or not; each shown day's PRs built
-// into that day's parts (MergeToProductionDay, OpenToMergeDay) and folded by FoldLeadTime. A PR
-// merged on no shown day adds nothing.
 func LeadTimes(prs []PR, days []string) (mergeToProduction, openedToMerge LeadTimeTiming) {
 	midnights, byDay := onShownDays(prs, func(pr PR) time.Time { return pr.MergedAt }, days)
 	var merged, opened []DayPart

@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package main
 
 import (
@@ -343,6 +344,9 @@ type bootConfig struct {
 	// health-check period, else pgxpool's 30m and 1m; only DISPATCH_TEST_POOL_IDLE, under the test
 	// hooks, sets it.
 	PoolIdle time.Duration
+	// MigrateWaitOnce reports the first readiness read without a CLI timeout when a test
+	// bounds the command itself.
+	MigrateWaitOnce bool
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.

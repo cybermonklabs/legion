@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A person who makes a root that already ran a child of a running tree changes nothing in Legion:
-// no release of children and no admission sweep takes such a root in, so it stays a tree of its
-// own. The daemon says so once per parent — on the issue, where the person reads it, and to the
-// architect of the tree it was moved under, which would otherwise wait for a release it cannot
-// make (dispatch://INFRA-714/spec R3). A later event under the same parent repeats nothing; a move
-// under another live tree is told anew. The engine does no I/O, so the move queues a re-parent seed
-// whose read of the parent decides the words (dispatch://INFRA-3320, R2), and the message and the
-// notice come with that read's fact.
 func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -95,12 +87,6 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	}
 }
 
-// The read of the new parent decides the words (dispatch://INFRA-3320, R2). Where R1's path is
-// open on the parent — it carries legion, is not accepted, holds a person's approval of its latest
-// version and marks requirement blocks there (intake.ReparentRead.BasisVersion) — the root and the
-// parent's tree's architect are told that the root can be written as a view on the parent and
-// register its design gate on that approval. Otherwise, and where the record shows the parent
-// accepted whatever the read found, both are told today's words.
 func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 	t.Parallel()
 	const ran = "it ran as a tree of its own"
@@ -145,8 +131,6 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 	}
 }
 
-// A root that never ran is adopted rather than refused, so it is told nothing: the release of
-// children takes it into the tree, and a message saying it stays its own would be false.
 func TestARootThatNeverRanIsToldNothingWhenItIsReparented(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -15,13 +15,6 @@ import (
 const basisOpening = " The spec step stands open on an ancestor's approval: a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 3. " +
 	"No person approved version 4 of its spec document (artifact-208)."
 
-// An opening of the standing gate on an ancestor's approval names that approval: the ancestor, its
-// document and the version the approval stands for, and says that no person approved the root's version.
-// Where a person's approval of another step opens the gate while the spec step stands on a basis,
-// the opening names that person's approval first and the step on the basis after it. Each holder
-// took every approved version before the opening (seedTold), so none is owed news of the approved
-// design and each is sent the opened message, with the clause that nothing changed since the
-// version of the opening step it took (openingDelivery), as the gate messages tests seed it.
 func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -73,13 +66,6 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 	}
 }
 
-// A root waiting on a person is answered by its step's opening on an ancestor's approval, or by
-// the end of its step's wait on the ancestor's request, with no notice beside either, so its
-// resume task is what tells it; the wait's recorded answer carries what the resume names
-// (dispatch://INFRA-3320, R1). An opening names the ancestor's approval and says no person approved
-// the root's version. An end names the act, the ancestor's document and its version, and not a
-// person's changes request on the root's document. A person's approval of the root's own document
-// while the step waited names that approval and then the end of the wait.
 func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 	t.Parallel()
 	changes := ancestorReview(intake.DispatchArtifactChangesRequested, 4, 61, "name the rollback path")
@@ -156,11 +142,6 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 	}
 }
 
-// The start task of a re-admission names the person's approval of an earlier version of the
-// root's own document, never the version an ancestor's approval opened (admission keeps the
-// person's approval alone, Admission.keepStaleApproval). Beside its request of the latest version
-// it names R1's path: a registration on an approved ancestor's approval, where the root is a view
-// on that ancestor (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
 func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 	t.Parallel()
 	task, kept := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",

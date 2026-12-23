@@ -1,5 +1,3 @@
-// Request and release of account-wide and fixed-repository GitHub profiles.
-// The GitHub stand-in records the token requests made by the real minter.
 package requests
 
 import (

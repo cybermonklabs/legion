@@ -84,10 +84,6 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
 }
 
-// A child entering an open gate is recorded by its own fact and starts planning when the waiting
-// line reaches it, its own architect's start and then its planner's queued behind the row
-// creating the child's branch, which each start waits for, and the in_progress of the phase it
-// enters written over the todo Dispatch shows.
 func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -122,9 +118,6 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	}
 }
 
-// A pull request GitHub reopens is the same pull request: it keeps its newest review, which
-// orders every review it will have, and takes the head the reopen names - commits pushed while it
-// was closed reach no synchronize, so the reopen is the only fact that carries them.
 func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -158,12 +151,6 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	}
 }
 
-// The design gate is the spec's: only the spec's own versions and reviews move it. Another
-// document of the issue gets versions of its own, and none of them is a change to the design a
-// person approved - here a decisions document an earlier release kept beside the spec, which can
-// still take a version until Dispatch's conversion retires it. Its version is above the gate's
-// own, the one shape that would close an open gate if the gate took another document's events, so
-// the test holds the behaviour rather than the arithmetic of a version too old to matter.
 func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -264,10 +251,6 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	})
 }
 
-// The captured review's author, `reviewer`, is not the review App, so the approval decides the round
-// only because GitHub gives that account write access to the repository, which the consumer reads
-// before the fact reaches the engine: the review's whole path, decode, permission read and apply,
-// runs through the real consumer.
 func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -302,9 +285,6 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	}
 }
 
-// The architect learns what a phase produced from its phase-finished notice: the worker's own
-// summary, and beside it the verdict the tester gave. Neither stands in for the other; a notice
-// that carried the verdict in its summary told the architect "pass" and nothing the tester wrote.
 func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -333,15 +313,6 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 	}
 }
 
-// A root's merge while a child runs records the merge and waits in verifying, so the close is the
-// one the read after its last child's departure brings. That close lingers once: linger suspends,
-// and its expiry stops, every claim the tree holds — the root architect admission started and a
-// worker that never reported a handoff included, neither of which has a phase row. A redelivered
-// merge changes nothing. Every expiry row names the root generation whose linger it expires, a
-// child's too, which keeps the earlier generation of the run that admitted it. The project runs no
-// production check, so each close comes at the read after its merge. No child of such a tree is
-// left mid-run, so the expiry hands none over; the hand-over of a root a person closed is admit's
-// cover (finished_root_test.go).
 func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -469,10 +440,6 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 	}
 }
 
-// Every forward row short of the close applies through intake with its status, start and notice,
-// and none suspends the worker whose phase it ends: a role stays live from its first assignment
-// until its issue closes. (The merge's row is the close itself, which suspends the tree:
-// TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.)
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -584,12 +551,6 @@ func assertStartTasksNamePhase(t *testing.T, pool *pgxpool.Pool, want phase.Phas
 	}
 }
 
-// Every backward edge applies through intake, and the worker that asked for it is not stopped: its
-// assignment ends with the move, and the start of the phase it moved to delivers the next one.
-// Every move a backward row serves applies, and counts the implementer one pass, as every move
-// back to an earlier phase does; the review rounds stand, since no review requested changes. A
-// move onto accepting starts no worker: the architect that owns the issue, whose phase it is, is
-// already live.
 func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 	t.Parallel()
 	for _, from := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging} {
@@ -628,11 +589,6 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 	}
 }
 
-// A move back into planning writes planning's own status, in_progress, over the one the issue
-// stood at: every row writes its target phase's (PhaseStatus), so Dispatch stops showing
-// needs_review while Legion plans the issue again (dispatch://INFRA-714/spec R4). The queued
-// write carries the status the record held as the status it was observed at, so a person's move
-// since is not written over.
 func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -657,10 +613,6 @@ func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
 	}
 }
 
-// A backward move no backward row serves is refused, and nothing moves or is counted: to the
-// phase the issue is already in, save step with an earlier step at step, or a later one; by a role that does not run the phase, the
-// implementer's from accepting among them; or to no phase at all, which the row lookup would
-// otherwise take to match any row.
 func TestABackwardMoveNoRowServesIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -892,9 +844,6 @@ func randomSuffix(t *testing.T) string {
 	return hex.EncodeToString(bytes[:])
 }
 
-// A backward move's task names the issue's pull request and the move's reason, which the role the
-// move sends the issue back to keys its new round on — here the merger's own words for a merge it
-// would not make (request_backward_move).
 func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -913,17 +862,6 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 	}
 }
 
-// A merged change never moves back: the backward move of an issue whose pull request has merged
-// is refused BACKWARD_REFUSED with that reason, in whichever phase the issue stands — a root in
-// merging, which its merged pull request finished and which the merge leaves for verifying, an
-// issue still in reviewing whose pull request merged early, and an issue in accepting, where an
-// approval of a merged pull request's head ends the review round
-// (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
-// — and nothing moves, is counted or is started. The controls are the same moves on an issue in
-// merging and in accepting whose pull request is still open, and on an issue in merging and in
-// reviewing whose pull request merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), which is no merge of the issue: each goes back and
-// starts the phase's worker, so the issue's own merge alone is what refuses the others.
 func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 	t.Parallel()
 	const reason = "its pull request has merged; a merged change never moves back"
@@ -989,12 +927,6 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 	}
 }
 
-// A worker's own backward move (request_backward_move) tells the architect under the same
-// phase-finished kind its prompt routes on, and the handoff row such a move writes is empty — no
-// summary, no verdict. Without a reason of its own the architect reads that notice as a completion
-// that said nothing, which is how a tester's return to implementing looked like a phase that
-// finished with no verdict. So the notice names the move: the phase it went back to, the role that
-// asked, and that role's own words.
 func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

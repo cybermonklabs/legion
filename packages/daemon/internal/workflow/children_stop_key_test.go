@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The admission pass's stop of an issue whose key claim.IsIssueKey refuses (the admit tests'
-// lingering root) for an open child retires its stopped phase's task and sends the phase-ended
-// message, each in a row naming no claim. Such an issue has no claim token, so the stop reads no
-// worker for it (recordsSteps), where reading the role's own token failed the whole fact.
 func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -57,7 +53,6 @@ func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	}
 }
 
-// A key that names no claim has no worker even where the record holds a role's row.
 func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-LINGER"

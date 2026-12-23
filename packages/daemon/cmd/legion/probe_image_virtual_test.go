@@ -58,13 +58,6 @@ func (r *jjHelpRunner) Run(_ context.Context, command workspace.Command) (worksp
 	return workspace.Result{Stdout: r.help, ExitCode: r.exit}, nil
 }
 
-// `legion probe-image --virtual-workspace`, which the daemon's probe Sandbox passes for a
-// deployment that runs virtual-mode pods, refuses an image whose jj cannot register a virtual
-// workspace: workspace-init runs `jj workspace add --working-copy vws`, which lattice's jj takes.
-// The check reads `jj workspace add --help` in the probe's working directory and passes an image
-// whose jj lists --working-copy. The controls are the fork release's jj, which Legion's own worker
-// image carries and which lists no such option, and a jj whose help fails: each is refused, naming
-// what it lacks.
 func TestTheImageProbeHoldsAVirtualPodsJJToTheVwsWorkingCopy(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -94,9 +87,6 @@ func TestTheImageProbeHoldsAVirtualPodsJJToTheVwsWorkingCopy(t *testing.T) {
 	}
 }
 
-// Through the runner workspace-init runs jj with (noReaperRunner), the check runs the image's jj
-// on PATH: a stand-in that prints lattice's help passes, and one that prints the fork release's is
-// refused.
 func TestTheImageProbeReadsTheJJItsRunnerFinds(t *testing.T) {
 	t.Parallel()
 	git, err := exec.LookPath("git")
@@ -124,10 +114,6 @@ func TestTheImageProbeReadsTheJJItsRunnerFinds(t *testing.T) {
 	}
 }
 
-// With --virtual-workspace the probe also refuses an image whose Oh My Pi takes no --session-id,
-// which the worker shim names each fresh session of a virtual-mode pod with: a help that lists no
-// such flag, and one the probe could not read. The controls are an Oh My Pi that takes it, and a
-// read the probe's deadline cut, which has no verdict.
 func TestTheImageProbeHoldsAVirtualPodsOhMyPiToSessionID(t *testing.T) {
 	t.Parallel()
 	for mark, refused := range map[string]bool{

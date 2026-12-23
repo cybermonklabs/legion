@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A start owed to a worker whose tree is then parked is finished by the repair pass, not carried
-// across the park.
-//
-// The repair reads the row's tree through the project's live records, which leave out a
-// lingering root: its phase is done and its status is not todo, and it holds no slot under this
-// release, so nothing of it is in that read. Reading the linger off the zero record answered
-// false, and every other fence passed — the members of a parked tree keep their phase and their
-// generation — so the row survived the park. At the tree's re-admission its issue stood in the
-// line's first part with the old row's created_at, ahead of its own root in the second part, and
-// took the first free slot before the tree was opened or its architect started.
 func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

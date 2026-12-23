@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent: one settlement repairs a block, recording its
-// block.repaired, and then opens an ask for a new block, recording that ask's follow beside its
-// ask.opened, and the version's own event comes first among what the settlement appends. The
-// ask.opened is not where the follow was recorded, so causedByEvent finds it by the ask its payload
-// names, and an opened ask whose ask.opened is not among the appended events is an error that
-// names the ask, not a panic.
 func TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse(":::ask{#ask-0 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"mallory\"}\nShip it?\n:::\n")
@@ -41,16 +35,6 @@ func TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent(t *testing.T) {
 	requireFollowCausedAt(t, &reconciled, opened.ID, &node, &followed, 2)
 }
 
-// TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent: one settlement, while another build
-// serves, repairs a block whose ask is answered by writing the answer's words back into it,
-// recording its block.repaired, and then opens an ask for a new block, recording that ask's follow
-// beside its ask.opened. The document has no room for the answer, so withholdAnswersWithoutRoom
-// takes the repair back, and since the block without its answer is the block settlement found, it
-// drops the block.repaired too, which moves the ask.opened one place up the events. A follow that
-// kept the place its ask.opened had when it was recorded would point past the end of the events
-// settlement appends, so causedByEvent finds the ask.opened by the ask its payload names and
-// states the follow under it at its new place, and an opened ask whose ask.opened is not among the
-// appended events is an error that names the ask, not a panic.
 // If this test fails because it is brittle, delete it.
 func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 	t.Parallel()

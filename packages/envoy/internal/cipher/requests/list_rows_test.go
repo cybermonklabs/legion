@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/list_rows_test.go
-// A question a row asked before a project hid it is still asked once for the list; a row waiting
-// on another row's question holds none of the list's question slots, and the list asks at most
-// MaySeeAtOnce questions at once; a list reads at most listRowsAtOnce rows at once; a read that
-// panics fails its row closed while the list goes on; and once a list's clock has ended its memo
-// asks Dispatch nothing more.
 package requests
 
 import (
