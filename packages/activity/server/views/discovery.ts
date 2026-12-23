@@ -29,7 +29,9 @@ export const discoveryRoutes: Route[] = [
       try {
         const latest = store.lastRun(scope);
         const lastRun =
-          keys && !latest?.issueKeys?.some((key) => keys.includes(key)) ? null : latest;
+          keys && latest?.issueKeys && !latest.issueKeys.some((key) => keys.includes(key))
+            ? null
+            : latest;
         return Response.json({ candidates: store.list(keys), lastRun });
       } finally {
         store.close();
