@@ -784,7 +784,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			cfg := listenerDeliveryHandlerConfig{
 				client: client, logger: logging.NewWithWriter("test", &lockedBuffer{}),
 				wakeStore: store, deferredUnplaceable: newUnplaceableDeferrals(delay),
-				unplaceableRetryWindow: delay, attemptCache: dedupe.New(time.Minute),
+				unplaceableRetryWindow: delay, attemptCache: dedupe.New[bus.MsgKey](time.Minute),
 				messagesDelivered: met.NewCounter("test_delivered", "Delivery outcomes"),
 				messagesNAKed:     met.NewCounter("test_naked", "Messages given back"),
 			}
