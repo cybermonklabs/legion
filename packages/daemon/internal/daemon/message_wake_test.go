@@ -26,7 +26,7 @@ import (
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
-// observations against machines backed by Postgres, under the shipped pace with no jitter, so each
+// observations against machines backed by Postgres, at eight wakes a minute with no jitter, so each
 // turn is one interval after the turn before it. Its clock moves one turn at a time (run), and
 // restart reads the claims the store holds into new machines in front of a fresh pacer, as a
 // daemon's boot does. The tests on it are the ones dispatch://INFRA-5682 R1 and R2 name.

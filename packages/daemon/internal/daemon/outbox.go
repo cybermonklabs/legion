@@ -8769,8 +8769,8 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // one, began before the end of the project's latest pause, and has not yet had its bound
 // (workflow.CheckLookBound) since its role could take a turn again; nil for every other row. The
 // pause stopped the check's role and held the look's rows, and the resume let the role's launch
-// out through the wake pacing, so the bound is counted from the later of the pause's end and the
-// role's last ready where that ready is after the end (record.RoleClaim.LastReady), and, while the
+// out, subject to any configured pacing. The bound is counted from the later of the pause's end and
+// the role's last ready where that ready is after the end (record.RoleClaim.LastReady), and, while the
 // role's claim is still coming up — queued, launch_uncertain, launching, shim_connected or
 // registered — from no earlier than now, since its ready is still ahead. A look that began after
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.

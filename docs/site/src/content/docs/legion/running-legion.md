@@ -1562,15 +1562,12 @@ What each part is for:
   write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
   does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
   the daemon.
-- **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
+- **`worker_wakes_per_minute`** (0) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
-  already runs. Each wake has its session read its whole context again, which the provider charges
-  as uncached input: a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-  1,327,888. Without the pacing, a restart or a plugin wave puts all of that on one minute, and an
-  Anthropic organization refuses the calls over its per-minute uncached-input cap. The rate is a
-  ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
-  interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
-  the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
+  already runs. Pacing is off unless you set a positive rate. The rate is per daemon and is a
+  ceiling, not the rate a wave keeps: each wake waits its turn, then waits a random part of an
+  interval. A long wave sustains about two thirds of the configured rate.
+  Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
@@ -1635,16 +1632,7 @@ What each part is for:
   It names `letOutAt` but no `joinedAt`, since its notice records no join.
   The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
 
-  The arithmetic behind the defaults: 8
-  a minute with a burst of 1 holds any
-  minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
-  organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
-  They also leave room beside the pod-update round rate: one round opening a minute costs up to
-  about 3.4M, which with 5.2M of wakes and a median minute of about 0.55M is about 9.2M over two
-  organizations. The rate is per daemon, so divide it when your contexts grow, and when two
-  deployments run against one Anthropic organization. A rate of 0 turns the pacing off: nothing is
-  paced then and no bound of this kind holds, which is what the repository's live proofs under
-  `scripts/e2e` set. A rate below 0, a burst below 1 and a value that is not a whole number are
+  A rate below 0, a burst below 1 and a value that is not a whole number are
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:

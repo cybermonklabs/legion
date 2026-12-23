@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -286,6 +287,92 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		len(held), stops, len(stranded), len(started))
 	if len(held) == 0 || stops == 0 {
 		t.Fatalf("k1 read %d held rows and %d stopped roles, want both above 0", len(held), stops)
+	}
+}
+
+// A pause can hold a full wave even when wake pacing is off. Resume may let
+// each start reach its issue's runtime without waiting for a pacing turn.
+func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, setting string
+		started, held int
+	}{
+		{"no rate", "", 40, 0},
+		{"zero rate", "worker_wakes_per_minute: 0\n", 40, 0},
+		{"eight per minute", "worker_wakes_per_minute: 8\n", 1, 39},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "legion.yaml")
+			yaml := "project: DEMO\nstate_dir: .\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
+			if err := os.WriteFile(path, []byte(yaml+tc.setting), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := config.Load(path, func(string) string { return "" })
+			if err != nil {
+				t.Fatalf("load legion.yaml: %v", err)
+			}
+			r := newPauseDaemonRig(t, func(cfg *config.Config) {
+				cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = loaded.WorkerWakesPerMinute, loaded.WorkerWakeBurst
+				cfg.ControllerLaunch = config.ControllerLaunchOperator
+				cfg.AdmissionCap = waveSize
+			})
+			tokens := make(map[claim.Token]int, waveSize)
+			for n := 1; n <= waveSize; n++ {
+				issue := r.issue(n)
+				c := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+				r.seed(r.root(issue, phase.Implementing), c)
+				tokens[c.Token] = 0
+			}
+			r.boot()
+			r.pauseProject()
+			testwait.Eventually(t, "the pause to stop every role", func() bool {
+				return r.count(`select count(*) from claims where project = $1 and state = 'suspended' and suspended_by = 'released'`, r.project) == waveSize
+			})
+			for n := 1; n <= waveSize; n++ {
+				token := r.token(r.issue(n), claim.RoleImplementer)
+				report := fmt.Sprintf("wake-%d", n)
+				r.applyFact("listener", report, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token),
+					At: r.clock.Now(), Report: report})
+			}
+			before, now := len(r.rt.launches()), r.clock.Now()
+			if got := r.resumeProject().Released; got != waveSize {
+				t.Fatalf("resume released %d starts, want %d", got, waveSize)
+			}
+			var waiting []api.WakeWaiting
+			var launches []waveLaunch
+			testwait.Eventually(t, "all 40 held starts to launch or wait in the pacer", func() bool {
+				waiting, launches = r.state().WakesWaiting, r.rt.launches()[before:]
+				return len(waiting)+len(launches) >= waveSize
+			})
+			if len(launches) != tc.started || len(waiting) != tc.held {
+				t.Fatalf("before advancing the clock: %d starts launched, %d waiting in the pacer; want %d launched, %d waiting",
+					len(launches), len(waiting), tc.started, tc.held)
+			}
+			count := func(token claim.Token) {
+				if _, ok := tokens[token]; !ok {
+					t.Fatalf("unexpected claim %s in the released wave", token)
+				}
+				tokens[token]++
+			}
+			for _, launch := range launches {
+				if !launch.at.Equal(now) {
+					t.Fatalf("%s launched at %s, want the resume's instant %s", launch.claim, launch.at, now)
+				}
+				count(launch.claim)
+			}
+			for _, wake := range waiting {
+				if wake.Kind != "launch" || !wake.DueAt.After(now) {
+					t.Fatalf("wake %+v did not wait for a launch turn after the resume", wake)
+				}
+				count(wake.Claim)
+			}
+			for token, seen := range tokens {
+				if seen != 1 {
+					t.Fatalf("%s appears %d times among starts launched or held, want once", token, seen)
+				}
+			}
+		})
 	}
 }
 

@@ -4016,7 +4016,8 @@ export const LegionProjectPauseRequest = z.strictObject({
 
 /** `api.ProjectResumeRequest`, the controller's resume of the project: its grant. It ends the
  * project's pause whoever made it, the operator's included, and the daemon refuses it for a
- * project that is not paused (`PROJECT_NOT_PAUSED`). */
+ * project that is not paused (`PROJECT_NOT_PAUSED`). Held starts wait for pacing only when the
+ * deployment sets a positive wake rate. */
 export const LegionProjectResumeRequest = z.strictObject({
   grantId: nonEmptyString,
 });

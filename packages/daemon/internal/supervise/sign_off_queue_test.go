@@ -91,8 +91,8 @@ func wantNoReason(t *testing.T, line string) {
 // hold yet. The merger cases are driven through a machine, the start row and the mark, then what
 // ends the mark or not, then a paced launch, so the queue read is the one the launch joined. And
 // with both queues holding places the pacing lets them out first, first, first, second, over and
-// over, each let-out exactly one interval after the one before, at the interval of the shipped
-// default of 8 wakes a minute (config's defaultWorkerWakesPerMinute).
+// over, each let-out exactly one interval after the one before, at the test rate of 8 wakes a
+// minute.
 //
 // Negative controls: WakeQueue answering the first queue for every merger claim fails the merger
 // rows; Claim.SignOffMarked reading no row fails the rows after a spent budget and a left start;
@@ -325,12 +325,12 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 
 	t.Run("the pacing lets out three of the first queue to one of the second, an interval apart", func(t *testing.T) {
 		h := newBareHarness(t)
-		// The pace of the shipped default rate, with no jitter, so each let-out is read at its
+		// Pace at wakeRate with no jitter, so each let-out is read at its
 		// exact moment: the jitter is the limiter's, and spreads a release past its turn.
 		limiter := wakepace.New(wakeRate, 1, nil)
 		interval := limiter.Interval()
 		if want := 7500 * time.Millisecond; interval != want {
-			t.Fatalf("the interval at the shipped default of %d wakes a minute is %s, want %s", wakeRate, interval, want)
+			t.Fatalf("the interval at %d wakes a minute is %s, want %s", wakeRate, interval, want)
 		}
 		h.deps.WakePace = WakePace{Pacer: NewPacer(limiter, h.deps.Clock), Interval: interval, Rate: wakeRate, Burst: 1}
 		own := queuedClaim()

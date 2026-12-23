@@ -50,7 +50,7 @@ const bootRigProbe = testWakeInterval / 2
 
 // bootRig is a boot's supervisor over n claims a previous daemon left launching with no process,
 // each holding a task, handed back newest-owed first, whose launches one pacer paces over one
-// limiter at the shipped pace, with no jitter, on a clock the test moves. Each of restored is
+// limiter at eight wakes a minute, with no jitter, on a clock the test moves. Each of restored is
 // restored beside them, after them in claims.
 type bootRig struct {
 	t      *testing.T
