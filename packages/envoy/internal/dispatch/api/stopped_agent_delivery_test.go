@@ -334,6 +334,12 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 
 			queued := func(name string, message model.Message) {
 				t.Helper()
+				if got := message.Deliveries; len(got) != 1 || got[0].Attempt != 1 ||
+					(got[0].State != model.DeliveryStatePending &&
+						(got[0].State != model.DeliveryStateQueued || got[0].SessionID != tc.session ||
+							got[0].Error != nil || got[0].EnvelopeID == nil)) {
+					t.Fatalf("%s: returned deliveries = %#v, want attempt 1 pending or queued for %s with an envelope and no error", name, got, tc.session)
+				}
 				awaitAttemptSettled(t, database, message.ID, "", 1)
 				if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != tc.session ||
 					got[0].Error != nil || got[0].EnvelopeID == nil {
@@ -360,6 +366,12 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 					roleMessage := createIssueMessage(t, handler, issue.Key, map[string]any{
 						"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
 					}, "alice")
+					if got := roleMessage.Deliveries; len(got) != 1 || got[0].Attempt != 1 ||
+						(got[0].State != model.DeliveryStatePending &&
+							(got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
+								deref(got[0].Error) != noHolder || got[0].EnvelopeID != nil)) {
+						t.Fatalf("a role message: returned deliveries = %#v, want attempt 1 pending or failed %q with no session or envelope", got, noHolder)
+					}
 					awaitAttemptSettled(t, database, roleMessage.ID, "", 1)
 					if got := messageAttempts(t, database, roleMessage.ID); len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
 						deref(got[0].Error) != noHolder {

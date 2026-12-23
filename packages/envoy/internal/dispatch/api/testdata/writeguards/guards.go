@@ -249,6 +249,26 @@ func beginOnATupleArgument(pool *pgxpool.Pool, err error) error {
 	return tx.Commit(ctx)
 }
 
+type worker struct{}
+
+func inputs() (*worker, *pgxpool.Pool) {
+	return &worker{}, new(pgxpool.Pool)
+}
+
+func MethodExpressionWithATupleArgument() error {
+	return (*worker).write(inputs())
+}
+
+func (w *worker) write(pool *pgxpool.Pool) error {
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	return tx.Commit(ctx)
+}
+
 // compactionWorker keeps the compaction pool its excepted Start makes; Handle, a write handler,
 // writes on that pool and hands it on.
 type compactionWorker struct{ pool *pgxpool.Pool }

@@ -86,7 +86,14 @@ func (s *writeGuardGraph) paramsJudgedAtCallers() map[*types.Var]bool {
 			}
 		}
 		for _, param := range raw {
-			judged[param] = true
+			complete := true
+			for _, call := range s.callers[fn] {
+				if !slices.ContainsFunc(s.incoming[param], func(arg guardArgument) bool { return arg.expr == call }) {
+					complete = false
+					break
+				}
+			}
+			judged[param] = complete
 		}
 	}
 	return judged
@@ -191,18 +198,53 @@ type guardBegin struct {
 	receiver ast.Expr
 }
 
-// bindResults records each variable a tuple assignment gives a call's result to.
-func (s *writeGuardGraph) bindResults(lhs, rhs []ast.Expr) {
-	if len(rhs) != 1 {
-		return
+func (s *writeGuardGraph) walkRawBindings(tuple func(moduleSource, *types.Var, guardResult), begin func(*lockFunction, *ast.CallExpr, *lockFunction, ast.Expr)) {
+	bind := func(source moduleSource, lhs, rhs []ast.Expr) {
+		if len(lhs) == len(rhs) || len(rhs) != 1 {
+			return
+		}
+		call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr)
+		if !ok {
+			return
+		}
+		for i, target := range lhs {
+			if v := s.variable(target); v != nil {
+				tuple(source, v, guardResult{call, i})
+			}
+		}
 	}
-	call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr)
-	if !ok {
-		return
+	for _, source := range s.sources {
+		if s.testPackages[source.importPath] || exemptStore(source.importPath) {
+			continue
+		}
+		ast.Inspect(source.file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				bind(source, n.Lhs, n.Rhs)
+			case *ast.ValueSpec:
+				if len(n.Names) != len(n.Values) {
+					names := make([]ast.Expr, len(n.Names))
+					for i, name := range n.Names {
+						names[i] = name
+					}
+					bind(source, names, n.Values)
+				}
+			}
+			return true
+		})
 	}
-	for i, target := range lhs {
-		if v := s.variable(target); v != nil {
-			s.results[v] = append(s.results[v], guardResult{call, i})
+	for _, fn := range s.functions {
+		if s.testPackages[fn.path] || exemptStore(fn.path) {
+			continue
+		}
+		for _, call := range s.calls[fn] {
+			for _, f := range s.symbols(call.Fun) {
+				if receiver, _, callback := s.beginCall(call, f); callback {
+					for _, body := range s.bodies(call.Args[len(call.Args)-1]) {
+						begin(fn, call, body, receiver)
+					}
+				}
+			}
 		}
 	}
 }
@@ -470,7 +512,7 @@ func (s *writeGuardGraph) methodMakesRaw(r ast.Expr, f *types.Func, index int, t
 		}
 	}
 	for _, arg := range s.incoming[v] {
-		if flow.add(s.methodMakesRaw(arg.value, f, index, t)) {
+		if arg.value != nil && flow.add(s.methodMakesRaw(arg.value, f, index, t)) {
 			return flow.origin, false
 		}
 	}
@@ -515,7 +557,7 @@ func (p guardPos) End() token.Pos { return token.Pos(p) }
 // struct field, through a pointer, or converted. It judges a function a write handler reaches by
 // handled and any other by served, as oneWayIn does, and reports each value where the trace finds
 // it made.
-func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockFunction]bool, served, handled guardJudge) []guardDiagnostic {
+func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockFunction]bool, judgeFor func(*lockFunction) guardJudge) []guardDiagnostic {
 	holders := s.rawTypes()
 	canHold := func(t types.Type) bool {
 		iface, ok := t.Underlying().(*types.Interface)
@@ -532,10 +574,7 @@ func (s *writeGuardGraph) rawEscapes(checked []*lockFunction, reached map[*lockF
 		if !s.linked[fn.path] || exemptStore(fn.path) || s.testPackages[fn.path] {
 			continue
 		}
-		judge := served
-		if reached[fn] {
-			judge = handled
-		}
+		judge := judgeFor(fn)
 		originOf := func(e ast.Expr) ast.Node {
 			key := held{s.variable(e), reached[fn]}
 			if origin, ok := origins[key]; ok && key.v != nil {

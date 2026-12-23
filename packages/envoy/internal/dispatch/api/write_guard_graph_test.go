@@ -86,9 +86,6 @@ type guardCall struct {
 	expr *ast.CallExpr
 }
 
-// guardArgument is a value a call passes for a parameter: the argument itself, or, where the
-// call's sole argument is a call with several results, as g in f(g()), that call (value) and its
-// result that fills the parameter.
 type guardArgument struct {
 	guardCall
 	value  ast.Expr
@@ -98,6 +95,7 @@ type guardArgument struct {
 type writeGuardGraph struct {
 	*lockGraph
 	calls           map[*lockFunction][]*ast.CallExpr
+	callers         map[*lockFunction][]*ast.CallExpr
 	values          map[*types.Var][]ast.Expr
 	incoming        map[*types.Var][]guardArgument
 	batches         map[*types.Var][]*ast.CallExpr
@@ -140,6 +138,7 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 	s := &writeGuardGraph{
 		lockGraph:       graph,
 		calls:           map[*lockFunction][]*ast.CallExpr{},
+		callers:         map[*lockFunction][]*ast.CallExpr{},
 		values:          map[*types.Var][]ast.Expr{},
 		incoming:        map[*types.Var][]guardArgument{},
 		flows:           map[*lockFunction]*cfg.CFG{},
@@ -153,7 +152,6 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 		if s.testPackages[source.importPath] {
 			continue
 		}
-		inStore := exemptStore(source.importPath)
 		ast.Inspect(source.file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.AssignStmt:
@@ -164,20 +162,12 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 					for i, lhs := range n.Lhs {
 						s.addBatchCallbacks(s.receiver(lhs), n.Rhs[i:i+1])
 					}
-				} else if !inStore {
-					s.bindResults(n.Lhs, n.Rhs)
 				}
 			case *ast.ValueSpec:
 				if len(n.Names) == len(n.Values) {
 					for i, lhs := range n.Names {
 						s.bind(lhs, n.Values[i])
 					}
-				} else if !inStore {
-					names := make([]ast.Expr, len(n.Names))
-					for i, name := range n.Names {
-						names[i] = name
-					}
-					s.bindResults(names, n.Values)
 				}
 			case *ast.KeyValueExpr:
 				s.bind(n.Key, n.Value)
@@ -199,6 +189,14 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 			return true
 		})
 	}
+	s.walkRawBindings(func(_ moduleSource, v *types.Var, result guardResult) {
+		s.results[v] = append(s.results[v], result)
+	}, func(_ *lockFunction, call *ast.CallExpr, body *lockFunction, receiver ast.Expr) {
+		if body.sig != nil && body.sig.Params().Len() > 0 {
+			tx := body.sig.Params().At(0)
+			s.begunOn[tx] = append(s.begunOn[tx], guardBegin{call, receiver})
+		}
+	})
 	for _, fn := range s.functions {
 		if s.testPackages[fn.path] {
 			continue
@@ -211,35 +209,28 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 			} else {
 				s.addBatchCallbacks(s.receiver(call.Fun), call.Args)
 			}
-			for _, f := range s.symbols(call.Fun) {
-				if receiver, _, callback := s.beginCall(call, f); callback && !exemptStore(fn.path) {
-					for _, body := range s.bodies(call.Args[len(call.Args)-1]) {
-						if body.sig != nil && body.sig.Params().Len() > 0 {
-							tx := body.sig.Params().At(0)
-							s.begunOn[tx] = append(s.begunOn[tx], guardBegin{call, receiver})
-						}
-					}
-				}
-			}
-			args := call.Args[s.argumentOffset(call):]
+			args := call.Args
 			var tuple *ast.CallExpr
 			var results *types.Tuple
 			if len(args) == 1 {
 				tuple, _ = ast.Unparen(args[0]).(*ast.CallExpr)
 				results, _ = s.info.TypeOf(args[0]).(*types.Tuple)
 			}
+			offset := s.argumentOffset(call)
 			for _, callee := range s.direct(call) {
 				if callee.sig == nil {
 					continue
 				}
+				s.callers[callee] = append(s.callers[callee], call)
 				params := callee.sig.Params()
 				if tuple != nil && results != nil {
-					for i := range min(results.Len(), params.Len()) {
-						s.incoming[params.At(i)] = append(s.incoming[params.At(i)], guardArgument{guardCall{fn, call}, tuple, &guardResult{tuple, i}})
+					for i := offset; i < results.Len() && i-offset < params.Len(); i++ {
+						param := params.At(i - offset)
+						s.incoming[param] = append(s.incoming[param], guardArgument{guardCall{fn, call}, nil, &guardResult{tuple, i}})
 					}
 					continue
 				}
-				for i, arg := range args {
+				for i, arg := range args[offset:] {
 					if i >= params.Len() {
 						break
 					}
@@ -519,7 +510,9 @@ func (s *writeGuardGraph) batchQueries(expr ast.Expr, seen map[*types.Var]bool) 
 			calls = append(calls, s.batchQueries(value, seen)...)
 		}
 		for _, arg := range s.incoming[v] {
-			calls = append(calls, s.batchQueries(arg.value, seen)...)
+			if arg.value != nil {
+				calls = append(calls, s.batchQueries(arg.value, seen)...)
+			}
 		}
 	}
 	return calls

@@ -81,7 +81,8 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 		"writeguards.tupleWriter.RawPoolIntoAFieldFromATuple: raw pgx value pool (*pgxpool.Pool) escapes the trace at internal/dispatch/api/testdata/writeguards/guards.go:",
 		`writeguards.WriteOnAPoolAnExceptedHelperReturns: raw write by Exec: "delete from artifacts where id = 'returned'"`,
 		`writeguards.writeOnAPassedPool: raw write by Exec: "delete from artifacts where id = 'passed'"`,
-		"writeguards.beginOnATupleArgument: raw transaction opened by (*github.com/jackc/pgx/v5/pgxpool.Pool).Begin")
+		"writeguards.beginOnATupleArgument: raw transaction opened by (*github.com/jackc/pgx/v5/pgxpool.Pool).Begin",
+		"writeguards.worker.write: raw transaction opened by (*github.com/jackc/pgx/v5/pgxpool.Pool).Begin")
 	for _, d := range got {
 		switch d.fn.site {
 		case "writeguards.SelfContainedReadThroughAnInterface":
@@ -100,44 +101,24 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 	// callback transactions of the store's sub-packages the server links as of other server code.
 	var tuples, callbacks int
 	var unread []string
-	for _, source := range s.sources {
+	s.walkRawBindings(func(source moduleSource, v *types.Var, result guardResult) {
 		if !strings.HasPrefix(source.importPath, guardStore+"/") || !s.linked[source.importPath] {
-			continue
+			return
 		}
-		ast.Inspect(source.file, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok || len(assign.Lhs) < 2 || len(assign.Rhs) != 1 {
-				return true
-			}
-			call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-			if v := s.variable(assign.Lhs[0]); ok && v != nil {
-				tuples++
-				if !slices.Contains(s.results[v], guardResult{call, 0}) {
-					unread = append(unread, s.line(source, assign)+": a tuple result")
-				}
-			}
-			return true
-		})
-	}
-	for _, fn := range s.functions {
+		tuples++
+		if !slices.Contains(s.results[v], result) {
+			unread = append(unread, s.line(source, result.call)+": a tuple result")
+		}
+	}, func(fn *lockFunction, call *ast.CallExpr, body *lockFunction, _ ast.Expr) {
 		if !strings.HasPrefix(fn.path, guardStore+"/") || !s.linked[fn.path] {
-			continue
+			return
 		}
-		for _, call := range s.calls[fn] {
-			for _, f := range s.symbols(call.Fun) {
-				if _, _, callback := s.beginCall(call, f); !callback {
-					continue
-				}
-				for _, body := range s.bodies(call.Args[len(call.Args)-1]) {
-					callbacks++
-					if body.sig == nil || body.sig.Params().Len() == 0 ||
-						!slices.ContainsFunc(s.begunOn[body.sig.Params().At(0)], func(begin guardBegin) bool { return begin.call == call }) {
-						unread = append(unread, s.line(fn.source, call)+": a callback transaction")
-					}
-				}
-			}
+		callbacks++
+		if body.sig == nil || body.sig.Params().Len() == 0 ||
+			!slices.ContainsFunc(s.begunOn[body.sig.Params().At(0)], func(begin guardBegin) bool { return begin.call == call }) {
+			unread = append(unread, s.line(fn.source, call)+": a callback transaction")
 		}
-	}
+	})
 	if tuples == 0 || callbacks == 0 {
 		t.Errorf("the self-check finds %d tuple assignments and %d callback begins in the store's linked sub-packages; it needs one of each", tuples, callbacks)
 	}
@@ -146,24 +127,6 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 	}
 }
 
-// oneWayIn refuses each raw write or raw transaction of checked that reasons does not excuse. The
-// server's code (linked) is judged by the value trace. In a function a write handler reaches, the
-// trace counts every raw value made in that code (handled); elsewhere it counts none made in a
-// function reasons excuses that no write handler reaches, as an exception covers its raw values'
-// whole flow (served). Other code is judged by assignment alone (guardJudge).
-//
-// It does not see:
-//   - a raw value another module passes through an interface no module code names (pgx's BatchTracer, ConnectTracer);
-//   - a raw value behind a method promoted from an embedded interface field (wrapper{execer: pool}.Exec);
-//   - a Begin promoted from an embedded pool (struct{ *pgxpool.Pool });
-//   - a raw value asserted to an interface (q.(execer), a comma-ok assertion, a type switch's variable);
-//   - a raw value taken as a method value (pool.Exec passed to a function);
-//   - a raw value returned as an interface by a function literal or a function taken as a value;
-//   - a raw value in a keyed slice or array literal ([]beginner{0: pool});
-//   - a raw value passed to linked code outside internal/dispatch and cmd/dispatch (internal/pgmigrate), which no check reads;
-//   - a raw value passed to a library function or stored in another module's struct (stdlib.OpenDBFromPool(pool));
-//   - SQL sent through the PgConn() of a raw connection;
-//   - a write a helper queues into a batch its caller ends with COMMIT, which then passes as a self-contained read.
 func (s *writeGuardGraph) oneWayIn(checked []*lockFunction, reached map[*lockFunction]bool, reasons map[guardSite]string) []guardDiagnostic {
 	unlinked := func(pos token.Pos) bool { return !s.linked[s.packageAt(pos)] }
 	handled := guardJudge{outside: unlinked}
@@ -174,15 +137,18 @@ func (s *writeGuardGraph) oneWayIn(checked []*lockFunction, reached map[*lockFun
 		fn := s.enclosingAt(pos)
 		return fn != nil && strings.TrimSpace(reasons[fn.guardSite()]) != "" && !reached[fn]
 	}}
+	judgeFor := func(fn *lockFunction) guardJudge {
+		if !s.linked[fn.path] {
+			return guardJudge{assignmentsOnly: true}
+		}
+		if reached[fn] {
+			return handled
+		}
+		return served
+	}
 	var out []guardDiagnostic
 	for _, fn := range checked {
-		judge := guardJudge{assignmentsOnly: true}
-		switch {
-		case s.linked[fn.path] && reached[fn]:
-			judge = handled
-		case s.linked[fn.path]:
-			judge = served
-		}
+		judge := judgeFor(fn)
 		deny := func(at ast.Node, why string) { out = append(out, guardDiagnostic{fn, at, why}) }
 		raw := func(at ast.Node, why string) {
 			if reached[fn] {
@@ -246,7 +212,7 @@ func (s *writeGuardGraph) oneWayIn(checked []*lockFunction, reached map[*lockFun
 			}
 		}
 	}
-	return append(out, s.rawEscapes(checked, reached, served, handled)...)
+	return append(out, s.rawEscapes(checked, reached, judgeFor)...)
 }
 
 type guardTxOptions struct{ readOnly, snapshot bool }
@@ -289,7 +255,9 @@ func (s *writeGuardGraph) txOptions(expr ast.Expr, seen map[*types.Var]bool) []g
 		out = append(out, s.txOptions(value, seen)...)
 	}
 	for _, arg := range s.incoming[v] {
-		out = append(out, s.txOptions(arg.value, seen)...)
+		if arg.value != nil {
+			out = append(out, s.txOptions(arg.value, seen)...)
+		}
 	}
 	return out
 }
@@ -434,7 +402,11 @@ func (s *writeGuardGraph) checkSQL(site guardCall, expr ast.Expr, seen map[*type
 			s.checkSQL(site, value, seen, visit)
 		}
 		for _, arg := range s.incoming[v] {
-			s.checkSQL(arg.guardCall, arg.value, seen, visit)
+			if arg.value != nil {
+				s.checkSQL(arg.guardCall, arg.value, seen, visit)
+			} else {
+				visit(arg.guardCall, "", false)
+			}
 		}
 		return
 	}
