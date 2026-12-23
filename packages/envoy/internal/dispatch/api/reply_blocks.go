@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// replyBlockOwner is the kind of item the block a reply names belongs to, read from the node id
-// replies_to_block stores (refs.ParseItemBlockNode): `ask/<id>#<part>` is a part of an ask,
-// which a reply naming that ask names, and `comment/<id>#<block>` a block of the comment the
-// reply answers. A node id of no shape this build knows is read as a comment's, the kind every
-// reply written before ask parts named.
 func replyBlockOwner(nodeID string) refs.ItemKind {
 	if kind, _, _, ok := refs.ParseItemBlockNode(nodeID); ok {
 		return kind
@@ -28,21 +23,10 @@ func replyBlockOwner(nodeID string) refs.ItemKind {
 	return refs.ItemComment
 }
 
-// itemBodyBlock reports whether a block of an item of kind is cut from inside the item's body
-// (itemblocks.Split), a comment's or a message's, so that its text read alone is a piece whose
-// leading U+FEFF is read as text (pmdoc.PieceMarkdown): content where a later block stands, and in
-// the first block the mark the body starts with, which the block index keeps there. A part of an
-// ask is its question, an option or its answer whole, a whole text whose leading U+FEFF a read
-// drops as a byte order mark, as the reads of the ask's own texts drop it.
 func itemBodyBlock(kind refs.ItemKind) bool {
 	return kind == refs.ItemComment || kind == refs.ItemMessage
 }
 
-// namedBlock is the block of its parent a reply names (reply_to_block, in_reply_to_block): the
-// kind of item holding it, since a comment's reply may name a block of the comment it answers or
-// a part of the ask it was asked under, the node id replies_to_block stores, the item holding the
-// block, the block's own id and its stored excerpt, and the words of it the reply quotes with the
-// match of them it quotes (namedBlock.setQuote), both nil for a reply that quotes none.
 type namedBlock struct {
 	kind       refs.ItemKind
 	node       string
@@ -53,11 +37,6 @@ type namedBlock struct {
 	occurrence *int
 }
 
-// replyBlock is the block as a reply carries it (model.ReplyBlock), for a write whose reply row
-// is queued and so has nothing for the read of a stored reply to join (refs.ReplyBlocks). The
-// block is one the item holds now, so it is not removed; the item's own kind addresses it, with
-// issueKey, project and slug, as that read addresses it, under the reply's owner (ownerAddress).
-// It carries the words the reply quotes, which the reply's insert stores from it (replyQuote).
 func (block *namedBlock) replyBlock(issueKey *string, project, slug string) *model.ReplyBlock {
 	if block == nil {
 		return nil
@@ -72,9 +51,6 @@ func (block *namedBlock) replyBlock(issueKey *string, project, slug string) *mod
 	}
 }
 
-// replyQuote is what a reply's insert stores in replies_to_quote and replies_to_occurrence: the
-// words of block, the block the reply carries as its write read it (namedBlock.replyBlock), that
-// the reply quotes, both null for a reply that names no block or quotes none of it.
 func replyQuote(block *model.ReplyBlock) (quote *string, occurrence *int) {
 	if block == nil {
 		return nil, nil
@@ -82,8 +58,6 @@ func replyQuote(block *model.ReplyBlock) (quote *string, occurrence *int) {
 	return block.Quote, block.Occurrence
 }
 
-// ownerAddress is how refs addresses an item under owner: an issue's comments and messages by
-// its key, a document's comments by its project and slug (refs.ItemBlockRef, refs.ReplyBlocks).
 func (s *server) ownerAddress(ctx context.Context, tx pgx.Tx, owner owner) (issueKey *string, project, slug string, err error) {
 	if owner.ArtifactID == nil {
 		return owner.IssueKey, "", "", nil
@@ -96,16 +70,6 @@ func (s *server) ownerAddress(ctx context.Context, tx pgx.Tx, owner owner) (issu
 	return owner.IssueKey, project, slug, nil
 }
 
-// deferredRefusal splits what a delivery reply's planning returned into the refusal its route
-// holds back and the failure it answers at once. The delivery reply plans the reply above its row
-// locks and raises what that planning refuses where the refusal was raised before, after the
-// mention and the attempt have been checked, so that no answer of the route moves
-// (planCommentReply). Only an *apiError is such a refusal: it is this request's own answer, and
-// the transaction is sound.
-//
-// Anything else is a database failure, which must not be held back. A failed query aborts the
-// transaction, so every statement after it answers 25P02 "current transaction is aborted", and
-// a route that held the first failure back would log that one and lose the cause.
 func deferredRefusal(err error) (refusal, failure error) {
 	var refused *apiError
 	if errors.As(err, &refused) {
@@ -114,60 +78,16 @@ func deferredRefusal(err error) (refusal, failure error) {
 	return nil, err
 }
 
-// replyRowPlan is the reply row a delivery callback's route plans above its first row lock and
-// may then write, so that the transaction holds its transaction id for its writes alone
-// (INFRA-636). The route writes as it goes rather than through a ledger, so each planned
-// statement is run where the route makes its write. The thread a comment reply joins is held in
-// the plan that embeds this one (commentReplyPlan).
 type replyRowPlan struct {
-	// parentIndex is the index the item the reply answers was found to owe, written before the
-	// reply's own writes (refs.ItemRepair.Write).
 	parentIndex refs.ItemRepair
-	// id and createdAt are the reply row's, reserved while planning because its index and its
-	// references are planned for them before the insert runs.
-	id        string
-	createdAt time.Time
-	// replyBlock is the block of its parent the reply names as the reply carries it, nil when
-	// it names none. It is read while planning, because the reply's row is not inserted then
-	// and the read that gives a stored reply its block would find nothing
-	// (namedBlock.replyBlock).
-	replyBlock *model.ReplyBlock
-	// changes are the reference graph changes the reply's event counts, and write is the step
-	// that writes its blocks, their mentions and its references.
-	changes model.ReferenceChanges
-	write   docs.WriteStep
-	// refusal is the *apiError this planning earned, held back to the branch that answers with
-	// it so that no answer of the route moves. A failure that is not a refusal is returned at
-	// once instead (deferredRefusal).
-	refusal error
+	id          string
+	createdAt   time.Time
+	replyBlock  *model.ReplyBlock
+	changes     model.ReferenceChanges
+	write       docs.WriteStep
+	refusal     error
 }
 
-// planReplyBlock checks that blockID is a current block of item itemID — the comment or the
-// message a reply answers, or the ask a reply names, whose blocks are the parts of its question,
-// its options and its answer — and returns it with the index the item owes, which the caller
-// writes where it makes its own writes: queued on its write phase (namedReplyBlock) or run at
-// once beside them (refs.ItemRepair.Write, the two delivery replies). The caller holds the
-// item's owner (when it has one), which assigns no transaction id (store.LockOwner), and takes
-// the item row of a message with the index it writes, never with this read; an item an older
-// build wrote, or wrote after its last index, is indexed by the same transaction
-// (refs.PlanItemIfOwed), so the block named is one the item holds now: the repaired index is
-// read from its plan, the stored one from the block rows. A block the item does not hold now
-// answers 400 with code, naming field and the block, and so does one who, the reply's writer,
-// may not see.
-//
-// quote and occurrence are the words of the block the reply quotes and which of their matches,
-// which replyQuoteRefusal has let stand. A quote is checked on the block's whole text, where the
-// excerpt keeps at most the first 480 runes and stops earlier where a reference would cross the
-// cut (refs.BlockExcerpt): the repair's plan holds it for an item this transaction indexes, and
-// the index's record of the block holds it otherwise (refs.CurrentItemBlockText).
-// The block keeps the quote with the occurrence it resolves to (namedBlock.setQuote), and a
-// quote the block does not hold is the *apiError that method answers.
-//
-// The live write of this request is the reply, which its own route stamps; the item indexed here
-// is the parent, whose text an earlier write already carried an event for, so a block mention
-// this records takes the source_seq of the parent's own refs row for its target at the item's
-// first indexing (refs.PlanItemIndex) and none after it, and either way it is no new fact of this
-// request.
 func (s *server) planReplyBlock(
 	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
@@ -183,7 +103,6 @@ func (s *server) planReplyBlock(
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
-		// A message route names the field and the post in its own words, as it always has.
 		noun := string(kind)
 		if kind == refs.ItemComment && onMessageRoute(ctx) {
 			field, noun = "in_reply_to_block", "message"
@@ -206,12 +125,6 @@ func (s *server) planReplyBlock(
 	return repair, block, nil
 }
 
-// replyQuoteRefusal is the refusal a reply's quote and occurrence take before anything is read,
-// with code, the code the reply's route gives a bad block field, field the name of that field and
-// block its value: an occurrence counts the matches of a quote, and a quote is words of the block
-// the reply names, so neither stands without the other; a quote holds some text, as an anchor's
-// does (resolveAnchor); and an occurrence counts from 0. Each message opens with the field it is
-// about. It is nil for a request that may name them.
 func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, occurrence *int) error {
 	switch {
 	case occurrence != nil && quote == nil:
@@ -226,20 +139,6 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 	return nil
 }
 
-// setQuote checks quote against text, the block's whole markdown read as its plain text
-// (pmdoc.QuoteFinder.FindPlain), and keeps on the block the quote with the occurrence the reply
-// stores with it: the one sent, or 0 for a quote the text holds once. A block of a comment's or a
-// message's body is a piece of that body, so a U+FEFF its text starts with is read as text
-// (itemBodyBlock); a part of an ask is read as the whole text it is. A quote the text does not
-// hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more
-// than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's quote is answered
-// (handler_errors.go), but with no candidates: a position inside the tree of one block means
-// nothing to the reply's writer. A refused quote leaves the block as it was.
-//
-// The quote is matched as sent, against plain text that holds a carriage return where the block's
-// markdown spelled one as &#13;, and kept with line feeds alone (pmdoc.LineFeeds), as every text
-// a write stores is: every reply's row, answer and event take the quote from here, and nothing
-// matches a stored quote against the block again.
 func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
 	if itemBodyBlock(block.kind) {
 		text = pmdoc.PieceMarkdown(text)
@@ -272,7 +171,6 @@ func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) e
 	return fmt.Errorf("find the quote in block %s of %s %s: %w", block.id, block.kind, block.item, err)
 }
 
-// nodeID is the block's node id for replies_to_block, null for a reply naming no block.
 func (block *namedBlock) nodeID() *string {
 	if block == nil {
 		return nil
@@ -280,13 +178,6 @@ func (block *namedBlock) nodeID() *string {
 	return &block.node
 }
 
-// hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers
-// (null when it names none, or names one who may not see), in one query per kind of item the
-// named blocks belong to: a reply under an ask names a part of that ask, every other reply a
-// block of the comment it answers (replyBlockOwner), so a page of either costs one query and a
-// page of both two. A comment that already carries its block is left alone: its writer read that
-// block before its row was written, and its insert may still be queued, where this read would
-// find nothing (namedBlock.replyBlock).
 func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
@@ -311,16 +202,6 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	return nil
 }
 
-// deleteEventReplyBlock is block, the block of its parent a reply names, as the reply's delete
-// event carries it: every field that routes the event and says which block it is - its node id,
-// which names the kind and the id of the item holding it, its reference, its id, whether it is
-// removed and the quoted post's marks - and no text, and so neither the quote nor its occurrence,
-// which are words of that post too. A delete event carries no text of another post
-// (dispatch://INFRA-1523, the architect's ruling of 2026-11-19): the reply's creation froze a
-// preview of its parent, which the event log keeps, and the delete is a new event written after
-// it, so it writes no new copy of that text. The correction builder applies it on a delete
-// (commentCorrectionPayload). The block is copied, so the reply a route answers keeps the text its
-// read serves. A reply naming no block carries nil, which stays nil.
 func deleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
 	if block == nil {
 		return nil

@@ -18,39 +18,6 @@ const (
 	seedTupleAppend = "with written as ("
 )
 
-// TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder holds the seed's writes of its issues', its
-// asks' and its thread posts' nodes to the lock order written on api/inbox_read.go's
-// markInboxReadThreads, against a real Postgres. writeIssues writes a batch's issue nodes through
-// graphstore.Write and then copies the batch's issues rows; writeAsks and writeMessages write the
-// nodes of an ask batch and of a batch of thread posts, which are issue comments, the same way,
-// before the batch's first asks or comments row. The issue batch takes no owner lock; an item
-// batch takes the owner lock of each of its items first, in owner key order, since the window
-// write after its rows takes each item's (refs.WriteItemWindows). Each batch writes its nodes in
-// ascending (kind, id), whatever order it lists them in, graphstore.Write appends the base
-// attributes those nodes carry right after them, and only then does the batch write its rows, each
-// of which names its node by its own key. The issue and the thread-post batches state their
-// tuples at the sentinel. The ask batch states each ask's under the ask's opening event
-// (askOpenedEventID), which the seed numbers itself and the batch copies after its rows.
-//
-// Each batch is followed through one hold of each step, every hold taken before the batch starts
-// (lockstep.Follow), and the test reads where the batch's own backend waits behind each and which
-// tables it holds locks on by then. The owner lock is held for the whole run: the project's for
-// the issue batch, the lock an issue's create allocates its number under and a project's event is
-// appended under, which that batch must never queue behind, and the issue's for the item batches,
-// which every ask and thread post of the plan belongs to (store.LockOwners, the advisory lock every
-// writer of the server takes first), which they must queue behind first, holding no lock of a
-// node, a tuple or a row. The two nodes are new, so each is held as a row another transaction
-// inserted and has not committed; they are listed with the higher one first. The issue and the
-// thread-post batches' tuples carry the sentinel, which no repeat key covers, so the tuple append is
-// held as the table it writes, in share mode, which conflicts with an insert's lock and with no
-// read; that hold conflicts as well with the ask batch's append, whose tuples carry each ask's
-// opening event. The node write is the batch's first write of graph_tuples. The first row the
-// batch writes is held as a row of its key another transaction inserted and has not committed.
-//
-// Each run is held to the store's invariants (lockstep.RequireTheStoreLockOrder) and to the order
-// the code takes its steps in: the owner lock where it takes one, the lower node, the upper node,
-// the tuple append, then the row. What the batch wrote is then read back, so the run followed is
-// the one that committed.
 func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	f := newSeedLockFixture(t)

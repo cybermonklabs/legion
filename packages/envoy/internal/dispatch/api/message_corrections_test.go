@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// createSessionIssueMessage posts an issue message whose author is the session sessionActor()
-// names, which is the author every correction below is made as.
 func createSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, body string) model.Message {
 	t.Helper()
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
@@ -27,8 +25,6 @@ func createSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, bod
 	return decodeBody[model.Message](t, created)
 }
 
-// editIssueMessage edits the message as login, or as the session sessionActor() names when login
-// is empty, and fails t on anything but 200.
 func editIssueMessage(t *testing.T, handler http.Handler, id, body, login string) model.Message {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+id, map[string]any{"body": body}, login)
@@ -43,8 +39,6 @@ func editIssueMessage(t *testing.T, handler http.Handler, id, body, login string
 	return decodeBody[model.Message](t, response)
 }
 
-// deleteIssueMessage deletes the message as login, or as the session sessionActor() names when
-// login is empty, and fails t on anything but 200.
 func deleteIssueMessage(t *testing.T, handler http.Handler, id, login string) model.Message {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+id, nil, login)
@@ -59,12 +53,6 @@ func deleteIssueMessage(t *testing.T, handler http.Handler, id, login string) mo
 	return decodeBody[model.Message](t, response)
 }
 
-// seedConversationMessage stores a message of a conversation with no issue, targeted at target
-// ("session:<id>"), as the release before wrote one: straight to the table, which the mirror
-// carries into the comment of the same id, a post of a direct conversation, the one kind of post
-// these two routes refuse. It is written by SQL because the route that opens such a conversation
-// (POST /api/v1/agents/{session_id}/messages) sends it to a live agent listener, which what the
-// routes do with it has nothing to do with.
 func seedConversationMessage(t *testing.T, database *store.Store, author model.Actor, body, target string) string {
 	t.Helper()
 	encoded, err := json.Marshal(author)
@@ -82,8 +70,6 @@ func seedConversationMessage(t *testing.T, database *store.Store, author model.A
 	return id
 }
 
-// messageBlockState is the block-index state of a message's comment: whether an index is owed,
-// and the sum of the body the blocks it holds were split from.
 func messageBlockState(t *testing.T, database *store.Store, messageID string) (owed bool, sum string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -94,11 +80,6 @@ func messageBlockState(t *testing.T, database *store.Store, messageID string) (o
 	return owed, sum
 }
 
-// The refusals are in one order on this write: the rule of a direct conversation's post first, so
-// that every caller is refused its edit with no text of the post, as at the comment routes; then
-// the author, so a caller that is not the author learns nothing else about the post; then a post
-// already deleted. Each refusal of a writer that is not the author names the author and that
-// writer.
 func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -120,14 +101,11 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 		t.Fatalf("the author's edit answered %#v, want the new body and edited_at", edited)
 	}
 
-	// A person edits their own message through the same route, with no actor in the body.
 	own := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "the person's first body"}, "alice")
 	if theirs := editIssueMessage(t, handler, own.ID, "the person's second body", "alice"); theirs.Body != "the person's second body" {
 		t.Fatalf("the person's edit answered %#v, want their new body", theirs)
 	}
 
-	// A post of a direct conversation is refused to every caller, its author and a caller that
-	// is not its author alike, and neither learns any of its text.
 	conversation := seedConversationMessage(t, database,
 		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
 	for _, refused := range []struct {
@@ -156,7 +134,6 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	}
 }
 
-// The same order on the delete, with the second delete refused: a delete is final.
 func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -192,8 +169,6 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	}
 }
 
-// A read of the message gives the new body and the time of the edit, and the event the edit
-// appended carries the new body, as comment.edited does for every comment.
 func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -235,15 +210,12 @@ func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 		t.Fatalf("the comment.edited payload = %#v, want the message with its new body", payload)
 	}
 
-	// The history keeps the body the edit replaced, which GET /api/v1/messages/{id} no longer gives.
 	history := readPostHistory(t, handler, "/api/v1/messages/"+message.ID+"/history")
 	if len(history.Entries) != 1 || history.Entries[0].Body != "the first body" {
 		t.Fatalf("the message's history = %#v, want the one body the edit replaced", history.Entries)
 	}
 }
 
-// The block index follows the body on both writes: an edit re-indexes from the new body, and a
-// delete leaves no block in the body with no excerpt a reply read could serve.
 func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -256,8 +228,6 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 
 	editIssueMessage(t, handler, message.ID, "The one paragraph that replaces both.", "")
 
-	// comments_item_blocks_owed fires on this update of the body and the edit's own index settles
-	// what it owes, in the one transaction.
 	if owed, _ := messageBlockState(t, database, message.ID); owed {
 		t.Fatalf("the message is still owed a block index after its edit")
 	}
@@ -275,10 +245,6 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 		t.Fatalf("the edited body holds %d blocks, want the one it splits into", current)
 	}
 
-	// The windows the delete has to drop. A write of a post records its blocks and writes no
-	// window: the windows those blocks stand in are the block-index tick's window arm's to
-	// write, one tick behind the write (refs.WriteItemWindows, INFRA-988). This pass is that
-	// arm, over the body the edit left.
 	windowOwedItems(t, database)
 	if windows := postEmbeddingWindows(t, database, "comment/"+message.ID); windows == 0 {
 		t.Fatalf("the message holds no embedding window before the delete, so dropping them proves nothing")
@@ -300,18 +266,12 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 	if events := issueEventsOfType(t, handler, issue.Key, "comment.deleted"); len(events) != 1 {
 		t.Fatalf("the issue holds %d comment.deleted events, want the one the delete appended", len(events))
 	}
-	// A deleted post is reachable by no meaning search: the delete drops every window of the
-	// message in its own transaction (clearDeletedPostBody, refs.TombstoneItem), and the
-	// arm's pass after it writes none back, since the empty body splits into no block.
 	windowOwedItems(t, database)
 	if windows := postEmbeddingWindows(t, database, "comment/"+message.ID); windows != 0 {
 		t.Fatalf("the deleted message keeps %d embedding windows, want none: a meaning search would reach it", windows)
 	}
 }
 
-// The blocks of a message whose index is owed are stamped at the edit and not at the creation
-// (refs.IndexItemIfOwed): an edited post is read at coalesce(edited_at, created_at), as every
-// comment is.
 func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -319,10 +279,6 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	message := createSessionIssueMessage(t, handler, issue.Key, "the first body")
 	editIssueMessage(t, handler, message.ID, "the corrected body", "")
 
-	// The message is owed an index again, as it would be had the index of the edit not run:
-	// the body is the stored one, and nothing about the row moves. A comment's index never gives
-	// a retired block id again (comment_block_state.next_block), so the block the index will write
-	// is the next one.
 	var next int
 	if err := database.Pool.QueryRow(context.Background(), `
 		update comment_block_state set owed_at = now(), body_sha256 = null where comment_id = $1
@@ -336,8 +292,6 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 		t.Fatalf("drop the blocks of the message: %v", err)
 	}
 
-	// A reply naming a block of the message indexes it first (api/reply_blocks.go), which is
-	// how an owed message is read by the write that needs its blocks.
 	reply := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"actor": sessionActor(), "body": "answering that block", "in_reply_to": message.ID, "in_reply_to_block": fmt.Sprintf("b%d", next),
 	})
@@ -358,8 +312,6 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	}
 }
 
-// A send still pending would carry the text after the delete, so the delete fails it with the
-// one error that says why, and appends the comment.delivery receipt that settle owes.
 func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

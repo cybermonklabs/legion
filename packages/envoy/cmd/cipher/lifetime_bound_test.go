@@ -1,5 +1,3 @@
-// lifetime_bound_test.go drives a GRANT_REQUIRES_LIFETIME refusal, with and without the bound a
-// broker names in max_lifetime_seconds, to this client's error.
 package main
 
 import (
@@ -14,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestALifetimeRefusalNamesItsBoundAndReadsAsBefore: the refusal of a broker that names the bound
 // carries it to errors.As as a *cipherclient.LifetimeBoundError, and reads, code, words and all,
 // exactly as the same refusal of a broker from before the member, which carries no bound. Beside

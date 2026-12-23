@@ -1,9 +1,3 @@
-// person_pod_login_test.go drives TokenLogin for an account that BROKER_POD_OPERATORS maps to a
-// person. A token of that account bound to a pod logs in with the person as the credential's
-// operator, so the credential is a person's pod login (enroll.Service.PersonPodLogin). Every other token
-// login has no operator: a token bound to no pod, an account that the setting does not map, and a
-// daemon account that BROKER_EXCHANGE_ACCOUNTS maps to a person. The setting is read at each
-// login, so the next login of the same pod writes the operator that the setting gives then.
 package machine
 
 import (

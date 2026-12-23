@@ -9,9 +9,6 @@ function threadRow(thread: MyReplyRow): InboxListRow {
   return { kind: "thread", thread };
 }
 
-// A thread row takes the type of the item its thread starts from: an ask's thread its ask's type,
-// which the thread read carries as `ask_type`, a comment thread and an issue message thread
-// Comment, and a direct message thread with a session Agent message.
 test.each([
   [
     "an answered question's thread",
@@ -24,20 +21,14 @@ test.each([
     "approval",
     replyRow("t", { ask_type: "approval", kind: "ask" }),
   ],
-  // A server that sends no ask_type reads an ask's thread as a question's, the type an ask takes
-  // where nothing says it is a decision or an approval.
   ["an ask's thread with no ask type", "question", replyRow("t", { kind: "ask" })],
   ["a comment thread", "comment", replyRow("t", { kind: "comment" })],
-  // Every message is a comment with its id, so an issue message thread is a Comment row.
   ["an issue message thread", "comment", replyRow("t", { kind: "message" })],
   ["a direct message thread", "agent", agentRow("t")],
 ] as const)("%s is typed %p", (_name, type, thread) => {
   expect(rowType(threadRow(thread))).toBe(type);
 });
 
-// The row's id is what `?item=` carries, what `data-inbox-row` names and what the dismiss route
-// takes, whose prefixes the contract fixes (`INBOX_DISMISS_ROW_PREFIXES`): it is the thread's kind,
-// whatever type the row is drawn as, so a saved `?item=reply:<id>` link still opens its row.
 test.each([
   [
     "an approval request's thread",
@@ -52,8 +43,6 @@ test.each([
   expect(rowId(threadRow(thread))).toBe(id);
 });
 
-// Done combines an answer record with its dismissed thread. The answer history's ask_kind
-// cannot distinguish a typed decision block, so the thread's starter type stays authoritative.
 test.each(["question", "decision", "approval"] as const)(
   "Done keeps an answered %s thread's type and dismissal identity",
   (type) => {

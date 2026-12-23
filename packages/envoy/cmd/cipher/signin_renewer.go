@@ -1,52 +1,3 @@
-// packages/envoy/cmd/cipher/signin_renewer.go
-//
-// The renewal of a person's sign-in enrollment on this machine, as `agent-secrets renew` renews a
-// box's or a pod's. A sign-in's enrollment is leased for BROKER_LEASE_SECONDS like any other, and
-// its grants and its requests still waiting for a person end with it: the broker's sweep revokes
-// the one and cancels the other ("the requesting enrollment ended: its lease lapsed"). So each
-// session form that signs as a sign-in keeps it (keepSignIn): it records that it used the sign-in
-// now, and starts the sign-in's one renewer where none runs, `agent-secrets renew --sign-in`, in a
-// session of its own beside no caller. A request it leaves waiting for a person is recorded too
-// (keepPending), and a use command that waits for a person looks each second that a renewer runs
-// (watchRenewer).
-//
-// The renewer renews the enrollment the sign-in's record names, each time a third of the lease
-// has passed, while the machine needs it: a command used the sign-in less than one lease ago, a
-// recorded request still waits for a person, or a grant of the enrollment that has an end is still
-// live. It asks the broker the last two only once the first no longer holds. A grant with no end,
-// one that lasts until its session ends, keeps it no longer than use does: a sign-in's session is
-// its one enrollment, which every process of the person on the machine signs as. It stops, and the
-// lease then lapses within one lease, once none holds; once the record names no enrollment or is
-// gone (the person took the sign-in off the machine); once the broker refuses the enrollment for
-// good (a person revoked the sign-in or its machine login, or its sign-in credential lapsed),
-// exit 76, recording the refused enrollment so that no later renewer sends it again; and once for
-// the blind limit no renewal got through, or no answer said whether anything needs the
-// enrollment, exit 1. A new sign-in writes a record naming a new enrollment, which the renewer
-// renews from its next renewal on. The renewer never registers an enrollment: a command that
-// finds the enrollment ended registers the next one, as before, and keeps that one in turn. A
-// renewer killed with its machine or its process tree renews nothing until a command starts one.
-//
-// While it renews, the renewer also keeps the sign-in's launcher credential live (keepCredential):
-// the broker renews a sign-in's session only while that credential is live (enroll.Service.Renew,
-// ErrSignInCredentialEnded), and its expiry is the person's last traded Google identity token's,
-// about an hour. So the renewer trades the person's identity again (tradeSignIn) after its first
-// renewal and each time a third of the credential's remaining life has passed, which moves the
-// expiry of the same credential row. A trade that fails is tried again once the smaller of a
-// third of the lease and a third of the credential's remaining life has passed, never sooner than
-// renew's longest backoff; a trade is made only between renewals, so a renewal the broker keeps
-// failing holds the next trade back. On a machine told of no sign-in client nothing is traded at
-// all, and a trade whose answer names no credential expiry still to come ends the trading too,
-// said once. A trade that cannot be made, as for a person whose Google account is suspended,
-// therefore lets the credential lapse within its life, the broker refuses the next renewal, and
-// the enrollment ends one lease later: access ends without anybody's act.
-//
-// One renewer runs for each sign-in: it holds the exclusive flock of the renewal directory's
-// lock file for its whole life, and a command starts one only where it can take that lock
-// itself. Every stop goes through stop: the renewer lets the lock go first and then reads the
-// state again, taking the lock back where a command wrote what it did not see when it decided
-// (for a refusal, only a record naming another enrollment): a command writes its use before it
-// tries the lock, so either the command finds the lock free and starts a renewer, or the renewer
-// that is stopping sees the use.
 package main
 
 import (
@@ -475,7 +426,6 @@ func cmdRenewSignIn(stderr io.Writer) int {
 	release, held, err := tryRenewerLock(renewal.path(renewalLockFile), false)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), held:
-		// No command ever kept this sign-in, or one renewer already renews it.
 		return 0
 	case err != nil:
 		fmt.Fprintf(stderr, "%s: lock %s: %v\n", prefix, renewalName, redact.File(err))
@@ -642,7 +592,6 @@ func (r *signInRenewer) stop(goOn func(next renewalState) bool) bool {
 	}
 	release, held, err := tryRenewerLock(r.renewal.path(renewalLockFile), false)
 	if err != nil || held {
-		// Gone with its directory, or a renewer a command started holds it now.
 		return false
 	}
 	r.release = release
@@ -678,11 +627,6 @@ const (
 func runSignInRenewer(ctx context.Context, r *signInRenewer) int {
 	defer func() { r.release() }()
 	defer r.noteRenewer()()
-	// lease is the lease the broker's last renewal granted, 0 before the first: the first renewal
-	// is never in doubt, since a command used the sign-in just now. renewed is when a renewal last
-	// got through, and sure when the renewer last knew whether the machine needs the enrollment;
-	// the start counts as both, since a command signed with the enrollment just now. cred is what
-	// it knows of the sign-in's credential, which it keeps live (keepCredential).
 	var lease time.Duration
 	var cred credentialKeep
 	renewed, sure := r.now(), r.now()
@@ -722,8 +666,6 @@ cycle:
 		}
 		signer := &fileSigner{key: key, enrollmentID: id}
 		if lease > 0 {
-			// Decided once a cycle: a renewal that fails is retried below without asking again,
-			// so no retry spends its time on these reads.
 			switch r.need(ctx, signer, decided, lease) {
 			case stillNeeded:
 				sure = r.now()
@@ -774,14 +716,10 @@ cycle:
 			}
 			backoff = leasetime.NextBackoff(backoff)
 			if r.state().enrollment() != id {
-				// A command registered the next enrollment meanwhile: renew that one.
 				continue cycle
 			}
 		}
-		// The trade comes after the renewal, so a slow one never holds the lease the renewal
-		// keeps: a command may start a renewer with little of its lease left.
 		if cred.box != decided.record.Thumbprint {
-			// A new sign-in is a new box key, and so a credential of its own.
 			cred = credentialKeep{box: decided.record.Thumbprint}
 		}
 		if !cred.off && !r.now().Before(cred.next) {
@@ -908,7 +846,6 @@ func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalS
 		case err == nil, errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404):
 			_ = os.Remove(filepath.Join(r.renewal.path(renewalPendingDir), id))
 		case enrollmentNotLive(err):
-			// The renewal that follows says so.
 			return stillNeeded
 		default:
 			unreadable = true

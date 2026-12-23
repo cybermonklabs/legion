@@ -32,9 +32,6 @@ var stageStamp = regexp.MustCompile(`(?m)^models: \S+: stage .+ (started|ended) 
 
 func unstamped(stderr fmt.Stringer) string { return stageStamp.ReplaceAllString(stderr.String(), "") }
 
-// cpus prints the count run gives each fuzz target as its workers and its GOMAXPROCS, which a
-// script that fuzzes by hand passes on (packages/envoy/scripts/airlock-check.sh). The count is set
-// to one Go's own count never gives, so a cpus that printed that count fails on any box.
 func TestCPUsPrintsTheRunnersCount(t *testing.T) {
 	previous := runner.CPUs
 	runner.CPUs = max(runtime.NumCPU(), runtime.GOMAXPROCS(0)) + 3
@@ -111,8 +108,6 @@ func TestListingAndToolsCommands(t *testing.T) {
 	}
 }
 
-// reads prints each model's paths with their roles, sorted by path, as the
-// models command reads them; a manifest of no model prints an empty object.
 func TestReadsPrintsEachModelsInputsAsJSON(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
 	root := runRepo(t, catalog)
@@ -153,7 +148,7 @@ func runRepo(t *testing.T, catalog string) string {
 	for name, content := range map[string]string{
 		manifest.Path:     catalog,
 		"tools/go.mod":    "module example.com/tools\n",
-		manifest.ToolRows: "",
+		"go.work":         "",
 		"model/README.md": "",
 		"model/lock.qnt":  "module lock { invariant mutex = true }\n",
 		".github/actions/install-model-tools/install.sh": "printf '%s\\n' QUINT=/example/quint QUINT_VERSION=1 QUINT_HOME=/example/home QUINT_EVALUATOR_VERSION=2\n",
@@ -215,13 +210,6 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunExitBecomesProcessStatus$")
 	catalog := strings.Replace(lockCatalog, `"steps":1}},`, `"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},`, 1)
 	cmd.Dir = runRepo(t, catalog)
-	path := filepath.Join(cmd.Dir, ".github/scripts/ci-tools.sh")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("ci_tools_field() { echo 0.62.4; }\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -40,8 +40,6 @@ func planDocsFixture(t *testing.T) (seedFile, runConfig) {
 	return seed, runConfig{sessions: 12, events: 40, warmup: 2 * time.Second, duration: 8 * time.Second, mix: mix, rngSeed: 1}
 }
 
-// Sample the schedule the writer actually runs, with arrivals far in the past
-// so the walk does not wait. Do not use the document planner's planWrites helper.
 func plannedWritesForTest(cfg runConfig, seed seedFile) []docVersions {
 	step := newStep(cfg, seed, log.New(io.Discard, "", 0), 0)
 	step.openWindow(time.Unix(1_700_000_000, 0))

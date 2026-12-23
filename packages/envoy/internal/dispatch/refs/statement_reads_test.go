@@ -15,19 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The helpers below read one of this package's statements the way a plan test reads it: as the
-// function sent it, text and arguments (statementRecorder), over a fixture written in bulk so the
-// planner plans it from real sizes (loadFixture), and by the plan it ran under (explainAnalyzed).
-
-// recordedStatement is one statement a statementRecorder passed on, its text and the arguments
-// it bound, as the caller sent them.
 type recordedStatement struct {
 	sql  string
 	args []any
 }
 
-// statementRecorder forwards each statement and records it in order, so a test can run the
-// function's own statement again for its rows or its plan.
 type statementRecorder struct {
 	store.Queryer
 	statements []recordedStatement
@@ -43,10 +35,6 @@ func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...an
 	return r.Queryer.QueryRow(ctx, sql, args...)
 }
 
-// copyText writes rows into columns of table in one COPY of the text format, on tx's connection,
-// and fails the test unless every row landed. The text format takes each value as its column's
-// type reads its text, so a uuid, a jsonb document, an array or a time is written the way SQL
-// writes it, and a fixture needs no Go type for any of them.
 func copyText(t testing.TB, tx pgx.Tx, table string, columns []string, rows [][]any) {
 	t.Helper()
 	if len(rows) == 0 {
@@ -75,12 +63,8 @@ func copyText(t testing.TB, tx pgx.Tx, table string, columns []string, rows [][]
 	}
 }
 
-// copyTextEscapes are the characters the text format of COPY reads as the end of a value or a
-// row, each written as the escape it reads back.
 var copyTextEscapes = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`)
 
-// copyTextValue is value as the text format of COPY writes it: nil, and a nil pointer, are SQL
-// null, and a time is written with its microseconds, the precision Postgres keeps.
 func copyTextValue(t testing.TB, value any) string {
 	t.Helper()
 	switch value := value.(type) {
@@ -107,24 +91,11 @@ func copyTextValue(t testing.TB, value any) string {
 	return ""
 }
 
-// copyTable is one table a bulk fixture writes and the columns its rows carry.
 type copyTable struct {
 	name    string
 	columns []string
 }
 
-// loadFixture writes a fixture in bulk: in one transaction, it turns off every user trigger of
-// tables, copies each table's rows (copyText) in the order of tables, each after every table its
-// foreign keys name, turns the triggers on again and commits, then analyzes every table of
-// tables, so the planner plans from the tables' real sizes. The triggers are on again before the
-// commit, so no other session sees them off, as testdata/coverage_corpus.sql of embedqueue loads
-// its corpus; one test login owns every table, so it may turn them off. They write the search
-// vectors, the owed queues, the user threads, the watermarks and the embeddings, which no read
-// of these tests reads, and they were most of a load's time. artifacts_ref_key is one of them, so
-// a fixture writes each document's ref_key itself, and artifact_versions_version_count_insert is
-// another, so it stores each document's count of versions in artifact_version_counts itself.
-// messages_mirror is one too, so it carries the messages it copies to the comments with the same
-// ids itself (carryMessages), as the copy migration and the mirror do for every stored message.
 func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[string][][]any) {
 	t.Helper()
 	ctx := context.Background()
@@ -163,14 +134,6 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 }
 
-// carryMessagesStatements write, one statement for each table, the comment side the mirror writes
-// for the messages a bulk fixture copies, columns as the mirror functions write them
-// (migration 20261223091100): each message's comment, its blocks, its block state at the carry's
-// revision 1, and, for a message on an issue, its block links and its refs rows. They are set
-// statements because mirror_carry_message runs some fifteen statements for each message, which
-// for the ten thousand of the one-hop fixture is most of its load. They leave out
-// comment_block_texts_owed, the queue of the texts arm, which no read of these tests reads, so a
-// carried block reads the body's split (commentBlockTexts).
 var carryMessagesStatements = []struct{ what, sql string }{
 	{"comments", `
 		with recursive heads (id, head) as (
@@ -209,8 +172,6 @@ var carryMessagesStatements = []struct{ what, sql string }{
 		from refs r join messages m on m.id::text = r.from_id where r.from_kind = 'message' and m.issue_key is not null`},
 }
 
-// carryMessages runs carryMessagesStatements in tx under the mirror's guard, which keeps each
-// comment-side write from carrying back to the message side.
 func carryMessages(t testing.TB, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -224,8 +185,6 @@ func carryMessages(t testing.TB, tx pgx.Tx) {
 	}
 }
 
-// setUserTriggers turns every user trigger of each of tables on, or off, in tx, in the order of
-// tables, as loadFixture does around its copies.
 func setUserTriggers(t testing.TB, tx pgx.Tx, on bool, tables ...string) {
 	t.Helper()
 	action, state := "disable", "off"
@@ -239,8 +198,6 @@ func setUserTriggers(t testing.TB, tx pgx.Tx, on bool, tables ...string) {
 	}
 }
 
-// explainAnalyzed is the plan statement ran under, from explain (analyze, format json), in a
-// transaction of its own that runs each of settings first (each a `set local`) and rolls back.
 func explainAnalyzed(t testing.TB, pool *store.Pool, statement recordedStatement, settings ...string) json.RawMessage {
 	t.Helper()
 	plan, err := explainAnalyzedWith(t, pool, "analyze, format json", statement, settings...)
@@ -250,10 +207,6 @@ func explainAnalyzed(t testing.TB, pool *store.Pool, statement recordedStatement
 	return plan
 }
 
-// explainAnalyzedWith is explainAnalyzed's plan read with the explain options given, analyze and
-// format json among them, or the error the explain ended with, which it answers where
-// explainAnalyzed fails the test: a statement_timeout among settings ends a statement that runs
-// past it with SQLSTATE 57014.
 func explainAnalyzedWith(t testing.TB, pool *store.Pool, options string, statement recordedStatement, settings ...string) (json.RawMessage, error) {
 	t.Helper()
 	ctx := context.Background()

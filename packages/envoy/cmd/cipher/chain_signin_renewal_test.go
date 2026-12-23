@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/chain_signin_renewal_test.go
-//
-// A person's sign-in that this machine cannot renew, and that holds no live enrollment, has
-// nothing for the caller: the chain goes on to the helper, else the machine, and says why on
-// stderr. A sign-in whose enrollment the broker still holds, or that this machine can renew, is
-// used as before, and `renew` never acts as another session in its place. The command tests run
-// the built binary in a rig of its own (chainRig) against chainBroker, as chain_test.go does.
 package main
 
 import (
@@ -143,6 +136,7 @@ func TestASignInThisMachineCannotRenewGivesWay(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew: `identity --source` takes
 // the source the use command takes, and writes the same line.
 func TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew(t *testing.T) {

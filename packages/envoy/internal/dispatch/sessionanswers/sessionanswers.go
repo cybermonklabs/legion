@@ -327,8 +327,7 @@ func readablePost(viewer string, atCut bool) string {
 		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
 		session = "coalesce(ar.session_id, current_artifact.session_id)"
 	}
-	return `(case when ` + project + ` is null then ` + session + ` is not null
-		else ` + access.ProjectClause(project, viewer) + ` end)`
+	return access.ConversationFilePostClause(project, session, viewer)
 }
 
 // readableComment is readablePost for a comment, which a post of a direct conversation passes as

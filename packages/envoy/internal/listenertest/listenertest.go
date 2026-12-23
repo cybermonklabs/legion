@@ -1,5 +1,3 @@
-// Package listenertest stands in for the listener in tests that run without one: it opens the
-// listener's buckets, and stores a send on the stream as the listener's keyed send does.
 package listenertest
 
 import (
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// OpenCIStore opens the listener's CI store and stops its watcher when the test ends.
 func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cistore.Store {
 	t.Helper()
 	opened, err := cistore.Open(testwait.Context(t), conn, logging.New("listener"), opts...)
@@ -30,8 +27,6 @@ func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cisto
 	return opened
 }
 
-// OpenRoleRegistry opens the listener's interest and role claim buckets and stops their watchers
-// when the test ends.
 func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn) *store.Registry {
 	t.Helper()
 	opened, err := store.Open(testwait.Context(t), conn)
@@ -42,8 +37,6 @@ func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn) *store.Registry {
 	return opened
 }
 
-// OpenSessionRegistry opens the listener's session registry and stops its watcher when the test
-// ends.
 func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...session.SessionRegistryOption) *session.SessionRegistry {
 	t.Helper()
 	opened, err := session.OpenSessionRegistry(testwait.Context(t), conn, opts...)
@@ -54,11 +47,6 @@ func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...session.Sessio
 	return opened
 }
 
-// StoreSend publishes send to js as the listener's keyed send stores it: the envelope
-// contracts.AgentSendEnvelope builds, under the message ID the listener publishes that envelope's
-// dedupe key on its topic with (bus.ForwardMsgID), so JetStream's duplicate window, not the
-// caller, decides whether a repeat is a second copy. It answers the envelope and JetStream's
-// acknowledgement.
 func StoreSend(ctx context.Context, js natsgo.JetStreamContext, send listenerwire.SendRequest) (contracts.Envelope, *natsgo.PubAck, error) {
 	item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
 		Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,

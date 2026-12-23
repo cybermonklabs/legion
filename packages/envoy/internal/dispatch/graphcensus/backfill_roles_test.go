@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The backfill gives every role the store census holds to a node its node, its page and the
-// page's part_of the role, so that a database written before the publisher wrote them reads
-// zero differences once it has run. The census holds a role to a node wherever a row addresses
-// it now or an event of the log ever addressed it (addressedRoles), and the publisher writes one
-// only for the events it publishes from its own release on (outbox.deliveredGraph), so every role
-// an older database names is owed one.
-//
-// The rows and events are written as the API's handlers write them (addressingWrites) and no
-// outbox runs, which is what an older database holds: an issue routed to one role and then to
-// another, a message targeted at a role and a comment mentioning one, each with the event its
-// write appended, and an issue row routed to a role no event names. The census before the run
-// names each of those roles as a row with no node. After the run it reads zero differences, and
-// each role's node and page are the run's, caused by the first event that named the role, or by
-// the sentinel for the role only a row names. A second run writes nothing.
 func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) {
 	const (
 		routedFirst = "backfill-route-first"
@@ -94,7 +80,6 @@ func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) 
 	}
 }
 
-// backfilledRoles is the role kind's line of a backfill report.
 func backfilledRoles(t *testing.T, report BackfillReport) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {
@@ -106,8 +91,6 @@ func backfilledRoles(t *testing.T, report BackfillReport) KindBackfill {
 	return KindBackfill{}
 }
 
-// requireBackfilledRole fails unless role's node, its page and the page's one part_of the role
-// were written by the backfill and caused by cause.
 func requireBackfilledRole(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,7 +115,6 @@ func requireBackfilledRole(t *testing.T, database *store.Store, role string, cau
 	}
 }
 
-// storeSize counts every node and every tuple the store holds.
 func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

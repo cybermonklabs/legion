@@ -42,8 +42,6 @@ var _ = declareRoute(routeDecl{
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{}, Params: messageReplyQuery{},
-		// An attempt already answered is answered the stored reply, 200, marked duplicate; an
-		// error report answers the attempt itself (comment_delivery.go).
 		Also: []routeAnswer{
 			{Status: http.StatusOK, Body: commentReplyRead{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},

@@ -1,49 +1,13 @@
 import type { Ask, Comment } from "../../api/types";
 
-/** What the rule reads of a comment. */
 type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">;
 
-/** How the session id of the Legion daemon begins: the daemon of a project writes as the session
- *  `legion-daemon:<PROJECT>`, which `shortSessionId` of `@legion/contracts` reads by the same
- *  prefix. */
 const DAEMON_SESSION = "legion-daemon:";
 
-/** Whether the Legion daemon wrote `head`, the first comment of a thread: its author is the
- *  session `legion-daemon:<PROJECT>`. */
 function daemonBegan(head: CommentTurn): boolean {
   return head.author.kind === "session" && head.author.id.startsWith(DAEMON_SESSION);
 }
 
-/**
- * The comments of the threads the history in the panel draws, each thread whole: its text, its
- * replies and its reply control. The outline draws none of them, and it draws every comment not in
- * the set as it draws a thread a person wrote in. Every message is a comment with the same id, so
- * a message thread is one of these comment threads.
- *
- * A comment thread is a comment and every reply under its head (`reply_to`, which the server
- * climbs to the head as it stores, `comment_create.go`'s `threadHeadOf`). It is in the set when
- * its head comment is tied to no text (its `anchor` is null), no turn of it is under a question,
- * and either the Legion daemon wrote its head - the author is the session
- * `legion-daemon:<PROJECT>`, and then whoever wrote the replies, a person included, the thread
- * stays in the set - or no person wrote in it. A person is a user. A thread whose head has an
- * anchor is never in the set, whoever wrote in it. A thread whose head comment is not among the
- * comments read is not in the set either: whether that head has an anchor is not known, and the
- * history draws a comment thread from its head, so the outline draws its replies.
- *
- * A comment under an ask names the ask (`ask_id`), where that climb stops, so an ask's thread is
- * every comment naming it. The outline draws each question as a node and no approval request
- * (`tree-drafts.ts`'s `addAsks`): a comment under a question is in that node's thread, so it is
- * never in the set, and neither is a reply whose thread opens under one. The comments under an
- * approval request are a thread of their own, whose head is the ask and no comment, and it is in
- * the set when no person wrote in it: no anchor decides it, since the server stores no anchor on
- * a comment under an ask. `asks` - the issue's open asks and the asks read (`issueAsks`) - is
- * what tells a question from an approval request; a caller that has read none of them passes
- * `undefined`, and every ask is then taken for a question. It is required, so a caller cannot
- * leave it out unseen and draw an agent's reply under an approval request in the outline.
- *
- * Pure, and the one place the rule is written: the outline, the history, the address of one of
- * these items and the landing of a write from the line at the foot read it alike.
- */
 export function historyIds(
   comments: readonly CommentTurn[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
@@ -55,8 +19,6 @@ export function historyIds(
   const underQuestion = (comment: CommentTurn): boolean =>
     comment.ask_id !== null && (questions === undefined || questions.has(comment.ask_id));
   const ids = new Set<string>();
-  // A thread by the comment at its head, and one under an ask the outline draws no node for by
-  // that ask: an ask's id and a comment's are ids of two tables, so each has a map of its own.
   const threads = new Map<string, CommentTurn[]>();
   const askThreads = new Map<string, CommentTurn[]>();
   for (const comment of comments ?? []) {
@@ -70,8 +32,6 @@ export function historyIds(
   }
   const noPerson = (thread: readonly CommentTurn[]) =>
     thread.every((one) => !underQuestion(one) && one.author.kind !== "user");
-  // The threads tied to no text: each whose head comment the read holds with no anchor, and
-  // each under an approval request, whose head is the ask.
   for (const [head, thread] of threads) {
     const first = thread.find((one) => one.id === head);
     if (first === undefined || first.anchor !== null) continue;
@@ -84,24 +44,10 @@ export function historyIds(
   return ids;
 }
 
-/** The id a person's reply is read under before the server has stored it: no id the server
- *  gives, which is a uuid, so it names no turn the reads hold. */
 const NEW_TURN = "";
 
-/** The author of that reply: a person, whose kind is all the rule reads of an author. */
 const PERSON = { id: "", kind: "user" } as const;
 
-/**
- * Whether the history draws a person's reply to `under`, a comment of the issue by its id and
- * kind: whether `under` is in the set above over the reads with that reply added, as the server
- * stores it, which climbs a reply to the head of its thread - the ask the thread hangs under, or
- * its root comment (`comment_create.go`'s `threadHeadOf`). A person's turn takes a comment thread
- * out of the set, unless the Legion daemon began it, so the outline then draws that thread whole,
- * the reply under the comment it answers. An ask and a statement are never in the set, so a reply
- * to one is never the history's. The line at the foot asks it as its reply lands, before the read
- * that brings the reply has answered (`outline-writer.tsx`'s `land`), so the page takes the reader
- * to the part that draws the reply.
- */
 export function historyHoldsReply(
   under: { readonly id: string; readonly kind: string },
   comments: readonly CommentTurn[] | undefined,
@@ -125,18 +71,6 @@ export function historyHoldsReply(
   return historyIds(withComment, asks).has(under.id);
 }
 
-/**
- * The asks of an issue that tell a question from an approval request: `openAsks`, the asks the
- * issue read holds open (`IssueDetails.open_asks`), then `asks`, the asks read, `undefined` while
- * it has not answered. The rule above reads this one list wherever it is read (`historyIds`'
- * `asks`): the history (`IssueHistory.tsx`) and the landing of a write from the line at the foot
- * (`outline-writer.tsx`) take it from here, and the outline (`tree-drafts.ts`), which draws its
- * questions from it too, and the address of one of these items (`address-target.ts`) write the
- * same list by hand, the open asks and then the asks read - so no turn is in both the outline and
- * the history or in neither, and no landing is left by both. While the asks read is out or has
- * failed, the list is the open asks alone, and every reader of it takes the same asks for
- * questions: the questions the issue holds open, and no other ask.
- */
 export function issueAsks<Open, Read>(
   openAsks: readonly Open[] | null,
   asks: readonly Read[] | undefined

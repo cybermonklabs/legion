@@ -1,8 +1,3 @@
-/**
- * The shared Inbox row marks: kind, priority, urgency and approval. The marks do not shrink;
- * row titles are cut and their owner groups wrap when they no longer fit.
- */
-
 import type { ReactNode } from "react";
 
 import type { ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
@@ -16,8 +11,6 @@ import type { InboxRowType } from "../refs/routes";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 
-/** The glyph a row's kind icon draws for each type (`RowKindIcon`), one character, which names
- *  the type to the eye; the icon's label names it in words. */
 const TYPE_GLYPHS: Record<InboxRowType, string> = {
   agent: "✦",
   approval: "✓",
@@ -26,8 +19,6 @@ const TYPE_GLYPHS: Record<InboxRowType, string> = {
   question: "?",
 };
 
-/** The badge tone of each urgency, on the canvas rather than on a decision block's tint, where
- *  `askBlockPill` lifts the same hues one step. */
 const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   blocking: badgeBlocking,
   high: badgeHigh,
@@ -35,8 +26,6 @@ const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   med: badgeMed,
 };
 
-/** What the row is, at the left edge of its first line. The glyph is decoration; the name is
- *  the image's own label, so a reader who cannot see it is told the kind just the same. */
 export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   return (
     <span
@@ -50,11 +39,6 @@ export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   );
 }
 
-/** The owning issue's priority, as the coloured tag the board and the issue header use; a row
- *  whose issue has none, and every row with no issue at all, wears nothing. The tag draws the
- *  level the issue works at. A row has no room for the link the board and the issue page draw
- *  beside an inherited one, so the tag says where it comes from in its name and its tooltip
- *  instead: "P0, from ACME-1" (`inheritedPriorityWords`). */
 export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactNode {
   const { from, level } = priority;
   if (level === null) return null;
@@ -71,8 +55,6 @@ export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactN
   );
 }
 
-/** The ask's urgency, in its own colour and in its own word. A thread has no urgency, so its
- *  row wears no mark at all. */
 export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): ReactNode {
   if (urgency === null) return null;
   const tone = URGENCY_BADGES[urgency];
@@ -86,7 +68,6 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
   );
 }
 
-/** A missing document and a draft both mean nobody has requested approval. */
 export function gateLineWords(approval: ArtifactApproval | null, showScope = true): string {
   return approval === null || approval.state === "draft"
     ? APPROVAL_NOT_REQUESTED_LABEL
@@ -97,7 +78,6 @@ export function gateLineState(state: ArtifactApproval["state"]): string {
   return state === "draft" ? "not_requested" : state;
 }
 
-/** The first step that is not currently approved, or the last when all are approved. */
 export function RowApprovalMark({
   gate,
 }: {

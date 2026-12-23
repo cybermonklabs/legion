@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The project census reads its kinds from the rows: a row with no node, with a node naming no
-// project, or with a node in another project. It reads the other direction too for the three kinds
-// whose rows only their own creates write - an issue, a document and an ask - since the store
-// census reads that direction for a comment and a block already: a live node of one of those kinds
-// that no row stands behind is a node a read limited to its project would answer for an object
-// that is gone. A node the removal of its object stated gone is no finding.
-//
-// Its control is the orphaned class taken out of the census: the three live nodes with no row then
-// read as nothing at all.
 func TestTheProjectCensusNamesALiveNodeWhoseRowIsGone(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -67,13 +58,6 @@ func TestTheProjectCensusNamesALiveNodeWhoseRowIsGone(t *testing.T) {
 	}
 }
 
-// An orphaned node's line names the node by its address as it stands and ends with its cure, which
-// is none in band. A conversation's file belongs to no project and is addressed by its session's
-// id, which the session names, here one holding a quote and a dollar sign: the line names it
-// whole, `artifact <address>: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
-//
-// Its control is the cure taken off the orphaned class's line (orphanedCure): the line then ends
-// at its class.
 func TestAnOrphanedNodesLineNamesItsAddressWhole(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

@@ -15,28 +15,10 @@ import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { MessageBox } from "./MessageBox";
 
-/** One party the chooser offers (R10). */
 interface Party {
   readonly option: MentionOption;
 }
 
-/**
- * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10), in the main column: the chooser of
- * the agent, then the box, which holds the caret once New thread opens. It writes a message to an
- * agent, and nothing else.
- *
- * The chooser shares the reference picker's parties and reads. Wait for both the full agent list
- * and the issue's collaborators so unheld Legion roles are not omitted from the first drawing.
- *
- * The box is this part's own `MessageBox` (`threads-new-thread` in `DISPATCH_WRITING_BOXES`), so
- * `@` offers nothing (R11). It offers Send once an agent is chosen and it holds words. Send writes
- * a root comment of the issue that mentions the chosen party, in the mode a leading `/btw` or
- * `/aside` picks, else Send, whether a live session holds it or it is a role no session holds,
- * as `features/search/new-issue.ts` sends one. Where the chosen live party advertises no delivery
- * mode, or not the mode the words pick, the box says before the send what that send does, from
- * the registry the chooser read (`MessageBox`). `onSent` takes Dispatch's answer, which the view
- * opens the new thread from.
- */
 export function NewThread({
   issueKey,
   onSent,
@@ -62,7 +44,6 @@ export function NewThread({
     ];
   }, [collaborators.data, live.agents, live.current, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
-  // The filter keeps a party whose title or detail holds its words, in any case (R10).
   const needle = filter.trim().toLocaleLowerCase();
 
   return (

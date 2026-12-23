@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
@@ -26,29 +27,26 @@ import { useRowNames } from "./ThreadList";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
 
-/** A comment of a record. */
+function entryControl(
+  record: HTMLElement | null,
+  mark: "data-entry-edit" | "data-entry-reply",
+  id: string | undefined
+): HTMLElement | null {
+  return record?.querySelector<HTMLElement>(`[${mark}="${id}"]`) ?? null;
+}
+
 type Post = CommentWithTrees;
 
-/** One entry of a record where the record draws it: its post, and its depth under the root. */
 interface Placed {
   readonly post: Post;
   readonly depth: number;
 }
 
-/**
- * The entries of `record` in the order an opened record draws them (R9): each reply under the
- * entry it answers, after that entry's earlier replies, at one depth more, to every depth the
- * record holds. A reply that answers an entry the record does not hold - a record a reply with a
- * quote begins, whose root answers its post - stands under the root. An ask's root is the ask
- * itself, which the record draws apart, so its replies start at depth 1 under it.
- */
 function placedEntries(record: ThreadRecord): readonly Placed[] {
   const rootId = record.root.id;
   const ids = new Set([rootId, ...record.replies.map((post) => post.id)]);
   const children = new Map<string, Post[]>();
   for (const post of record.replies) {
-    // A comment answers its `answers`, which the server keeps beside the thread's head in
-    // `reply_to`.
     const parent = post.answers;
     const under = parent !== null && parent !== undefined && ids.has(parent) ? parent : rootId;
     children.set(under, [...(children.get(under) ?? []), post]);
@@ -65,11 +63,6 @@ function placedEntries(record: ThreadRecord): readonly Placed[] {
   return placed;
 }
 
-/** The one mention of the thread's root, where the thread is an agent thread (R9,
- *  `agentThreadOf`), which every reply in it names beside its draft, as Dashboard's thread item
- *  and the Inbox address one: a reply under an agent's answer, which mentions nobody, too. A
- *  record a reply with a quote begins reads its thread's root among the records the view holds.
- *  An ask's thread is no agent thread. */
 function threadMention(
   record: ThreadRecord,
   thread: readonly ThreadRecord[]
@@ -81,44 +74,8 @@ function threadMention(
   return root === undefined ? undefined : agentThreadOf(root);
 }
 
-/** The box a reader opened in the record: a reply under an entry, or the reader's own comment
- *  open to edit. One stands open at a time (R9). */
 type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
-/**
- * The opened record (dispatch://INFRA-5704/spec#b-r-open, R9), in the main column: its kind as
- * its row names it, the words a record on text quotes above its root and the link to its node
- * where a view draws that node (R8, `nodeLink`), then each entry whole in R9's order
- * (`placedEntries`), siblings at their depths, then the box at its foot.
- *
- * An ask is drawn by the ask body (`DashboardAskBody`, `rowText` as its renderer and its thread
- * read from `ask-body/ask-writes.ts`) in the new page's palette (`palette="page"`), as Dashboard
- * on the new page draws one (`dashboard/WaitingList.tsx`), then its replies from its thread in
- * the `asks?thread=1` page. While the ask is open the ask body's answer box is the record's one
- * box at rest, and no box stands at its foot or under the ask itself.
- *
- * The box at the foot writes a reply to the record's root. A reply control opens a box under its
- * entry, which writes a reply to that entry and goes when it sends or the reader leaves it, and
- * Edit opens the reader's own comment in an editor in its words' place. One such box is open at a
- * time, so opening one closes the other, and the draft of the one that goes is kept under its send
- * name as the box keeps it (`CommentBox`).
- *
- * The read mark: once the record's newest entry has stood on screen for a second, the page marks
- * the thread read through that entry's time (`useMarkThreadRead`, with the issue as owner and the
- * server's thread id). Nothing else in Threads writes a mark, and a row drawn writes none. A row
- * the reader pressed far down the list leaves the page scrolled past the top of the main column,
- * where the record stands, so the record is brought into view as it opens: its entries stand on
- * screen, and the newest of them can dwell (R9).
- *
- * Escape with the caret in a box takes the caret out of it, and the record and the box's words
- * stay (R12): the page's Escape that closes the record waits for the next press, with no caret in
- * a box (`ThreadsView`). A box that goes on Escape, one under an entry, goes as it does.
- *
- * `thread` is every record the view holds of the record's thread on the server, which a record a
- * reply with a quote begins reads its thread's root from. `focus` is the entry the address the
- * record opened at focuses, a comment the address named (R12), which the record focuses as it
- * opens.
- */
 export function OpenedRecord({
   addressActs,
   focus,
@@ -137,16 +94,12 @@ export function OpenedRecord({
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
-  // The record reads the following's acts after its layout watch has started, before focusing
-  // or scrolling on mount; see the module doc of `components/focus-place.ts`.
   useEffect(() => {
     if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
   }, [addressActs]);
   const closed = issue.closed_at !== null;
-  // The record's newest write, which the read mark reads through (R9): an entry, or an ask's
-  // answer or resolution, which the ask's own entry draws.
   const newest = record.writes.reduce(
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),
     record.writes[0] ?? { at: record.lastActivity, author: record.root.author, id: record.root.id }
@@ -159,13 +112,30 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
+  const replyClosed = useRef(false);
+  const replyBoxLeft = useFocusHandOff(
+    (left) => entryControl(article.current, "data-entry-reply", left.dataset.threadBox),
+    replyClosed
+  );
+  const leaveReply = (byReader: boolean) => {
+    replyClosed.current = byReader;
+    leave();
+  };
+  const editClosed = useRef(false);
+  const editBoxLeft = useFocusHandOff((left) => {
+    const id = left.dataset.threadEdit;
+    return (
+      entryControl(article.current, "data-entry-edit", id) ??
+      entryControl(article.current, "data-entry-reply", id)
+    );
+  }, editClosed);
+  const leaveEdit = (byReader: boolean) => {
+    editClosed.current = byReader;
+    leave();
+  };
   const askOpen = record.kind === "ask" && record.root.state === "open";
   const mention = threadMention(record, thread);
   const link = nodeLink(record, issue.key);
-  // Quote reply (`threads/quote-reply.ts`): an entry's words and a settled ask's
-  // record quote into the box at the record's foot, while no reply of it is out; an open ask's
-  // entries quote into the ask body's answer box, the record's one box at rest, as its question
-  // and options do.
   const footKey = useMemo<MutationKey>(() => ["threads-reply", record.id, "foot"], [record.id]);
   const { sending: footSending } = useSending(footKey);
   const quoteInstance = useId();
@@ -184,19 +154,19 @@ export function OpenedRecord({
       : null
   );
 
-  /** The box a reply control opens under `post`, at one depth more than it. */
   const replyBox = (post: Post, depth: number): ReactNode => (
     <li
       className={`min-w-0 ${ENTRY_INDENT}`}
       data-thread-box={post.id}
       key={`box-${post.id}`}
+      ref={replyBoxLeft}
       style={depthStyle(depth + 1)}
       {...authorText}
     >
       <CommentBox
         closed={closed}
         issueKey={issue.key}
-        onLeave={leave}
+        onLeave={leaveReply}
         parent={post}
         parentKind="comment"
         sendKey={["threads-reply", record.id, post.id]}
@@ -215,13 +185,13 @@ export function OpenedRecord({
         {...(editing
           ? {
               edit: (
-                <div {...authorText}>
+                <div {...authorText} data-thread-edit={post.id} ref={editBoxLeft}>
                   <CommentEditBox
                     body={post.body}
                     id={post.id}
                     inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
                     issueKey={issue.key}
-                    onLeave={leave}
+                    onLeave={leaveEdit}
                   />
                 </div>
               ),
@@ -257,14 +227,15 @@ export function OpenedRecord({
       className="min-w-0 space-y-3"
       data-thread-record={record.id}
       onKeyDown={(event) => {
-        // A `MentionComposer` box takes Escape on its own form and marks it handled, so the
-        // page's keys never hear it: the record takes the caret out here, and marks the press
-        // handled so the page's Escape does not close the record on it as well. A field holds
-        // the caret where it takes typed text as the page's keys read it (`takesText`), so
-        // Escape on a checkbox or a button is the page's.
         if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
         event.preventDefault();
+        if (
+          open?.kind === "reply" &&
+          event.target.closest(`[data-thread-box="${open.id}"]`) !== null
+        ) {
+          return;
+        }
         event.target.blur();
       }}
       ref={article}
@@ -278,8 +249,8 @@ export function OpenedRecord({
           data-thread-quote=""
           {...authorText}
         >
-          {/* The words quoted are the document's or the post's own, drawn as they stand. */}
-          {/* anchor-quote */}
+          {}
+          {}
           {record.quote}
         </blockquote>
       ) : null}
@@ -307,6 +278,7 @@ export function OpenedRecord({
               <p className="flex gap-2 text-xs">
                 <button
                   className={ENTRY_CONTROL}
+                  data-entry-reply={record.root.id}
                   onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
                   type="button"
                   {...pageChrome}
@@ -322,13 +294,14 @@ export function OpenedRecord({
           <li
             className={`min-w-0 ${ENTRY_INDENT}`}
             data-thread-box={record.root.id}
+            ref={replyBoxLeft}
             style={depthStyle(1)}
             {...authorText}
           >
             <CommentBox
               closed={closed}
               issueKey={issue.key}
-              onLeave={leave}
+              onLeave={leaveReply}
               parent={record.root}
               parentKind="ask"
               sendKey={["threads-reply", record.id, record.root.id]}

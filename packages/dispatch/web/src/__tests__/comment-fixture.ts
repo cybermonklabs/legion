@@ -9,18 +9,6 @@ import type { Comment, CommentWithTrees, MessageRead, MessageWithTrees } from ".
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 
-/**
- * The fields the server writes on every comment that a fixture has no value of its own for: the
- * empty mention and delivery arrays it serializes on each one, the two marks a comment carries
- * once its author corrected it (`deleted_at`, `deleted_by`), and the five a comment carries
- * only when it is something more than a comment on an issue - the comment a reply answers
- * (`answers`), the block of it (`reply_block`), the project document a comment of a document
- * with no issue belongs to (`artifact_id`, which the comment's own anchor does not fill), and the
- * session and the broadcast of a post of a direct conversation (`direct_session_id`,
- * `broadcast_id`).
- *
- * Spread it over a fixture, not under it, when the fixture sets one of them itself.
- */
 export function commentDeliveryFields(): Pick<
   Comment,
   | "answers"
@@ -46,13 +34,6 @@ export function commentDeliveryFields(): Pick<
   };
 }
 
-/**
- * `comments` as one page of the paged comments route answers them, every thread on it (`before`
- * null, nothing remaining): each comment that answers no comment and no ask, with every comment
- * whose chain of `reply_to` leads to it, oldest first, the newest activity - its newest
- * `created_at` - first, as the route orders them. A comment on an ask is in no thread: the
- * route leaves it to the asks read.
- */
 export function commentThreadPage(comments: readonly Comment[]): CommentThreadPage {
   const byId = new Map(comments.map((row) => [row.id, row]));
   const threads = new Map<string, { comment: Comment; replies: Comment[] }>();
@@ -83,14 +64,6 @@ export function commentThreadPage(comments: readonly Comment[]): CommentThreadPa
   return { before: null, remaining: 0, threads: rows };
 }
 
-/**
- * A message as release 1 answers it among the comments, the comment with the same id: the
- * root's target is the root's one mention, a message to a session on no issue is a post of that
- * session's direct conversation (`direct_session_id`), a reply names the root in `reply_to` and
- * the message it answered in `answers`, and each delivery attempt names the root's target. For a
- * fixture captured from, or written for, the message routes of the build before release 1,
- * whose threads release 1's comment routes answer in this shape.
- */
 export function movedMessage(
   message: MessageWithTrees,
   root: MessageWithTrees = message
@@ -146,8 +119,6 @@ export function movedMessage(
   };
 }
 
-/** A captured page of message threads as release 1's comment pages answer the same threads, each
- *  message the comment with its id (`movedMessage`). */
 export function movedThreadPage(page: MessageThreadPage): CommentThreadPage {
   return {
     before: page.before,
@@ -160,8 +131,6 @@ export function movedThreadPage(page: MessageThreadPage): CommentThreadPage {
   };
 }
 
-/** Message threads as release 1's comment list of the issue holds them: each root, then its
- *  replies, each the comment with its id (`movedMessage`). */
 export function movedThreads(threads: readonly MessageRead[]): CommentWithTrees[] {
   return threads.flatMap((read) => [
     movedMessage(read.message),
@@ -169,10 +138,6 @@ export function movedThreads(threads: readonly MessageRead[]): CommentWithTrees[
   ]);
 }
 
-/** A session's conversation as release 1's `GET /agents/{id}/comments` answers it, from the
- *  message read the build before it answered (`listAgentMessages`): the root post with its own
- *  fields at top level and each reply under it, each message the comment with its id
- *  (`movedMessage`), its send key kept. */
 export function agentRow(read: AgentConversationRead): AgentCommentRow {
   const root = read.message;
   return {

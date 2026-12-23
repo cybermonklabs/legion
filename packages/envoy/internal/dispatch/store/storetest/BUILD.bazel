@@ -1,4 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "storetest",
@@ -93,4 +96,14 @@ go_test(
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["moved_posts.go"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store/postmirror:__pkg__",
+        "//tests/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )

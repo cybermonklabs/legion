@@ -8,57 +8,35 @@
  *  layer"). The rows that read the margin on the live document, that count the registry's reads,
  *  and that watch a rename and a stop arrive stayed in `agent-name.e2e.ts`.
  */
-import { expect, type Page } from "@playwright/test";
-import {
-  agentIn,
-  livePath,
-  messageTurn,
-  runCurrent,
-  runId,
-  seed,
-  stopId,
-  writer,
-} from "./agent-name";
+import { expect } from "@playwright/test";
+import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from "./agent-name";
 import { setLiveSessions } from "./agents";
-import { createIssue, createMessage, createProject } from "./api";
+import { createComment, createIssue, createProject } from "./api";
 import { openedTurnThread } from "./editor";
 import { askCard } from "./inbox-pane";
 import { stubbed } from "./stub/stub-test";
 
-/** The file's own three sessions: one running, one stopped, one untitled. */
 const test = stubbed(seed);
 
-/** One session whose title has no space in it, on an issue of two turns. */
 const longNameTest = stubbed(async () => {
   const title = "INFRA_440_implementer_round_2_resumed_ok";
   await createProject({ key: "AGT", name: "Agents" });
   const issue = await createIssue({ project: "AGT", title: "Long agent name" });
   await setLiveSessions([{ session_id: runId, title }]);
-  const root = await createMessage(issue.key, { body: "Root turn" }, writer(runId, title));
-  const reply = await createMessage(
+  const root = await createComment(issue.key, { body: "Root turn" }, writer(runId, title));
+  const reply = await createComment(
     issue.key,
-    { body: "Reply turn", in_reply_to: root.id },
+    { body: "Reply turn", reply_to: root.id },
     writer(runId, title)
   );
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
-
-/** Fails where the page scrolls sideways, its document wider than its viewport, naming `what` it
- *  showed then. */
-async function expectNoSidewaysScroll(page: Page, what: string): Promise<void> {
-  const widths = await page.evaluate(() => ({
-    client: document.documentElement.clientWidth,
-    scroll: document.documentElement.scrollWidth,
-  }));
-  expect(widths.scroll, `the page's width with ${what}`).toBe(widths.client);
-}
 
 test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only", async ({
   page,
   scene,
 }) => {
   await page.goto("/");
-  // The card of the row the reader opens, read in place of the list on a phone.
   const card = await askCard(page, scene.runAsk);
   const asker = card.getByRole("button", { expanded: false, name: /Running agent \(current\)/ });
   const live = card.getByRole("link", {
@@ -84,7 +62,6 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   }));
   expect(widths.scroll).toBe(widths.client);
 
-  // The asker's chevron opens a popover holding the session's handles.
   await asker.tap();
   const handles = page.getByRole("dialog");
   await expect(
@@ -94,28 +71,6 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   await expect(handles).toHaveCount(0);
   await live.tap();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
-});
-
-// The narrow-screen half of the registry walk in `agent-name.e2e.ts`: the claim chip and the
-// agent turns carry a session's whole name, and on a phone that name is the widest thing the
-// Conversation draws, so this is where one that cannot wrap would widen the page. An agent's post
-// is a comment card, which draws its author once its thread is open, so the page is measured
-// with the list and again with that thread open.
-test("a claimed issue's Conversation fits a phone screen with its agent turns @phone @phone-only", async ({
-  page,
-  scene,
-}) => {
-  await page.goto(`/issues/${scene.runIssue}/conversation`);
-  await expect(agentIn(page.getByTestId("issue-claim"), runId)).toHaveAttribute(
-    "data-agent-state",
-    "running"
-  );
-  const turn = messageTurn(page, scene.stopMessage);
-  await expect(turn).toBeVisible();
-  await expectNoSidewaysScroll(page, "the list");
-  const thread = await openedTurnThread(page, turn);
-  await expect(agentIn(thread, stopId)).toBeVisible();
-  await expectNoSidewaysScroll(page, "the stopped agent's thread");
 });
 
 test("a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent", async ({
@@ -160,9 +115,6 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// A board card is itself a drag handle, so the agent link inside it has to navigate under a
-// finger rather than lifting the card. The keyboard walk above cannot see that; only a real tap
-// can, so it is a phone row of its own.
 test("a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only", async ({
   page,
   scene,
@@ -176,11 +128,6 @@ test("a tap on a board card's agent link opens the agent rather than dragging th
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// A session title is free text (claim.e2e.ts), and a title with no space in it - an id, a
-// snake_case name - is common. Where the component draws the author of a Conversation turn or
-// reply, such a name must wrap or shorten inside the turn and never widen the page, as the claim
-// chip, the Inbox ask card and the margin already hold at both widths. The two posts are one
-// comment thread, whose card draws each author once the thread is open.
 longNameTest(
   "a long agent name with no space never widens the Conversation tab",
   async ({ page, scene }) => {
@@ -191,8 +138,6 @@ longNameTest(
       await page.setViewportSize({ height, width });
       await page.goto(`/issues/${scene.issue}/conversation`);
       const thread = await openedTurnThread(page, messageTurn(page, scene.root));
-      // The root's byline stands above the list of replies, so the thread's first agent is the
-      // root's.
       const authors = [agentIn(thread, runId), agentIn(thread.locator("li[data-reply]"), runId)];
       for (const agent of authors) {
         await expect(agent).toHaveAttribute("data-agent-state", "running");

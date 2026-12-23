@@ -177,8 +177,7 @@ func verifyThreadWalk(t *testing.T, h http.Handler, target, route, filter string
 	checkThreadPage(t, route, pageJSON(t, h, target, filter+"&limit=1"), []expectedThread{moved}, 44)
 }
 
-// The message list holds every unanchored comment of its issue outside an ask's thread, since a
-// message route's post is a comment, so the message walk reads an issue of its own.
+// If this test fails because it is brittle, delete it.
 func TestThreadPagesWalkEveryThreadOnceNewestActivityFirst(t *testing.T) {
 	t.Parallel()
 	h, db := newTestHandlerWithStore(t)
@@ -274,8 +273,6 @@ func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T
 	requirePageIDs(t, h, target, "comments", "&person=in", 2, quoted, anchored, answered, person)
 }
 
-// Each route's threads are on an issue of their own: the message list holds every unanchored
-// comment of its issue outside an ask's thread, so the comment threads would be among them.
 func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {
 	t.Parallel()
 	h, db := newTestHandlerWithStore(t)
@@ -391,8 +388,6 @@ func threadListRows(t *testing.T, h http.Handler, target, route string) map[stri
 	return byID
 }
 
-// seedPageMessage writes a base build's message as the base writes it: a targeted one with its
-// first attempt, whose mode the comment the mirror carries it to takes for its one mention.
 func seedPageMessage(t *testing.T, db *store.Store, key string, author model.Actor, parent, target *string, n int) string {
 	t.Helper()
 	var id string
@@ -450,10 +445,6 @@ func declinePageAsk(t *testing.T, h http.Handler, id string) {
 	}
 }
 
-// setAskActivity moves the time of the ask's current answer or resolution, as column names, to
-// at. The page reads the answer off the ask's node (R3), so the move is written as the decisions
-// step's catch-up states a write (settleAskAsTheCatchUp): the ask's whole answer state as its row
-// holds it, with that one time moved, on its node and its row both.
 func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Time) {
 	t.Helper()
 	var state string
@@ -503,7 +494,6 @@ func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {
 	setAskActivity(t, db, want[0].id, "answer", firstAnswer)
 	want[0].at = firstAnswer.Format(walkTimeLayout)
 	declinePageAsk(t, h, want[1].id)
-	// PostgreSQL rounds this timestamp if the cast sees its seventh digit.
 	declineAt := fixtureTime(54).Add(900 * time.Nanosecond)
 	setAskActivity(t, db, want[1].id, "resolution", declineAt)
 	want[1].at = fixtureTime(54).Format(walkTimeLayout)

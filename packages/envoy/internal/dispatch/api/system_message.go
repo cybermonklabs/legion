@@ -11,21 +11,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// postSystemMessage posts message as a comment on its issue under its own id, written by actor, a
-// system actor of Dispatch's own (Background.PostSystemMessage), and answers the comment's id. It
-// is the write by which an issue write leaves a comment (queueIssueCommentAs), under the issue's
-// owner lock, so the comment, its blocks, its references and its comment.created event are written
-// as every comment an issue write leaves is. A system actor's event notifies nobody
-// (events.Broker.Notify), so the comment wakes no route, the issue's role among them: it is read on
-// the issue, in its history, and by the sessions that follow the issue's topic. An actor of any
-// other kind is refused, since this write checks no credential: a person or a session posts
-// through a route.
-//
-// The caller names the id, so a post made again - by a process that died between the post and its
-// own record of it, or by two processes at once - writes no second comment: a comment already
-// stored under that id by this actor on this issue is answered as posted, whether this call found
-// it first or lost the insert to it. One stored under that id by anyone else, or on another issue,
-// is refused.
 func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 	if actor.Kind != "system" || actor.ID == "" {
 		return "", fmt.Errorf("a system message's author must be a system actor, not %q %q", actor.Kind, actor.ID)
@@ -48,8 +33,6 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 	return message.ID, nil
 }
 
-// writeSystemComment writes message as actor's comment on its issue under the message's id, in a
-// transaction of its own that holds the issue's owner lock, and publishes its event.
 func (s *server) writeSystemComment(ctx context.Context, actor model.Actor, message model.SystemMessage) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -73,8 +56,6 @@ func (s *server) writeSystemComment(ctx context.Context, actor model.Actor, mess
 	return nil
 }
 
-// systemCommentPosted reports whether actor already posted message, by its id, on its issue, and
-// refuses a comment under that id that is not that post.
 func (s *server) systemCommentPosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
 	var issue *string
 	var kind, id string

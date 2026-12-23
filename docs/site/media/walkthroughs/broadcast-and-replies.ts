@@ -1,6 +1,3 @@
-// Broadcasting one message to several agents from the Agents page, and watching their replies
-// arrive on the broadcast's page. Rebuild it with the command in docs/site/media/README.md. Each
-// narration line was written to its measured clip and starts at the cue it names.
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
@@ -8,14 +5,11 @@ import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } fr
 import { linger, pointTo, type Walkthrough } from "../recording";
 
 const MESSAGE = "Rebase on main before the release cut, and reply when you are done.";
-/** The three agents on the build machine, in the order the page lists them and they are ticked,
- *  and how each answers. All three advertise Send. */
 const RECIPIENTS = [
   { reply: "Rebased, and fixed two conflicts in the cart spec.", title: "Tester" },
   { reply: "Rebased; the checkout tests still pass.", title: "Planner" },
   { reply: "Nothing to rebase: I only read the logs.", title: "Observer" },
 ] as const;
-/** The workspace's own broadcast, which the Planner has answered, and the other two replies. */
 const EARLIER_REPLIES = {
   Observer: "Stood down; nothing was running.",
   Tester: "Stopped after the checkout suite: 41 passed.",
@@ -31,8 +25,6 @@ const sessionOf = (title: string) => {
   return { id, kind: "session" as const, origin: { session_title: title } };
 };
 
-/** The e2e workspace, with every recipient of its broadcast answered, so the video can open on a
- *  finished broadcast. */
 async function seed(): Promise<Seeded> {
   const workspace = await seedDispatchWorkspace();
   const api = await dispatchApi();
@@ -71,8 +63,6 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         await expect(card(page, "Tester")).toContainText(EARLIER_REPLIES.Tester);
       },
       act: async (page) => {
-        // The pointer goes to the broadcast as the line says one message went out, and to its
-        // count of replies as it says they came back; the clip ends just after the line.
         await linger(page, 0.1);
         await pointTo(page, page.getByRole("heading", { name: "Broadcast to 3 agents" }));
         await linger(page, 0.6);
@@ -98,9 +88,6 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         }
       },
       act: async (page, _seeded, cue) => {
-        // The line names the page as it opens, and the filter as the pointer sets it: the row's
-        // one Filter, named "Filter" with no narrowing on and "Filter · N" with N on, opens the
-        // panel that holds the machine control.
         const filter = page.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
         await pointTo(page, filter);
         await filter.click();
@@ -110,21 +97,17 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         const host = page.getByRole("option", { exact: true, name: "build-host" });
         await pointTo(page, host);
         await host.click();
-        // Escape closes the machine's list, then the panel, and the list under them shows.
         await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
         await expect(filter).toHaveText("Filter · 1");
         await expect(page.getByText("3 matching", { exact: true })).toBeVisible();
-        // Once the list narrows, the pointer goes straight to the select-all box, which sits
-        // beside the count of agents, with no hold: the page is still there, so a pause is dead
-        // air.
         const all = page.getByRole("checkbox", { name: "Select all matching agents" });
         await pointTo(page, all);
         await all.check();
         cue("select");
         await expect(page.getByText("3 of 3 matching selected", { exact: true })).toBeVisible();
         const composer = page.getByRole("region", { name: "Broadcast" });
-        // A message with no leading command goes as Send, so there is no mode to pick.
+
         await linger(page, 1.65);
         const message = composer.getByRole("textbox", { name: "Broadcast message" });
         await pointTo(page, message);
@@ -134,8 +117,6 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         cue("send");
         const send = composer.getByRole("button", { name: "Send to 3" });
         await pointTo(page, send);
-        // The click lands as the line ends, and ends the clip: the next section opens on the
-        // broadcast's page, loaded, rather than on its loading skeleton.
         await linger(page, 1.25);
         await send.click();
       },
@@ -165,7 +146,6 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         const api = await dispatchApi();
         const recipients = (await api.getBroadcast(seeded.sent)).recipients ?? [];
         await pointTo(page, card(page, "Tester").getByText("Sent to Tester (Send)"));
-        // The first reply is sent as the line ends.
         await linger(page, 1.35);
         for (const [index, { reply, title }] of RECIPIENTS.entries()) {
           const recipient = recipients.find((one) => one.session_id === sessionOf(title).id);
@@ -176,10 +156,8 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
             { attempt: 1, body: reply },
             sessionOf(title)
           );
-          // The open page hears the reply through its live socket's events view; nothing reloads it.
           await expect(card(page, title)).toContainText(reply);
           await expect(answered(page, index + 1)).toBeVisible();
-          // The pointer follows each reply but the last, which lands as the line ends.
           if (index < RECIPIENTS.length - 1) {
             await pointTo(page, card(page, title).getByText(reply));
             await linger(page, 0.8);
@@ -187,7 +165,6 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         }
         await pointTo(page, answered(page, 3));
         cue("all");
-        // The clip ends just after the line.
         await linger(page, 1.85);
       },
     },

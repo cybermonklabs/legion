@@ -17,25 +17,18 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptDeliveryKind is one kind of post whose delivery Dispatch's API publishes for a role
-// (publishForRole, internal/dispatch/api): the post's kind as the copy's source event id
-// names it (listenerwire.DispatchPost), and what an attempt's session_id holds while it names no
-// session - null on comment_deliveries, the empty string on message_deliveries.
 type keptDeliveryKind struct {
 	post     string
 	unpinned string
 }
 
-// keptDeliveryKinds is both kinds of post a role publish delivers.
 var keptDeliveryKinds = []keptDeliveryKind{
 	{post: listenerwire.DispatchPostComment, unpinned: sqlNull},
 	{post: listenerwire.DispatchPostMessage, unpinned: ""},
 }
 
-// sqlNull is how a roleAttempt spells a column that holds SQL null.
 const sqlNull = "<null>"
 
-// columnValue is value as a statement's argument: SQL null for sqlNull.
 func columnValue(value string) *string {
 	if value == sqlNull {
 		return nil
@@ -43,7 +36,6 @@ func columnValue(value string) *string {
 	return &value
 }
 
-// columnText is a nullable column as a roleAttempt spells it: sqlNull for SQL null.
 func columnText(value *string) string {
 	if value == nil {
 		return sqlNull
@@ -51,9 +43,6 @@ func columnText(value *string) string {
 	return *value
 }
 
-// roleAttempt is one delivery attempt of a post to role:<role>, as a test seeds it and reads it
-// back: its number, its mode, the session it names, the envelope it records, its state and its
-// error, each nullable column sqlNull where it holds SQL null.
 type roleAttempt struct {
 	attempt  int
 	delivery string
@@ -63,22 +52,15 @@ type roleAttempt struct {
 	failure  string
 }
 
-// expiredAttempt is attempt as settleKeptDelivery leaves it for a notice whose copy's forward may
-// not have reached a holder: failed with model.KeptDeliveryExpiredError(false) and its envelope
-// cleared, the rest as it stood.
 func expiredAttempt(attempt roleAttempt) roleAttempt {
 	return expiredAttemptWith(attempt, model.KeptDeliveryExpiredError(false))
 }
 
-// expiredAttemptWith is attempt as settleKeptDelivery leaves it: failed with failure and its
-// envelope cleared, the rest as it stood.
 func expiredAttemptWith(attempt roleAttempt, failure string) roleAttempt {
 	attempt.state, attempt.failure, attempt.envelope = model.DeliveryStateFailed, failure, sqlNull
 	return attempt
 }
 
-// seedRolePost writes a post of kind on issue T-1 for role - a person's comment that mentions the
-// role, or message to it - and answers it as the copy of its delivery names it.
 func seedRolePost(t *testing.T, database *store.Store, kind, role string) listenerwire.DispatchPost {
 	t.Helper()
 	if kind == listenerwire.DispatchPostComment {
@@ -94,9 +76,6 @@ func seedRolePost(t *testing.T, database *store.Store, kind, role string) listen
 	return listenerwire.DispatchPost{Kind: kind, ID: id}
 }
 
-// deliveryTable is the table post's attempts are seeded and read on, and the column that names
-// the post in it: a message's as the release before wrote them, which the mirror keeps equal to
-// its comment's.
 func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	if post.Kind == listenerwire.DispatchPostMessage {
 		return "message_deliveries", "message_id"
@@ -104,13 +83,8 @@ func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	return "comment_deliveries", "comment_id"
 }
 
-// receiptType is the type of the receipt each attempt of a post gets: a message of the release
-// before is the comment with its id, whose attempts the relay records, so its receipts are
-// comment.delivery too, naming the post as comment_id.
 const receiptType = "comment.delivery"
 
-// seedRoleAttempts records attempts of post's delivery to role:<role> as the API leaves each once
-// its send settled, a comment's beside the mention row its attempts are opened under.
 func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role string, attempts ...roleAttempt) {
 	t.Helper()
 	ctx := context.Background()
@@ -142,7 +116,6 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 	}
 }
 
-// roleAttempts is every attempt of post's delivery, by attempt.
 func roleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []roleAttempt {
 	t.Helper()
 	table, column := deliveryTable(post)
@@ -169,12 +142,6 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 	return found
 }
 
-// keepDelivery stores on role's kept lane the copy of Dispatch's delivery of post that the
-// listener's publish route keeps for the role's first holder (cmd/listener/api.go, the publish
-// route, and bus.KeptCopyDispatchDelivery): source dispatch, no role mark, a dedupe key under the
-// route's prefix (bus.PublishDedupePrefix), and post written into its source_event_id
-// (bus.DispatchPostEventID). It answers the copy as the stream holds it, whose envelope's event id
-// is the envelope_id publishForRole records on every attempt the copy carries.
 func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) bus.StoredMessage {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
@@ -183,8 +150,6 @@ func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.Dis
 	return keepCopy(t, rig, role, item)
 }
 
-// keepCopy stores item on role's kept lane under the message id the listener keeps it under
-// (bus.KeptMsgID), and answers the copy as the stream holds it.
 func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) bus.StoredMessage {
 	t.Helper()
 	data, err := json.Marshal(item)
@@ -202,7 +167,6 @@ func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) 
 	return stored
 }
 
-// deliveryReceipts is every receipt of post's attempts the event log holds, oldest first.
 func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []model.Event {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -235,7 +199,6 @@ func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.Dis
 	return found
 }
 
-// deliveryReceiptCount is how many delivery receipts of any post the event log holds.
 func deliveryReceiptCount(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -246,8 +209,6 @@ func deliveryReceiptCount(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// expiredReceipt is the payload of the receipt settleKeptDelivery appends for attempt of post: the
-// one the API writes for a failed attempt to role:<role> that names no session, with failure.
 func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, failure string) any {
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
@@ -255,16 +216,11 @@ func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAtt
 	}
 }
 
-// receiptAttempt is the attempt a delivery receipt reports.
 func receiptAttempt(receipt model.Event) int {
 	payload, _ := receipt.Payload.(model.CommentDeliveryEventPayload)
 	return payload.Attempt
 }
 
-// checkExpiredReceipts fails t unless receipts are one for each attempt of settled, which runs in
-// attempt order: each on issue T-1, the post's owner, written by the outbox's own system actor
-// (graphWriter), notifying nobody, and reporting its attempt as settleKeptDelivery settled it,
-// failed with failure (expiredReceipt).
 func checkExpiredReceipts(t *testing.T, receipts []model.Event, post listenerwire.DispatchPost, role string, settled []roleAttempt, failure string) {
 	t.Helper()
 	if len(receipts) != len(settled) {
@@ -282,7 +238,6 @@ func checkExpiredReceipts(t *testing.T, receipts []model.Event, post listenerwir
 	}
 }
 
-// receiptIDs is the ids of receipts, in their order.
 func receiptIDs(receipts []model.Event) []int64 {
 	ids := make([]int64, 0, len(receipts))
 	for _, receipt := range receipts {
@@ -291,10 +246,6 @@ func receiptIDs(receipts []model.Event) []int64 {
 	return ids
 }
 
-// publishedReceipts is the ids of the events of receiptType subscription was handed so far, in the
-// order they were published. The expiry pass publishes what a record appended once its
-// transaction has committed, before the pass returns (inHolderTransaction), so a read made after
-// the pass misses none of them.
 func publishedReceipts(subscription <-chan model.Event, receiptType string) []int64 {
 	var ids []int64
 	for {
@@ -312,16 +263,11 @@ func publishedReceipts(subscription <-chan model.Event, receiptType string) []in
 	}
 }
 
-// checkKeptDeliverySettled fails t unless post's attempts read want and its receipts are one for
-// each attempt of settled (checkExpiredReceipts), every one of them published to subscription,
-// and no other receipt of their type, for a notice whose copy's forward may not have reached a
-// holder.
 func checkKeptDeliverySettled(t *testing.T, rig *roleRig, subscription <-chan model.Event, post listenerwire.DispatchPost, role string, want, settled []roleAttempt) {
 	t.Helper()
 	checkKeptDeliverySettledWith(t, rig, subscription, post, role, want, settled, model.KeptDeliveryExpiredError(false))
 }
 
-// checkKeptDeliverySettledWith is checkKeptDeliverySettled for receipts that say failure.
 func checkKeptDeliverySettledWith(t *testing.T, rig *roleRig, subscription <-chan model.Event, post listenerwire.DispatchPost, role string, want, settled []roleAttempt, failure string) {
 	t.Helper()
 	if got := roleAttempts(t, rig.database, post); !slices.Equal(got, want) {
@@ -334,7 +280,6 @@ func checkKeptDeliverySettledWith(t *testing.T, rig *roleRig, subscription <-cha
 	}
 }
 
-// lastNotice is the stream sequence of the last expiry notice the stream holds on subject.
 func lastNotice(t *testing.T, rig *roleRig, subject string) uint64 {
 	t.Helper()
 	stored, err := rig.client.LastStoredMessage(context.Background(), subject)
@@ -344,7 +289,6 @@ func lastNotice(t *testing.T, rig *roleRig, subject string) uint64 {
 	return stored.Sequence
 }
 
-// copyExpiryCount is how many outbox_role_copy_expiries rows the outbox recorded, of any event.
 func copyExpiryCount(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -354,8 +298,6 @@ func copyExpiryCount(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// passExpiries runs outbox's expiry pass and fails t when the pass reports a failure: every notice
-// these tests store is one a pass records or passes over.
 func passExpiries(t *testing.T, outbox *Outbox) {
 	t.Helper()
 	if _, failed := outbox.passKeptExpiries(context.Background(), unfenced{}); failed {
@@ -363,16 +305,6 @@ func passExpiries(t *testing.T, outbox *Outbox) {
 	}
 }
 
-// A copy the listener's publish route kept of Dispatch's delivery of a post for a role's first
-// holder, whose expiry notice says it ended with no session taking it, settles every attempt of
-// the post that copy carried - queued under the copy's envelope, naming no session - failed with
-// model.KeptDeliveryExpiredError and its envelope cleared, and appends for each the comment.delivery or
-// message.delivery receipt the API writes for a failed attempt, on the post's owner, published
-// once the record has committed. A second attempt that repeated the first's key rode the same
-// copy, and is settled with a receipt of its own. The cursor moves past the notice, nothing is
-// recorded in outbox_role_copy_expiries and nothing is kept again. With the delivery branch taken
-// away, the notice's source event id is no number, it is passed over, and the attempts stay
-// queued.
 func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -421,16 +353,6 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 	}
 }
 
-// A message to a role with no issue that no attempt has brought to a session yet is carried as a
-// post to the role that no session owns (comments.carried_role, no issue, no document and no
-// owner session), which has no owner to lock or to append a receipt on. A notice of the copy the
-// listener kept of its delivery settles its attempt failed, with its envelope cleared, and
-// appends no receipt, as release 1's relay settles such an attempt (settledAttempt.unowned in
-// internal/dispatch/api); the post still has no owner. The cursor moves past that notice, so the
-// next notice on the lane, of an issue message's copy, is read in the same pass and settled with
-// its receipt. With the owner locked and the receipt appended for such a post too, the record of
-// its notice fails ("ownerless event requires session target"), the pass reports a failure, and
-// the cursor stays before it, holding back every later notice.
 func TestAKeptDeliverysExpiryOfACarriedPostNoSessionOwnsSettlesItWithNoReceipt(t *testing.T) {
 	rig := newRoleRig(t)
 	role := "kept-delivery-unowned"
@@ -474,14 +396,6 @@ func TestAKeptDeliverysExpiryOfACarriedPostNoSessionOwnsSettlesItWithNoReceipt(t
 		t.Fatalf("the expiry cursor is %d, want it past both notices, at %d", cursor, notice)
 	}
 }
-
-// A kept delivery's notice settles only the attempts its copy carried that nobody answered. Beside
-// the attempt it settles, four attempts of the same post are left as they are, with no receipt,
-// each the settled one's in every column but the one that tells it apart: one already sent; one
-// still queued with a session pinned, which a holder answered or took; one queued under another
-// copy's envelope; and one already failed. The cursor moves past the notice. With any one of the
-// update's guards taken away - the state, the session, the envelope - its attempt is settled too
-// and given a receipt.
 func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
@@ -496,13 +410,9 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 				state: model.DeliveryStateQueued, failure: sqlNull,
 			}
 			untouched := []roleAttempt{
-				// Sent: the copy reached a holder.
 				{attempt: 2, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull},
-				// Queued with a session pinned: a holder answered it or took it.
 				{attempt: 3, delivery: "steer", session: "ses_kept_holder", envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull},
-				// Queued under the envelope of another copy, which this notice does not name.
 				{attempt: 4, delivery: "steer", session: kind.unpinned, envelope: "another-copy", state: model.DeliveryStateQueued, failure: sqlNull},
-				// Failed already.
 				{attempt: 5, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
 			}
 			seedRoleAttempts(t, rig.database, post, role, append([]roleAttempt{carried}, untouched...)...)
@@ -523,15 +433,6 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 	}
 }
 
-// One kept delivery's notice read more than once settles the copy's attempt once, with one
-// receipt: two stores of it that fell outside the stream's duplicate window, here under two
-// message ids, read in one pass; a store under the copy's own message id (bus.KeptExpiryMsgID) by
-// a walk that took the first one's claim over, which the stream already holds; and both notices
-// read again from the stream's start once the cursor names a stream created again since, at a
-// sequence past every notice this stream holds (keptExpiryStart). Each later read finds the
-// attempt failed with its envelope cleared, and settles nothing and appends nothing. With the
-// cursor's set back only naming this stream, the read starts past both notices and the cursor
-// stays where the other stream's left it.
 func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
@@ -596,12 +497,6 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 	}
 }
 
-// A kept delivery's notice that names a post the store does not hold - a comment or a message no
-// row has, under an id in the canonical form a post's takes - is passed over: the pass does not
-// fail, the cursor moves past the notice, no receipt is appended, nothing is recorded, and an
-// attempt of another post recorded under the copy's envelope id is left as it is. With the
-// missing post read as a failure, the pass fails and the cursor stands before the notice, which
-// every later pass reads again.
 func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
@@ -641,21 +536,10 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 	}
 }
 
-// A kept delivery's notice is passed over by the checks it shares with an outbox copy's notice,
-// with only the cursor moved and the attempt its copy carried left queued with no receipt and no
-// end recorded: one whose role is no role name (roles.Valid), stored on that role's own expiry
-// subject and naming the copy that role's kept lane holds; one stored on another role's expiry
-// subject than its own role's; one naming a sequence where its role's kept lane holds the copy of
-// another post's delivery (noticedCopy); and one whose dedupe key is the outbox's while its source
-// event id names a post, a copy of no kind Dispatch answers for (bus.ClassifyKeptCopy), which no
-// reader may take for an outbox copy's and a delivery's alike.
-// With any one of the checks taken away, its notice settles the attempt.
 func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		role string
-		// forge stores the notice of kept, the copy of the post's delivery on role's kept lane,
-		// that the outbox must pass over, and answers the notice's stream sequence.
+		name  string
+		role  string
 		forge func(t *testing.T, rig *roleRig, role string, kept bus.StoredMessage) uint64
 	}{
 		{"its role is no role name", "Not-A-Role", func(t *testing.T, rig *roleRig, role string, kept bus.StoredMessage) uint64 {
@@ -720,9 +604,6 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 	}
 }
 
-// keptDeliveryExpiryRow is one kept_delivery_expiries row as a test reads it: the copy's envelope
-// id, the role it was kept for, the post it delivers by its kind and id, and whether its forward
-// may have reached the role's holder.
 type keptDeliveryExpiryRow struct {
 	envelope string
 	role     string
@@ -731,7 +612,6 @@ type keptDeliveryExpiryRow struct {
 	forward  bool
 }
 
-// keptDeliveryExpiryRows is every row the outbox recorded in kept_delivery_expiries.
 func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryExpiryRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -756,9 +636,6 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	return found
 }
 
-// keptDeliveryEnds is what kept_delivery_expiries holds once end is recorded, in
-// keptDeliveryExpiryRows' order: end itself, and, for a message, which is a moved post, the row of
-// its comment that the mirror records beside it (storetest.MovedPairs).
 func keptDeliveryEnds(end keptDeliveryExpiryRow) []keptDeliveryExpiryRow {
 	if end.kind != listenerwire.DispatchPostMessage {
 		return []keptDeliveryExpiryRow{end}
@@ -767,14 +644,6 @@ func keptDeliveryEnds(end keptDeliveryExpiryRow) []keptDeliveryExpiryRow {
 	twin.kind = listenerwire.DispatchPostComment
 	return []keptDeliveryExpiryRow{twin, end}
 }
-
-// A kept delivery's notice says whether its copy's forward may have reached the role's holder
-// (bus.KeptCopyExpiry.ForwardUnconfirmed), and the attempts it settles say so too, in their error
-// and in their receipts, so a person who presses Retry knows a second copy may follow; a notice
-// that says no such thing settles them with the plain error. Either way every attempt ends
-// settled, and the end of the copy is recorded with the qualifier, a message's on its comment's
-// row too (keptDeliveryEnds). With the qualifier taken away, the two rows' attempts read alike,
-// and the first, whose forward may have reached the holder, fails its error.
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -818,14 +687,6 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 	}
 }
 
-// A kept delivery's notice read before its attempt is recorded queued settles nothing, since the
-// attempt is still pending, and holds nothing back: it records the end of the copy, which the
-// API's transaction reads when it records the attempt (store.ReadKeptDeliveryExpiry) and settles
-// the attempt failed instead of queued, and the cursor moves past it, so the notice behind it,
-// of another post's queued attempt, is settled in the same pass. The record names the role: a
-// read for another role's attempt finds none. With the record taken away, the attempt the notice
-// found pending is recorded queued afterwards and stays queued for good; with the cursor held at
-// the first notice, the second is not settled.
 func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothingBack(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
@@ -880,7 +741,6 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				t.Fatalf("the recorded ends of kept deliveries are %+v, want the early copy's with its forward unconfirmed and the later copy's", ends)
 			}
 
-			// What the API's settle reads under the post's owner lock.
 			ctx := context.Background()
 			tx, err := rig.database.Pool.Begin(ctx)
 			if err != nil {
@@ -899,28 +759,10 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 	}
 }
 
-// A kept delivery's notice stored on one role's expiry subject settles no attempt of another role,
-// whatever post and envelope it names. A forged notice that names the sequence of a copy on its
-// own role's lane beside the envelope id of another role's queued attempt names no copy the lane
-// holds - the copy there is under an envelope of its own (noticedCopy) - and is passed over: it
-// settles nothing, appends no receipt and records no end. A forged frame an edge publisher stores
-// on its own role's lane, carrying the post and the very envelope of another role's queued
-// attempt, is a delivery's copy of that post under that envelope, and its notice settles nothing
-// and appends no receipt either. The store holds no delivery of a message to the forging role, so
-// that notice records no end; a comment that mentions the forging role too is a delivery to it,
-// whose end is recorded under the forging role's own name, which no read for the other role
-// finds, and whose attempt, queued under a copy of its own, is not the envelope the notice names.
-// Either way the real notice of the other role is then recorded and settled as ever: the forged
-// one blocked nothing. With the envelope check taken away, the first forgery records an end of a
-// comment under the forging role; with the target check taken away, the second settles the real
-// attempt; and with the record keyed by the envelope alone, the real notice records nothing.
 func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
-			name string
-			// carriesEnvelope is whether the forged copy on the forging role's lane carries the
-			// envelope of the other role's copy, so that the forged notice names its copy's own
-			// envelope as a listener's does, rather than naming another copy's.
+			name            string
 			carriesEnvelope bool
 		}{
 			{"the notice names another copy's envelope", false},
@@ -937,7 +779,6 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 					state: model.DeliveryStateQueued, failure: sqlNull,
 				}
 				seedRoleAttempts(t, rig.database, post, home, carried)
-				// The forging role's own copy of the post's delivery, under an envelope of its own.
 				forgerCopy := keepDelivery(t, rig, forger, post)
 				standing := []roleAttempt{carried}
 				if kind.post == listenerwire.DispatchPostComment {
@@ -996,10 +837,6 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 	}
 }
 
-// The record of a kept delivery's end (kept_delivery_expiries) is deleted once it is older than
-// its retention (store.KeptDeliveryExpiryRetention, 73 hours: the copy's hour plus a margin of 72
-// hours for a Dispatch outage), by the expiry pass's first run. One younger than the bound stays,
-// since a settle can still read it. With the prune taken away, the old record stays too.
 func TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)

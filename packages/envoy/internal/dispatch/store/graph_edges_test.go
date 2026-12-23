@@ -13,16 +13,6 @@ type graphEdgeRow struct {
 	HasSourceSeq                         bool
 }
 
-// graph_edges is one typed relation over refs and every structural column: each seeded relation
-// appears exactly once with its kind, anchors that are JSON null or absent produce nothing, and
-// the guard in 0032 leaves well-formed uuid anchors alone. The issue message and its reply are
-// moved posts, and the view keeps its message arms for the base: the mirror's comment of each
-// holds the message's mention, and the reply's head and parent (replies_to and answers), as
-// comment edges beside the message ones.
-// Beside the fixture's relations stands the one constrained_by tuple from each kind of the lens
-// catalogue to its source, which every migrated store holds (migrations 20261123174710 and
-// 20261123174720) and the view's tuple arm answers: they are read from the store as the seed wrote
-// them, so a kind the seed adds or drops moves this expectation with it.
 func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -121,9 +111,6 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		t.Fatalf("graph_edges = %#v\nwant %#v", got, want)
 	}
 
-	// With sequential scans disabled the planner still falls back to one when no index can
-	// serve an arm, so a plan free of them proves every arm of the view has the index 0032
-	// gives it for the predicates the read API pushes down.
 	for name, query := range map[string]string{
 		"to artifact":            `select * from graph_edges where to_kind = 'artifact' and to_id = 'CORE-1/spec'`,
 		"to issue":               `select * from graph_edges where to_kind = 'issue' and to_id = 'CORE-1'`,
@@ -153,10 +140,6 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	}
 }
 
-// A block of a document is a node of the graph: each link it holds is an edge out of it, two
-// links from one block to one target under different names are two edges, and the block is
-// part_of its document. A block's edges keep their source_seq; its part_of edge, being
-// structural, carries none.
 func TestGraphEdgesCarryBlockMentionsAndPartOf(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -204,15 +187,6 @@ func TestGraphEdgesCarryBlockMentionsAndPartOf(t *testing.T) {
 	}
 }
 
-// A current block of a comment, a message or an ask is a node of the graph under its storage kind
-// (comment_block, message_block, ask_block): it is part_of its item, each link it holds is an edge
-// out of it, and a reply that names it is a replies_to edge to it. A removed block is neither
-// part_of its item nor the source of the links it held. A reply whose request names an ask names
-// a part of that ask in the same comments.replies_to_block column a reply to a comment names a
-// comment block in, so the two kinds are told apart by the node id's prefix: the ask part's
-// reply reaches ask_block and the comment block's reply comment_block. The message and its reply
-// are moved posts: the mirror's comment of the message holds its block as a comment block, with
-// its part_of and its link, and the reply's comment names that comment block.
 func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -307,10 +281,6 @@ func sortGraphEdges(edges []graphEdgeRow) {
 	})
 }
 
-// The view's block_refs arm calls block_ref_listed for each row with a type limit, and a SQL
-// function whose body holds a subquery is not inlined into the view's plan, so the
-// no-sequential-scan check above cannot see the lookup it makes. The function's own query, planned
-// as the function plans it, finds its target's rows through document_blocks_node_id.
 func TestBlockRefListedFindsItsTargetByTheNodeIDIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -329,8 +299,6 @@ func TestBlockRefListedFindsItsTargetByTheNodeIDIndex(t *testing.T) {
 	}
 }
 
-// explainWithoutSeqScan explains query with sequential scans off, after running each setup
-// statement in the same transaction.
 func explainWithoutSeqScan(t *testing.T, store *Store, query string, setup ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -366,8 +334,6 @@ func explainWithoutSeqScan(t *testing.T, store *Store, query string, setup ...st
 	return strings.Join(lines, "\n")
 }
 
-// 0032 refuses to build graph_edges over an anchor whose artifact_id is not a uuid, because the
-// view casts it on every row and one bad anchor would break every to=artifact read.
 func TestMigrate0032RefusesNonUUIDAnchorArtifactIDs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

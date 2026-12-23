@@ -30,9 +30,6 @@ const (
 	delegationResolve         delegationWrite = "resolve"
 )
 
-// A route file's declaration grants its operation to its successor too. A row grants a computation
-// read, or the write it states, to each version that mounts it, unless a route file answers for
-// the row: that file's declaration grants it then, so both versions of one operation admit alike.
 func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	position := make(map[string]int, len(table))
 	answered := map[string]bool{}
@@ -114,8 +111,6 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 			faults = append(faults, name+" states a computation read that the /api/v1 route file answering for it must declare")
 		}
 	}
-	// A row that no /api/v1 route file answers for states its write delegation itself (Delegates),
-	// and both of its mounts admit it alike.
 	for at, route := range table {
 		if !route.columns || route.Delegates == "" {
 			continue
@@ -199,16 +194,12 @@ func delegationMembers(operation delegationWrite) []string {
 	return nil
 }
 
-// A comment's handler delivers to each session or role its body names outside code
-// (validateCommentMentions). A delegated write sends to no agent, so its body may name none.
 func bodyNamesDeliveredParty(body []text.Located) bool {
 	var parties commentParties
 	_, unroutable := readBodyParties(&parties, map[string]struct{}{}, body)
 	return unroutable || len(parties.targets) > 0
 }
 
-// Presence, not the last decoded value, decides whether a request attempts another operation.
-// In particular, a duplicate suggestion followed by null is not silently discarded.
 func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {
 	allowed := delegationMembers(route.Delegation)
 	for name := range members {
@@ -222,8 +213,6 @@ func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, d
 	if route.DelegationState == "" {
 		return nil
 	}
-	// A map loses identically spelled duplicate states. Read only this discriminator's
-	// occurrences so an earlier forbidden state cannot disappear before the policy sees it.
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return delegationRefusal("a thread resolution requires the resolved state")
@@ -252,8 +241,6 @@ func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, d
 	return nil
 }
 
-// The run-header layer can look up a key without entering keyedWrites, so this gate must
-// precede it too. V2's later body layer reuses this decoded request rather than reading twice.
 func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next http.HandlerFunc) http.HandlerFunc {
 	if route.Delegation == "" {
 		return next
@@ -367,9 +354,6 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 		}
 		return s.delegationMessageDelivery(r, input.Attempt)
 	case delegationCommentReply, delegationDirectReply:
-		// A follow-up is no text answer of its attempt, and it rides in the query, which the
-		// body's members do not show: read as the reply routes read it (followUpRequested), a
-		// value outside true and false is refused with it.
 		if followUp, err := followUpRequested(r); followUp || err != nil {
 			return delegationRefusal("a follow-up is not a text answer of this operation")
 		}
@@ -389,13 +373,6 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 	return nil
 }
 
-// delegationCommentDelivery is the attempt check of a delegated answer to a comment's attempt, on
-// the comment side, as delegationMessageDelivery's is on the message side. At direct-replies, and
-// at the comment reply routes on a post that no issue or document owns, it admits the attempt's
-// session, the role's live holder (lookUpRoleHolderReply) and the replier of an attempt kept for
-// the role (keptMentionReplier), and refuses any other delegated caller and a definition's id; an
-// issue's or a document's comment at the comment reply routes is left to the project check
-// (withinProjectScope).
 func (s *server) delegationCommentDelivery(r *http.Request, attempt int, target *string) error {
 	id := r.PathValue("id")
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, id)
@@ -460,10 +437,6 @@ func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, 
 	return nil
 }
 
-// delegationMessageDelivery is the attempt check of a delegated answer at the message reply
-// routes, read on the comment side, since the post is a comment: an issue's post is held to the
-// delegated project (delegationTarget), as a document's is, and a post of no issue and no document
-// to the attempt check of a direct post's answer (delegationCommentDelivery).
 func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if unaddressed(err) {

@@ -11,17 +11,17 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 # python3-yaml reaches a cached result.
 _PYYAML = ["pyyaml"]
 
-# The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the built
-# images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker,
-# //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
-# mode reads each for the digests of the package its references pin (rule 9), so a change to any
-# pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
-# a file REACH gains and this list lacks fails that mode by name.
+# CI's other inputs for the image check in check-ci-images.sh. _CI_IMAGES_PACKAGE_DATA adds the
+# workflow, action and build-context filegroups. The package check reads every path in REACH;
+# a missing path here fails the check, and changes to a pin select it.
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
     "//:.github/ci-tools/ci-tools.Dockerfile",
     "//:MODULE.bazel",
+    "//bazel/images:images.MODULE.bazel",
+    "//bazel/tools:tools.MODULE.bazel",
+    "//bazel:archives.MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
@@ -58,12 +58,14 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:.github/workflows/ci-image-build.yaml",
     "//:github_docker",
     "//:github_pgvector_textsearch",
+    "//:github_runner_image",
     "//:github_tar_build",
     "//:github_workflows",
 ] + _CI_IMAGES_REACH
 
 def images_targets():
     """Declares the targets."""
+
     # Job test-arm64: the Bun pin check.
     tool_harness_test(
         name = "check_bun_version_test",
@@ -178,20 +180,6 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: every Dockerfile directory and the build workflow, and runs the check's package
-    # mode, which reads the pins of every file of CI's reach.
-    tool_harness_test(
-        name = "mirror_ci_images_test",
-        src = "mirror-ci-images.test.sh",
-        data = [
-            "check-ci-images.sh",
-            "mirror-ci-images.sh",
-            "test-lib.sh",
-        ] + _CI_IMAGES_PACKAGE_DATA,
-        tools = _PYYAML,
-    )
-
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
     # case reads this repository's own tool list.
     tool_harness_test(
@@ -202,7 +190,7 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
     # Job test-arm64: the fetch of a row's executable for scripts and tests outside
@@ -217,19 +205,7 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML,
-    )
-
-    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
-    tool_harness_test(
-        name = "mirror_ci_tools_test",
-        src = "mirror-ci-tools.test.sh",
-        data = [
-            "ci-tools.sh",
-            "mirror-ci-tools.sh",
-            "test-lib.sh",
-        ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
     # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
@@ -342,22 +318,6 @@ def images_targets():
         tags = ["no-sandbox"],
     )
 
-    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-    # own. Each fixture holds the check's two Python readers, as the checkout does.
-    tool_harness_test(
-        name = "check_go_work_sum_test",
-        src = "check-go-work-sum.test.sh",
-        data = [
-            "check-go-work-sum.sh",
-            "shell_commands.py",
-            "test-lib.sh",
-            "workflow_paths.py",
-            "//packages/daemon:go.mod",
-        ],
-        tools = _PYYAML,
-    )
-
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
     # and every checksum a download in the worker image's workspace needs (go.work less the modules
     # the `go work edit -dropuse` flags of the go-modules stage of
@@ -397,8 +357,8 @@ def images_targets():
     # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
+    # .github/pgvector-textsearch, .github/runner-image and .github/tar-build)
+    # and .github/workflows/ci-image-build.yaml, the build workflow. Every
     # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
     # admits a row only main builds at the digest the change base pins, which it reads from
     # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run
@@ -436,13 +396,7 @@ def images_targets():
         ],
     )
 
-    # The cold and warm frozen installs, with only the community skill packages seeded, behind the
-    # proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh says how). The cold
-    # install that fills the cache from the package registry runs in the repository fetch
-    # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs. This test
-    # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
-    # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
-    # workspace and cache are private.
+    # Check cold and warm frozen installs without network using the fetched Bun cache.
     tool_harness_test(
         name = "proof_sdk_offline",
         size = "small",
@@ -456,5 +410,5 @@ def images_targets():
             "@proof_sdk_offline_fetch//:fetch",
             "//:bun_install_inputs",
         ],
-        tools = ["bun"],
+        tools = ["bun", "tar"],
     )

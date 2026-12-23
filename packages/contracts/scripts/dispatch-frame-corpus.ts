@@ -1,19 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-// The payloads fixtures/dispatch-frame-verdicts.json records a verdict for (readDispatchPayload):
-// four payloads a host reads as events - a targeted message, a targeted comment mention, an
-// outbox event and a person's message on no issue - and the frames release 1 sends for a direct
-// post, and every one-step change of them: each field at depth one and two removed, set to null,
-// to a number, to a fraction, to a string, to true, to an object and to an array, a field added
-// beside them, the event's type swapped and the two delivery lines swapped, and a few payloads
-// that are no object. Delegated targeted payloads also vary both proof marks, which lie deeper
-// than the general mutations reach. The edge listener's Go reader (DispatchPayloadIsEvent) must
-// agree with every host verdict.
-
-// The six kinds of frame that deliver a direct post. Each is a base once the frames fixture holds
-// its frame, as the capture of TestReleaseOneWritesNoMessage writes it; the fixture's seventh
-// entry, a carried role post's frame, is withheld and none of them.
 const directPostKinds: readonly string[] = [
   "direct post",
   "reply in a direct conversation",
@@ -184,11 +171,6 @@ const directPostFramesFile = resolve(
   "../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json"
 );
 
-// directPostBases is each frame of a direct post the frames fixture holds, as a base of its kind.
-// The image's web stage runs gen:go on a copy of this package that holds no testdata (the root
-// .dockerignore drops every testdata directory, packages/envoy/docker/Dockerfile) and reads none of
-// the verdicts; there the corpus has no such base. Every other run has the file, and check:go holds
-// its verdicts to the committed ones, so once the fixture holds frames a run that lost it fails.
 function directPostBases(): [string, Json, number][] {
   if (!existsSync(directPostFramesFile)) return [];
   const entries = JSON.parse(readFileSync(directPostFramesFile, "utf8")) as {

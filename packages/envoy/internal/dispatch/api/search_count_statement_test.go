@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// presentPageParams is the numbering of the page statement a search of parameters runs, keyword or
-// meaning, as searchStatements.build numbers it (searchBM25ParamsFor).
 func presentPageParams(parameters searchParameters, meaning bool) searchBM25Params {
 	window := searchSince
 	if parameters.until != nil {
@@ -34,9 +32,6 @@ func presentPageParams(parameters searchParameters, meaning bool) searchBM25Para
 	return searchBM25ParamsFor(base, seen, window)
 }
 
-// presentPageStatement is the page statement a search of parameters runs, keyword or meaning, as
-// runKeywordSearch and runMeaningSearch choose it on a database whose fill of the meaning labels
-// is done.
 func presentPageStatement(parameters searchParameters, meaning bool) string {
 	statements := parameters.statements()
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
@@ -64,10 +59,6 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	return statement
 }
 
-// presentPageArguments is the page statement's own arguments for parameters, before the bm25
-// read's (searchBM25StatementArguments): a meaning statement's query embedded to queryVector by an
-// embedder no window was written by, so its meaning arms answer nothing and its count is the
-// keyword half's.
 func presentPageArguments(ctx context.Context, parameters searchParameters, meaning bool) []any {
 	if meaning {
 		return searchMeaningQueryArguments(ctx, parameters, queryVector(), "count-statement-test")
@@ -75,9 +66,6 @@ func presentPageArguments(ctx context.Context, parameters searchParameters, mean
 	return searchQueryArguments(ctx, parameters)
 }
 
-// presentPageBound is the page statement's whole argument list for parameters over read: its own
-// (presentPageArguments), the bm25 read's (searchBM25StatementArguments) and, for a meaning
-// statement, the moved posts' arm's two, reading no project's copies (withMovedArguments).
 func presentPageBound(ctx context.Context, parameters searchParameters, meaning bool, read searchBM25Read) []any {
 	arguments := searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read)
 	if meaning {
@@ -86,13 +74,6 @@ func presentPageBound(ctx context.Context, parameters searchParameters, meaning 
 	return arguments
 }
 
-// inStatementCount is page, a page statement of the present for parameters, with the capped count
-// inside it again, as #10155's statement counted, in place of the count statement's answer it
-// binds (searchBM25Totals): the same count (searchBM25CountSQL), numbered as the page statement
-// numbers its parameters. A meaning statement's moved posts' arm then binds its two one place
-// lower, where a statement that counts inside itself binds them (searchBM25MovedParams). While the
-// count's GIN index is missing the page statement counts the fused hits inside itself already, and
-// is answered as it is.
 func inStatementCount(t testing.TB, page string, parameters searchParameters, meaning bool) string {
 	t.Helper()
 	p := presentPageParams(parameters, meaning)
@@ -118,8 +99,6 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	return page
 }
 
-// presentCountedRead is the bm25 read of parameters with its capped count (readBM25, countBM25),
-// run as a search runs them, in a transaction of its own here, once search_items_queue is drained.
 func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
@@ -138,13 +117,8 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 	return read
 }
 
-// countCrowd is how many more of OTHER's issues newCountWorld writes: enough that a search of
-// OTHER counts past searchTotalCap.
 const countCrowd = searchTotalCap + 5
 
-// newCountWorld is newLabelWorld with countCrowd more of OTHER's issues holding its word, written as
-// SQL, so a search of OTHER, of several projects with OTHER among them and of every project caps
-// its total.
 func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
 	database := newLabelWorld(t)
@@ -172,6 +146,7 @@ func newCountWorld(t *testing.T) *store.Store {
 // form over the fused hits while its GIN index is missing, where no count statement runs. The
 // control binds a count one more than the count statement's and must see the page statement's
 // answer change.
+// If this test fails because it is brittle, delete it.
 func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	t.Parallel()
 	database := newCountWorld(t)
@@ -254,23 +229,18 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	})
 }
 
-// pageStatementWrite runs a write once, as the statement page starts on its pool, on another
-// connection of that pool, after which the write has committed: a write between a search's count
-// statement and its page statement.
 type pageStatementWrite struct {
 	mu    sync.Mutex
 	page  string
 	write func()
 }
 
-// arm makes the next start of page run write.
 func (h *pageStatementWrite) arm(page string, write func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.page, h.write = page, write
 }
 
-// armed is whether a write is still waiting for its page statement.
 func (h *pageStatementWrite) armed() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -292,7 +262,6 @@ func (h *pageStatementWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// searchResultIDs is each result of response as kind/id, in its order.
 func searchResultIDs(response displaymodel.SearchResponse) []string {
 	ids := make([]string, len(response.Results))
 	for index, result := range response.Results {
@@ -330,8 +299,6 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	page := presentPageStatement(parameters, false)
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		// Past every route, so the context carries the viewer the search's transaction reads
-		// (snapshotViewerOf), as the parameters name it.
 		response, err := runner.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), parameters, searchStatementBound)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
@@ -416,6 +383,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 // Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the store
 // opens every transaction at a cut. The control is a transaction the pool opens with no options,
 // which the same reads must see as READ COMMITTED and writable.
+// If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})

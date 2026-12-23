@@ -11,18 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// MeaningVectorOwnerRepairBatch bounds each maintenance pass.
 const MeaningVectorOwnerRepairBatch = 100
 
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '5s'`
 
-// ErrMeaningVectorOwnerRepairStatisticsUnavailable means an open transaction's
-// start cannot be read, so the worker must leave the observed repairs queued.
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
-// RepairMeaningVectorOwners observes committed entries, then repairs at most
-// limit entries after older transactions of this login and all prepared
-// transactions have drained. The caller holds the maintenance sweep lease.
 func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
@@ -53,8 +47,6 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	return repaired, nil
 }
 
-// Each owner has its own short transaction, so its source locks are released
-// before the next owner is attempted. A busy owner stays queued for a later pass.
 func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int64) (done bool, blockedID int64, err error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -101,8 +93,6 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	return true, 0, nil
 }
 
-// repairQueue is a queue of repairs a maintenance pass works through once the writers older than
-// its sight of each row have ended: its table, and the line that warns of a stalled one.
 type repairQueue struct {
 	table, stalled string
 }
@@ -111,17 +101,12 @@ var meaningVectorOwnerRepairQueue = repairQueue{
 	table: "public.meaning_vectors_owner_repairs", stalled: "dispatch: meaning vector owner repair stalled",
 }
 
-// repairHorizon is what a repair reads of the transactions that could still write a queued row's
-// source: the start of the oldest open transaction of this login and its backend, and a prepared
-// transaction's gid, where one is held.
 type repairHorizon struct {
 	oldest      *time.Time
 	oldestPID   *int32
 	preparedGID *string
 }
 
-// readRepairHorizon reads the repairHorizon in tx, answering
-// ErrMeaningVectorOwnerRepairStatisticsUnavailable where an open transaction's start cannot be read.
 func readRepairHorizon(ctx context.Context, tx pgx.Tx) (repairHorizon, error) {
 	var horizon repairHorizon
 	var tracking bool
@@ -134,9 +119,6 @@ func readRepairHorizon(ctx context.Context, tx pgx.Tx) (repairHorizon, error) {
 	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
 		return horizon, fmt.Errorf("clear transaction statistics snapshot: %w", err)
 	}
-	// A same-login backend normally exposes xact_start. If it instead has no
-	// readable start but holds a virtual transaction lock, and was not observed
-	// idle, its age is unknown; do not treat that as a drained horizon.
 	var unknown bool
 	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
 		select distinct pid from pg_locks where locktype = 'virtualxid'
@@ -152,8 +134,6 @@ func readRepairHorizon(ctx context.Context, tx pgx.Tx) (repairHorizon, error) {
 	if unknown {
 		return horizon, ErrMeaningVectorOwnerRepairStatisticsUnavailable
 	}
-	// Read this after activity: a transaction seen active above can prepare
-	// before this statement. Blocking every prepared transaction closes that gap.
 	if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&horizon.preparedGID); err != nil {
 		return horizon, fmt.Errorf("read prepared transactions for meaning vector owner repair: %w", err)
 	}
@@ -180,7 +160,6 @@ func warnStalledRepair(ctx context.Context, tx pgx.Tx, queue repairQueue, horizo
 	return nil
 }
 
-// observeRepairs stamps seen_at on at most limit rows of queue that no pass has seen yet.
 func observeRepairs(ctx context.Context, pool *Pool, queue repairQueue, limit int) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -190,8 +169,6 @@ func observeRepairs(ctx context.Context, pool *Pool, queue repairQueue, limit in
 	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
 		return fmt.Errorf("bound the observation of %s: %w", queue.table, err)
 	}
-	// queued_at can predate the enqueue commit. Stamp only rows visible to this
-	// transaction and commit the stamp before examining transaction starts.
 	if _, err := tx.Exec(ctx, `with batch as (
 		select id from `+queue.table+` where seen_at is null
 		order by id limit $1 for update skip locked

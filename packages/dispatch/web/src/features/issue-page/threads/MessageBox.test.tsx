@@ -10,60 +10,44 @@ import {
 } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { movedMessage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
+import { pressHeld } from "../../../__tests__/held-press";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import type { Agent, CommentWithTrees, Message } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { CONTROL_LABELS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-/**
- * The reply boxes of an opened agent thread's record (dispatch://INFRA-5704/spec#b-r-new-thread,
- * R10, R15): the box at the foot and the box under an entry say before the send that a send to a
- * live party that advertises no delivery mode records a failed attempt, as New thread's box says
- * it (`NewThread.test.tsx`), and the send goes as it would without the warning. The record is the
- * reader's message to the planner's role over the server's answers captured at the stack base
- * (`fixtures/README.md`), read as the comment with its id, whose root's one mention is
- * `role:planner`: an agent thread, so every reply in it names that mention. No capture holds the
- * agent registry, so each case puts the registry's answer in the cache before the record opens,
- * as a page that read it earlier holds it, and answers the states read a reply box sends for the
- * party it names with the same rows, with the planner as every picker's test draws it
- * (`__tests__/search-fixture.ts`).
- */
-
 const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
 
-/** The root of the message thread of All's first page whose words begin with `words`. */
 function messageRoot(words: string) {
   const found = MESSAGES.find((row) => row.message.body.startsWith(words));
   if (found === undefined) throw new Error(`No message page of the fixtures holds "${words}".`);
   return found.message;
 }
 
-/** The reader's message to the planner's role (`role:planner`), with the planner's replies. */
 const ROOT = messageRoot("Can the list show");
 
-/** Dispatch's `201` to a box's send: the comment it stored. */
 const CREATED: CommentWithTrees = movedMessage(messageCreatedBody as unknown as Message);
 
 const WORDS = "Under the root.";
 
-/** What a box says of a party that takes no message, in the words New thread's case reads. */
 const FAILED_ATTEMPT = /records a failed attempt/i;
 
 const box = (which: string) =>
   document.querySelector<HTMLElement>(`[data-thread-box="${which}"]`) ?? undefined;
 
-/** Waits for the record's box at the foot, then opens the box under its root. */
 async function openBoxes(user: UserEvent): Promise<void> {
   await waitFor(() => expect(box("foot")).toBeDefined());
   await user.click(
@@ -97,9 +81,6 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
     const user = userEvent.setup();
     const answered = Promise.withResolvers<CommentWithTrees>();
     const create = spyOn(api, "createComment").mockReturnValue(answered.promise as never);
-    // The planner's session is live, listed and holds the thread's role, but its capabilities
-    // hold no delivery mode (`deliveryModesOf`), as a session whose plugin cannot reach its
-    // conversation advertises.
     const client = signedInAsReader(newQueryClient());
     seedTarget(client, [plannerAgent({ capabilities: [] })]);
     states.mockImplementation(statesOf([plannerAgent({ capabilities: [] })]));
@@ -124,8 +105,6 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
       await user.click(
         within(box(ROOT.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
       );
-      // The reply names the root's one mention beside its words, in the mode a leading slash
-      // picks, else Send.
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
         [
           KEY,
@@ -186,9 +165,6 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
     });
   }
 
-  // The box is the shared comment composer, which judges a party by the last party read that
-  // answered: a later read that fails keeps those rows, so the warning they give stays, as on
-  // every surface the composer is drawn on.
   test("a reply box of an opened agent thread's record keeps the warning of the last answered party read while the registry's reads fail", async () => {
     const window = stubWindow(1440);
     answerThreads();
@@ -211,10 +187,110 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
   });
 });
 
-// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
-// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
-// end, as Safari sends it (WebKit bug 165004). In the box under an entry it leaves the box open
-// with the caret in it; a plain Escape after it leaves the box, which goes.
+test.each([
+  ["Send keeps the focus while the message is sent", "button", CONTROL_LABELS.send, "{Enter}"],
+  [
+    "a modified Enter in the message box keeps the focus in the box while the message is sent",
+    "textbox",
+    CONTROL_LABELS.reply,
+    "{Meta>}{Enter}{/Meta}",
+  ],
+] as const)("%s", async (_title, role, name, press) => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  const create = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const client = signedInAsReader(newQueryClient());
+  const drawn = drawThreads(threadsAt(ROOT.id), { client });
+  try {
+    await openBoxes(user);
+    const composer = within(box(ROOT.id) as HTMLElement);
+    await user.type(composer.getByRole("textbox", { name: CONTROL_LABELS.reply }), WORDS);
+    await pressHeld(user, composer.getByRole(role, { name }), {
+      name,
+      press,
+      sent: () => create.mock.calls.length,
+    });
+    expect(composer.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve(CREATED));
+    drawn.done();
+    create.mockRestore();
+    window.restore();
+  }
+});
+
+test("Retry hands the focus on at its press", async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  const create = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(403, { error: "Send refused." }))
+    .mockReturnValue(answer.promise);
+  const client = signedInAsReader(newQueryClient());
+  const drawn = drawThreads(threadsAt(ROOT.id), { client });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await openBoxes(user);
+    const composer = within(box(ROOT.id) as HTMLElement);
+    await user.type(composer.getByRole("textbox", { name: CONTROL_LABELS.reply }), WORDS);
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    const retry = await composer.findByRole("button", { name: CONTROL_LABELS.retry });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
+    expect<(Element | null)[]>(replies).toContain(document.activeElement);
+  } finally {
+    await act(async () => answer.resolve(CREATED));
+    stopFixup();
+    drawn.done();
+    create.mockRestore();
+    window.restore();
+  }
+});
+
+test.each([
+  ["under the root", ROOT.id],
+  ["at the foot", "foot"],
+] as const)(
+  "Escape keeps focus in the message box %s while its send is held",
+  async (_where, which) => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answer.promise);
+    const client = signedInAsReader(newQueryClient());
+    const drawn = drawThreads(threadsAt(ROOT.id), { client });
+    try {
+      await openBoxes(user);
+      const composer = within(box(which) as HTMLElement);
+      const field = composer.getByRole("textbox");
+      await user.type(field, WORDS);
+      await user.keyboard("{Meta>}{Enter}{/Meta}");
+      await waitFor(() =>
+        expect(composer.getByRole("button", { name: "Sending…" })).toBeInTheDocument()
+      );
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(field).toHaveFocus();
+
+      await user.keyboard("{Escape}");
+
+      expect(field).toHaveFocus();
+    } finally {
+      await act(async () => answer.resolve(CREATED));
+      drawn.done();
+      create.mockRestore();
+      window.restore();
+    }
+  }
+);
+
 test("an input method's Escape in the box under an entry leaves the box open, and a plain Escape leaves it", async () => {
   const window = stubWindow(1440);
   answerThreads();

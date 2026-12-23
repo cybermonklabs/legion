@@ -30,22 +30,8 @@ import { bandHeadings } from "./inbox-view";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * A thread row of the Inbox has the type of the item its thread starts from: the thread of an
- * answered question, of an approval request and of a decision block are a Question, an Approval
- * and a Decision; a comment thread is a Comment, and so is an issue message thread, since every
- * message is a comment with its id; and a message the reader sent a session is an Agent message.
- * The Type filter, its counts and the Type bands follow the same type, in the Inbox and in the
- * Dismissed view, and Mark all read under a Type filter marks only the threads of the types it
- * shows.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
 const PROBE = { intervals: [50, 100, 200, 500] };
 
-/** alice's thread of each starting item, by row id, each holding the session's unread reply. */
 interface Seeded {
   readonly agent: string;
   readonly approval: string;
@@ -55,7 +41,6 @@ interface Seeded {
   readonly question: string;
 }
 
-/** A question the session asked and alice answered, with the session's reply in its thread. */
 async function seedQuestionThread(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "Mirror window" });
   return replyRowId(
@@ -63,8 +48,6 @@ async function seedQuestionThread(): Promise<string> {
   );
 }
 
-/** An approval request the session made and alice approved, with the session's reply in its
- *  thread. */
 async function seedApprovalThread(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "Window spec" });
   const { ask } = withOpenedAsk(
@@ -75,7 +58,6 @@ async function seedApprovalThread(): Promise<string> {
   return replyRowId(ask.id);
 }
 
-/** A document's decision block alice answered, with the session's reply in its thread. */
 async function seedDecisionThread(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "Mirror order" });
   await createIssueArtifact(issue.key, {
@@ -118,7 +100,6 @@ async function seedEveryThreadType(): Promise<Seeded> {
   return { agent, approval, comment, decision, message, question };
 }
 
-/** The row ids of alice's unread threads, sorted. */
 async function unreadThreads(): Promise<string[]> {
   const page = await listMyReplies({ kind: ["reply", "agent"], state: "unread" });
   return (page.rows ?? [])
@@ -126,9 +107,6 @@ async function unreadThreads(): Promise<string[]> {
     .sort();
 }
 
-/** Each thread row's type as its icon names it and the Type filter's counts, and, where the list
- *  draws bands, the Type bands: the Dismissed view draws one list, newest dismissal first, under
- *  any grouping (`Inbox.tsx`, its `dismissed` layout). */
 async function expectEachType(
   page: Page,
   seeded: Seeded,
@@ -191,7 +169,6 @@ test("each thread row takes the type of the item its thread starts from, in the 
     await expect(page.locator(`[data-inbox-row="${seeded.comment}"]`)).toBeVisible();
     await expect(page.locator(`[data-inbox-row="${seeded.message}"]`)).toBeVisible();
 
-    // Every thread dismissed: the Dismissed view types them the same way.
     const dismissed = await dismissInbox({
       dismiss_through: new Date().toISOString(),
       kind: ["reply", "agent"],
@@ -205,7 +182,6 @@ test("each thread row takes the type of the item its thread starts from, in the 
   }
 });
 
-/** Presses **Mark all read** from the bar's **More**, as a reader does. */
 async function pressMarkAll(page: Page): Promise<void> {
   await controlRow(page).getByRole("button", { exact: true, name: "More" }).click();
   await page

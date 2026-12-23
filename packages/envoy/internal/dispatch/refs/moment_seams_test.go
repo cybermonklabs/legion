@@ -11,36 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The moment forms of the excerpt backoff's reads are the server's own work, as the form they
-// stand beside (NextExcerptRetry) is: the reference-excerpt reconciliation reads them, and their
-// answer reaches no reader. Their reasons are named here, beside their rows, as
-// visibility_census_seed_test.go sets the census's seed from a file of its own.
 func init() {
 	readsWithoutAViewer["DriftedExcerptsAt"] = serverWork
 	readsWithoutAViewer["NextExcerptRetryAt"] = serverWork
 }
 
-// driftAt is what DriftedExcerptsAt lists at the moment at, at most 20 documents (driftOf).
 func driftAt(t *testing.T, database *store.Store, at time.Time) []ExcerptDrift {
 	t.Helper()
 	return driftOf(t, database.Pool, 20, &at)
 }
 
-// A deferral stamped at a fake's moment (DeferExcerptsAt) counts its backoff from that moment,
-// and the drift (DriftedExcerptsAt) judges it by the moment it is handed, never the database's
-// now(): the document is held back from the moment it was deferred until its next attempt, and
-// listed at that attempt, as the fake moves and the test waits out nothing. Each deferral again
-// at the moment the last one fell due (the backoff row's update) counts from that moment too, and
-// doubles the wait until the ceiling: the n-th waits 2^(n-1) bases, at most the ceiling, times the
-// fifth of jitter a deferral adds. The next retry (NextExcerptRetryAt) is the wait from the fake's
-// moment to the next attempt; with no backoff row, nothing is owed.
 func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := owedDocument(t, database, "design")
-	// A moment months off the database's own now(), so a read that judged by now() rather than
-	// by the moment it is handed lists the document, or holds it back, at the wrong moments.
 	clock := clocktest.New(time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC))
 	const base, ceiling = time.Hour, 6 * time.Hour
 
@@ -55,7 +40,6 @@ func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&due); err != nil {
 		t.Fatalf("read the deferral's next attempt: %v", err)
 	}
-	// A first failure waits least(base, ceiling), the base, times 1 + 0.2 * random().
 	if wait := due.Sub(deferred); wait < base || wait > base+base/5 {
 		t.Fatalf("the deferral at %v falls due at %v, %v later; want [%v, %v] later", deferred, due, wait, base, base+base/5)
 	}
@@ -68,9 +52,6 @@ func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 		t.Fatalf("drift at the deferral's moment %v = %#v; want none, the document waits out its backoff", clock.Now(), drifted)
 	}
 	backedOff := ExcerptDrift{FromID: document, Version: 1, BackedOff: true}
-	// The first deferral, then three more, each at the moment the one before fell due: the n-th
-	// waits least(2^(n-1) bases, the ceiling) times [1, 1.2] (DeferExcerptsAt's doubling), so the
-	// fourth reaches the ceiling.
 	for n, wait := 1, base; n <= 4; n, wait = n+1, min(2*wait, ceiling) {
 		if n > 1 {
 			deferred = clock.Now()
@@ -94,14 +75,6 @@ func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 	}
 }
 
-// With no moment (nil), the forms judge and measure a backoff by the database's own now(), the
-// clock the reconciliation stamps and judges every retry by in production. No clock is read: a
-// deferral stamped a century and more ahead (2200, inside the 292 years a time.Duration can hold,
-// which the wait is read into) is not yet due whenever the row runs, and one stamped decades past
-// (2000) is long due. Held back, nothing is listed and a retry is owed with a wait still to come;
-// due again, the document is listed, backed off, and the owed retry's wait is already spent. At
-// each stage NextExcerptRetryAt at a moment is NextExcerptRetry's time less that moment, which
-// holds the two copies of the next retry's query equal while both stand.
 func TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -151,20 +124,11 @@ func TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock(t *testing.T) {
 	}
 }
 
-// With sequential scans priced out, the drift query (driftedExcerptsAtQuery), the one the
-// reconciliation lists owed documents by, must still have a plan, and it must read refs through
-// refs_excerpt_drift, for the null rows, and through refs_pkey, for the mention of each document
-// owed whole, alone, never every document's mentions.
-// The query's parameters are the limit ($1) and the moment a backoff is judged at ($2, a
-// timestamptz), written into the query's text ($1 as 20, $2 as now()) so EXPLAIN can plan it.
-// TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex holds each of those reads to its key.
 func TestTheDriftQueryAtAMomentReadsRefsThroughItsIndexesAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	owedDocument(t, database, "design")
-	// The connection is released however the read ends: the store's cleanup closes the pool,
-	// which waits for every connection it lent.
 	plan := func() string {
 		conn, err := database.Pool.Acquire(ctx)
 		if err != nil {

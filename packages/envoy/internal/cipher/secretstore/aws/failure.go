@@ -1,8 +1,3 @@
-// How the AWS writer words a failure of the AWS SDK's and of AWS's: a sign-in it could not load or
-// read, a store call AWS refused, and a profile the shared files do not hold. The SDK's own text
-// quotes what it was configured with and AWS's message is text whoever answers writes, so each
-// prints in words of this client's own, naming settings, never their values.
-
 package aws
 
 import (

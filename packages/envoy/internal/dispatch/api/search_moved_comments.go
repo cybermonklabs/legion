@@ -52,12 +52,6 @@ type searchCommentArm struct {
 	name, sql string
 }
 
-// searchCommentMeaningArms is the comment kind's meaning arms of a statement over kinds: the CTEs
-// of the moved posts' arm (moved writes them) and of each of extra, and the name of each CTE that
-// kinds unions, none where the set leaves comments out. The moved posts' arm's CTEs are written
-// whatever the set, so every meaning statement binds its two arguments and a kind left out binds
-// no parameter of its own (TestSearchKindFilterIsLiteralSQLThatBindsNothing); PostgreSQL runs no
-// CTE that nothing reads.
 func searchCommentMeaningArms(kinds searchKinds, moved func() string, extra []searchCommentArm) (ctes string, names []string) {
 	var sql strings.Builder
 	sql.WriteString(moved())
@@ -72,15 +66,6 @@ func searchCommentMeaningArms(kinds searchKinds, moved func() string, extra []se
 	return sql.String(), names
 }
 
-// searchCommentMeaningList is the step every meaning statement's kinds passes before ranked numbers
-// its rows: the comment kind's meaning list. Of the comment kind's meaning rows, whichever arm gave
-// them, it keeps one row per comment, the nearest, then the lowest window id, so where two arms tie
-// the kept row and its covers do not change from run to run; it drops a comment with no issue and
-// no document; every other row passes as it is. So a comment takes one place of its kind's depth
-// ($7) however many arms find it, and a post of no issue and no document none whatever arm offers
-// it. In a comment's row owner_artifact_id is the comment's own document, where artifact_id also
-// takes a document an anchor names. ranked and the count of a statement that counts from its arms
-// read this step, never kinds (TestEveryRankedReadsTheCommentList).
 const searchCommentMeaningList = `listed as (
   select * from kinds where kind <> 'comment' or list <> 'meaning'
   union all

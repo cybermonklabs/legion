@@ -14,23 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// itemBlockNodeID is the node id of block blockID of the item of kind whose uuid is itemID, the
-// one shape every block table's node_id column holds: `comment/<uuid>#b2`,
-// `message/<uuid>#b1`, `ask/<uuid>#b3` for a part of an ask. Production writes that shape in
-// text.TargetID and in the SQL that inserts a block row; a test writes it here rather than
-// spelling it out at each assertion.
 func itemBlockNodeID(kind ItemKind, itemID, blockID string) string {
 	return string(kind) + "/" + itemID + "#" + blockID
 }
 
-// indexItemAsAWriteDoes indexes the body of comment itemID, written at `at`, as the
-// route that writes one indexes it, reading links at origins: its blocks and the mentions each
-// holds (IndexItem), then the item's own references (replaceRefs), from one reading of body
-// (Mentions), so the blocks and the item read every bare key, `#id` and short id alike, for the
-// author every item of these fixtures records (prefixAuthor). A route plans those two writes above
-// its row locks and runs them as one batch of its own (api.planItemWrite), and counts what both
-// moved for its event (CountedChanges); no test here reads those counts, so this runs the two
-// writes alone.
 func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body string, origins text.Origins, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -43,13 +30,8 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 	}
 }
 
-// baseMessageTables is the storage of a message and its blocks as a build before release 1 wrote
-// them, which this build neither writes nor reads (ItemKind.tables holds no message): a test
-// writes a base's message there by SQL, and reads it as the moved post the mirror makes of it.
 var baseMessageTables = itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}
 
-// testTables is the storage these tests write an item of kind into: a comment's and an ask's as
-// this build's index writes them (ItemKind.tables), a message's as the base wrote it.
 func testTables(t testing.TB, kind ItemKind) itemTables {
 	t.Helper()
 	if kind == ItemMessage {
@@ -62,8 +44,6 @@ func testTables(t testing.TB, kind ItemKind) itemTables {
 	return tables
 }
 
-// fixtureTables is testTables for a fixture writer, which holds no test: kind is the writer's own
-// constant, one of the three kinds.
 func fixtureTables(kind ItemKind) itemTables {
 	if kind == ItemMessage {
 		return baseMessageTables
@@ -72,10 +52,6 @@ func fixtureTables(kind ItemKind) itemTables {
 	return tables
 }
 
-// indexBaseMessageAsAWriteDid indexes the body of message itemID, written at `at`, as a base
-// build's message route indexed it, reading links at origins for prefixAuthor: its first block
-// index with the links its blocks hold (storetest.IndexBaseMessage), then its own references
-// (replaceRefs), which the mirror carries to its comment.
 func indexBaseMessageAsAWriteDid(t *testing.T, tx pgx.Tx, itemID, body string, origins text.Origins, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -96,10 +72,6 @@ func indexBaseMessageAsAWriteDid(t *testing.T, tx pgx.Tx, itemID, body string, o
 		t.Fatalf("index the references of message %s: %v", itemID, err)
 	}
 }
-
-// A mention in a comment or message starts at the block holding it: one pair per (block, target),
-// so a target cited twice in one block is one pair and cited from two blocks is two, and an
-// external link writes none.
 func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {
 	t.Parallel()
 	body := "Intro cites dispatch://CORE-1 and dispatch://CORE-1 again.\n\n" +

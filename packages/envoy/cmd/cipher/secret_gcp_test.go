@@ -1,14 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_test.go
-//
-// The GCP secret forms run in-process here, against a fake Secret Manager gRPC server
-// (gcptest.FakeSecretManager) standing in for the real API, with the writer's credential sources
-// armed in its options (gcp.Options, through gcptest's helpers) so no form makes a network call
-// for its identity, a stub gcloud alone on PATH (gcptest.UseGcloud) where a form can reach for a
-// gcloud login, and the shared fake broker (secretBroker, secret_test.go) answering GET
-// /v1/settings with the GCP store's shape and the reread.
-// Which source signs a call, and the words of a sign-in's or a store's refusal, are the writer's,
-// and internal/cipher/secretstore/gcp tests them; these test what a form adds: its exit code, the
-// lines it prints, the broker's rereads, the value it reads or refuses to, and --owner me.
 package main
 
 import (
@@ -112,8 +101,6 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("create: exit %d, stderr %q", code, stderr)
 	}
-	// Each line names the store it wrote to, so an answer of this CLI's is never read as
-	// another secrets CLI's (source.go).
 	if !strings.Contains(stdout, "created SCRATCH_TEST in GCP Secret Manager project ") || !strings.Contains(stdout, "(owner=ada@example.com, tier=agent)") {
 		t.Fatalf("create stdout: %q", stdout)
 	}
@@ -343,6 +330,7 @@ func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates: a form signed in with a gcloud login
 // whose caller's own gcloud settings impersonate a service account
 // (CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT) exits 0, and its using line names the login and the
@@ -429,9 +417,6 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 		stdout, stderr, code = runSecretIn(opts, "list")
 		close(done)
 	}()
-	// A row that ends before the form returned moves the clock to every bound armed on it, which
-	// kills the held gcloud, so the form returns before the stub, the broker and the settings it
-	// reads are taken back.
 	t.Cleanup(func() {
 		clk.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 {
@@ -445,8 +430,6 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 		commands := gcloud.Commands(t)
 		return commands, slices.Contains(commands, "config list --format=json")
 	})
-	// The code arms the read's bound before it starts gcloud, so the bound is armed now. The form's
-	// writer sets no GcloudSettingsDeadline, so its bound is the default a deployment runs with.
 	if armed, want := clk.Armed(), start.Add(gcp.DefaultGcloudSettingsDeadline); len(armed) != 1 || !armed[0].Equal(want) {
 		t.Fatalf("while `gcloud config list` hangs the settings read has armed %v on its clock, want only %s (%s after %s)", armed, want, gcp.DefaultGcloudSettingsDeadline, start)
 	}

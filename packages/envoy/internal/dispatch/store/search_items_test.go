@@ -18,22 +18,16 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The actors the fixtures below write as.
 const (
 	searchItemsAlice   = `{"kind":"user","id":"alice"}`
 	searchItemsBob     = `{"kind":"user","id":"bob"}`
 	searchItemsSession = `{"kind":"session","id":"sess-1"}`
 )
 
-// searchItemsMarkdown is a document's markdown holding the two things its text must not keep as
-// written: an ask block, which search_document_text removes, and a run of 17 underscore-joined
-// segments, in which search_text puts a space after the sixteenth (LEGION-465).
 var searchItemsMarkdown = "## Summary\n\nThe spec of the search table.\n\n" +
 	":::ask{urgency=\"med\"}\nShould the hidden question stay out of the text?\n:::\n\n" +
 	strings.Repeat("seg_", 16) + "end\n"
 
-// searchItemsFixture is one item of each shape the five arms search or pass over, each by the id
-// search_items keys it by.
 type searchItemsFixture struct {
 	issue                                                        string
 	spec, projectDocument, issueDocument, image, sessionDocument string
@@ -41,7 +35,6 @@ type searchItemsFixture struct {
 	issueAsk, blockAsk, issueMessage, directMessage              string
 }
 
-// seedSearchItemsExec runs one statement of a fixture, naming what it seeds when it fails.
 func seedSearchItemsExec(t *testing.T, store *Store, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), statement, args...); err != nil {
@@ -49,7 +42,6 @@ func seedSearchItemsExec(t *testing.T, store *Store, what, statement string, arg
 	}
 }
 
-// seedSearchItemsRow runs one insert of a fixture and answers the id it returns.
 func seedSearchItemsRow(t *testing.T, store *Store, what, statement string, args ...any) string {
 	t.Helper()
 	var id string
@@ -59,15 +51,12 @@ func seedSearchItemsRow(t *testing.T, store *Store, what, statement string, args
 	return id
 }
 
-// seedSearchItemsProject stores the project every fixture's items belong to. A project is no
-// item.
 func seedSearchItemsProject(t *testing.T, store *Store) {
 	t.Helper()
 	seedSearchItemsExec(t, store, "the project",
 		`insert into projects (key, name, default_assignee) values ('SRCH', 'Search', 'alice@d.example')`)
 }
 
-// seedSearchItemsIssue stores issue SRCH-<number> with title.
 func seedSearchItemsIssue(t *testing.T, store *Store, number int, title string) string {
 	t.Helper()
 	return seedSearchItemsRow(t, store, "issue "+title, `
@@ -76,7 +65,6 @@ func seedSearchItemsIssue(t *testing.T, store *Store, number int, title string) 
 		fmt.Sprintf("SRCH-%d", number), number, title, searchItemsAlice, fmt.Sprintf("%08d", number))
 }
 
-// seedSearchItemsVersion stores version number of artifact with markdown.
 func seedSearchItemsVersion(t *testing.T, store *Store, artifact string, number int, markdown string) {
 	t.Helper()
 	seedSearchItemsExec(t, store, fmt.Sprintf("version %d of %s", number, artifact), `
@@ -84,7 +72,6 @@ func seedSearchItemsVersion(t *testing.T, store *Store, artifact string, number 
 		artifact, number, markdown)
 }
 
-// seedSearchItemsImage stores an image of the project with one version, which holds no markdown.
 func seedSearchItemsImage(t *testing.T, store *Store) string {
 	t.Helper()
 	image := seedSearchItemsRow(t, store, "the image", `
@@ -96,8 +83,6 @@ func seedSearchItemsImage(t *testing.T, store *Store) string {
 	return image
 }
 
-// seedSearchItemsSessionDocument stores a session's document with one version of markdown: a
-// document no project holds, which no arm searches.
 func seedSearchItemsSessionDocument(t *testing.T, store *Store) string {
 	t.Helper()
 	document := seedSearchItemsRow(t, store, "the session's document", `
@@ -107,7 +92,6 @@ func seedSearchItemsSessionDocument(t *testing.T, store *Store) string {
 	return document
 }
 
-// seedSearchItemsDirectMessage stores a message to a session on no issue, which no arm searches.
 func seedSearchItemsDirectMessage(t *testing.T, store *Store) string {
 	t.Helper()
 	return seedSearchItemsRow(t, store, "the direct message", `
@@ -115,11 +99,6 @@ func seedSearchItemsDirectMessage(t *testing.T, store *Store) string {
 		searchItemsAlice)
 }
 
-// seedSearchItems stores, by SQL, an item of every kind and every shape the arms pass over: an
-// issue whose spec is a primary document's version, a project document with two versions, a
-// document of the issue, an image, a session's document, a comment on the issue, on the project
-// document and on the session's document, an answered ask with options on the issue and an ask
-// on a block of the project document, a message on the issue and a direct message.
 func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 	t.Helper()
 	var f searchItemsFixture
@@ -166,9 +145,6 @@ func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 	return f
 }
 
-// restartSearchItemsFill empties search_items and its queue and sets the fill's record back to a
-// pass no batch has moved: a database whose items were stored before 20261201082432's triggers,
-// which is the database the fill exists for.
 func restartSearchItemsFill(t *testing.T, store *Store) {
 	t.Helper()
 	seedSearchItemsExec(t, store, "an empty search table", `delete from search_items`)
@@ -177,8 +153,6 @@ func restartSearchItemsFill(t *testing.T, store *Store) {
 		`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
 }
 
-// searchItemsFillRecord is the fill's record: its cursor, whether it is done, and whether it
-// says when.
 func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, completed bool) {
 	t.Helper()
 	if err := store.Pool.QueryRow(context.Background(),
@@ -188,7 +162,6 @@ func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, c
 	return kind, id, done, completed
 }
 
-// drainSearchItems runs the worker's batch until the queue is empty.
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
 	for range 100 {
@@ -203,22 +176,18 @@ func drainSearchItems(t *testing.T, store *Store) {
 	t.Fatal("the search items queue was not empty after 100 batches")
 }
 
-// searchItemRow is one row of search_items as text, column by column in
-// searchItemColumns' order, so that two readings compare as arrays.
 type searchItemRow [11]string
 
 var searchItemColumns = [11]string{
 	"kind", "id", "project_key", "issue_key", "author", "written_at", "node_kind", "node_id", "name", "text", "search",
 }
 
-// The places in searchItemRow of the columns a test reads by name.
 const (
 	searchItemProjectKey = 2
 	searchItemName       = 8
 	searchItemText       = 9
 )
 
-// storedSearchItems is every row of search_items, by its key.
 func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
@@ -226,8 +195,6 @@ func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemR
 		  from search_items`, func(kind, first, second string) string { return second })
 }
 
-// expectedSearchItems is the row every searchable item should have, read from the live tables
-// apart from the store's own read (searchtest.ExpectedItemsQuery).
 func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
@@ -243,9 +210,6 @@ func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchIte
 	})
 }
 
-// searchItemRows reads query's rows - kind, id, project_key, issue_key, author, written_at,
-// node_kind, node_id, two name parts, text, search - making each one's name of its parts with
-// name.
 func searchItemRows(t *testing.T, store *Store, query string, name func(kind, first, second string) string) map[searchItemKey]searchItemRow {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), query)
@@ -281,7 +245,6 @@ func searchItemRows(t *testing.T, store *Store, query string, name func(kind, fi
 	return read
 }
 
-// requireSearchItems holds the table to want, row for row and column for column.
 func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow) {
 	t.Helper()
 	for key, wanted := range want {
@@ -303,15 +266,6 @@ func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow)
 	}
 }
 
-// The fill's record reads complete after the migrations alone on a database with nothing to
-// fill, so a new database - CI's, testpg's, an issue pod's - is complete before any server boots
-// or any pass runs. A database that holds one searchable item of any kind when 20261201082431
-// applies reads not done, so the fill runs there; and one that holds only what no arm searches
-// reads done, since the fill would find nothing. And on the migrated database the first item
-// written is queued, once, by 20261201082432's trigger.
-//
-// Negative control: a migration that inserts the record `default values`, done false on every
-// database, fails the first row; seen failing so.
 func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -394,16 +348,6 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 	})
 }
 
-// The fill writes one row for every item each of the four arms searches, every column what the
-// design's source of its kind gives, and none for what no arm searches - the image, the session's
-// document, the direct message and its comment, the project document's first version, and the
-// issue message under kind message - and then records itself done with the time. The issue
-// message is a moved post, so its comment, which the mirror writes, is a comment on the issue the
-// comment arm searches. The expectation is read from the live tables apart from the store's own
-// read (searchtest.ExpectedItemsQuery), and the names of four items are spelled out here as well.
-//
-// Negative control: a fill whose sources leave out a kind leaves that kind's items out; seen
-// failing with the ask source taken out of searchItemSources.
 func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -447,7 +391,6 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 			t.Errorf("%s %s is named %q, want %q", key.kind, key.id, row[searchItemName], name)
 		}
 	}
-	// A comment on a session's document belongs to no project, as today's arm reads it.
 	if row := stored[searchItemKey{"comment", f.sessionComment}]; row[searchItemProjectKey] != "<null>" {
 		t.Errorf("the session document's comment holds project %q, want none", row[searchItemProjectKey])
 	}
@@ -456,13 +399,8 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	}
 }
 
-// searchItemsWalkBatch is the limit the tests that walk seedSearchItemsToWalk's items in several
-// batches hand fillSearchItemsBatch: two, a few items a batch.
 const searchItemsWalkBatch = 2
 
-// seedSearchItemsToWalk is the fixture with two more issues, so that a batch of
-// searchItemsWalkBatch leaves the issue kind part-walked, and the fixture's three comments let one
-// batch end inside the comment kind.
 func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 	t.Helper()
 	f := seedSearchItems(t, store)
@@ -472,19 +410,6 @@ func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 	return f
 }
 
-// A fill a process stopped resumes from the key its last batch committed rather than from the
-// first key: interrupted after one batch, the cursor holds the last key that batch wrote, and
-// the pass that runs next never writes again what that batch wrote. The record stays not done
-// until the last kind, the ask, is read to its end. And the pass that resumes begins with a
-// batch of one item, not with its most, as every pass does (nextSearchItemsFillBatch says why).
-//
-// Negative control: a fill that restarts from the first key writes the deleted row again. Seen
-// failing both ways it can restart: a pass that sets the cursor back to its start before its
-// first batch fails on the deleted row, and a batch that reads its kind from the first key
-// whatever the cursor says (afterQuery replaced by firstQuery) fails on the bound of batches
-// below, since such a fill never leaves the issue kind. A pass that begins at its most logs a
-// first batch of SearchItemsFillBatch and fails the began line's check; seen failing so.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
 func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	ctx := context.Background()
@@ -537,12 +462,6 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	}
 }
 
-// A fill whose cursor names the message kind, which a build before this one walks last, after
-// every kind this one reads, has read each of them: its next batch reads nothing and records the
-// pass done, and the pass answers no error.
-//
-// Negative control: with the message kind read as any other, the batch answers that no source
-// reads it, and the fill never finishes.
 func TestSearchTableFillAtTheMessageKindIsDone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -563,15 +482,6 @@ func TestSearchTableFillAtTheMessageKindIsDone(t *testing.T) {
 		t.Errorf("the fill from the message kind wrote %v, want nothing", stored)
 	}
 }
-
-// A write made while the fill runs is in the table once, holding its newest text, wherever it
-// stands from the fill's cursor: a change of an item the fill has passed, a new item behind the
-// cursor, which the fill will never read, and a change of an item ahead of it, which the fill and
-// the worker both write. The triggers queue each write, the worker writes it, and the shared lock
-// keeps either writer from landing an older read over a newer one.
-//
-// Negative control: a worker that takes the queue and writes nothing loses the change behind the
-// cursor and the new item; seen failing with the upsert in DrainSearchItemsQueue taken out.
 func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -613,22 +523,6 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 	}
 }
 
-// The fill sizes each batch by how long the batch before it held the search items lock
-// (nextSearchItemsFillBatch): a batch past SearchItemsFillBatchTarget sets the next to its size
-// scaled down by the target over the time it held, down to one item, a batch under half the
-// target doubles it, up to the pass's most, and a batch in between leaves it as it was. So a
-// pass, which starts at one item, climbs 2, 4, ... 128 and then SearchItemsFillBatch on fast
-// batches and no higher; a batch of SearchItemsFillBatch that held the lock 8 s, as the first
-// batch of issues of a dispatch-seed --scale 0.1 database did, is followed by one of 6 at once,
-// and slow batches after it bring the size to one item and no lower; and under a most of two the
-// size stays within two. A batch that moved the cursor to the next kind sets the next to one item
-// however fast it was, so each kind starts as a pass does.
-//
-// Negative control: a rule that halves the size after a long batch follows the 8 s batch with
-// one of 100 and fails that row and the one-second row; a rule that scales with no floor reaches
-// zero, a batch that reads nothing and never moves the cursor, and fails the 8 s row; a rule that
-// reads no kind boundary doubles the size after a fast batch that ended a kind and fails the two
-// rows of batches that each end one. Seen failing all three.
 func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 	t.Parallel()
 	slow := SearchItemsFillBatchTarget + time.Millisecond
@@ -663,20 +557,6 @@ func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 	}
 }
 
-// A fill batch answers how long it held the search items lock on the store's clock, from the
-// moment it had it to its commit, so a batch the clock ran past under the lock makes the next one
-// smaller. In both rows another transaction holds the cursor's row, which the batch reads
-// `for update` once it holds the shared lock, and the batch's answer is what the store's clock, a
-// clocktest.Fake, moved while it waited, and nothing of how long the machine took. Where the test
-// moves that clock past SearchItemsFillBatchTarget the batch answers exactly that move, which is
-// past the target, and the size it leaves the pass is SearchItemsFillBatch scaled down by the
-// target over that time: the most items that, at the batch's time per item, hold the lock for the
-// target at most. Where the test leaves the clock where it is the batch answers that it held the
-// lock for no time at all, although it waited real time under it, and the pass keeps its size.
-//
-// Negative control: a batch timed on the wall clock the time package reads, rather than on the
-// store's clock, answers the real wait, a few milliseconds and short of the target, and the first
-// row fails; seen failing so.
 func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 	t.Parallel()
 	type batch struct {
@@ -726,8 +606,6 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			store := openMigratedTestStore(t, latestVersion)
 			seedSearchItems(t, store)
 			restartSearchItemsFill(t, store)
-			// The clock the batch reads its held time off, set before the batch begins and moved,
-			// or left where it is, only by the row.
 			fake := clocktest.New(time.Unix(0, 0).UTC())
 			store.locking.Clock = fake
 
@@ -768,13 +646,6 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 	}
 }
 
-// The table holds the values that change only with an item's text or never, and nothing a
-// search reads live: its columns are exactly the design's, with no issue status, no issue
-// updated_at and no visibility, and an issue's status change and a bump of its updated_at queue
-// nothing and leave its row as it was, the tuple too.
-//
-// Negative control: a `status` column on search_items fails the first check, and an issues
-// trigger that fires on status fails the queue's count; seen failing both.
 func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -827,19 +698,6 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 	}
 }
 
-// The messages trigger queues a message only where the message arm of a build before this one
-// searches it or searched it: a message on no issue - a direct message, or a broadcast's copy to
-// each recipient, which api/broadcasts.go inserts one per recipient in one transaction - queues
-// nothing when it is written, edited or deleted, while a message on an issue queues its insert and
-// its delete, a message moved off its issue queues the row that takes it out of search_items, and
-// one moved back onto an issue the row that writes it again. No source of this build reads kind
-// message, so the drain holds no row of that kind for any of them. Each message is a moved post,
-// and the comment the mirror keeps beside it is searched exactly while the message would be: on an
-// issue, and not as a direct post.
-//
-// Negative control: the trigger that queued every message's write fails the direct message's
-// rows, and one that read only the new row's issue would fail the move off the issue; seen failing
-// with the first.
 func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -854,10 +712,8 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 		id        string
 		statement string
 		args      []any
-		// queued is how many queue rows the write leaves for the message, and held whether
-		// search_items holds its comment's row once the worker has drained the queue.
-		queued int
-		held   bool
+		queued    int
+		held      bool
 	}{
 		{"a direct message's insert", direct,
 			`insert into messages (id, author, body, target) values ($1, $2, 'A direct message.', 'session:sess-1')`,
@@ -896,20 +752,6 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 	}
 }
 
-// The table reads each item's text as today's keyword vector of its kind reads it, and each
-// item's vector as the vector today's arm of its kind matches. For an issue, a comment, an ask
-// with options and an answer, and a message, which is a comment with the same id, a row's vector
-// is the item's own search column; a document's is its document_search vector as it stands, and
-// its text begins with its name and slug, which are in its text and its name and not in its
-// vector, as they are not in the vector today's arm matches. Each text is the design's
-// expression, which keeps an ask block out of a
-// document's text and puts search_text's space into a run of 17 underscore-joined segments. And a
-// comment whose vector would pass Postgres's 1 MB limit is written with the bounded vector
-// search_vector makes: its write and the worker's drain of it do not fail.
-//
-// Negative control: to_tsvector of that comment's body alone raises 54000, which is asserted
-// below, so the text does pass the limit. A document vector made from its name and slug beside
-// its markdown (search_vector of the two) fails the document_search equality; seen failing so.
 func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1000,15 +842,6 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 }
 
-// The name field's one normalization, and the two names made with it. Each `-`, `_` and `.` is
-// a space, case is folded, white space runs to one space and the ends are trimmed. A document's
-// extension is left out of its name and of its slug's end: `.md`, the last of `.tar.gz`, an
-// extension in capitals; not `2` of `v1.2`, which holds no letter, not `env` of `.env`, which
-// has no stem, and not a word longer than ten. And a file-named document and a word-named one
-// give the one name.
-//
-// Negative control: a SearchNameOfDocument that keeps the extension fails the required equality;
-// seen failing so.
 func TestSearchTableNormalizesNames(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{

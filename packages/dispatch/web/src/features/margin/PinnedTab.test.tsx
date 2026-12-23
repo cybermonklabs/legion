@@ -1,24 +1,24 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { movedMessage } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { comment as commentFixture } from "./margin-fixture";
+import { comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -125,8 +125,47 @@ test("a pinned lifecycle event remains removable", async () => {
   }
 });
 
-// A pinned card's byline names its writer through `AgentName`: an agent's name links to its
-// live conversation, on a pinned conversation and on a pinned event alike.
+test("Unpin hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const client = new QueryClient();
+  function MarginPins() {
+    const [pinned, setPinned] = useState(true);
+    return (
+      <aside>
+        <button type="button">Pinned</button>
+        <PinnedTab
+          conversations={[]}
+          events={pinned ? [messageEvent] : []}
+          onUnpin={() => setPinned(false)}
+          onUnpinConversation={() => {}}
+          pinnedIds={pinned ? ["1"] : []}
+        />
+      </aside>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginPins />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const unpin = await screen.findByRole("button", { name: "Unpin" });
+    act(() => unpin.focus());
+    await user.keyboard("{Enter}");
+    expect(unpin).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Pinned" }));
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    restoreWidth();
+  }
+});
+
 test("a pinned card's agent byline links to its live conversation", () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const agent = {
@@ -212,10 +251,6 @@ test("a pinned conversation whose post was deleted says so in place of its body"
   }
 });
 
-// A pinned event prints its post's body as the event recorded it, and the read of the event gives
-// it the post's own edit time (`attachPostMarks` in `api/events.go`): the card of a message its
-// author edited since says so in its byline, as a pinned conversation's card does, and the card
-// of a message nobody edited does not.
 test("a pinned message event its author edited marks its byline edited, and one nobody edited does not", () => {
   const edited: DispatchEvent = {
     actor: { id: "alice", kind: "user" },
@@ -266,11 +301,6 @@ test("a pinned message event its author edited marks its byline edited, and one 
   }
 });
 
-// The read of an event of a post its author edited and then deleted gives it both marks and no
-// body (`attachPostMarks` in `api/events.go`). The card must not depend on that: this event still
-// holds the body it was written with, and the deleted line takes its place (`PostBody`), so no
-// part of that body prints. The byline carries no ` · edited`: the deleted line already says
-// what became of the text.
 test("a pinned message event of a post edited and then deleted reads as deleted, and its byline is not marked edited", async () => {
   const editedThenDeleted: DispatchEvent = {
     ...messageEvent,
@@ -290,10 +320,6 @@ test("a pinned message event of a post edited and then deleted reads as deleted,
       target: null,
     },
   };
-  // A standing post beside it, whose own body is what the assertions below wait for: the
-  // markdown of this render is asynchronous, so without that wait they run while no body has
-  // drawn at all, and the one that says the deleted card holds no body is green whatever the
-  // card does (dispatch://INFRA-1523).
   const standing: DispatchEvent = {
     ...messageEvent,
     id: 2,
@@ -334,13 +360,6 @@ test("a pinned message event of a post edited and then deleted reads as deleted,
   }
 });
 
-// R2 and R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 00:23Z. The Pinned
-// tab draws its cards from the margin's own reads - a pinned comment from the issue's comments, a
-// pinned message from its own read, a pinned event from the issue's events - and says nothing
-// when a refetch of one fails: each keeps what it held, so a post's correction writes its own
-// facts into every read the cache holds (`markCorrectedPost`). After refetches that all fail,
-// each card of a corrected post reads as edited, then as deleted, with no word of its body.
-
 const PINNED_COMMENT = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
 const PINNED_MESSAGE = "3d4e5f6a-7b8c-4d9e-8f1a-2b3c4d5e6f7a";
 const MARGIN_OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
@@ -367,9 +386,6 @@ const pinnedMessage: MessageWithTrees = {
   ...messageCorrectionFields(),
 };
 
-/** The margin's Pinned tab on CORE-1 with the page's event feed beside it, holding `pins` (each
- *  `<kind>:<id>`, as the reader's state records a pin) and answering `events` for the pinned
- *  events; each card is an `article`. Every read the tab draws from fails once `fail` is called. */
 function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]) {
   let failing = false;
   const refusing =
@@ -428,7 +444,6 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     </MemoryRouter>
   );
   return {
-    /** The text of each card, in the tab's order. */
     cards: () => [...view.container.querySelectorAll("article")].map((card) => card.textContent),
     deliver: feed.deliver,
     fail: () => {

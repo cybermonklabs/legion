@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// refreshTermStatsPass runs one refresh of the project and answers what it did: whether it
-// applied the queue or counted every item again, and how many items it applied.
 func refreshTermStatsPass(t *testing.T, database *store.Store, project string) searchTermRefresh {
 	t.Helper()
 	result, err := refreshSearchTermStats(context.Background(), database.Pool, project)
@@ -30,8 +28,6 @@ func refreshTermStatsPass(t *testing.T, database *store.Store, project string) s
 	return result
 }
 
-// storedTermCounts is what a project's rows hold: each lexeme's ndoc and the project's item
-// count, which together are the df and the N the picker reads.
 type storedTermCounts struct {
 	ndoc  map[string]int
 	items int
@@ -65,8 +61,6 @@ func readStoredTermCounts(t *testing.T, database *store.Store, project string) s
 	return counts
 }
 
-// termCountDifference names the lexemes two readings disagree on. A project holds hundreds of
-// lexemes, so printing both whole maps says nothing about which count is wrong.
 func termCountDifference(applied, rebuilt map[string]int) []string {
 	lexemes := map[string]bool{}
 	for lexeme := range applied {
@@ -84,10 +78,6 @@ func termCountDifference(applied, rebuilt map[string]int) []string {
 	return out
 }
 
-// assertCountsEqualAFullRebuild holds what the project's rows hold now against what counting
-// every item of the project again writes. Clearing the snapshot is how the test asks for that
-// count: a project with a null snapshot is one no pass of this build has counted, which
-// searchTermTotalsMode answers with a full build.
 func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	applied := readStoredTermCounts(t, database, project)
@@ -110,10 +100,6 @@ func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project 
 	}
 }
 
-// termFixture is a project written straight into the tables, one item of each kind, with its
-// counts built by one pass. No server runs over it: a test that measures what a pass reads, or
-// that holds a pass's snapshot against the queue, needs nothing else reading or writing
-// meanwhile, and the triggers see a write made in SQL exactly as they see a route's.
 type termFixture struct {
 	database *store.Store
 	project  string
@@ -159,16 +145,12 @@ func newTermFixture(t *testing.T, project string) termFixture {
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	// The first pass counts every item: the project's totals row carries no snapshot, so no pass
-	// of this build has counted it.
 	if first := refreshTermStatsPass(t, database, project); first.Mode != searchTermModeFull {
 		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, searchTermModeFull)
 	}
 	return fixture
 }
 
-// addTermComment writes one comment straight into the table, which the trigger queues as a
-// change of the issue's project.
 func (f termFixture) addTermComment(t *testing.T, body string) {
 	t.Helper()
 	if _, err := f.database.Pool.Exec(context.Background(), `
@@ -178,7 +160,6 @@ func (f termFixture) addTermComment(t *testing.T, body string) {
 	}
 }
 
-// queuedChanges is how many changes wait in the queue, whichever project they belong to.
 func queuedChanges(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var queued int
@@ -189,10 +170,6 @@ func queuedChanges(t *testing.T, database *store.Store) int {
 	return queued
 }
 
-// A1. The counts a pass applies from the queue are the counts a full rebuild writes, after an
-// add, an edit and a delete of each kind of item. Every change here is made through the route a
-// caller uses, apart from the three deletes and the block an ask is attached to, which no route
-// makes.
 func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -240,9 +217,6 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 				t.Fatalf("ask on the issue: status=%d body=%s", response.Code, response.Body.String())
 			}
 			ask = decodeBody[model.Ask](t, response).ID
-			// The block an ask carries is written by the document indexer, not by a route, and
-			// the edit of its question beside it is what queues the ask again with the document
-			// its project could come from (searchTermItemsSQL's coalesce).
 			if _, err := database.Pool.Exec(context.Background(), `
 				update asks set block_id = 'ask-1', block_artifact_id = $2, question = $3 where id = $1
 			`, ask, issue.PrimaryArtifactID, "Which azimuth do we keep?"); err != nil {
@@ -264,7 +238,6 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 			}
 		}},
 		{"the message deleted", func(t *testing.T) {
-			// The message route writes the comment with the message's id, and no message row.
 			if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, message); err != nil {
 				t.Fatalf("delete the message: %v", err)
 			}
@@ -282,11 +255,6 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 	}
 }
 
-// A2. The old release's rebuild, run between two passes of this build, leaves the counts a full
-// rebuild writes - and the plan's case beyond it: the next pass counts the project again rather
-// than applying the queue on top of counts that rebuild already held. The old release updates
-// items and refreshed_at and nothing else, so the row still carries this build's snapshot and a
-// rule keyed on a null snapshot would read it as this build's own.
 func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ROLL")
@@ -308,8 +276,6 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 	assertCountsEqualAFullRebuild(t, fixture.database, fixture.project)
 }
 
-// A2. A check that finds a project it needs counts refreshes it (ensureSearchTermStats), and that
-// refresh applies whatever waits in the queue, so its counts are a full rebuild's too.
 func TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -332,9 +298,6 @@ func TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges(t *testing.T) {
 	assertCountsEqualAFullRebuild(t, database, project)
 }
 
-// A2. A writer whose transaction opens before a pass and commits after it is counted by the next
-// pass and by no other: the full build cannot see its item, so it leaves that writer's queued
-// change where it is, and the step pass that follows applies it once.
 func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "RACE")
@@ -375,8 +338,6 @@ func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 	assertCountsEqualAFullRebuild(t, fixture.database, fixture.project)
 }
 
-// A2. A project created since the last pass has no totals row, so the next pass counts it in
-// full, and the queue holds nothing of it afterwards.
 func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "FIRST")
@@ -412,16 +373,10 @@ func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 	assertCountsEqualAFullRebuild(t, fixture.database, "LATER")
 }
 
-// A change whose owner is gone names no project, so no pass can tell whose counts held that
-// item. One pass over every project drops those rows rather than leaving them in the queue for
-// ever, and the project's next count from its items is what puts its counts right - which is the
-// recovery, and the reason no production code path deletes an issue or an artifact.
 func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "GONE")
 	ctx := context.Background()
-	// The issue's own items first: no foreign key of theirs cascades. Every one of the four rows
-	// this queues names an issue that is gone by the time a pass reads them.
 	for _, deleted := range []string{
 		`delete from messages where issue_key = $1`,
 		`delete from asks where issue_key = $1`,
@@ -441,8 +396,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes that name no project are still queued after a pass", queued)
 	}
-	// The count from the project's items alone, which is what the words of the deleted issue
-	// leave the stored counts until a pass takes it.
 	if _, err := fixture.database.Pool.Exec(ctx,
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
 		t.Fatalf("clear the snapshot: %v", err)
@@ -453,8 +406,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	}
 }
 
-// relatedTermDF is the df relatedTermsSQL answers for each lexeme of text with the owner
-// excluded, which is the number the picker scores a term by.
 func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIssue string) map[string]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), relatedTermsSQL, project, text, excludeIssue, nil, text)
@@ -480,8 +431,6 @@ func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIs
 	return found
 }
 
-// A3. The df the picker reads, with the owner of an item written since the last full build left
-// out, is the same after a pass that applied the queue as after one that counted every item.
 func TestRelatedTermDFAfterAStepPassEqualsAFullRebuilds(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "DF")
@@ -514,19 +463,12 @@ func TestRelatedTermDFAfterAStepPassEqualsAFullRebuilds(t *testing.T) {
 	}
 }
 
-// itemRowsReadSQL sums every row the six item tables have handed out since the counters were
-// reset: the rows read sequentially or fetched by an index scan of each table, and the index
-// entries each of their indexes returned.
 const itemRowsReadSQL = `
 select coalesce((select sum(seq_tup_read + idx_tup_fetch) from pg_stat_user_tables
                   where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)
      + coalesce((select sum(idx_tup_read) from pg_stat_user_indexes
                   where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)`
 
-// itemRowsRead reads that sum, after the connection it is taken on has flushed what it did:
-// a backend flushes its own counters and no other's, and pg_stat_force_next_flush() makes it
-// flush at the end of the transaction it runs in, so the reading that follows, in a transaction
-// of its own, sees everything the connection has done.
 func itemRowsRead(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -540,10 +482,6 @@ func itemRowsRead(t *testing.T, pool *store.Pool) int64 {
 	return read
 }
 
-// A3. A pass with nothing queued reads no item at all, which is what makes the refresh's work
-// proportional to what changed. The pass runs on a pool of one connection, so the two readings
-// are of the connection that ran it, and no server runs over this database, so nothing else
-// reads an item table between them.
 func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "QUIET")
@@ -559,7 +497,6 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
-	// The pass that empties the queue, so that the measured one has nothing to apply.
 	if _, err := refreshSearchTermStats(context.Background(), alone, fixture.project); err != nil {
 		t.Fatalf("refresh before the reading: %v", err)
 	}
@@ -577,9 +514,6 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	}
 }
 
-// A3. The event broker advances issues.last_seq and artifacts.last_seq on every event, and
-// neither column is in a trigger's column list, so an event append queues no change. The two
-// statements are the broker's own (events/broker.go).
 func TestAnEventAppendQueuesNoChange(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "EVENT")
@@ -602,12 +536,6 @@ func TestAnEventAppendQueuesNoChange(t *testing.T) {
 	}
 }
 
-// A write that sets an item's search vector itself is a change to what the project holds, and
-// each item trigger carries search in its column list so that nothing else is needed to see it.
-// This matters more than it looks: before this release a full rebuild every ten minutes repaired
-// a write no trigger saw, and a project that holds a snapshot is now counted by step passes
-// alone, so such a write would stay counted wrong with no limit. Without search in the four
-// lists, every one of these writes queues nothing and this test fails.
 func TestADirectWriteOfTheSearchVectorQueuesTheChange(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "VECTOR")
@@ -639,9 +567,6 @@ func TestADirectWriteOfTheSearchVectorQueuesTheChange(t *testing.T) {
 	}
 }
 
-// After a step pass the totals row carries the snapshot that pass took, its refreshed_at is the
-// moment of that snapshot, and every queue row left behind is one the snapshot cannot see - which
-// is what makes the rows it dropped exactly the rows it applied.
 func TestAStepPassLeavesOnlyChangesItsSnapshotCannotSee(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "SNAP")
@@ -689,9 +614,6 @@ func TestAStepPassLeavesOnlyChangesItsSnapshotCannotSee(t *testing.T) {
 	}
 }
 
-// A queue deeper than one batch of writes is drained whole by one pass: a pass that applied a
-// bounded batch and still moved refreshed_at would leave the counts behind for every item queued
-// at or before that moment.
 func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "DEEP")
@@ -726,9 +648,6 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	}
 }
 
-// A pass that applies no change writes nothing: the totals row keeps the counts, the moment and
-// the snapshot of the pass that last changed it, so nothing a reader compares with refreshed_at
-// moves while the project stands still.
 func TestARefreshWithNoChangeLeavesTheRowAsItWas(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "STILL")
@@ -759,20 +678,10 @@ from search_term_totals where project_key = $1`
 	}
 }
 
-// searchTermItemsSQL answers what the released text answers over the same rows, but for a moved
-// message. That text is the oracle held in the test (related_terms_oracle_test.go), not a
-// statement built from this package's own constants, so an edit to the document arm moves one
-// side and not the other. A message is a comment with the same id, which the mirror writes beside
-// it, so main's text reads a moved message twice, through its comment arm and its message arm,
-// and this build once, as its comment: the rows to meet are main's less the message arm's row of
-// each message whose comment stands.
 func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ITEMS")
 	ctx := context.Background()
-	// A second version of the document, so that a statement reading every version rather than
-	// the latest would answer one row more, and a second project the project filter must leave
-	// out.
 	if _, err := fixture.database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 2, '# Atlas' || chr(10) || chr(10) || 'The plateau ranges south.' || chr(10), '[]')
@@ -812,8 +721,6 @@ func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	}
 }
 
-// termItemVectors is every vector the items statement answers for the project, sorted, as text:
-// the statement declares no order, so its rows are compared as a set.
 func termItemVectors(t *testing.T, database *store.Store, statement, project string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),

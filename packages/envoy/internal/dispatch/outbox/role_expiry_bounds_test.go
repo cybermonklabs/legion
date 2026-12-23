@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An event whose expiries reach the bound by two copies at once - the copy kept again and a
-// takeover's copy of it, whose message id names no attempt - stops at that bound: the expiry that
-// records it undelivered settles the event's earlier expiry that still owed a keep, so the pass
-// after it keeps nothing more, and the role's kept lane never holds a copy kept after the record.
-// With endRoleDelivery's settle of the pair's owed rows taken away, the earlier row stays owed and
-// the pass keeps the event a fourth time.
 func TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -56,10 +50,6 @@ func TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps(t *tes
 	}
 }
 
-// A window of many events makes one message that the issue message writer's own check of a body
-// takes: no single block of it is over the block bound, so the message is posted rather than
-// refused on every try. It names every event. With the lists' bound taken away, the events are one
-// list, one block over the bound, and the window's message is never posted.
 func TestAWindowOfManyEventsMakesOneMessageTheBodyCheckTakes(t *testing.T) {
 	window := undeliveredWindow{issueKey: "T-1", role: "busy-role", openedAt: fixtureTime}
 	for event := range 1000 {
@@ -79,11 +69,6 @@ func TestAWindowOfManyEventsMakesOneMessageTheBodyCheckTakes(t *testing.T) {
 	}
 }
 
-// A window whose post was made but whose mark never committed - the process died between the two -
-// is posted again by the next pass, and that post finds the message the first one wrote: the issue
-// holds one message for the window. The lost mark leaves neither column naming the post: the
-// mirror writes comment_id beside message_id only with the mark. With the window's own message id
-// taken away, the second post writes a second message.
 func TestAWindowPostedAgainAfterItsMarkWasLostHoldsOneMessage(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -117,10 +102,6 @@ func TestAWindowPostedAgainAfterItsMarkWasLostHoldsOneMessage(t *testing.T) {
 	}
 }
 
-// An outbox whose process the publisher hold does not name records no expiry notice, moves no
-// cursor, claims no expiry owed a keep and posts no window: its pass writes nothing, and the
-// holder's pass after it does the work once. With the hold checks taken away, the other process
-// records the notice and keeps the copy again.
 func TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)

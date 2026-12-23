@@ -23,47 +23,21 @@ import {
 import { conversationTurn, expectStatusMark, RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) across an issue's own pages:
- * the Activity tab's event body and an event's line, the quote above a reply and a handoff card's
- * body on the Conversation tab, a decision on the Decisions tab, and a
- * comment's row on the new issue page. Each row writes the one reading text into the record its
- * surface shows, through the API as an agent or a person writes it, reaches the surface the way
- * its row of `DISPATCH_READING_SURFACES` says, and reads there every form a text names a node by,
- * drawn through the one renderer (R6).
- *
- * Every surface here is a record a reader reads, so each reference is a link, but for the quote
- * above a reply: the quote is the link to its parent's turn, so the references inside it draw as
- * their names and link nothing. A handoff is no record of the reference graph, so a `#id` in
- * its words names nothing, and its driver holds the other five forms. A row of the new page reads
- * no question map, so a `#id` in its words is drawn as written, and its driver holds the rest.
- *
- * Two drivers read the new page's Details history: a turn of a thread the history holds, which
- * reads every form, and a handoff's opened fields, which read all but a question id, since a
- * handoff is no record of the reference graph.
- */
-
-/** The agent session these rows write as, so a write is never the reader's own. */
 const readingAgent = {
   actor: { id: "e2e-reading-agent", kind: "session" as const },
   as: "agent" as const,
 };
 
-/** The question of the one decision the decision row writes, and the block it is asked in: a
- *  person's answer to it is that decision. */
 const DECISION = "Which references does the reading name?";
 const DECISION_BLOCK = "d-read";
 
 // SLOW(>=2s): seeds the reading world and a comment, loads the Activity tab, pins the comment's
-// row, and opens the margin's Pinned tab, which reads the pinned event back before it draws it.
 test("activity-event-body: a pinned Activity event draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
   await createComment(world.host.key, { body: readingText(world) }, readingAgent);
 
-  // The Activity tab draws an event's line and no body; the margin's Pinned tab is where it draws
-  // an event's body (`EventBody`), so the comment's row is pinned first.
   await page.goto(`/issues/${world.host.key}/activity`);
   const row = page
     .getByRole("list", { name: "Issue activity" })
@@ -79,58 +53,45 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
 });
 
 // SLOW(>=2s): the reading world's seeding and an ask, then one cold load of the Activity tab;
-// measured at 4.4 s on one run in an issue pod on one worker.
 test("event-line: an Activity event's line draws every form of the record's text it quotes through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // An ask's question is the text of the record its `asked “…”` line quotes. The ask is the
-  // host's, so a `#id` in its question is read against the host's spec, which declares it.
   await createAsk(world.host.key, { question: readingText(world) }, readingAgent);
 
   await page.goto(`/issues/${world.host.key}/activity`);
-  // The question block the host's spec declares is an ask of its own, with an `asked “…”` line
-  // too; the reading text is the one that opens with the lead word.
   const line = page
     .getByRole("list", { name: "Issue activity" })
     .getByRole("listitem")
     .filter({ hasText: `asked “${READING_LEAD}` });
   await expect(line).toHaveCount(1);
 
-  // The line is in no link or button, so the question it quotes draws inline through the
-  // renderer with its references linked (`SentenceParts`).
   await expectReadsReferences(line.locator(".dispatch-markdown"), world, "link");
 });
 
+// SLOW(>=2s): seeds the reading world, loads the Conversation, and opens its reply composer.
 test("reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
   const parent = await createComment(world.host.key, { body: readingText(world) }, readingAgent);
-  const reply = await createComment(world.host.key, {
-    body: "Reading it now.",
-    reply_to: parent.id,
-  });
 
   await page.goto(`/issues/${world.host.key}/conversation`);
-  // The quote is the one link to the parent's turn (`ReplyQuote`'s `ReferenceHostIs` control),
-  // so the parent's references inside it are names that link nothing.
-  const quote = conversationTurn(page, "comment", reply.id).locator(
-    "a[href] [data-markdown-preview]"
-  );
+  const parentTurn = conversationTurn(page, "comment", parent.id);
+  await parentTurn.getByRole("button", { exact: true, name: "Reply" }).click();
+  const quote = page
+    .getByRole("form", { name: "Comment composer" })
+    .filter({ has: page.getByRole("textbox", { exact: true, name: "Comment" }) })
+    .locator(`a[href="/issues/${world.host.key}/comments/${parent.id}"] [data-markdown-preview]`);
 
   await expectReadsReferences(quote, world, "inert");
 });
 
 // SLOW(>=2s): the reading world's seeding and a handoff, then one cold load of the Conversation
-// and the handoff's own read once its card opens; measured at 4.2 s on one run in an issue pod on
-// one worker.
 test("conversation-handoff-body: a handoff card's field of words draws every form but a question id through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // A handoff's body is the JSON object its phase wrote; a string field of it is the words its
-  // session wrote, which the card draws from the reading the server sends for that field.
   await createHandoff(
     world.host.key,
     "implement",
@@ -145,8 +106,6 @@ test("conversation-handoff-body: a handoff card's field of words draws every for
     .filter({ has: page.getByText("implement handoff, version 1", { exact: true }) });
   await card.getByRole("button", { name: "Show fields" }).click();
 
-  // The card's fields are in no link or button, so the summary draws as a block of the renderer
-  // with its references linked.
   await expectReadsReferences(
     card.locator('[data-handoff-field="summary"] .dispatch-markdown'),
     world,
@@ -158,10 +117,6 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
   page,
 }) => {
   const seeded = await seedReadingWorld();
-  // A person's decision is the ask they answered, and the panel draws it by their answer, a
-  // record of the document the ask's block stands in, so a `#id` in it is read against that
-  // document: the document declares the question block itself beside the decision's own ask,
-  // and the world is scoped to it.
   const choices = await createIssueArtifact(
     seeded.host.key,
     {
@@ -178,29 +133,19 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
     { login: "bob" }
   );
 
-  // A person's answer is their decision, so the panel lists it among the reader's own rather
-  // than as an agent's waiting for review.
   await page.goto(`/issues/${world.host.key}/decisions`);
   const card = page.getByRole("region", { name: "Your decisions" }).locator("[data-decision]");
   await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
 
-  // The card draws its heading through the renderer as well, as one line; its paragraphs are
-  // its one block body, which is where the stored text is.
   await expectReadsReferences(card.locator(`div${RENDERED_BODY}`), world, "link");
 });
 
 // SLOW(>=2s): seeds the reading world and the reader's comment, then one cold load of the new
-// issue page, whose names of what the comment cites come last (`useIssueTree.ts`).
 test("node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // A person's comment is a node of the outline; a thread no person wrote in is the history's
-  // and draws no row (`agents-only.ts`), so the text is the reader's own.
   const comment = await createComment(world.host.key, { body: readingText(world) });
-  // What each one-reference read asked for (`GET /api/v1/references?to=`): the row names a bare
-  // key, an address and a short id from the page's one batched read, so none of them is asked
-  // for on its own (`plain-text.tsx`'s `useReferenceNames`).
   const askedAlone: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -210,8 +155,6 @@ test("node-row-words: a comment's row on the new issue page draws every form but
   await withIssuePage(page.context(), READER);
   await openIssue(page, world.host.key);
 
-  // The row's words are in no link or button, so the comment draws as a block of the renderer
-  // with its references linked (`RowText.tsx`).
   await expectRowReadsForms(rowWords(nodeRow(page, comment.id)), world);
   const batched = formReadings(world)
     .filter(({ form }) => form === "bare-key" || form === "address" || form === "short-id")
@@ -224,18 +167,6 @@ test("node-row-words: a comment's row on the new issue page draws every form but
   ).toEqual([]);
 });
 
-/**
- * Holds a row's words on the new issue page to what R8 says of each form they carry: a link that
- * reads as its node's name and opens that node, and nothing left as written. An issue reads as
- * its status mark and its key, named by its key, its status's words and its title, since a row
- * opens no peek; a worded link reads as its author's words alone, with no mark. The row names a
- * bare key, an address and a short id with a link pass of its own, from the page's one batched read
- * of what its references point at (`row-references.ts`), and marks each with the reference as it
- * reads it (`data-row-reference`) rather than the renderer's `data-dispatch-ref`, which the
- * reading's own links - a dashboard URL, a party, a worded link - carry; so each form is found by
- * its link's name, whichever drew it. A short id is linked as its address writes it, which the
- * dashboard's own route resolves to its comment (`e2e/prefix-links.e2e.ts`).
- */
 async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise<void> {
   for (const { form, label, opens, reads, status, unread, written } of formReadings(world)) {
     const link = scope.getByRole("link", { exact: true, name: label ?? reads });
@@ -259,14 +190,11 @@ async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise
   await expect(scope).not.toContainText("dispatch://");
 }
 
-// SLOW(>=2s): seeds the reading world and a Legion daemon's post, then loads the new issue page at
-// `/activity`, which opens Details' History and resolves each reference the turn holds.
+// SLOW(>=2s): seeds the reading world and a Legion daemon's message, then loads the new issue
 test("issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // A post the project's Legion daemon writes with no mention opens a thread the new page's
-  // history holds whole (`agents-only.ts`).
   const turn = await createComment(
     world.host.key,
     { body: readingText(world) },
@@ -280,7 +208,6 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
 });
 
 // SLOW(>=2s): seeds the reading world and a handoff, then loads the new issue page at `/activity`,
-// which opens Details' History and reads the handoff's fields and each reference in them.
 test("issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer", async ({
   page,
 }) => {

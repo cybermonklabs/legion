@@ -10,16 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// beforeBlockGraph is the last migration before the block index: 0121_block_graph through
-// 0126_block_grammar_seed apply after it. lastBlockGrammarTrigger is the last of the triggers
-// (0123-0125) that 0126's seed runs after.
 const (
 	beforeBlockGraph        = 120
 	lastBlockGrammarTrigger = 125
 )
 
-// documentBlockVersion reads a document's row of document_block_versions: found, and its indexed
-// version, nil when owed.
 func documentBlockVersion(t *testing.T, store *Store, artifactID string) (*int, bool) {
 	t.Helper()
 	var version *int
@@ -46,13 +41,6 @@ func seedBlockIndexIssue(t *testing.T, store *Store) {
 	}
 }
 
-// What a build that predates the block index writes during the roll reaches the index: every
-// document version it inserts marks its document owed again, and each comment, ask and issue
-// message whose text holds `#b-` is owed, on insert and on an edit of its text, the issue message
-// with the comment the mirror keeps beside it. A text without `#b-`, a direct message, an image's
-// version and an edit of a column other than the text owe nothing. A block-aware build's own
-// index, in the version's transaction, leaves the document indexed, and the owed reads are served
-// by their indexes.
 func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -88,7 +76,6 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		t.Fatalf("after an older build's version 2 over indexed version 1: row %v (found %v), want the document owed again", version, ok)
 	}
 
-	// A block-aware build inserts the version and then indexes it in one transaction.
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -142,7 +129,6 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	message, twin := owedSource{"message", blockMessage}, owedSource{"comment", blockMessage}
 	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, message, twin)
 
-	// An edit that writes `#b-` into a text owes it; an edit of another column owes nothing.
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || '#b-ship-it' where id = $1`, plainComment); err != nil {
 		t.Fatalf("edit comment: %v", err)
 	}
@@ -157,8 +143,6 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		t.Fatalf("resolving a comment owed it again, want only a text edit to")
 	}
 
-	// An edit of a text already owed moves its enqueued_at, so a drain that listed the earlier
-	// time leaves it owed.
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `update block_grammar_owed set enqueued_at = $2 where kind = 'ask' and id = $1`, blockAsk, past); err != nil {
 		t.Fatalf("age the owed ask: %v", err)
@@ -180,10 +164,6 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	}
 }
 
-// Text stored before the block index is owed by the migrations themselves: 0121 owes every
-// document, and 0126 owes each comment, ask and issue message whose text holds `#b-`, and nothing
-// else; the copy of this release carries the issue message's debt to its comment. A row a trigger
-// already owed before the seed ran keeps its enqueued_at.
 func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -219,7 +199,6 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship-it', 'session:s1')
 		returning id::text`)
 
-	// A comment written once the triggers exist, before the seed runs, is owed by its trigger.
 	migrateAbove(t, store, beforeBlockGraph, lastBlockGrammarTrigger)
 	raced := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Also dispatch://CORE-1/spec#b-ship-it')

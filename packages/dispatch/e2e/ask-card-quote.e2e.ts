@@ -52,60 +52,28 @@ import { watchLiveSockets } from "./live-socket-watch";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
-/**
- * Quote reply (check 2d58a78d). Selecting words of an ask, a comment, a reply or
- * a message whose thread takes a reply shows a bar over them with Quote reply (`q`), and over an
- * open ask's question or options, or an answered ask's while its answer is changed, Define (`d`)
- * too; on a phone the bar stands at the foot of the screen. Quote reply puts the selection into
- * the box that answers that text as a Markdown quote: each block the page draws its own quoted
- * block with a bare `>` line between two, bold, code and list items kept, every other character
- * escaped so it posts as it reads, then a blank line, with the cursor after it and the box in
- * focus. Text already in the box stays above the quote. Every row compares the box's value with
- * the exact string expected.
- *
- * The two views main added to an issue's page draw threads too, and quote the same way: on the
- * Dashboard tab a comment of a thread item quotes into the item's reply box, a message into the
- * composer that replies to its thread, and an open ask's question into its answer box; on the new
- * page's opened thread record, the same three, into the box at the record's foot and the ask's
- * answer box.
- *
- * A decided suggestion's thread, a document's own text and a decision block offer no Quote reply,
- * and `q` quotes nothing there. The shortcut help lists `q`.
- *
- * At the commit before the change this file fails: a selection shows no bar and `q` does nothing.
- */
-
 const WIDE = { height: 900, width: 1440 };
 
-/** An ask whose question holds a paragraph with a bold word and a code word, and whose options
- *  have no description. */
 const ORDER_QUESTION =
   "Which service moves first?\n\nThe **ledger** moves on Monday, and `renew` runs every 20 seconds.";
 const ORDER_OPTIONS: readonly AskOption[] = [{ label: "Ledger first" }, { label: "Mirror first" }];
-/** That paragraph and the first option, each a quoted block of its own. */
 const ORDER_QUOTE =
   "> The **ledger** moves on Monday, and `renew` runs every 20 seconds.\n>\n> Ledger first\n\n";
 
-/** An ask whose first option has a description that draws `__tests__`, which its Markdown
- *  writes escaped. */
 const DESCRIBED_OPTIONS: readonly AskOption[] = [
   { description: "Run \\_\\_tests\\_\\_ before the move.", label: "Run it first" },
   { description: "Audit after the move.", label: "Move first" },
 ];
 const DESCRIBED_QUOTE = "> Run it first\n>\n> Run \\_\\_tests\\_\\_ before the move.\n\n";
 
-/** A question that ends in a question mark, and a line typed before quoting it that asks
- *  nothing. */
 const FLIP_QUESTION = "R3 flip audit: go with B per the train?";
 const TYPED = "Flip. One thing I can't read here:";
 
-/** An agent's reply that lists two items, each opening with code. */
 const LIST_REPLY =
   "Done. `--dry-run` now prints:\n\n- `skip` and the lease's id, for a lease another holder has\n- `stale` and the id, for a lease past its renewal";
 const LIST_QUOTE =
   "> - `skip` and the lease's id, for a lease another holder has\n>\n> - `stale` and the id, for a lease past its renewal\n\n";
 
-/** One question of the tester's on an issue of alice's of its own. */
 async function seedAsk(
   question: string,
   options: readonly AskOption[],
@@ -126,12 +94,10 @@ async function seedAsk(
   return { askId: ask.id, issueKey: issue.key };
 }
 
-/** The bar over selected words. */
 function bar(page: Page): Locator {
   return page.locator("[data-selection-bar]");
 }
 
-/** The bar's actions, each as it reads: its name and then its key. */
 async function barActions(page: Page): Promise<string[]> {
   await expect(bar(page)).toBeVisible();
   return bar(page)
@@ -139,16 +105,10 @@ async function barActions(page: Page): Promise<string[]> {
     .evaluateAll((actions) => actions.map((action) => action.textContent ?? ""));
 }
 
-/** The bar's Quote reply button. */
 function quoteButton(page: Page): Locator {
   return bar(page).locator('[data-selection-action="Quote reply"]');
 }
 
-/**
- * Selects from the start of `start`, the first text under `from` that holds it, to the end of
- * `end`, the first text under `to` that holds it after that, as a reader's drag would. Nothing
- * here moves the focus.
- */
 async function selectAcross(from: Locator, start: string, to: Locator, end: string): Promise<void> {
   const last = await to.elementHandle();
   try {
@@ -188,11 +148,6 @@ async function selectAcross(from: Locator, start: string, to: Locator, end: stri
   }
 }
 
-/**
- * Selects from the start of `words` to the end of `last`, the first texts under `scope` that hold
- * them, with the mouse, as a reader's drag does: the press and the drag put the focus where a click
- * on that text puts it.
- */
 async function dragOver(page: Page, scope: Locator, words: string, last = words): Promise<void> {
   const ends = await scope.evaluate(
     (root, wanted) => {
@@ -219,7 +174,6 @@ async function dragOver(page: Page, scope: Locator, words: string, last = words)
   await page.mouse.up();
 }
 
-/** That `box` holds `value` exactly, has the focus, and has the cursor at its end. */
 async function expectQuoted(box: Locator, value: string): Promise<void> {
   await expect(box).toHaveValue(value);
   await expect(box).toBeFocused();
@@ -233,7 +187,6 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
     .toBe(true);
 }
 
-/** Takes the focus off whatever holds it, so no field takes the keys pressed next. */
 async function releaseFocus(page: Page): Promise<void> {
   await page.evaluate(() => {
     const active = document.activeElement;
@@ -241,14 +194,8 @@ async function releaseFocus(page: Page): Promise<void> {
   });
 }
 
-/** How many times, 100 ms apart, an absence is read: half a second, far past the one task after a
- *  selection changes in which the bar reads it, and past the press's own render in which a quote
- *  lands in its box. */
 const ABSENT_READS = 6;
 
-/** That `found` finds nothing at every read of a poll, ABSENT_READS reads 100 ms apart: a bar or a
- *  quote that shows at any read of that window fails the row, where one read after a fixed wait
- *  passes one that shows a moment after it. */
 async function expectNoneThroughout(
   what: string,
   found: () => Promise<readonly string[]>
@@ -266,7 +213,6 @@ async function expectNoneThroughout(
     .toBe(ABSENT_READS);
 }
 
-/** That the selection standing now draws no bar, and that `q` then quotes into no box. */
 async function expectNoQuoteReply(page: Page): Promise<void> {
   await expectNoneThroughout("the bars over the selection", () => bar(page).allTextContents());
   await page.keyboard.press("q");
@@ -303,10 +249,8 @@ test("in the Inbox the bar over an ask's question and first option offers Quote 
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
   await quoteButton(page).click();
   await expectQuoted(box, ORDER_QUOTE);
-  // The box holds the focus, so the words are no longer the reader's to quote.
   await expect(bar(page)).toHaveCount(0);
 
-  // Again with `q`, from an empty box and no field in focus.
   await box.fill("");
   await releaseFocus(page);
   await select();
@@ -350,13 +294,11 @@ test("two options quote as two blocks, a described option's label and descriptio
   const box = auditCard.locator("[data-ask-answer]");
   await expectQuoted(box, DESCRIBED_QUOTE);
 
-  // The answer goes with the quote as the box holds it, escapes and all.
   await auditCard.getByRole("radio", { name: /^Run it first/ }).check();
   await auditCard.locator("[data-ask-action]").click();
   await expect
     .poll(async () => (await getAsk(audit.askId)).ask.answer?.text ?? "")
     .toContain("> Run \\_\\_tests\\_\\_ before the move.");
-  // Drawn, the quoted words read as the option read: __tests__, not a bold "tests".
   await page.goto(`/issues/${audit.issueKey}/conversation`);
   const quote = page.locator(`[data-turn="ask:${audit.askId}"] blockquote`);
   await expect(quote).toContainText("Run __tests__ before the move.");
@@ -398,8 +340,6 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   const question = card.locator("[data-ask-question]");
   const box = card.locator("[data-ask-answer]");
   const answer = card.locator("[data-ask-action]");
-  // The answer box stands in place on every surface main draws an ask on, so no closed box waits
-  // behind a control here: Quote reply puts the quote in the box the card holds, empty until then.
   await expect(box).toHaveValue("");
   await expect(box).not.toBeFocused();
   await selectWords(question, "go with B per the train?");
@@ -407,9 +347,6 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   await quoteButton(page).click();
   await expectQuoted(box, "> go with B per the train?\n\n");
 
-  // Typed text stays, and the quote follows it after an empty line. With no option picked the
-  // action asks the box back, as the typed line alone leaves it, and the quote changes nothing of
-  // that: the same Ask back, ready to send.
   await box.fill(TYPED);
   await releaseFocus(page);
   await expect(answer).toHaveText("Ask back");
@@ -421,8 +358,6 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   await expect(answer).toHaveText("Ask back");
   await expect(answer).toBeEnabled();
 
-  // An answered ask whose answer the reader changes quotes into its answer box, and its question
-  // offers Define.
   const changed = page.locator(`[data-turn="ask:${shipped.id}"]`);
   await changed.getByRole("button", { name: "Change answer" }).click();
   const changedCard = changed.locator(`[data-ask-card="${shipped.id}"]`);
@@ -433,9 +368,6 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   await expectQuoted(changedCard.locator("[data-ask-answer]"), "> **mirror**\n\n");
 });
 
-// The card's own `d` acts while the focus is inside the card. A reader who selects an ask's words
-// with the mouse on an issue's page presses on the card's own words, which puts the card itself in
-// hand, and `d` defines the words there.
 // SLOW(>=2s): an issue page, a drag over an ask's question, and its definition.
 test("on an issue's page d defines the words of an ask's question selected with the mouse", async ({
   page,
@@ -486,7 +418,6 @@ test("a comment on the Conversation tab and one in a document's margin quote int
   const turn = page.locator(`[data-turn="comment:${timeline.id}"]`);
   await turn.getByRole("button", { name: "Expand thread" }).click();
   const thread = turn.locator(`[data-margin-item="${timeline.id}"]`);
-  // The opened thread puts the cursor in its reply box; a reader selecting words leaves it.
   await expect(thread.getByRole("textbox", { name: "Reply" })).toBeVisible();
   await releaseFocus(page);
   await selectWords(thread.locator(".dispatch-markdown").first(), "9 went through on a retry.");
@@ -497,11 +428,8 @@ test("a comment on the Conversation tab and one in a document's margin quote int
     "> 9 went through on a retry.\n\n"
   );
 
-  // The reply box holds the quote unsent; the page asks before it is left, and the row leaves.
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
-  // A folded margin card draws its comment inside the button that opens it, whose words are no
-  // text to select; the card is opened first, as a reader opens it to read the comment whole.
   const card = page
     .getByRole("complementary", { name: "Review margin" })
     .locator(`[data-margin-item="${margin.id}"]`);
@@ -575,8 +503,6 @@ test("a reply under an answered ask quotes into its thread's reply box, and a re
   );
 });
 
-// The reader's own drag and `q` hand the focus to the reply box, as picture 29 of
-// ask-card-pictures.e2e.ts does it: a mouse press on the reply's words, then the drag.
 // SLOW(>=2s): an answered ask with a reply, quoted from the Conversation tab.
 test("a mouse drag over a reply under an answered ask and q quote it into the thread's reply box, which takes the focus", async ({
   page,
@@ -778,8 +704,6 @@ async function deferAskQuote(
   ).toHaveCount(0);
 
   phase = "hold";
-  // WebKit need not focus a pointer-pressed button; give the reader-stays counterpart an
-  // explicit focus before Retry's activation, never after recovery.
   await retry.focus();
   await activateRetry(retry);
   await expect
@@ -816,8 +740,6 @@ const quoteRecoveryCases = [
 ] as const;
 
 for (const variant of quoteRecoveryCases) {
-  // @webkit: compares the engine's focus/scroll placement on composer mount; the removal case
-  // also exercises WebKit's focused-control removal, which need not emit focusout.
   // SLOW(>=2s): a real live invalidation exhausts read retries before a successful Retry is held.
   test(`cached ask quote recovery ${variant.title} @webkit`, async ({ page }, testInfo) => {
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -864,8 +786,6 @@ for (const variant of quoteRecoveryCases) {
           control,
           "SETUP: the reader must focus the sibling's removable control"
         ).toBeFocused();
-        // api.ts authenticates this actual server write with bob's cookie, not alice's;
-        // only the real live feed tells alice's mounted page that the sibling was answered.
         await answerAsk(
           siblingId,
           { expected_edited_at: null, selected: ["Ship"] },
@@ -979,7 +899,6 @@ for (const variant of quoteRecoveryCases) {
 test.describe(() => {
   test.use({ hasTouch: true });
 
-  // @webkit: a tap's touchstart, touchend and compatibility click belong to the engine's activation.
   // SLOW(>=2s): a real live invalidation exhausts read retries before a successful Retry is held.
   test("cached ask quote recovery reader taps Retry and keeps the deferred quote landing @webkit", async ({
     page,
@@ -1102,7 +1021,6 @@ test("a message on the Conversation tab and on the Agents page sets the composer
     replies: ["Both hold: the mirror keeps **one lease per shard**."],
   });
 
-  // The Conversation tab: its docked composer replies to the message and takes the quote.
   await page.goto(`/issues/${issue.key}/conversation`);
   const turn = page.locator(`[data-turn="comment:${message.id}"]`);
   const body = turn.locator(".dispatch-markdown").first();
@@ -1110,7 +1028,6 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   await selectAcross(body, "The ledger", body, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  // The composer docked at the tab's foot, the one whose field is the Comment box.
   const docked = page
     .getByRole("form", { name: "Comment composer" })
     .filter({ has: page.getByRole("textbox", { exact: true, name: "Comment" }) });
@@ -1120,7 +1037,6 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   );
   await expect(docked).toContainText("Replying to");
 
-  // The Agents page: the row's composer replies to the session's message and takes the quote.
   await page.goto("/agents");
   const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
   await row.locator("[data-agent-toggle]").click();
@@ -1137,7 +1053,6 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   );
   await expect(composer).toContainText("Replying to");
 
-  // The Inbox: a message conversation read in its column quotes into its own reply box.
   await page.goto("/");
   await selectRow(page, replyRowId(conversation));
   const thread = inboxPane(page).locator('[data-inbox-thread-body="message"]');
@@ -1173,11 +1088,6 @@ test("an agent thread read in the Inbox quotes into its composer", async ({ page
   );
 });
 
-/** One issue alice holds with the three threads the issue page's two views quote from: a comment
- *  thread of hers the lease-mirror session replied in with the flip audit's outcome, a message
- *  thread of hers the session replied in with the rollout architect's note, and an open question
- *  of the tester's, the rewritten dry-run question. Each reply is unread, so the Dashboard tab
- *  lists both threads as items waiting on her, beside the question. */
 async function seedIssuePageThreads() {
   await setLiveSessions([THREAD_SESSION]);
   await seedProject();
@@ -1212,8 +1122,6 @@ async function seedIssuePageThreads() {
   return { ask: ask.id, comment, commentReply, issueKey: issue.key, message, messageReply };
 }
 
-/** Selects, from `entry`, the sentence of the comment COMMENT_QUOTE quotes, quotes it with `q`,
- *  and expects `box` to hold that quote. */
 async function quoteComment(page: Page, entry: Locator, box: Locator): Promise<void> {
   await expect(entry).toContainText("so a retry wins back very little");
   await releaseFocus(page);
@@ -1223,7 +1131,6 @@ async function quoteComment(page: Page, entry: Locator, box: Locator): Promise<v
   await expectQuoted(box, COMMENT_QUOTE);
 }
 
-/** The same of the message MESSAGE_QUOTE quotes a paragraph of. */
 async function quoteMessage(page: Page, entry: Locator, box: Locator): Promise<void> {
   await expect(entry).toContainText("the mirror goes first");
   await releaseFocus(page);
@@ -1233,8 +1140,6 @@ async function quoteMessage(page: Page, entry: Locator, box: Locator): Promise<v
   await expectQuoted(box, MESSAGE_QUOTE);
 }
 
-/** The same of the open question DRY_RUN_QUOTE quotes two paragraphs of, whose bar offers Define
- *  too. */
 async function quoteQuestion(page: Page, body: Locator): Promise<void> {
   const question = body.locator("[data-ask-question]");
   await expect(question).toContainText("only out of date for a week");
@@ -1290,7 +1195,6 @@ test("on the new issue page's opened thread record a comment and a message quote
     record(seeded.comment.id).locator('[data-thread-box="foot"] textarea')
   );
 
-  // The reply box holds the quote unsent; the page asks before it is left, and the row leaves.
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.message.id}`);
   await quoteMessage(
@@ -1335,8 +1239,6 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     asTester
   );
 
-  // The control: on the same page, the words of a thread that takes a reply draw the bar, so
-  // each absence below is this page's rule and not a bar this build lacks.
   await page.goto(`/issues/${issue.key}/conversation`);
   const openTurn = page.locator(`[data-turn="comment:${open.id}"]`);
   await openTurn.getByRole("button", { name: "Expand thread" }).click();
@@ -1345,22 +1247,17 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await releaseFocus(page);
   await selectWords(openThread.locator(".dispatch-markdown").first(), "the cat waits on it.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
-  // Drop the control's selection and wait for its bar to go: the first read below can come before
-  // the bar reads the next selection, and it would take the control's bar for the decided thread's.
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
   await expect(bar(page)).toHaveCount(0);
 
-  // A decided suggestion's thread takes no reply.
   const turn = page.locator(`[data-turn="comment:${suggestion.id}"]`);
   await turn.getByRole("button", { name: "Expand thread" }).click();
   const thread = turn.locator(`[data-margin-item="${suggestion.id}"]`);
   await expect(thread.getByText(/^Rejected by bob/)).toBeVisible();
-  // Its card draws the replacement it proposed, which was decided.
   await releaseFocus(page);
   await selectWords(thread.getByRole("insertion"), "cat");
   await expectNoQuoteReply(page);
 
-  // A document's own text, read in the Inbox's column.
   await page.goto(`/?item=${approval.ask.id}`);
   const document = inboxPane(page).locator(".ProseMirror");
   await expect(document).toContainText("quick brown fox");
@@ -1370,7 +1267,6 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     "The quick brown fox moves first."
   );
 
-  // A decision block, its question and its card's options alike.
   await page.goto(`/?item=${block.askId}`);
   const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
   await expect(frame).toBeVisible();
@@ -1386,7 +1282,6 @@ test("on a phone the bar stands at the foot of the screen, and its Quote reply q
 }) => {
   await seedProject();
   const { askId } = await seedAsk(ORDER_QUESTION, ORDER_OPTIONS, "Move order");
-  // A phone's Inbox row names the ask alone; the row's reading view draws its card.
   await page.goto(`/?item=${askId}`);
   const card = page.locator(`[data-ask-card="${askId}"]`);
   await expect(card).toBeVisible();
@@ -1398,8 +1293,6 @@ test("on a phone the bar stands at the foot of the screen, and its Quote reply q
     "Ledger first"
   );
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
-  // At the foot of the screen, 12 px above its edge, and centred across it, read again until the
-  // bar's box is there rather than taken at one instant.
   const screen = page.viewportSize();
   if (screen === null) throw new Error("the page has no viewport size");
   await expect(async () => {
@@ -1412,7 +1305,6 @@ test("on a phone the bar stands at the foot of the screen, and its Quote reply q
   await expectQuoted(card.locator("[data-ask-answer]"), ORDER_QUOTE);
 });
 
-/** The key a shortcut help row shows for `label` in the section `scope` names. */
 function helpKey(help: Locator, scope: string, label: string): Locator {
   return help
     .getByRole("region", { name: scope })

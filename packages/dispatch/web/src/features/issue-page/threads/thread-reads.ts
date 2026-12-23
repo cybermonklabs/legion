@@ -1,20 +1,3 @@
-/**
- * The reads of Threads (dispatch://INFRA-5704/spec#b-r-all to #b-r-row): the two pages of All and
- * Mine, Agents' page, and the events read the marks count from (R3 to R7). Every message is a
- * comment with the same id, so the comment pages hold every message thread too.
- *
- * Each read stands under a key whose prefix a rule of `api/event-refresh.ts` already refreshes,
- * so a comment, message, ask or issue event of the issue reads it again and neither that file nor
- * `api/queries.ts` changes (R14, R18): a comment or a message event refreshes
- * `["comments", key]`, an ask event `["asks", key]`, and every issue event `["events", key]`. No
- * key here meets the Conversation tab's `["asks", key, "thread"]` or a document's
- * `["comments", key, { artifact }]`.
- *
- * The other two reads R6 and R7 name are the page's own and are read where they are defined: the
- * reader's state is `userStateQuery()` (`api/queries.ts`), and the reader's unread threads are
- * `dashboardRepliesQuery` (`features/dashboard/useWaitingItems.ts`), which the header's count
- * sends, so the page sends each once.
- */
 import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
@@ -22,17 +5,10 @@ import { type EventPages, mergeEventPages } from "../../../api/event-feed";
 import { pageRetry } from "../../../api/query-client";
 import { EVENT_FRESH } from "../../refs/reference-target";
 
-/** How many threads a page of a route holds, and how many rows a page of a choice draws (R2,
- *  R3's `limit=20`). */
 export const THREADS_PAGE = 20;
 
-/** How many events the first page of the events read holds, as the server answers it at most
- *  (R7's newest 200). */
 export const EVENTS_PAGE = 200;
 
-/** The comment pages of All and Mine (`person=in`), or Agents' one route (`person=none`, R5),
- *  with `author` the reader's login for Mine (R3, R4): each page's parameter is the `before` of
- *  the page above it. */
 export const commentThreadsQuery = (key: string, person: "in" | "none", author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
@@ -49,8 +25,6 @@ export const commentThreadsQuery = (key: string, person: "in" | "none", author?:
     retry: pageRetry,
   });
 
-/** The ask pages of All, or of Mine with `author` the reader's login, each row with its thread
- *  (`thread=1`, R3, R4). No ask read carries `person` (R5). */
 export const askThreadsQuery = (key: string, author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
@@ -67,14 +41,6 @@ export const askThreadsQuery = (key: string, author?: string) =>
     retry: pageRetry,
   });
 
-/**
- * The events read the marks count from (R7): the `["events", key]` infinite query in the shape
- * that today's Activity tab (`features/activity/ActivityTab.tsx`) and the new page's history
- * (`IssueHistory.tsx` on dispatch://INFRA-3948) send, a first page of the newest 200, so the page
- * holds one copy and sends one read. The feed (`api/event-feed.ts`,
- * `prependEventToLog`) prepends each event as it is published, and a refetch whose read predates
- * one of them must not take it back, so the merge is the same `mergeEventPages`.
- */
 export const threadEventsQuery = (key: string) =>
   infiniteQueryOptions({
     initialPageParam: null as number | null,
@@ -86,8 +52,6 @@ export const threadEventsQuery = (key: string) =>
           ? { limit: EVENTS_PAGE, order: "desc" }
           : { before: pageParam, limit: EVENTS_PAGE }
       ),
-    // A page can hold more than the server's 200 once streamed events sit above a full response
-    // (mergeEventPages, prependEventToLog). It is still a full page with older events beneath it.
     getNextPageParam: (page) => (page.length >= EVENTS_PAGE ? page.at(-1)?.seq : undefined),
     structuralSharing: (current, incoming) =>
       replaceEqualDeep(

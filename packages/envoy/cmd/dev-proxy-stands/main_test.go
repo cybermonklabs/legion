@@ -20,14 +20,11 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// buildStands builds the command and returns its path.
 func buildStands(t *testing.T) string {
 	t.Helper()
 	return cmdtest.Build(t, "dev-airlock-stands")
 }
 
-// recordsOf reads one stand's recording route. Its one bound is the test binary's deadline
-// (testwait.Context), so a stand the machine's load slows is waited for.
 func recordsOf(t *testing.T, url string) []proxyrulestest.Request {
 	t.Helper()
 	var records []proxyrulestest.Request
@@ -35,8 +32,6 @@ func recordsOf(t *testing.T, url string) []proxyrulestest.Request {
 	return records
 }
 
-// startStands starts the command with args, answers the report it printed, and stops it when
-// the row ends.
 func startStands(t *testing.T, args ...string) report {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -81,7 +76,6 @@ func startStands(t *testing.T, args ...string) report {
 	return out
 }
 
-// setTheAnswer posts one answer to a stand's answer route.
 func setTheAnswer(t *testing.T, url, answer string) (int, string) {
 	t.Helper()
 	return askStand(t, http.MethodPost, url, map[string]string{"Content-Type": "application/json"}, answer)

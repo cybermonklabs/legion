@@ -19,18 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each case's response_body as the server at the case's head answered it, including its final
-// newline. Only the generated UUID and timestamp strings are marked for substitution.
-//
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte
 
 var expertPressDropClaimant = flag.Bool("expert-press-drop-claimant", false,
 	"negative control: remove claimant from the real cookie-get-ask response before comparing its bytes")
 
-// expertPressUpdate names the head a rewritten case is recorded at. Under `go test` in this
-// package's directory it rewrites testdata/expert_press_baseline.json in place, and only the cases
-// whose bytes differ, so the file's diff is the answers that moved.
 var expertPressUpdate = flag.String("expert-press-update", "",
 	"rewrite each case of testdata/expert_press_baseline.json whose response bytes differ, recording this head for it")
 
@@ -139,8 +133,6 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			expertPressTime(t, "answer.at", expertPressAnsweredAt(t, database, target.issueKey, target.askID)),
 		)
 	})
-	// Read once the writes above changed it, the comment list builds from the list its cold read
-	// kept, and answers the baseline's bytes, which the whole build answers.
 	t.Run(expertPressKeptComments, func(t *testing.T) {
 		got := rig.readKeptComments(t, issueKey).Body.Bytes()
 		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)
@@ -150,9 +142,6 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	}
 }
 
-// expertPressListFields is the generated fields of issueKey's comment list, row by row in the
-// order the stored rows sort in: each row's id, its ask's id where it replies to an ask, and its
-// creation time.
 func expertPressListFields(t *testing.T, database *store.Store, issueKey string) []expertPressGenerated {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -183,8 +172,6 @@ func expertPressListFields(t *testing.T, database *store.Store, issueKey string)
 	return fields
 }
 
-// expertPressAnsweredAt is the time of the ask's newest answer, as the committed ask.answered event
-// that recorded it holds it.
 func expertPressAnsweredAt(t *testing.T, database *store.Store, issueKey, askID string) time.Time {
 	t.Helper()
 	var at string
@@ -236,9 +223,6 @@ func expertPressTime(t *testing.T, field string, value time.Time) expertPressGen
 	return expertPressGenerated{field, value.UTC().Format(time.RFC3339Nano)}
 }
 
-// expertPressWireBaseline is each case's captured response and, under the same name, the head of
-// the server that answered it. updates holds, under -expert-press-update, each case whose bytes
-// differ as it is to be recorded.
 type expertPressWireBaseline struct {
 	Heads   map[string]string `json:"heads"`
 	Cases   map[string]string `json:"cases"`
@@ -255,8 +239,6 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	if !found {
 		t.Fatalf("pre-change baseline names no head for case %q", name)
 	}
-	// Replace only the captured fixture's named string values. The live body is never
-	// decoded or rewritten for the comparison, so aliases, order and escaping all matter.
 	var bound strings.Builder
 	bound.Grow(len(want))
 	for _, field := range fields {
@@ -291,8 +273,6 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	}
 }
 
-// expertPressCapture is got as the baseline records it: each generated field's value, in capture
-// order, written as its marker, the inverse of require's binding.
 func expertPressCapture(t *testing.T, name string, got []byte, fields []expertPressGenerated) string {
 	t.Helper()
 	rest := string(got)
@@ -310,9 +290,6 @@ func expertPressCapture(t *testing.T, name string, got []byte, fields []expertPr
 	return captured.String()
 }
 
-// writeExpertPressBaseline rewrites, in the committed file's own text, the value and the head of
-// each updated case, leaving every other byte as it is: the file keeps its cases in an order of its
-// own, which encoding the whole baseline again would sort.
 func writeExpertPressBaseline(t *testing.T, updates map[string]string, head string) {
 	t.Helper()
 	const path = "testdata/expert_press_baseline.json"
@@ -332,8 +309,6 @@ func writeExpertPressBaseline(t *testing.T, updates map[string]string, head stri
 	t.Logf("rewrote %s: %s, at head %s", path, strings.Join(names, ", "), head)
 }
 
-// expertPressReplaceValue is text with the one member "name": old replaced by "name": updated,
-// each string written as the committed file writes it (JSON, with no HTML escaping).
 func expertPressReplaceValue(t *testing.T, text, name, old, updated string) string {
 	t.Helper()
 	encode := func(value string) string {

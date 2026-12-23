@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// One query reads the sessions the primary documents of a whole batch's issues credit, keyed by
-// issue: a document that is not primary credits no session here, and an issue with no primary
-// document, or with no row, has no entry.
 func TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -46,13 +43,6 @@ func TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery(t *testing.
 	}
 }
 
-// One query reads the recipients of a whole batch's replies, keyed by the comment each replies
-// under, each marked with where the read found it: two threads give two entries, a legacy nested
-// reply finds its thread's root, a comment with no row gives none, and a cyclic reply_to chain
-// ends at the depth bound rather than spinning, with the authors of the comments the walk visited.
-// A session that wrote in the thread is marked from it, one the thread's document credits alone
-// is not, and one that is both is marked from the thread, which is what tells the destinations
-// which rows to leave out on an issue a session claims (addAuthorRoutes).
 func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -108,10 +98,6 @@ func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {
 	}
 }
 
-// A message.* event names the post it replies to by its id (in_reply_to), and every stored message
-// is a comment with the same id: the batch reads each such post's author from its comment, so a
-// message the base stored and a post only a comment holds both answer their author, and an id no
-// post holds answers none.
 func TestTheBatchReadsTheAuthorOfAMessageItRepliesToFromItsComment(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -138,10 +124,6 @@ func TestTheBatchReadsTheAuthorOfAMessageItRepliesToFromItsComment(t *testing.T)
 		t.Errorf("the author of a post nothing holds = %+v (held %t, %v); want none", author, held, err)
 	}
 }
-
-// refusingServer listens for Postgres connections and refuses each at its startup message with a
-// FATAL error of code, as a server at max_connections (53300) or still starting (57P03) does, and
-// returns its address.
 func refusingServer(t *testing.T, code string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -180,12 +162,6 @@ func refusingServer(t *testing.T, code string) string {
 	return listener.Addr().String()
 }
 
-// A recipient statement is run again over fewer ids only when Postgres refused it over the rows it
-// read (refusedStatement). A connection Postgres refused - a *pgconn.ConnectError that carries the
-// server's too_many_connections as a *pgconn.PgError - and a server or connection failure on a live
-// connection, the admin_shutdown a failover sends or a connection_failure, would fail every run
-// alike, and so is no refused statement; nor is any error once ctx ended. invalid_parameter_value,
-// what jsonb_array_elements answers a credit list that is no array with, is.
 func TestARefusedConnectionOrAFailingServerIsNoRefusedStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

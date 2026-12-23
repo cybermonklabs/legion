@@ -1,23 +1,3 @@
-// Package machine implements machine logins. A person's machine (an operator's box) logs in
-// through an OAuth device grant (LoginDevice) whose typed-code approval mints a key-bound launcher
-// credential: it signs a credential-request object carrying a single launcher_credential
-// authorization detail, naming the operator it logs in as in its login_hint, and that person
-// approves the user code the device authorization minted. Machine-login records are decided here,
-// not in requests.Machine: ApplyDecision takes the deciding human's Dispatch login and the typed
-// code and, on approval, mints the credential directly — there is no Dispatch ask anywhere in this
-// flow, and no bearer token in any response. A service (the Legion daemon, whose pods it
-// enrolls) logs in with its own projected Kubernetes ServiceAccount token instead (TokenLogin),
-// and no person approves it. A machine holding a Google identity token logs in nowhere here: the
-// RFC 8693 token exchange mints its launcher credential when it trades that token.
-// Every record this package opens, decides or expires is written through its RecordWriter, the
-// requests package's where cmd/cipherd builds the service (New): requests is the one writer of
-// the credential-request tables.
-//
-// A Dispatch sign-in is a device login of its own scope, which its person approves for Dispatch
-// alone: this file holds the login, and dispatch_signin.go the scope rules it reads — what scope
-// a device login may name (DeviceScope), which of them this broker serves (servedScope), the
-// refusal of a word no sign-in may hold (scopeNotConsentable), and what a decision's scopes are
-// read against (decisionScopes).
 package machine
 
 import (

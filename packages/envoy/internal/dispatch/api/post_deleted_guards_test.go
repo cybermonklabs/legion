@@ -1,8 +1,3 @@
-// post_deleted_guards_test.go is what a deleted post refuses and what it still takes. A write
-// that would add text to a post whose author withdrew it answers 409 POST_DELETED; a write that
-// moves no text stands, because the post keeps its row and its place in its thread. An edit and
-// a delete of a post of a closed issue answer 200: a wrong post nobody can correct after the
-// issue closes is the defect these routes exist for.
 package api
 
 import (
@@ -17,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// refusedAsDeleted fails t unless the response is the one refusal a deleted post makes.
 func refusedAsDeleted(t *testing.T, name string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	code, _ := refusalOf(t, response)
@@ -27,10 +21,7 @@ func refusedAsDeleted(t *testing.T, name string, response *httptest.ResponseReco
 	}
 }
 
-// Every write that would add text to a deleted post is refused, each in its own right: a
-// suggestion's accept and reject, a reply of either kind, a new delivery of either kind, and a
-// second edit of either kind. A second delete is refused by the same rule, which the author
-// tests of each delete route hold.
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -49,13 +40,6 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	deleteThreadComment(t, handler, comment.ID, "")
 
 	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
-	// The retry route answers for a message nobody targeted before it reads the delete, so the
-	// message this one refuses is a targeted one; the message route writes the post as a comment,
-	// so its target is written here as the comment's one mention, because an ordinary send needs a
-	// live agent listener, which this refusal has nothing to do with. The attempt the session's
-	// reply answers is written for the same reason: without it a reply to the message standing is
-	// refused 404 MESSAGE_NOT_FOUND too, so the count of replies below would be none whether or not
-	// the delete refused the reply.
 	seedAnsweredMessageAttempt(t, database, message.ID)
 	deleteIssueMessage(t, handler, message.ID, "")
 
@@ -68,9 +52,6 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 			"/api/v1/comments/"+suggestion.ID+"/reject", map[string]any{}, "alice"))
 	})
 	t.Run("reply to a comment", func(t *testing.T) {
-		// The refusal comes before the mention the reply answers is looked for, so a session
-		// holding a delivery frame of the comment is told that the post is gone and not that
-		// the mention is.
 		refusedAsDeleted(t, "reply", sessionRequest(t, handler, http.MethodPost,
 			"/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 				"actor": sessionActor(), "attempt": 1, "body": "answering it",
@@ -107,8 +88,6 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 			"/api/v1/messages/"+message.ID, map[string]any{"actor": sessionActor()}))
 	})
 
-	// Nothing the refused writes asked for was written: the posts stand as the deletes left
-	// them, with no reply under either.
 	if stored := readThreadComment(t, handler, comment.ID); stored.Body != "" || stored.DeletedAt == nil {
 		t.Fatalf("the deleted comment after the refused writes = %#v, want the mark and no body", stored)
 	}
@@ -117,19 +96,12 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	}
 }
 
-// A session that answered a delivery and then deleted its own answer has nothing left to
-// follow up under: ?follow_up=true is refused 409 POST_DELETED, as every other reply to a
-// deleted post is. The post a follow-up hangs under is that answer and not the message the
-// attempt carried, so the route reads the answer's own mark (replyAfterAnswer,
-// message_delivery.go).
 func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A follow-up under a withdrawn answer", "before")
 	message := createIssueMessage(t, handler, issue.Key,
 		map[string]any{"body": "the message the session answers"}, "alice")
-	// The attempt the session answers is written here because an ordinary send needs a live
-	// agent listener, which this refusal has nothing to do with.
 	seedAnsweredMessageAttempt(t, database, message.ID)
 
 	answered := sessionRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply?follow_up=true",
@@ -149,20 +121,6 @@ func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 	}
 }
 
-// The window the delete commits in, driven rather than reasoned about, on the lock table's harness
-// (holdWriterBehindOwnerLock) and its session reply row (sessionReplyWrite). The reply runs on a
-// handler of one connection, so the wait watches the reply's own backend: a writer on the shared
-// pool queued behind the same lock passes nothing. The harness holds the issue's advisory owner
-// lock, the lock lockIssue takes for the delete route and for this reply alike (store.LockOwner);
-// the reply reads the message - standing, since nothing is committed yet - and then waits on that
-// lock; the holder marks the message deleted and commits, which is the delete this route must not
-// post behind; the reply takes the lock and reads the row again under it. The delete is written by
-// the holder rather than sent to DELETE /api/v1/messages/{id} because that route takes the same
-// owner lock, and a second waiter cannot commit inside the first one's wait.
-//
-// Before the re-read (message_delivery.go's replyMessage) the deleted check read the row taken
-// before the lock, so this reply was judged on a message that still stood and posted under a
-// deleted one.
 func TestAReplyIsRefusedByADeleteThatCommitsWhileItWaitsForTheOwnerLock(t *testing.T) {
 	t.Parallel()
 	write := sessionReplyWrite(t,
@@ -184,13 +142,6 @@ func TestAReplyIsRefusedByADeleteThatCommitsWhileItWaitsForTheOwnerLock(t *testi
 	holdWriterBehindOwnerLock(t, "POST /api/v1/messages/{id}/reply (replyMessage)", write)
 }
 
-// The ordinary thread reply is the commonest reply of all, and it takes the same refusal as the
-// delivery callback's: POST /api/v1/issues/{key}/comments and POST /api/v1/artifacts/{id}/comments
-// with reply_to naming a deleted comment, and POST /api/v1/issues/{key}/messages with in_reply_to
-// naming a deleted message. The refusal is read from the parent the create path already holds, so
-// it comes before the block a reply names is looked for: a reply naming a block of the withdrawn
-// post is told the post is gone and not that the delete took its blocks. A reply to a post nobody
-// deleted still stands, which the last two cases hold.
 func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -235,8 +186,6 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 			}))
 	})
 
-	// The negative control: the guard refuses a reply to the post that was deleted and to no
-	// other, so a thread reply to a live comment and to a live message still answers 201.
 	t.Run("reply to a comment nobody deleted", func(t *testing.T) {
 		live := createThreadComment(t, handler, issue.Key, map[string]any{"body": "the comment that stands"}, "alice")
 		reply := createThreadComment(t, handler, issue.Key, map[string]any{
@@ -258,7 +207,6 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 		}
 	})
 
-	// Nothing the refused replies asked for was written: neither deleted post holds a reply.
 	for _, deleted := range []model.Comment{comment, documentComment} {
 		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+deleted.ID, nil, "alice")
 		if read.Code != http.StatusOK {
@@ -273,8 +221,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	}
 }
 
-// A write that moves no text stands on a deleted post: a resolve and a reopen of its thread, and
-// the session's record that it took a deleted message as its own turn.
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -303,10 +250,6 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 		}
 	})
 
-	// The accept route records that a session took a message as its user's own turn, which adds
-	// no text to the post. Its message is a person's direct send to the session, on no issue,
-	// which this change never deletes; the delete that the accept stands after is the mark on
-	// the row, written here as the one route that could write it refuses an issue-less message.
 	direct := seedConversationMessage(t, database, model.Actor{Kind: "user", ID: "alice"},
 		"take this as your turn", "session:session-0123456789abcdef")
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -331,8 +274,6 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 	})
 }
 
-// An edit and a delete of a post of a closed issue answer 200: they take the prologue that does
-// not refuse a closed owner. Every other write of an existing comment keeps today's refusal.
 func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -361,7 +302,6 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 		t.Fatalf("the deleted message of a closed issue = %#v, want the mark", message)
 	}
 
-	// Every other write of a comment of a closed issue is refused as it always was.
 	resolved := dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/comments/"+edited.ID+"/resolve", map[string]any{}, "alice")
 	code, _ := refusalOf(t, resolved)
@@ -371,12 +311,6 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 	}
 }
 
-// An anchored post of a closed issue takes its edit and its delete too, and so does a reply
-// whose thread root is anchored. Each of those four writes rewrites a margin record in the
-// issue's document - the comment's own mark, or the thread root's that holds each reply's text
-// (projectThreadMark) - which is a document write a closed issue takes for a comment and for
-// nothing else (docs.WithCommentMarks, allowInject). The anchors are made before the close,
-// where any quote of the document can still be marked.
 func TestEditAndDeleteOfAnAnchoredPostOfAClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -430,8 +364,6 @@ func TestEditAndDeleteOfAnAnchoredPostOfAClosedIssue(t *testing.T) {
 	}
 }
 
-// A deleted reply keeps its place in the ask's thread, so it goes on deciding whose turn the ask
-// waits on: the delete clears the body and keeps the row newestReply reads.
 func TestADeletedNewestReplyStillDecidesTheAsksTurn(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -466,9 +398,6 @@ func TestADeletedNewestReplyStillDecidesTheAsksTurn(t *testing.T) {
 	}
 }
 
-// seedAnsweredMessageAttempt writes, on the comment the message route wrote for messageID, the
-// one mention of the session sessionActor names and that mention's attempt 1, pending and pinned
-// to the session, which is what the session's reply at POST /api/v1/messages/{id}/reply answers.
 func seedAnsweredMessageAttempt(t *testing.T, database *store.Store, messageID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -483,8 +412,6 @@ func seedAnsweredMessageAttempt(t *testing.T, database *store.Store, messageID s
 	}
 }
 
-// repliesUnder counts the comments written in reply to the post id or as an answer of it: the
-// message routes write a reply as a comment, whose in_reply_to is its answers, else its reply_to.
 func repliesUnder(t *testing.T, database *store.Store, id string) int {
 	t.Helper()
 	var replies int

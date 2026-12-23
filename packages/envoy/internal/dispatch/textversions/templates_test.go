@@ -17,80 +17,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-// kindsTemplate is the template TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite and
-// TestTheRestoreWritesInBatchesWithinItsBounds clone, and sweepTemplate copies: project ACME, the
-// short specs that hold each kind of version the pass handles (textversionstest.WriteVersionKinds),
-// and the fill of their events with every row whole (fillTemplateEvents), which does not rest
-// between its batches: no process serves beside the template, so a rest would only lengthen every
-// run of the binary. TestMain names it (storetest.MainEager), so the binary writes it once, before
-// the tests.
 var kindsTemplate = storetest.Filled{Key: "the short specs of each version kind", Fill: fillKindsTemplate}
 
-// kindsWritten is what kindsTemplate's Fill wrote: the writer's answer for the short specs. The
-// Fill sets it once, as sweepWritten's sets that, so a test that reads it after its OpenFilled of
-// kindsTemplate, or of a template that copies it, reads what the Fill set. No test changes it.
 var kindsWritten textversionstest.VersionKinds
 
-// sweepTemplate is the template TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce clones: a
-// copy of kindsTemplate (storetest.Filled.From), and after its short specs an issue whose replaced
-// version is the halved spec (textversionstest.WriteHalvedVersion), the one version whose parts
-// pass the pass's size guard, with the fill of its events with every row whole
-// (fillTemplateEvents), which does not rest between its batches: no process serves beside the
-// template, so a rest would only lengthen every run of the binary. Writing and filling the halved
-// spec alone takes more than a second, and making its issue rows' whole vectors again, as the rule
-// read does, most of a second more; both are in the template so that the sweep test's own time
-// leaves them out. TestMain names it (storetest.MainEager), so the binary writes it once, before
-// the tests.
 var sweepTemplate = storetest.Filled{Key: "the sweep test's versions", From: &kindsTemplate, Fill: fillSweepTemplate}
 
-// sweepVersions is what sweepTemplate's Fill wrote that its test needs to know: the writer's answer
-// for the short specs, the halved spec's version, and the whole vector of each issue row of the
-// halved spec's issue, which issue_search_vector made of the row's key, its title and the markdown
-// of the spec version it names.
 type sweepVersions struct {
 	kinds       textversionstest.VersionKinds
 	halved      textversionstest.SpecVersion
 	halvedWhole []wholeVector
 }
 
-// sweepWritten is what sweepTemplate's Fill wrote. The Fill sets it, once: storetest runs a
-// Filled's Fill once per test binary, before m.Run under MainEager, and otherwise inside the
-// sync.Once that each OpenFilled of the template waits on, so a test that reads it after its
-// OpenFilled of the template reads what the Fill set. No test changes it.
 var sweepWritten sweepVersions
 
-// sizeTemplate is the template the first leaf of
-// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion clones, as its later leaves do
-// where specVectorsHeldSwitch is set, and sweptSizeTemplate copies: project ACME, a fixture of
-// production's shape at sizeScale (textversionstest.WriteProductionShape), and the fill of its
-// events with every row whole as a fill of a build before this one wrote production's rows
-// (rulesWritingMessages), which does not rest between its batches: no process serves beside the
-// template, so a rest would only lengthen every run of the binary. TestMain names it
-// (storetest.MainEager), so the binary writes it once, before the tests.
 var sizeTemplate = storetest.Filled{Key: "the size test's production shape", Fill: fillSizeTemplate}
 
-// sweptSizeTemplate is the template the size test's later leaves read where specVectorsHeldSwitch
-// is unset: a copy of sizeTemplate (storetest.Filled.From) after one whole sweep of the pass
-// (SweepToEnd). The sweep takes most of a second on the scale-24 rows, and it is in the template
-// so that the size test's own time leaves it out: the size test reads what the sweep leaves, and
-// TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce and
-// TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite hold how it sweeps. SweepToEnd does
-// not rest between its batches either: no process serves beside the template, so a rest would only
-// lengthen every run of the binary. TestMain names it (storetest.MainEager), so the binary sweeps
-// once, before the tests.
 var sweptSizeTemplate = storetest.Filled{Key: "the size test's production shape, swept", From: &sizeTemplate, Fill: fillSweptSizeTemplate}
 
-// sizeSwept is what the sweep of sweptSizeTemplate's Fill answered. The Fill sets it once, as
-// sweepWritten's sets that, so a test that reads it after its OpenFilled of sweptSizeTemplate
-// reads what the Fill set. No test changes it.
 var sizeSwept SpecVectorSweep
 
-// fillKindsTemplate is kindsTemplate's Fill. Its writers fail through
-// textversionstest.WriteFixture, and take no connection they do not give back: textversionstest's
-// writers run each statement on database's pool and each transaction through
-// textversionstest.Commit, which rolls it back on every way out, its failer's panic included. The
-// broker and the horizon hold no connection of their own between their reads, so there is nothing
-// to close. It keeps what the writer answered in kindsWritten once the fill has returned.
 func fillKindsTemplate(ctx context.Context, database *store.Store) error {
 	var kinds textversionstest.VersionKinds
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -106,10 +52,6 @@ func fillKindsTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// fillSweepTemplate is sweepTemplate's Fill, which writes and fills as fillKindsTemplate does, on
-// kindsTemplate's rows. The halved spec's issue is numbered after the short specs' issues. Once the
-// fill has returned it makes the whole vector of each of that issue's rows, as the rule read makes
-// it (issueRowsUnderTheRule), and keeps them and what the two writers answered in sweepWritten.
 func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 	written := sweepVersions{kinds: kindsWritten}
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -140,10 +82,6 @@ func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// fillSizeTemplate is sizeTemplate's Fill, which writes as fillKindsTemplate does and fills as
-// fillTemplateEvents does, under rulesWritingMessages: production's table holds the rows the fills
-// of the builds before this one wrote, each message's of kind message, and this build rewrites
-// none of them.
 func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 	var shape textversionstest.ProductionShape
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -160,15 +98,8 @@ func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// rulesWritingMessages stands for the rules a fill of a build before this one runs: this build's,
-// but a message's event starts, and compares against, a version of kind message, the message's
-// own, where this build's starts one of the comment with the message's id. A test runs it on a
-// filler (filler.rules) to write the rows such a fill wrote.
 var rulesWritingMessages = newRuleSet(RulesVersion, messageKindRules(), postBody, true)
 
-// messageKindRules is versionRules with each message.* rule deciding under kind message: the
-// latest version it reads of the post's comment is the message's, and the version it starts is
-// of kind message.
 func messageKindRules() map[string]rule {
 	rules := maps.Clone(versionRules)
 	for eventType, decide := range versionRules {
@@ -191,9 +122,6 @@ func messageKindRules() map[string]rule {
 	return rules
 }
 
-// fillSweptSizeTemplate is sweptSizeTemplate's Fill: on sizeTemplate's rows it runs one whole sweep
-// (SweepToEnd), which holds no connection once it returns, and keeps what it answered in
-// sizeSwept.
 func fillSweptSizeTemplate(ctx context.Context, database *store.Store) error {
 	swept, err := SweepToEnd(ctx, database)
 	if err != nil {
@@ -203,46 +131,19 @@ func fillSweptSizeTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// issuesTemplate is the template TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes
-// clones, and filledIssuesTemplate copies: project ACME and issues ACME-1 to ACME-3, each with its
-// run of events of every type a rule reads (textversionstest.WriteIssue), and no fill of them, so
-// the fill a test runs writes their rows; with nothing filled, it has no batch to rest after.
-// TestMain names it (storetest.MainEager), so the binary writes it once, before the tests.
 var issuesTemplate = storetest.Filled{Key: "three issues' events, unfilled", Fill: fillIssuesTemplate}
 
-// issuesWritten is what issuesTemplate's Fill wrote: each event of the three issues, with the
-// versions it starts. The Fill sets it once, as sweepWritten's sets that, so a test that reads it
-// after its OpenFilled of issuesTemplate, or of a template that copies it, reads what the Fill
-// set. No test changes it.
 var issuesWritten []textversionstest.Written
 
-// filledIssuesTemplate is the template TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost and
-// TestTheSpecVectorSweepNamesAVectorThatChanged clone: a copy of issuesTemplate
-// (storetest.Filled.From) with the fill of its events with every row whole (fillTemplateEvents),
-// which does not rest between its batches: no process serves beside the template, so a rest would
-// only lengthen every run of the binary. TestMain names it (storetest.MainEager), so the binary
-// fills it once, before the tests.
 var filledIssuesTemplate = storetest.Filled{Key: "three issues, filled", From: &issuesTemplate, Fill: fillFilledIssuesTemplate}
 
-// staleTemplate is the template TestAMarkAnEarlierBuildsResetLeavesCountsAsNone clones: project
-// ACME and the marks a fill of a build before migration 20261202072449 left once it emptied the
-// keyword table and filled it again (fillStaleTemplate). Both its fills are fillTemplateEvents,
-// which does not rest between its batches: no process serves beside the template, so a rest would
-// only lengthen every run of the binary. TestMain names it (storetest.MainEager), so the binary
-// writes it once, before the tests.
 var staleTemplate = storetest.Filled{Key: "the marks an earlier build's reset left", Fill: fillStaleTemplate}
 
-// staleRelation is what the relation (store.TextVersions) answered over staleTemplate's rows and
-// marks, read by its Fill once it had written them (readStaleRelation): each issue row read through
-// the relation at its start, and each search at a past time for a lexeme a differing spec vector
-// dropped, beside the marks (marked) and with every mark deleted (unmarked).
 type staleRelation struct {
 	rows             []staleRow
 	marked, unmarked []string
 }
 
-// staleRow is an issue row of staleTemplate read through the relation at its start: whether the
-// relation answered the vector the row stores as its search, and as its match_search.
 type staleRow struct {
 	id              string
 	seq             int32
@@ -250,25 +151,12 @@ type staleRow struct {
 	stored, matched bool
 }
 
-// staleRead is what the relation answered over staleTemplate's rows and marks. The Fill sets it
-// once, as sweepWritten's sets that, so a test that reads it after its OpenFilled of staleTemplate
-// reads what the Fill set. No test changes it.
 var staleRead staleRelation
 
-// keptRoundTemplate is the template TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep
-// clones: project ACME and issue ACME-1, whose replaced versions name spec versions that have
-// markdown and no vector (writeKeptRound), and no fill of its events, so the fill the test runs
-// writes its rows; with nothing filled, it has no batch to rest after. TestMain names it
-// (storetest.MainEager), so the binary writes it once, before the tests.
 var keptRoundTemplate = storetest.Filled{Key: "the kept-key round's issue, unfilled", Fill: fillKeptRoundTemplate}
 
-// keptRoundIssue is the issue keptRoundTemplate's Fill wrote. The Fill sets it once, as
-// sweepWritten's sets that, so a test that reads it after its OpenFilled of keptRoundTemplate
-// reads what the Fill set. No test changes it.
 var keptRoundIssue textversionstest.WrittenIssue
 
-// fillIssuesTemplate is issuesTemplate's Fill, which writes as fillKindsTemplate does, and fills
-// nothing. It keeps what the writer answered in issuesWritten once it has returned.
 func fillIssuesTemplate(ctx context.Context, database *store.Store) error {
 	var written []textversionstest.Written
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -284,8 +172,6 @@ func fillIssuesTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// fillFilledIssuesTemplate is filledIssuesTemplate's Fill: on issuesTemplate's rows it fills the
-// events with every row whole (fillTemplateEvents).
 func fillFilledIssuesTemplate(ctx context.Context, database *store.Store) error {
 	if err := fillTemplateEvents(ctx, database); err != nil {
 		return fmt.Errorf("fill the three issues' events: %w", err)
@@ -293,35 +179,10 @@ func fillFilledIssuesTemplate(ctx context.Context, database *store.Store) error 
 	return nil
 }
 
-// fillTemplateEvents fills the events of a template's database up to the event log's safe horizon
-// with every row whole, as FillToHorizon does, on a fill that does not rest between its batches
-// (testFiller). A serving process's fill rests after each batch as long as it ran, so it takes at
-// most half of one backend's time (filler.rest); no process serves beside a template, so a rest
-// would only lengthen every run of the binary. The rows it writes are the same.
 func fillTemplateEvents(ctx context.Context, database *store.Store) error {
 	return testFiller(database, events.NewHorizon(database.Pool), io.Discard).toHorizon(ctx)
 }
 
-// fillStaleTemplate is staleTemplate's Fill. It writes staleIssues issues, each with a version of
-// its primary document for each of staleWords, each version with its event in a transaction of
-// its own, so each replaced issue version holds at a cut of its own, plus one issue with no
-// primary document and one replaced version (writeStaleIssues); fills them (fillTemplateEvents)
-// and sweeps them (SweepToEnd), which marks each replaced version with a primary document
-// 'version' and the replaced version with none 'row'; and writes a differing document vector of
-// each spec version the first issue's marked rows name (textversionstest.WriteDifferingSpecVector),
-// each with the first lexeme of its vector dropped, a word of no key or title. Then it empties the
-// keyword table as a fill of a build before migration 20261202072449 does where it finds the log
-// reset, with that build's statements, in one transaction: it deletes the rows and the cursor row
-// and writes the cursor row again, naming its columns, so the row takes a new token, and leaves
-// the marks, which that build knows nothing of. It fills the table again with no pass
-// (fillTemplateEvents). The first issue's rows under the marks then hold their whole vectors and
-// do not recompose from their spec versions, so a relation that counted the marks would answer
-// another search for them. It fails where the sweep, the cursor row's token or the marks are not
-// what the test needs, and otherwise keeps what the relation answers over them
-// (readStaleRelation) in staleRead: a read of the template's rows, which each clone copies, made
-// once and not again in each test that clones it. Its writers and the reads take no connection
-// they do not give back, as fillKindsTemplate's do; the searches' transaction rolls back on every
-// way out.
 func fillStaleTemplate(ctx context.Context, database *store.Store) error {
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) { writeStaleIssues(t, database) }); err != nil {
 		return fmt.Errorf("write the issues: %w", err)
@@ -365,8 +226,6 @@ func fillStaleTemplate(ctx context.Context, database *store.Store) error {
 		for _, d := range written {
 			textversionstest.WriteDifferingSpecVector(t, database.Pool, d.version)
 		}
-		// The reset of the earlier build's fill: its emptyTableQuery, emptyCursorQuery and
-		// createCursorQuery, which names the columns it knows.
 		textversionstest.Commit(t, database, func(tx pgx.Tx) {
 			for _, statement := range []string{`delete from public.search_text_versions`, `delete from public.search_text_versions_fill`} {
 				if _, err := tx.Exec(ctx, statement); err != nil {
@@ -418,7 +277,6 @@ func fillStaleTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// writeStaleIssues writes fillStaleTemplate's issues, in project ACME, which it writes too.
 func writeStaleIssues(t textversionstest.Failer, database *store.Store) {
 	textversionstest.SeedProject(t, database)
 	broker := events.NewBroker()
@@ -449,12 +307,6 @@ func writeStaleIssues(t textversionstest.Failer, database *store.Store) {
 	})
 }
 
-// readStaleRelation reads what the relation answers over fillStaleTemplate's rows and marks: each
-// issue row, at a cut at which it holds, its start, whether the relation answers it with its
-// stored vector as its search and as its match_search; and at each replaced version's cut, for each
-// of dropped, the lexemes the differing spec vectors dropped, the rows a search at a past time
-// answers with their rank, beside the marks and then with every mark deleted, in one transaction
-// that it rolls back, so the marks stand once it returns.
 func readStaleRelation(ctx context.Context, database *store.Store, dropped []string) (staleRelation, error) {
 	var read staleRelation
 	rows, err := database.Pool.Query(ctx, `
@@ -489,9 +341,6 @@ func readStaleRelation(ctx context.Context, database *store.Store, dropped []str
 			return read, fmt.Errorf("read %s/%d through the relation at its start, %s: %w", row.id, row.seq, row.startedAt, err)
 		}
 	}
-	// Each search matches match_search by the query's words alone, its querytree with each phrase
-	// operator made &, as a search at a past time does (api.searchAsOfQueryWords), and keeps and
-	// ranks the rows whose search matches the query.
 	searches := func(tx pgx.Tx) ([]string, error) {
 		var answers []string
 		for _, cut := range cuts {
@@ -526,8 +375,6 @@ func readStaleRelation(ctx context.Context, database *store.Store, dropped []str
 	return read, nil
 }
 
-// fillKeptRoundTemplate is keptRoundTemplate's Fill, which writes as fillKindsTemplate does, and
-// fills nothing. It keeps the issue it wrote in keptRoundIssue once it has returned.
 func fillKeptRoundTemplate(ctx context.Context, database *store.Store) error {
 	var issue textversionstest.WrittenIssue
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -540,20 +387,12 @@ func fillKeptRoundTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// keptRoundTitle is the title of the issue writeKeptRound writes, and keptRoundSpec its spec
-// version number's markdown.
 const keptRoundTitle = "Rotate the signing keys"
 
 func keptRoundSpec(number int) string {
 	return fmt.Sprintf("# Rotation step %d\n\nMove each signing key to its successor, then audit verifier %d.", number, number)
 }
 
-// writeKeptRound writes issue ACME-1 with its spec at versions 1 to keptRoundLeft+1
-// (keptRoundSpec), its issue.created and an artifact.version of each later version in one
-// transaction, and answers it. Then, in a transaction of its own, the vector of each of the first
-// keptRoundLeft spec versions, each of which a replaced version names, goes, its markdown kept:
-// the trigger that copies a vector into document_search, which holds no null one, is off while
-// the update runs.
 func writeKeptRound(t textversionstest.Failer, database *store.Store) textversionstest.WrittenIssue {
 	broker := events.NewBroker()
 	var issue textversionstest.WrittenIssue

@@ -35,10 +35,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	delivered := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "The second draft", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	// The relay beside the server sends each post and writes the session its delivery names, which
-	// the delivery-only root below is found by.
 	awaitIntentsSettled(t, database, targeted.ID, delivered.ID)
-	// Force the two roots to exercise different sides of the mention/delivery union.
 	seedExec(t, database, "a mention-only root", `delete from comment_deliveries where comment_id = $1`, targeted.ID)
 	seedExec(t, database, "a delivery-only root", `delete from comment_mentions where comment_id = $1`, delivered.ID)
 	seedExec(t, database, "the delivery-only root sorts first", `update comments set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
@@ -124,9 +121,6 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}, login)
 		issueRoots = append(issueRoots, root.ID)
 	}
-	// The session replies with the shared agent token, which sees the public projects alone
-	// (access.Resolve), and the sight gate holds the reply to that, so it replies while VAULT is
-	// still public; what is read below is read after VAULT turned private.
 	for _, id := range issueRoots {
 		if response := replyTo(t, handler, id, "Seen."); response.Code != http.StatusCreated {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())

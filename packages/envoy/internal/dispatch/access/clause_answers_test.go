@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// TestEveryClauseAnswersTrueOrFalseNeverNull holds each clause to a boolean answer for every viewer
-// and every key, a missing one included. A clause that answers NULL passes no row in a positive
-// WHERE, but its negation is NULL too, so `not <clause>` passes no row either: a rule written as
-// "no recipient the viewer may not see" (`not exists (... where not SessionClause(...))`) then
-// admits a row whose recipient the viewer may not see. Each case is read twice, as the clause and
-// as its negation, and both must be a boolean.
 func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()
@@ -45,7 +39,6 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"BroadcastClause over a missing broadcast":                BroadcastClause("null::uuid", "$1"),
 		"BroadcastClause over a broadcast nobody sent":            BroadcastClause("'00000000-0000-4000-8000-000000000003'::uuid", "$1"),
 	}
-	// A document row that names neither a project nor a session, which no table holds.
 	const rows = ` from (select null::text as project_key, null::text as session_id) document_row`
 	for viewerName, viewer := range viewers {
 		for clauseName, clause := range clauses {

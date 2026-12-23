@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The three question-map revision tables and the version stamp table.
 var questionMapRevisionTables = []string{
 	"question_document_revisions",
 	"question_owner_revisions",
@@ -33,8 +32,6 @@ var questionMapRevisionTables = []string{
 	"question_version_revisions",
 }
 
-// questionMapAccessOnlyTables are the two tables whose triggers maintain the project-access
-// revision key even though no map or scope statement names them today.
 var questionMapAccessOnlyTables = []string{
 	"project_access",
 	"projects",
@@ -142,10 +139,6 @@ func seedVersion(t *testing.T, ctx context.Context, q revQueryer, artifactID str
 	return id
 }
 
-// seedDocumentBlock inserts a document_blocks row. A row that names a node (nodeKind and
-// nodeAddress non-nil) needs that node in graph_nodes (document_blocks_node, a foreign key that is
-// NOT VALID only for the rows stored before it), so the node is written first, as a project-visible
-// node no question-map trigger watches.
 func seedDocumentBlock(t *testing.T, ctx context.Context, q revQueryer, artifactID, blockID, blockType string, nodeKind, nodeAddress any) {
 	t.Helper()
 	if nodeKind != nil && nodeAddress != nil {
@@ -178,7 +171,7 @@ func seedCopiedFromTuple(t *testing.T, ctx context.Context, q revQueryer, fromKi
 }
 
 type watchedKey struct {
-	kind       string // "doc", "owner_issue", "owner_artifact", "project", "version"
+	kind       string
 	id         string
 	versionNum int
 	label      string
@@ -217,8 +210,6 @@ func versionKey(label, id string, n int) watchedKey {
 	return watchedKey{kind: "version", id: id, versionNum: n, label: label}
 }
 
-// assertDelta reads each key, runs fn, which commits the write under test, and checks that every
-// key in rise rises by exactly +1 and every key in stay is unchanged.
 func assertDelta(t *testing.T, ctx context.Context, pool revQueryer, rise, stay []watchedKey, fn func()) {
 	t.Helper()
 	beforeRise := make([]int64, len(rise))
@@ -244,17 +235,12 @@ func assertDelta(t *testing.T, ctx context.Context, pool revQueryer, rise, stay 
 	}
 }
 
-// TestEveryWriteOfAQuestionMapInputMovesItsKeys checks every question-map revision trigger, both
-// positive rows (each expected key rises by exactly one while unrelated document, owner and
-// project keys stay unchanged) and negative WHEN rows (no key rises).
 func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := store.OpenLatestMigratedTestStore(t)
 	pool := db.Pool
 
-	// Base fixtures shared across subtests (each subtest creates any mutable rows it needs and
-	// verifies against the unrelated sentinel keys).
 	seedProject(t, ctx, pool, "ACME")
 	seedProject(t, ctx, pool, "OTHER")
 	seedIssue(t, ctx, pool, "ACME-1", "ACME", 1)
@@ -400,7 +386,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					[]watchedKey{docKey("doc1A", doc1A)},
 					append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated...),
 					func() {
-						// Raw SQL matching asks.Settled.Queue (internal/dispatch/asks/settle.go:275-280).
 						execSQL(t, ctx, pool, "answer ask with "+tc.name, `
 							update asks
 							set state = 'answered',
@@ -476,7 +461,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		docPriv, docPrivRef := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "privdoc", false)
 		docInsert, docInsertRef := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "privdoc-insert", false)
 		stay := append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated...)
-		// A node written for the project moves no key, and one written reserved for its author does.
 		assertDelta(t, ctx, pool, nil, append([]watchedKey{docKey("privdoc", docPriv)}, stay...), func() {
 			seedGraphNode(t, ctx, pool, graphstore.KindArtifact, docPrivRef, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
 		})
@@ -592,7 +576,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		storedAddr := renRef + "#c_ren"
 		seedDocumentBlock(t, ctx, pool, renDoc, "c_ren", "ask", "block", storedAddr)
 		seedCopiedFromTuple(t, ctx, pool, "block", storedAddr, graphstore.KindAsk, srcAskID, true)
-		// Raw rename changes slug and ref_key, leaving document_blocks.node_address at storedAddr.
 		execSQL(t, ctx, pool, "raw rename document", `update artifacts set slug = 'ren-after' where id = $1::uuid`, renDoc)
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("renDoc", renDoc)},
@@ -603,9 +586,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	})
 
 	t.Run("graph_tuples: tuple from a block of no document, and tuples outside the WHEN, move nothing", func(t *testing.T) {
-		// doc1B holds the block address 'ACME-1/doc1b#copy1' (the first graph_tuples row above), so a
-		// tuple of another kind, or of copied_from to a node that is no ask, at that address would
-		// move it if the trigger ran for it.
 		stay := append([]watchedKey{docKey("doc1A", doc1A), docKey("doc1B", doc1B), ownerIssueKey("ACME-1", "ACME-1")}, unrelated...)
 		assertDelta(t, ctx, pool, nil, stay, func() {
 			seedCopiedFromTuple(t, ctx, pool, "block", "ACME-1/no-such-doc#b99", graphstore.KindAsk, uuid.NewString(), true)
@@ -632,7 +612,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					update document_blocks set block_id = 'blk1_renamed' where artifact_id = $1::uuid and block_id = 'blk1'
 				`, doc1C)
 			})
-		// Non-ask type holding a stored address: insert then delete.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("doc1C", doc1C)}, unrelated, func() {
 			seedDocumentBlock(t, ctx, pool, doc1C, "para_addr", "paragraph", "block", "ACME-1/doc1c#para_addr")
 		})
@@ -641,7 +620,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 				delete from document_blocks where artifact_id = $1::uuid and block_id = 'para_addr'
 			`, doc1C)
 		})
-		// No stored address on either side, and update of type or parent_block_id alone: move nothing.
 		stay := append([]watchedKey{docKey("doc1C", doc1C), ownerIssueKey("ACME-1", "ACME-1")}, unrelated...)
 		assertDelta(t, ctx, pool, nil, stay, func() {
 			seedDocumentBlock(t, ctx, pool, doc1C, "noaddr", "paragraph", nil, nil)
@@ -676,7 +654,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 				spec3, _ = seedArtifact(t, ctx, pool, "ACME-3", "ACME", "spec", true)
 			})
 		spec4, _ = seedArtifact(t, ctx, pool, "ACME-4", "ACME", "spec", true)
-		// Swap primary specs between ACME-3 and ACME-4 in one transaction.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("spec3", spec3), docKey("spec4", spec4), ownerIssueKey("ACME-3", "ACME-3"), ownerIssueKey("ACME-4", "ACME-4")},
 			unrelated,
@@ -693,7 +670,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					t.Fatalf("commit swap: %v", err)
 				}
 			})
-		// Move primary spec to another issue (that has no primary spec).
 		seedIssue(t, ctx, pool, "ACME-5", "ACME", 5)
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("spec4", spec4), ownerIssueKey("ACME-3", "ACME-3"), ownerIssueKey("ACME-5", "ACME-5")},
@@ -703,7 +679,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					update artifacts set issue_key = 'ACME-5', slug = 'spec-5' where id = $1::uuid
 				`, spec4)
 			})
-		// Move a non-primary document to another issue: document rises, neither owner rises.
 		nonPrim, _ := seedArtifact(t, ctx, pool, "ACME-3", "ACME", "notes-3", false)
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("nonPrim", nonPrim)},
@@ -713,16 +688,12 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					update artifacts set issue_key = 'ACME-5', slug = 'notes-5' where id = $1::uuid
 				`, nonPrim)
 			})
-		// Rename a document's slug: document rises, owner stays.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("nonPrim", nonPrim)},
 			append([]watchedKey{ownerIssueKey("ACME-5", "ACME-5")}, unrelated...),
 			func() {
 				execSQL(t, ctx, pool, "rename slug", `update artifacts set slug = 'notes-5-renamed' where id = $1::uuid`, nonPrim)
 			})
-		// The release before this one removes an untouched document's versions, then its artifacts
-		// row; this release's delete keeps the row. The removal raises the document's revision and
-		// leaves the owner's unchanged.
 		untouched, _ := seedArtifact(t, ctx, pool, "ACME-5", "ACME", "untouched", false)
 		seedVersion(t, ctx, pool, untouched, 1, "")
 		assertDelta(t, ctx, pool,
@@ -740,7 +711,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					t.Fatalf("commit removal: %v", err)
 				}
 			})
-		// Delete of a primary spec: document and owner rise.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("spec4", spec4), ownerIssueKey("ACME-5", "ACME-5")},
 			unrelated,
@@ -753,21 +723,17 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		delDoc, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "deleted-doc", false)
 		movedTo, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "deleted-doc-moved", false)
 		stay := append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), docKey("doc1A", doc1A)}, unrelated...)
-		// An earlier build's insert of the mark for a document never deleted: the document rises.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
 			execSQL(t, ctx, pool, "mark the document deleted", `
 				insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
 				values ($1::uuid, now(), '{"kind":"user","id":"alice"}'::jsonb, 1)
 			`, delDoc)
 		})
-		// That build's restore's clear of the mark, which keeps the row: the document rises.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
 			execSQL(t, ctx, pool, "clear the mark", `
 				update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1::uuid
 			`, delDoc)
 		})
-		// That build's upsert setting the mark again on the cleared row and counting the delete:
-		// the document rises.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc)}, append([]watchedKey{docKey("movedTo", movedTo)}, stay...), func() {
 			execSQL(t, ctx, pool, "mark the document deleted again", `
 				insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
@@ -776,7 +742,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1
 			`, delDoc)
 		})
-		// The count alone, and the mark written as it stands, move nothing.
 		noMove := append([]watchedKey{docKey("delDoc", delDoc), docKey("movedTo", movedTo)}, stay...)
 		assertDelta(t, ctx, pool, nil, noMove, func() {
 			execSQL(t, ctx, pool, "update delete_count alone", `
@@ -788,13 +753,11 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 				update artifact_deletions set deleted_at = deleted_at, deleted_by = deleted_by where artifact_id = $1::uuid
 			`, delDoc)
 		})
-		// The row moved to another document: both documents rise.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("delDoc", delDoc), docKey("movedTo", movedTo)}, stay, func() {
 			execSQL(t, ctx, pool, "move the row to another document", `
 				update artifact_deletions set artifact_id = $1::uuid where artifact_id = $2::uuid
 			`, movedTo, delDoc)
 		})
-		// The row's delete: its document rises.
 		assertDelta(t, ctx, pool, []watchedKey{docKey("movedTo", movedTo)}, append([]watchedKey{docKey("delDoc", delDoc)}, stay...), func() {
 			execSQL(t, ctx, pool, "delete the row", `delete from artifact_deletions where artifact_id = $1::uuid`, movedTo)
 		})
@@ -803,21 +766,18 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	t.Run("artifact_versions: insert, delete, renumber, swap, move across docs, markdown rewrite, summary-only update", func(t *testing.T) {
 		vDocA, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "vdoc-a", false)
 		vDocB, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "vdoc-b", false)
-		// Insert version 1: doc and v1 stamp rise; v2 stamp stays.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("vDocA", vDocA), versionKey("vDocA#1", vDocA, 1)},
 			append([]watchedKey{versionKey("vDocA#2", vDocA, 2), ownerIssueKey("ACME-1", "ACME-1")}, unrelated...),
 			func() {
 				seedVersion(t, ctx, pool, vDocA, 1, "one")
 			})
-		// Insert version 2.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("vDocA", vDocA), versionKey("vDocA#2", vDocA, 2)},
 			append([]watchedKey{versionKey("vDocA#1", vDocA, 1)}, unrelated...),
 			func() {
 				seedVersion(t, ctx, pool, vDocA, 2, "two")
 			})
-		// Markdown rewritten at same number: doc and that version's stamp rise, other version stays.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("vDocA", vDocA), versionKey("vDocA#1", vDocA, 1)},
 			append([]watchedKey{versionKey("vDocA#2", vDocA, 2)}, unrelated...),
@@ -826,7 +786,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					update artifact_versions set markdown = 'one revised' where artifact_id = $1::uuid and number = 1
 				`, vDocA)
 			})
-		// Summary-only update moves nothing (no doc, no stamp).
 		assertDelta(t, ctx, pool, nil,
 			append([]watchedKey{docKey("vDocA", vDocA), versionKey("vDocA#1", vDocA, 1), versionKey("vDocA#2", vDocA, 2)}, unrelated...),
 			func() {
@@ -834,7 +793,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					update artifact_versions set summary = 'metadata only' where artifact_id = $1::uuid and number = 1
 				`, vDocA)
 			})
-		// Renumber version 2 through an unused number (99): both slots' stamps and doc rise.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("vDocA", vDocA), versionKey("vDocA#2", vDocA, 2), versionKey("vDocA#99", vDocA, 99)},
 			append([]watchedKey{versionKey("vDocA#1", vDocA, 1)}, unrelated...),
@@ -843,7 +801,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					update artifact_versions set number = 99 where artifact_id = $1::uuid and number = 2
 				`, vDocA)
 			})
-		// Move back to 2, then swap versions 1 and 2 via 100 in one transaction.
 		execSQL(t, ctx, pool, "renumber 99->2", `update artifact_versions set number = 2 where artifact_id = $1::uuid and number = 99`, vDocA)
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("vDocA", vDocA), versionKey("vDocA#1", vDocA, 1), versionKey("vDocA#2", vDocA, 2), versionKey("vDocA#100", vDocA, 100)},
@@ -861,7 +818,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					t.Fatalf("commit version swap: %v", err)
 				}
 			})
-		// Move version 2 from vDocA to vDocB as number 1: both docs and both slots rise.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("vDocA", vDocA), docKey("vDocB", vDocB), versionKey("vDocA#2", vDocA, 2), versionKey("vDocB#1", vDocB, 1)},
 			append([]watchedKey{versionKey("vDocA#1", vDocA, 1)}, unrelated...),
@@ -870,7 +826,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					update artifact_versions set artifact_id = $1::uuid, number = 1 where artifact_id = $2::uuid and number = 2
 				`, vDocB, vDocA)
 			})
-		// Delete version 1 of vDocA: doc and v1 stamp rise.
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("vDocA", vDocA), versionKey("vDocA#1", vDocA, 1)},
 			append([]watchedKey{versionKey("vDocB#1", vDocB, 1)}, unrelated...),
@@ -894,17 +849,14 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 				t.Fatalf("insert c2: %v", err)
 			}
 		})
-		// Delete mark (body + deleted_at) moves nothing.
 		assertDelta(t, ctx, pool, nil, stay, func() {
 			execSQL(t, ctx, pool, "delete mark comment", `
 				update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid
 			`, c2)
 		})
-		// reply_to change moves owner.
 		assertDelta(t, ctx, pool, []watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated, func() {
 			execSQL(t, ctx, pool, "change reply_to", `update comments set reply_to = $1::uuid where id = $2::uuid`, c1, c2)
 		})
-		// Comment delete moves owner.
 		assertDelta(t, ctx, pool, []watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated, func() {
 			execSQL(t, ctx, pool, "delete comment", `delete from comments where id = $1::uuid`, c2)
 		})
@@ -971,8 +923,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	})
 }
 
-// sqlTables parses sql with Postgres's own parser (libpg_query) and returns every relation name
-// referenced in a RangeVar that is not a CTE declared in the same statement, lower-cased.
 func sqlTables(t *testing.T, sql string) []string {
 	t.Helper()
 	raw, err := pgparser.ParseToJSON(sql)
@@ -1015,14 +965,6 @@ func sqlTables(t *testing.T, sql string) []string {
 	return out
 }
 
-// TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch records every statement of a 200
-// map read (including a copy block) and of a scope read of every source kind (artifact, ask,
-// comment with reply chain + ask reply, message) and verifies that every table they name is
-// either in the revision-table list or carries a trigger whose function calls one of the four
-// bumps, and that no other table carries one besides projects and project_access. messages is
-// watched by 20261201082432's messages_search_items_queue, whose function the question-map
-// revisions migration gives the bumps of a message's owner, so a trigger is found by what its
-// function calls and not by its name.
 func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1088,7 +1030,6 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 			t.Fatalf("ScopeOf(%s) = %q, want %q", tc.kind, scope.Document, specID)
 		}
 	}
-	// The map's own statement, then the one that reads its copy's ask, as the map route reads them.
 	qmap, err := refs.QuestionMap(ctx, watched.Pool, who, specID, refs.NewQuestionBlocksCache())
 	if err != nil {
 		t.Fatalf("QuestionMap: %v", err)
@@ -1119,9 +1060,6 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		t.Fatal("recorded no tables from map/scope reads")
 	}
 
-	// Find every table carrying an enabled trigger that moves a question-map revision: a trigger
-	// whose function's source calls one of the four bumps. The question-map revisions migration's
-	// own functions are named <table>_question_revisions; messages' is messages_search_items_queue.
 	rows, err := pool.Query(ctx, `
 		select distinct c.relname::text
 		from pg_trigger t
@@ -1196,7 +1134,6 @@ func TestARolledBackWriteMovesNoRevision(t *testing.T) {
 	seedIssue(t, ctx, pool, "RB-1", "RB", 1)
 	docID, _ := seedArtifact(t, ctx, pool, "RB-1", "RB", "spec", true)
 
-	// Whole transaction rolled back.
 	before := docRev(t, ctx, pool, docID)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -1213,7 +1150,6 @@ func TestARolledBackWriteMovesNoRevision(t *testing.T) {
 		t.Errorf("after rollback: rev = %d, want %d", after, before)
 	}
 
-	// Savepoint rolled back inside a committed transaction.
 	tx, err = pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin savepoint tx: %v", err)
@@ -1248,7 +1184,6 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	seedIssue(t, ctx, pool, "ORD-1", "ORD", 1)
 	docA, _ := seedArtifact(t, ctx, pool, "ORD-1", "ORD", "doc-a", false)
 	docB, _ := seedArtifact(t, ctx, pool, "ORD-1", "ORD", "doc-b", false)
-	// Seed an initial revision row on both documents so both bumps exercise the fold path.
 	seedVersion(t, ctx, pool, docA, 1, "init A")
 	seedVersion(t, ctx, pool, docB, 1, "init B")
 	beforeA := docRev(t, ctx, pool, docA)
@@ -1268,10 +1203,6 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	execSQL(t, ctx, tx1, "tx1 lock_timeout", `set local lock_timeout = '5s'`)
 	execSQL(t, ctx, tx2, "tx2 lock_timeout", `set local lock_timeout = '5s'`)
 
-	// Run both transactions concurrently across a barrier before commit: tx1 bumps A then B,
-	// tx2 bumps B then A, and each holds its commit until both have written both documents. A
-	// goroutine that fails still opens every gate it owns, so its peer fails or ends instead of
-	// hanging on a gate that never opens.
 	var gateOnce [3]sync.Once
 	firstDone := make(chan struct{})
 	secondDone := make(chan struct{})
@@ -1280,11 +1211,6 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 
-	// The asks name their document by an anchor, not by a block: a block ask upserts the one
-	// refs_grammar_owed row ('scope', its document) (asks_refs_grammar_scope_insert, which waits on
-	// a conflicting row), so two transactions writing block asks of the same two documents in
-	// opposite orders deadlock on that row of the release before, with no revision involved. The
-	// anchored ask moves its document's revision all the same.
 	insertAsk := func(tx pgx.Tx, doc, mark string) error {
 		_, err := tx.Exec(ctx, `
 			insert into asks (issue_key, author, question, anchor)
@@ -1433,17 +1359,12 @@ func TestARevisionNeverFalls(t *testing.T) {
 	}
 }
 
-// bumpPlan is what one EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) of a bump's statement read and
-// wrote, by the node types of its plan. A bump finds its rows by an ordered index scan that stops
-// at its limit of 16 (candidateRows), and reaches the same rows again by ctid to lock them and to
-// delete them (tidRows), so the rows it reads are the probe's one and those 16, which is what the
-// bound of 17 counts.
 type bumpPlan struct {
-	candidateRows    int64    // rows the Index Scan and Index Only Scan nodes returned
-	candidateBuffers int64    // shared buffers, hit and read, those nodes touched: dead index entries included
-	tidRows          []int64  // rows each Tid Scan node returned: the candidates again, by ctid
-	deleted          int64    // rows the Delete node returned
-	unbounded        []string // Seq Scan and Bitmap Heap Scan nodes, which read a key's rows with no limit
+	candidateRows    int64
+	candidateBuffers int64
+	tidRows          []int64
+	deleted          int64
+	unbounded        []string
 	raw              string
 }
 
@@ -1493,8 +1414,6 @@ func explainBump(t *testing.T, ctx context.Context, tx pgx.Tx, sql string, args 
 	return plan
 }
 
-// applyBumpSettings gives tx the settings a bump function runs under (pg_proc.proconfig), so that
-// the statement a test runs by EXPLAIN is planned as the function plans it.
 func applyBumpSettings(t *testing.T, ctx context.Context, tx pgx.Tx, function string) {
 	t.Helper()
 	rows, err := tx.Query(ctx, `select unnest(proconfig) from pg_proc where proname = $1 and pronamespace = 'public'::regnamespace`, function)
@@ -1522,9 +1441,6 @@ func applyBumpSettings(t *testing.T, ctx context.Context, tx pgx.Tx, function st
 	}
 }
 
-// extractMarkedSQL extracts the SQL statement between `-- bump:<tag>` and `-- end:<tag>` in the
-// stored function prosrc, turning a plpgsql `perform ...` into `select ...` so EXPLAIN can run
-// the exact statement the function executes with its bound arguments.
 func extractMarkedSQL(t *testing.T, prosrc, tag string) string {
 	t.Helper()
 	re := regexp.MustCompile(`(?s)-- bump:` + regexp.QuoteMeta(tag) + `\s*(.*?)\s*-- end:` + regexp.QuoteMeta(tag))
@@ -1539,8 +1455,6 @@ func extractMarkedSQL(t *testing.T, prosrc, tag string) string {
 	return stmt
 }
 
-// seedUnfoldedDocRows commits n revision rows for docID that no fold has joined, by bumping it from
-// n transactions that are all open before any commits, as a burst of concurrent writers leaves a key.
 func seedUnfoldedDocRows(t *testing.T, ctx context.Context, db *store.Store, docID string, n int) {
 	t.Helper()
 	cfg := db.Pool.Config().ConnConfig.Copy()
@@ -1585,8 +1499,6 @@ func docRows(t *testing.T, ctx context.Context, q revQueryer, docID string) int 
 	return rows
 }
 
-// lockRowsOfAKey locks, in tx, the rows of docID's key that keep selects by their position in
-// index order (xid), counted from 1, and answers how many it locked.
 func lockRowsOfAKey(t *testing.T, ctx context.Context, tx pgx.Tx, docID, keep string) int {
 	t.Helper()
 	var locked int
@@ -1605,19 +1517,12 @@ func lockRowsOfAKey(t *testing.T, ctx context.Context, tx pgx.Tx, docID, keep st
 	return locked
 }
 
-// The statement a bump runs is bounded: a probe of one index entry, then, for the first 16 rows of
-// the key in index order, a lock without waiting, a delete and one insert. Three cases hold the
-// bound where it is hardest to keep: ten of twenty rows locked by an open transaction; the first
-// sixteen rows locked and four later ones free, which the bump must leave alone (the limit comes
-// before the lock, so a locked row is never replaced by a later one); and nine documents that hold
-// one stored block address, which one copy tuple moves, each by a bump of its own.
 func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := store.OpenLatestMigratedTestStore(t)
 	pool := db.Pool
 
-	// Every revision table carries the expected autovacuum storage parameters.
 	wantReloptions := []string{
 		"autovacuum_vacuum_cost_delay=0",
 		"autovacuum_vacuum_insert_threshold=1000",
@@ -1641,7 +1546,6 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	}
 	probeSQL := extractMarkedSQL(t, source, "probe")
 	foldSQL := extractMarkedSQL(t, source, "fold")
-	// requireBounded checks one fold's plan against the bound of 17 rows read and 16 deleted.
 	requireBounded := func(label string, probe, fold bumpPlan) {
 		t.Helper()
 		if len(fold.unbounded) != 0 || len(probe.unbounded) != 0 {
@@ -1660,9 +1564,6 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 		}
 	}
 
-	// Case 1: twenty committed rows, ten of them (the odd ones in index order) locked by an open
-	// transaction. The bump takes the first sixteen, locks the eight of them that are free, and
-	// leaves the other eight where they are.
 	key := uuid.NewString()
 	seedUnfoldedDocRows(t, ctx, db, key, 20)
 	if rows := docRows(t, ctx, pool, key); rows != 20 {
@@ -1707,7 +1608,6 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	if sum := docRev(t, ctx, pool, key); sum != 21 {
 		t.Errorf("ten of twenty rows locked: the key's sum = %d after one bump, want 21", sum)
 	}
-	// Once the lock ends, repeated bumps bring the key down to one row, the sum rising by one each.
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the lock holder: %v", err)
 	}
@@ -1726,8 +1626,6 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 		t.Errorf("repeated bumps left the key at %d rows, want 1", rows)
 	}
 
-	// The buffers a bump reads include the dead index entries the earlier folds left: the key's
-	// range, after 200 bumps with no vacuum between them, and again after a vacuum of the table.
 	execSQL(t, ctx, pool, "stop autovacuum for the measure", `alter table question_document_revisions set (autovacuum_enabled = false)`)
 	for range 200 {
 		execSQL(t, ctx, pool, "bump 200 times", `select question_document_bump($1::uuid)`, key)
@@ -1755,9 +1653,6 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	}
 	execSQL(t, ctx, pool, "restore autovacuum", `alter table question_document_revisions reset (autovacuum_enabled)`)
 
-	// Case 2: the first sixteen rows locked and four later ones free. The bump deletes none of the
-	// four: it chose its sixteen before it locked any, so the locked ones are skipped and nothing
-	// stands in for them. It inserts one row, and the sum rises by exactly one.
 	second := uuid.NewString()
 	seedUnfoldedDocRows(t, ctx, db, second, 20)
 	firstSixteen, err := pool.Begin(ctx)
@@ -1794,9 +1689,6 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 		t.Fatalf("release the first sixteen: %v", err)
 	}
 
-	// Case 3: nine documents hold a block row at one stored address (raw renames), each with twenty
-	// rows on its key, and a copy tuple at that address moves each by a bump of its own. The nine
-	// documents are read by one index range of document_blocks, apart from the rows of any key.
 	seedProject(t, ctx, pool, "NINE")
 	seedIssue(t, ctx, pool, "NINE-1", "NINE", 1)
 	const shared = "NINE-1/shared#b1"
@@ -1848,8 +1740,6 @@ func TestAManyRowWriteBumpsItsDocumentOnce(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// A block index pass: five hundred block rows of one document, each holding a stored address
-	// and so the node it names (document_blocks_node), in one transaction.
 	execSQL(t, ctx, tx, "write 500 block nodes", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select 'block', 'MANY-1/spec#q' || g, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
@@ -1885,7 +1775,6 @@ func TestTheRevisionOfADeletedKeyKeepsRising(t *testing.T) {
 	rDocBefore := docRev(t, ctx, pool, docID)
 	rOwnerBefore := ownerIssueRev(t, ctx, pool, "DEL-1")
 
-	// Delete the document and its issue.
 	execSQL(t, ctx, pool, "delete version", `delete from artifact_versions where artifact_id = $1::uuid`, docID)
 	execSQL(t, ctx, pool, "delete artifact", `delete from artifacts where id = $1::uuid`, docID)
 	execSQL(t, ctx, pool, "delete issue", `delete from issues where key = 'DEL-1'`)
@@ -1899,7 +1788,6 @@ func TestTheRevisionOfADeletedKeyKeepsRising(t *testing.T) {
 		t.Errorf("deleted primary spec owner revision = %d, want > %d", rOwnerDeleted, rOwnerBefore)
 	}
 
-	// Reuse the issue key DEL-1 with a new primary spec, and even reuse the artifact UUID.
 	seedIssue(t, ctx, pool, "DEL-1", "DEL", 1)
 	execSQL(t, ctx, pool, "recreate artifact with same id", `
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)

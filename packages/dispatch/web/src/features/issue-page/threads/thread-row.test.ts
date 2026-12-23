@@ -4,17 +4,13 @@ import type { Actor } from "../../../api/types";
 import { fixtureRecord as record } from "./thread-fixtures";
 import { threadRow } from "./thread-row";
 
-// The pages the server answered at the stack base (fixtures/README.md), on the project whose
-// Legion daemon replied in the reader's remark.
 const PROJECT = "PDFD720CB";
 
-/** The page's name of an author stands here as the session's title, else the actor's id. */
 const names = {
   author: (actor: Actor) => actor.origin?.session_title ?? actor.id,
   project: PROJECT,
 };
 
-// Every message is the comment with its id, so a carried message's row reads as the comment it is.
 test("a row names its record's kind in the page's words", () => {
   expect(threadRow(record("59ab65ed"), names).kind).toBe("Question");
   expect(threadRow(record("b5979723"), names).kind).toBe("Comment");
@@ -33,7 +29,6 @@ test("a row names each author of its record once, in the order of their first wr
     "Legion daemon · PDFD720CB",
   ]);
   expect(threadRow(record("2dc5b959"), names).people).toEqual(["alice", "Planner (threads)"]);
-  // The planner asked, the reader answered, then each replied.
   expect(threadRow(record("59ab65ed"), names).people).toEqual(["Planner (threads)", "alice"]);
 });
 

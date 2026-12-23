@@ -12,19 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowMarkerBackfills is every migration that marks the owners whose windows were already
-// stale when the marker column reached them, in the order a runner applies them: the items'
-// backfill and the documents'. They are read from the files the runner embeds rather than
-// copied here, so this test is about the statements a database runs (cmd/cipherd's
-// countMigrations reads its set the same way).
 var windowMarkerBackfills = []string{
 	"20261107203841_item_block_state_windows_owed_backfill.up.sql",
 	"20261108070100_document_block_versions_windows_owed_backfill.up.sql",
 }
 
-// applyWindowMarkerBackfill runs one of those migrations over database. Each file is several
-// statements, which is why it goes through Exec with no arguments: that is the simple protocol,
-// the one a runner applies a migration's whole text through.
 func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("..", "store", "migrations", name))
@@ -36,7 +28,6 @@ func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string)
 	}
 }
 
-// markedItemsOfKind is every item of kind whose state row carries the window arm's marker.
 func markedItemsOfKind(t *testing.T, database *store.Store, kind ItemKind) []string {
 	t.Helper()
 	tables := testTables(t, kind)
@@ -52,7 +43,6 @@ func markedItemsOfKind(t *testing.T, database *store.Store, kind ItemKind) []str
 	return marked
 }
 
-// markedDocuments is every document whose version row carries the marker.
 func markedDocuments(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -67,13 +57,6 @@ func markedDocuments(t *testing.T, database *store.Store) []string {
 	return marked
 }
 
-// windowMarkers is every marker standing in the database, each with the moment it was set and
-// the xmin of the row that carries it. The xmin is what proves a marked row was left alone: any
-// write of the row moves it, so an unchanged xmin proves the row was not rewritten, whatever the
-// clock did between two readings - a run that rewrites a row it has already marked is a
-// difference here even when it writes back the moment the row carried. The moment is read as
-// text so a difference shows what such a write did to the stored value, and the rows listed show
-// a marker a run set or cleared.
 func windowMarkers(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -95,9 +78,6 @@ func windowMarkers(t *testing.T, database *store.Store) []string {
 	return markers
 }
 
-// clearWindowMarkers puts every marker back to null, which is the one way a test can make rows
-// that look stored before the marker column existed: every write of this build sets the marker,
-// and the backfills exist for the rows no write of this build has touched since they went stale.
 func clearWindowMarkers(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -112,18 +92,6 @@ func clearWindowMarkers(t *testing.T, database *store.Store) {
 	}
 }
 
-// windowBackfillStates is every state an item can be in when the marker column reaches it, with
-// owed saying whether the backfills must mark it. The marker is false in all of them: that is
-// what a row stored before the column looks like, and marking those rows is the whole of what a
-// backfill is for.
-//
-// The third is the owner a backfill that requires a block leaves unmarked: an item the block index
-// has reached (its state row carries the sum of the text it was indexed from) that holds no current
-// block and still holds the windows its old text left. The arm's own predicate takes it -
-// `s.body_sha256 is not null or held.block is not null` (item_blocks.go:1057) - and windows it to
-// no window, which deletes those stale windows and clears the marker in the one statement. A
-// backfill that required a block would mark nothing for it, so no arm would list it and its stale
-// windows would stay.
 var windowBackfillStates = []windowState{{
 	name:   "windowed, and the windows stand for its blocks",
 	block:  currentBlock,
@@ -147,11 +115,6 @@ var windowBackfillStates = []windowState{{
 	sum:   nil,
 }}
 
-// documentWindowBackfillStates is the same four states for a document, whose arm reads
-// `v.version is not null or held.block is not null` (blocks.go:463): the third is the document a
-// backfill that requires a block leaves unmarked, a version holding no block - an issue created
-// with no spec carries a spec.md whose markdown is empty - that still holds the windows an earlier
-// version left.
 var documentWindowBackfillStates = []documentWindowState{{
 	name:    "windowed, and the windows stand for its blocks",
 	block:   true,
@@ -175,14 +138,6 @@ var documentWindowBackfillStates = []documentWindowState{{
 	version: nil,
 }}
 
-// The backfills mark every item whose windows no longer stand for its blocks and that the window
-// arm would then take, which is the arm's own predicate and not a narrower one: an item holding
-// no current block is the arm's too, and the arm windows it to none.
-//
-// What it refuses is a backfill that requires the item to hold a block: such a backfill marks no
-// comment that holds none and one stale window, so no arm ever lists it and its stale windows
-// outlive the upgrade. With the `where exists (select 1 from <blocks> …)` such a backfill
-// carries, the marked set below is missing exactly that item for each of the three kinds.
 func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowBackfillStates)
@@ -197,9 +152,6 @@ func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 		if marked := markedItemsOfKind(t, fixture.database, kind); !slices.Equal(marked, want) {
 			t.Errorf("the backfills marked these %ss: %v, want %v:\n%s", kind, marked, want, fixture.describe(kind, marked))
 		}
-		// This build's arm serves no message: a message is a moved post, and the comment's
-		// listing holds it (owedIDs). For the other kinds the marker is only worth what the
-		// arm does with it, so the arm is asked the same question over the same rows.
 		if kind == ItemMessage {
 			continue
 		}
@@ -214,8 +166,6 @@ func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 	}
 }
 
-// The same for the documents' backfill, whose arm reads the version where the items' reads the
-// sum.
 func TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowBackfillStates)
@@ -237,11 +187,6 @@ func TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake(t *testing.T) 
 	}
 }
 
-// A backfill run twice leaves every row it marked exactly as it found it: a marker carries the
-// moment the work was owed, so re-stamping it is a rewrite of a value a reader had. Each marked
-// row is compared by its xmin and its moment (windowMarkers), so the verdict does not wait on the
-// database clock moving between the two runs. Without the `windows_owed_at is null` guard the
-// items' backfill answered UPDATE 7 over rows it had just marked itself.
 func TestTheWindowMarkerBackfillsRewriteNothingTheyHaveAlreadyMarked(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowBackfillStates)

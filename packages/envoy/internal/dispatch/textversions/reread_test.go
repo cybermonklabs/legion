@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-// rulesVersion1 stands for the rules of version 1, which the fill of the build before this one
-// ran: versionRules without the types version 2 added (rulesAdded), a post's present row read
-// past a comment's later edits alone, and no body history. A test runs it on a filler
-// (filler.rules) to write the rows a fill of that build wrote during a roll.
 var rulesVersion1 = newRuleSet(1, rulesBefore(2), postBodyReadOf("comment.edited"), false)
 
-// rulesBefore is versionRules without the types rules version version added (rulesAdded).
 func rulesBefore(version int) map[string]rule {
 	rules := maps.Clone(versionRules)
 	for _, eventType := range rulesAdded[version] {
@@ -30,20 +25,6 @@ func rulesBefore(version int) map[string]rule {
 	return rules
 }
 
-// TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites writes, on one issue, the posts a fill of
-// rules version 1 decides otherwise than this build's: a comment and a message, each with a body an
-// event cuts, then edited, then deleted; and a message with such a body, then edited to another
-// such body. The issue's title changes once, so its first version is replaced.
-//
-// A fill of rules version 1 (rulesVersion1) writes them: it passes over the deletes and the
-// message's edits, and reads the cut bodies from rows those changed. A fill of this build then
-// reads them again and raises the rules version, and a sweep of the spec-vector pass (SweepToEnd)
-// marks the replaced issue version. A fill of rules version 1 writes again, the edited message's
-// second edit and its delete and a new message with a cut body, then edited, and lowers the
-// version again; and a fill of this build reads again once more. At the end every mark names an
-// issue row and none a post's row, which the re-read rewrites, and the table holds, column for
-// column, body and body_from included, the rows a fill of this build alone writes of the same log
-// from an empty table, swept as well.
 func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 	t.Parallel()
 	for _, eventType := range rulesAdded[2] {
@@ -84,7 +65,6 @@ func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 	correctPost(t, database, broker, kindMessage, edited.id, "The edited message's second plan.\n\n"+long, false)
 
 	fill(older, "a fill of rules version 1", 1)
-	// The control: the rows the re-read changes are wrong before it.
 	if body := createdBody(t, database, message.event); body == long {
 		t.Fatal("the message's created row the fill of rules version 1 wrote holds its whole first body, so the check of the redo cannot fail")
 	}
@@ -133,7 +113,6 @@ func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 	}
 }
 
-// createdBody is the body of the keyword row event started.
 func createdBody(t *testing.T, database *store.Store, event int64) string {
 	t.Helper()
 	var body string
@@ -143,9 +122,6 @@ func createdBody(t *testing.T, database *store.Store, event int64) string {
 	return body
 }
 
-// keywordRows is every keyword row, each as one line of every column, in the table's key order:
-// the body and the vector as their lengths and md5 digests, so a line stays short and a change of
-// either changes it.
 func keywordRows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

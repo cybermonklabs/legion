@@ -1,9 +1,5 @@
 package api
 
-// What the four events of a correction carry, and what a read of an event of an edited or a
-// deleted post gives: the post's own marks, the thread a comment's correction is routed by, no
-// part of a deleted post's body, and the frozen preview of another post untouched.
-
 import (
 	"context"
 	"encoding/json"
@@ -16,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// decodedIssueEvents is the issue's events, oldest first, each payload decoded into a map so a
-// test can say which keys the read gives and which it does not.
 func decodedIssueEvents(t *testing.T, handler http.Handler, issueKey string) []struct {
 	Type    string
 	Payload map[string]any
@@ -40,8 +34,6 @@ func decodedIssueEvents(t *testing.T, handler http.Handler, issueKey string) []s
 	return read
 }
 
-// onePayloadOf is the one payload of eventType about the post id in the issue's log, failing t on
-// any other count.
 func onePayloadOf(t *testing.T, handler http.Handler, issueKey, eventType, id string) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -56,11 +48,6 @@ func onePayloadOf(t *testing.T, handler http.Handler, issueKey, eventType, id st
 	return found[0]
 }
 
-// An edit and a delete of a comment and of an issue message append their own event, in the order
-// they were written. A message route's post is the comment with the same id, so its edit and its
-// delete append comment.edited and comment.deleted as the comment's do. An edit carries the new
-// body; a delete carries no body and the fields the outbox reads to compute its destinations,
-// beside the mark.
 func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -73,8 +60,6 @@ func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	// Each edit's payload is read while its post stands: once the post is deleted no read of its
-	// events gives a body at all, which is what the two tests below prove.
 	if payload := onePayloadOf(t, handler, issue.Key, "comment.edited", comment.ID); payload["body"] != "the comment body that replaces it" {
 		t.Fatalf("the comment's comment.edited payload body = %v, want the new body", payload["body"])
 	}
@@ -99,12 +84,6 @@ func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 		t.Fatalf("the issue's correction events = %v, want %v in the order they were written", order, want)
 	}
 
-	// A delete carries the fields of the post's own create event except every body: they are
-	// what the outbox reads to compute its destinations. These posts are short and have no
-	// suggestion, so no event of either ever carried body_truncated or a suggestion, and the
-	// body is all there is to check here. The two tests below check body_truncated on a
-	// deleted post's events, and a suggestion on a deleted comment's, with posts whose events
-	// carried them while they stood.
 	for _, post := range []struct{ name, id string }{{"comment", comment.ID}, {"message", message.ID}} {
 		deleted := onePayloadOf(t, handler, issue.Key, "comment.deleted", post.id)
 		eventType := post.name + "'s comment.deleted"
@@ -114,11 +93,6 @@ func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	}
 }
 
-// requireNoBody fails t when the payload gives the post's body, or carries any of the keys named
-// in more, each of which gives part of the body too: body_truncated says the body was cut short,
-// and a comment's suggestion holds replacement text its author wrote. A caller names only the
-// keys its post's own events carried while the post stood: a key no event of the post ever
-// carried is absent whatever the read does, so a check of it could never fail.
 func requireNoBody(t *testing.T, eventType string, payload map[string]any, more ...string) {
 	t.Helper()
 	if body, present := payload["body"]; present && body != "" {
@@ -131,7 +105,6 @@ func requireNoBody(t *testing.T, eventType string, payload map[string]any, more 
 	}
 }
 
-// requirePayloadKeys fails t when the payload leaves out a field the outbox reads.
 func requirePayloadKeys(t *testing.T, eventType string, payload map[string]any, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
@@ -141,7 +114,6 @@ func requirePayloadKeys(t *testing.T, eventType string, payload map[string]any, 
 	}
 }
 
-// requireDeletedMark fails t unless the payload says that the post is deleted, and by whom.
 func requireDeletedMark(t *testing.T, eventType string, payload map[string]any, by string) {
 	t.Helper()
 	if at, _ := payload["deleted_at"].(string); at == "" {
@@ -153,8 +125,6 @@ func requireDeletedMark(t *testing.T, eventType string, payload map[string]any, 
 	}
 }
 
-// storedThreadRootID is the thread_root_id the newest stored eventType event about the record id
-// carries, and whether its payload carries the field at all.
 func storedThreadRootID(t *testing.T, database *store.Store, eventType, id string) (string, bool) {
 	t.Helper()
 	var root *string
@@ -169,13 +139,6 @@ func storedThreadRootID(t *testing.T, database *store.Store, eventType, id strin
 	return *root, true
 }
 
-// An edit and a delete of a comment are routed as its creation was (commentCorrectionPayload): a
-// reply's comment.edited and comment.deleted carry its reply_to as thread_root_id, as its
-// comment.created did, and the thread_logins on its thread as the correction is written (here the
-// same as its creation's, since nobody joined between), so an Inbox reads its Replies rows again for the
-// logins with a row on the thread and no other. A root comment heads its own thread, so its
-// corrections carry no thread_root_id, and they name the logins with a row on that thread when
-// the correction is written, bob's reply among them: his row draws the root.
 func TestACommentsCorrectionsCarryItsThreadRootAndTheLoginsOnItsThread(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -207,13 +170,7 @@ func TestACommentsCorrectionsCarryItsThreadRootAndTheLoginsOnItsThread(t *testin
 	}
 }
 
-// Every event of a deleted comment reads with the mark and no part of its body, however many
-// events it has. The one copy of the text that stays is the reply's own frozen preview of the
-// block it answers, which is part of the event of the reply and not of the deleted comment.
-//
-// The comment is a suggestion whose body is too long for one event, so while it stands its
-// events carry each thing requireNoBody looks for: a body, the body_truncated a cut body earns,
-// and the suggestion. The test reads that before the delete, so each of those checks can fail.
+// If this test fails because it is brittle, delete it.
 func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -224,7 +181,6 @@ func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 		"anchor":     map[string]any{"artifact": "spec", "quote": "A spec"},
 		"suggestion": map[string]string{"replace_with": "the withdrawn replacement"},
 	}, "alice")
-	// A second event of the same comment, so the read is proven over more than its creation.
 	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "alice")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve the comment: status=%d body=%s", resolved.Code, resolved.Body.String())
@@ -263,8 +219,6 @@ func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 			requireDeletedMark(t, event.Type, event.Payload, "alice")
 			continue
 		}
-		// The reply's own creation keeps the preview the write froze into it: it is part of the
-		// event of the reply, which the delete of another post does not rewrite.
 		block, _ := event.Payload["reply_block"].(map[string]any)
 		if block != nil && block["text"] == phrase {
 			frozen++
@@ -273,19 +227,12 @@ func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	if frozen != 1 {
 		t.Fatalf("the reply's frozen block preview is in %d events, want the one comment.created that froze it", frozen)
 	}
-	// Nowhere else does the log give the text: one copy, in that one payload.
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=200", nil, "alice")
 	if count := strings.Count(listed.Body.String(), phrase); count != 1 {
 		t.Fatalf("the issue's events hold the deleted text %d times, want the reply's one frozen preview", count)
 	}
 }
 
-// The message twin: every event of a deleted message reads with the mark and no body, and the
-// block text a block reply's own event froze stays.
-//
-// The message's body is too long for one event, so while it stands its creation carries a body
-// and body_truncated. A message has no suggestion, so those two are every key of its events that
-// gives the body. The test reads both before the delete, so each check after it can fail.
 func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -334,15 +281,6 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	}
 }
 
-// A delete event carries no body, whoever's body it is (dispatch://INFRA-1523, the architect's
-// ruling of 2026-11-16, and chk-events: "the payload of each delete event carries no body"). A
-// block reply's own creation froze the text of the block it answers, which the event log keeps.
-// Its delete is a new event, written after the fact, so it writes no new copy of that other post's
-// text: the comment.deleted of a block reply carries no reply_block text, for a reply written and
-// deleted through the message routes and for one written and deleted through the comment routes,
-// with the parent still standing. A plain reply's events carry no text of its parent at all, since
-// every comment.* event is built from the comment row, so only a block reply holds a preview its
-// delete could copy. The control is the reply's creation, which keeps the preview.
 func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -399,10 +337,6 @@ func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 	}
 }
 
-// Every event of an edited post reads with the time its author last replaced the body, as the
-// post itself does, its own edit events among them: the event of its creation keeps the body as
-// first written, and the mark is what tells a reader of the log that the body was replaced
-// since. An event of a post nobody edited reads with no edit time.
 func TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -442,13 +376,10 @@ func TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit(t *testing.T) {
 		} else if parsed, err := time.Parse(time.RFC3339Nano, at); err != nil || !parsed.Equal(*post.at) {
 			t.Fatalf("the %s payload of %s edited_at = %v, want the post's last edit at %s", event.Type, id, event.Payload["edited_at"], post.at)
 		}
-		// The read marks the event and leaves the body it recorded.
 		if strings.HasSuffix(event.Type, ".created") && event.Payload["body"] != post.created {
 			t.Fatalf("the %s payload of %s body = %v, want the body as first written", event.Type, id, event.Payload["body"])
 		}
 	}
-	// The comment's creation and its edit, the message's creation and its two edits, and the
-	// standing message's creation.
 	if read[comment.ID] != 2 || read[message.ID] != 3 || read[standing.ID] != 1 {
 		t.Fatalf("the issue's events of the three posts = %v, want 2, 3 and 1", read)
 	}

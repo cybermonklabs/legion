@@ -1,7 +1,3 @@
-// Package groupstest is a stand-in for the broker's group reader (groups.Reader) in the tests of
-// the packages that ask it who is a member: each group's members are what a test sets, a group
-// is fresh until a test marks it stale or forgets it, and each Want call is recorded. It imports
-// no broker package, so record's own tests can use it.
 package groupstest
 
 import (

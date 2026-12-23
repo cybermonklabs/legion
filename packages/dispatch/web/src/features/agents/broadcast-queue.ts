@@ -15,19 +15,12 @@ import {
 import { STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest } from "./broadcast-plan";
 
-/** What one press of Send handed the queue: the request, the key it goes under, and the selection
- *  it was pressed with, excluded sessions included, so Restore draft puts back the composer the
- *  human pressed. */
 export interface BroadcastSend {
   readonly input: BroadcastRequest;
   readonly key: string;
   readonly selected: readonly string[];
 }
 
-/** A broadcast as the write store holds it: its request, the selection it was pressed with, and
- *  its place in the strip (`pressed`), which a Retry keeps so nothing moves under the pointer.
- *  `picked` is always true here, since the body's own command picks the mode: a tab of the build
- *  before this one reads the record after a rollback and restores the request's mode with it. */
 interface Broadcast {
   readonly input: BroadcastRequest;
   readonly selected: readonly string[];
@@ -35,16 +28,10 @@ interface Broadcast {
   readonly pressed: number;
 }
 
-/** A send as its row shows it: `send` with its key, and its place in the strip. */
 export interface QueuedSend extends BroadcastSend {
   readonly pressed: number;
 }
 
-/** One send as its row shows it: waiting its turn and never sent (`queued`, which the reader may
- *  discard), on the wire within its deadline (or sent before and waiting to go again), still being
- *  tried under its key past it (`stopping` once the reader pressed Stop trying), sent with the
- *  broadcast it made, or failed with what refused it; one not yet made is held, and says so,
- *  while the sender's sign-out in another tab is out (`signingOutElsewhere`). */
 export type BroadcastSendRow = {
   readonly id: number;
   readonly send: QueuedSend;
@@ -58,7 +45,6 @@ export type BroadcastSendRow = {
   | { readonly error: Error; readonly status: "failed" }
 );
 
-/** A broadcast's request as the write store keeps it across a reload. */
 export const keptBroadcastInput = shape.record({
   body: shape.string,
   delivery: shape.oneOf(...DELIVERY_CAPABILITIES),
@@ -72,7 +58,6 @@ const keptBroadcast = shape.record({
   selected: shape.array(shape.string),
 }) satisfies Shape<Broadcast>;
 
-/** Reads again what a broadcast made: every recipient's conversation and the broadcasts. */
 function refreshRecipients(client: QueryClient, sessions: readonly string[]): void {
   for (const session of sessions) {
     void client.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
@@ -80,10 +65,6 @@ function refreshRecipients(client: QueryClient, sessions: readonly string[]): vo
   void client.invalidateQueries({ queryKey: ["broadcast"] });
 }
 
-/** A kind of broadcast write, its request kept in `input`: a landing reads again what it made,
- *  and a reload makes it again from its request. The strip's kind is one (`broadcastSend`). The
- *  Inbox's compose dialog defines one of its own under another name, so `broadcastRows` selects
- *  none of the dialog's writes. */
 export function defineBroadcastKind<D extends { readonly input: BroadcastRequest }>({
   keepsMade,
   kept,
@@ -110,33 +91,16 @@ export function defineBroadcastKind<D extends { readonly input: BroadcastRequest
   });
 }
 
-/**
- * A broadcast, one write of the store per press, kept across a reload with its request and the
- * selection it was pressed with. Every broadcast is ordered on one line (`broadcast`), so the
- * requests go out one at a time, in press order: a later one waits only while an earlier one is
- * still being tried, and a failed or stopped one no longer holds it. The request is all a send
- * orders: Dispatch answers as soon as it has made the broadcast, delivers behind that answer and
- * finishes every delivery itself, so two broadcasts can reach one agent in either order. A made
- * broadcast stays in the strip, sent, until the page lets it go (`clearSent`); a failed one until
- * Retry, Restore draft or - for one that ended without Dispatch's verdict - Discard takes it,
- * since its row is the only copy of a message Send cleared from the composer.
- */
 const broadcastSend = defineBroadcastKind<Broadcast>({
   keepsMade: true,
   kept: keptBroadcast,
   name: "broadcast",
 });
 
-/** The write one press of Send makes: `send`'s request under its key, on the one line every
- *  broadcast is ordered on. The strip runs it under its own kind and record (`enqueueBroadcast`),
- *  and so does the Inbox's compose dialog. */
 export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
   return {
     key: send.key,
     label: `Broadcast to ${send.input.session_ids.length}`,
-    // A broadcast is a message, and the agreed words give a message "delivered": a row of one
-    // Dispatch has not confirmed says it may have been delivered, the same word its own stopped
-    // row says.
     made: STOPPED_SEND_WORDS.made,
     method: "POST",
     presentation: "composer",
@@ -145,7 +109,6 @@ export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
   } as const;
 }
 
-/** Every broadcast `rows` holds, as the strip shows it, newest press first. */
 export function broadcastRows(rows: readonly Write[]): BroadcastSendRow[] {
   const shown: BroadcastSendRow[] = [];
   for (const row of rows) {
@@ -179,8 +142,6 @@ export function broadcastRows(rows: readonly Write[]): BroadcastSendRow[] {
   return shown.sort((a, b) => b.send.pressed - a.send.pressed);
 }
 
-/** Hands `send` to the line, behind every broadcast already in it, at the next place in the
- *  strip. */
 export function enqueueBroadcast(writes: Writes, send: BroadcastSend): void {
   const pressed = Math.max(0, ...broadcastRows(writes.rows()).map((row) => row.send.pressed)) + 1;
   writes

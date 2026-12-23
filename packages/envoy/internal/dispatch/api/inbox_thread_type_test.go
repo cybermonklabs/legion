@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// threadTypeSeed is one of alice's Inbox threads of each item a thread starts from, each holding
-// a write by somebody else that she has not read: the threads of a question, an approval request
-// and an ask written as a document's ask block, a comment thread, an issue message thread and a
-// direct message thread with an agent session. The issues are bob's, so no open ask among them
-// waits on alice, which would list it in Waiting on you rather than as her thread.
 type threadTypeSeed struct {
 	*ownDismissFixture
 	question, approval, decision, comment, message, agent string
@@ -33,8 +28,6 @@ func seedThreadTypes(t *testing.T) threadTypeSeed {
 	seed.approval = requestApproval(t, f.handler, reviewed.PrimaryArtifactID).ID
 	f.seedAskWithReaderThread(t, reviewed.Key, seed.approval)
 
-	// An ask written as an ask block names its block and the document the block is in, which is
-	// what the Inbox draws as a decision (isDecisionAsk in the web app).
 	seed.decision = f.createAsk(t, "bob", "v1").ID
 	seedExec(t, f.database, "attach the ask to an ask block",
 		`update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1`,
@@ -56,9 +49,6 @@ func seedThreadTypes(t *testing.T) threadTypeSeed {
 	return seed
 }
 
-// wantTypes is each thread's kind and the ask type its row carries: an ask's thread the type of
-// its ask, every other row none. An issue message's thread is a comment's: the mirror writes the
-// comment of each moved post, and its thread row carries the comment's kind.
 func (seed threadTypeSeed) wantTypes() map[string][2]string {
 	return map[string][2]string{
 		seed.question: {"ask", "question"},
@@ -70,7 +60,6 @@ func (seed threadTypeSeed) wantTypes() map[string][2]string {
 	}
 }
 
-// threadRowsOf reads alice's threads in one state through the /api/v1 or the /api/v2 read.
 func threadRowsOf(t *testing.T, handler http.Handler, route, state string) []displaymodel.MyReplyRow {
 	t.Helper()
 	target := route + "?kind=reply,agent&state=" + state
@@ -86,8 +75,6 @@ func threadRowsOf(t *testing.T, handler http.Handler, route, state string) []dis
 	return decodeBody[displaymodel.MyRepliesResponse](t, response).Rows
 }
 
-// A thread row carries the item its thread starts from - its kind, and on an ask's thread the
-// ask's type - in the Inbox and in the Dismissed view, through both reads.
 func TestAThreadRowCarriesTheTypeOfTheItemItsThreadStartsFrom(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -118,15 +105,11 @@ func TestAThreadRowCarriesTheTypeOfTheItemItsThreadStartsFrom(t *testing.T) {
 	read(myRepliesStateDismissed)
 }
 
-// The two routes that narrow the Inbox's list writes by the thread types its Type filter draws:
-// Mark all read's, and the dismissal's by the list's narrowing.
 const (
 	inboxReadByTypeRoute    = "/api/v1/me/inbox/read-by-type"
 	inboxDismissByTypeRoute = "/api/v1/me/inbox/dismiss-by-type"
 )
 
-// writeByType is one write of route through at, from login, narrowed by narrowing: mark names the
-// body's read mark, read_through or dismiss_through.
 func writeByType(
 	t *testing.T, handler http.Handler, route, mark, login string, at time.Time, narrowing map[string]any,
 ) *httptest.ResponseRecorder {
@@ -142,26 +125,16 @@ func writeByType(
 	return response
 }
 
-// markedByType is one Mark all read by type, and how many threads it answers it marked.
 func markedByType(t *testing.T, handler http.Handler, login string, at time.Time, narrowing map[string]any) int {
 	t.Helper()
 	return markedBy(t, writeByType(t, handler, inboxReadByTypeRoute, "read_through", login, at, narrowing))
 }
 
-// dismissedByType is one dismissal by type, and how many threads it answers it changed.
 func dismissedByType(t *testing.T, handler http.Handler, login string, at time.Time, narrowing map[string]any) int {
 	t.Helper()
 	return dismissedBy(t, writeByType(t, handler, inboxDismissByTypeRoute, "dismiss_through", login, at, narrowing))
 }
 
-// A list the Inbox narrows by type - the /replies address, Comment and Message - holds no ask's
-// thread, so its Mark all read and its Select all's dismissal by the narrowing take none: the ask
-// threads the list hides stay unread and in the Inbox. A narrowing to one ask type takes that
-// type's threads alone, and the Dismissed view's restore by the narrowing puts back only the
-// types it names. A message route's post is a comment, so the issue message's thread is a
-// comment's, and the type message, which the routes still take, names no thread. Both go through
-// the routes by type: the routes by kind take no type (api/server.go, decodeJSON), so a build that
-// serves no route by type answers 404 rather than writing every kind.
 func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -216,10 +189,6 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	}
 }
 
-// A write narrowed to one ask type takes the threads of that type's asks and no other ask's: Mark
-// all read under Question marks the question's thread and leaves the approval's and the decision's,
-// Mark all read under Approval then marks the approval's, and a dismissal under Approval takes the
-// approval's thread alone out of the Inbox.
 func TestAWriteNarrowedByAnAskTypeTakesThatTypesThreadsAlone(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -253,9 +222,6 @@ func TestAWriteNarrowedByAnAskTypeTakesThatTypesThreadsAlone(t *testing.T) {
 	}
 }
 
-// Each route by type refuses, by status and code, a body that names no type - none at all, an empty
-// list - and a type the Inbox draws no thread row as: reply, which is a kind, and the empty one. Each
-// needs its read mark, and a session, for whom the Inbox is nobody's, is refused.
 func TestAWriteByTypeRefusesWhatItCannotNarrow(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
