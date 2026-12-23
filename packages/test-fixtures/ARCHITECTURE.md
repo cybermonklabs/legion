@@ -39,7 +39,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 ## Build and deploy
 
 It is not built or released; other packages' test commands load it from the workspace.
-`bun run typecheck` checks this package, and `bun_test_deadline` runs its tests of the deadline.
+`bun run typecheck` checks this package.
 Tests that use its fixtures run in their own packages.
 Packages that have TypeScript tests run the sleep rule as `sleep_rule`.
 The `//packages/test-fixtures/sleep-rule:policy` target checks that the allowlist does not grow.

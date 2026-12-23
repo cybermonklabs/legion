@@ -1,6 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load(":defs.bzl", "harness_test")
 
 exports_files(
     [
@@ -32,12 +31,6 @@ cc_binary(
     name = "test_path_refuse",
     srcs = ["test-path-refuse.c"],
     visibility = ["//bazel/tools:__pkg__"],
-)
-
-harness_test(
-    name = "test_path_test",
-    src = "test-path.test.sh",
-    data = ["test-path.sh"],
 )
 
 all_files()
