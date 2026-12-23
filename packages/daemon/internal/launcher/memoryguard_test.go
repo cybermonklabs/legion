@@ -503,6 +503,8 @@ func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	return nil
 }
 
+const treeLauncher = 0
+
 const (
 	treeHeldScript = 50 + iota
 	treeHeldChild
@@ -543,26 +545,40 @@ const (
 	treeReviewerCrossed
 )
 
-func podTree(t *testing.T) (*guardPod, *podClassifier) {
+type podTreePIDs struct {
+	launcher, offset int
+}
+
+func (p podTreePIDs) pid(logical int) int {
+	if logical == treeLauncher {
+		return p.launcher
+	}
+	return logical + p.offset
+}
+
+func podTree(t *testing.T) (pod *guardPod, classifier *podClassifier, ids podTreePIDs) {
 	t.Helper()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	ids = podTreePIDs{launcher: os.Getpid()}
+	if ids.launcher >= 50 && ids.launcher <= 207 {
+		ids.offset = 256
+	}
 	rolesDir := t.TempDir()
 	data := filepath.Join(rolesDir, TestPGDirName, "data")
 	const postgres = "/usr/lib/postgresql/17/bin/postgres"
 	const omp = "/usr/local/bin/omp"
-	pod := newGuardPod(t)
+	pod = newGuardPod(t)
 	pod.addLauncher(exe, 0)
-	pod.add(
-		guardProcess{pid: treeHeldScript, ppid: launcher, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/usr/local/bin/legion-testpg", "ensure"}},
+	processes := []guardProcess{
+		guardProcess{pid: treeHeldScript, ppid: treeLauncher, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/usr/local/bin/legion-testpg", "ensure"}},
 		guardProcess{pid: treeHeldChild, ppid: treeHeldScript, exe: "/usr/lib/postgresql/17/bin/pg_ctl", args: []string{"pg_ctl", "start"}},
-		guardProcess{pid: treePostmaster, ppid: launcher, exe: postgres, args: []string{postgres, "-D", data}, cwd: data, anon: 300 * guardMiB},
+		guardProcess{pid: treePostmaster, ppid: treeLauncher, exe: postgres, args: []string{postgres, "-D", data}, cwd: data, anon: 300 * guardMiB},
 		guardProcess{pid: treeBackend, ppid: treePostmaster, exe: postgres, args: []string{"postgres: legion_test legion_test 127.0.0.1(40000) idle"}, cwd: data, anon: 200 * guardMiB},
-		guardProcess{pid: treeOtherPostgres, ppid: launcher, exe: postgres, args: []string{postgres, "-D", "/tmp/other"}, cwd: "/tmp/other"},
-		guardProcess{pid: treeExecShell, ppid: launcher, exe: "/usr/bin/bash", args: []string{"bash"}},
+		guardProcess{pid: treeOtherPostgres, ppid: treeLauncher, exe: postgres, args: []string{postgres, "-D", "/tmp/other"}, cwd: "/tmp/other"},
+		guardProcess{pid: treeExecShell, ppid: treeLauncher, exe: "/usr/bin/bash", args: []string{"bash"}},
 		guardProcess{pid: treeExecChild, ppid: treeExecShell, exe: "/usr/bin/python3.13", args: []string{"python3", "big.py"}},
 
-		guardProcess{pid: treeTesterInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: treeTesterInit, ppid: treeLauncher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterShim, ppid: treeTesterInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterOmp, ppid: treeTesterShim, exe: omp, args: []string{"omp", "--mode", "rpc"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: treeTesterRenewer, ppid: treeTesterShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
@@ -576,10 +592,10 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 		guardProcess{pid: treeTesterOrphanShim, ppid: treeTesterInit, exe: exe, args: []string{"legion", "worker-shim"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterSandbox, ppid: treeTesterCommand, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=zygote"}, ns: sandboxNamespace},
 		guardProcess{pid: treeTesterSandboxChild, ppid: treeTesterSandbox, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=renderer"}, ns: sandboxNamespace},
-		guardProcess{pid: treeTesterReparented, ppid: launcher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}, ns: testerNamespace},
+		guardProcess{pid: treeTesterReparented, ppid: treeLauncher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterPostgres, ppid: treeTesterCommand, exe: postgres, args: []string{postgres, "-D", data}, cwd: data, ns: testerNamespace},
 
-		guardProcess{pid: treeReviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
+		guardProcess{pid: treeReviewerInit, ppid: treeLauncher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerShim, ppid: treeReviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerBridge, ppid: treeReviewerShim, exe: exe, args: []string{"legion", "claude-bridge", "--", "/usr/local/bin/claude", "-p"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerClaude, ppid: treeReviewerBridge, exe: "/usr/local/bin/claude", args: []string{"/usr/local/bin/claude", "-p", "--input-format", "stream-json"}, ns: reviewerNamespace, anon: guardGiB},
@@ -587,18 +603,23 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 		guardProcess{pid: treeReviewerCommand, ppid: treeReviewerClaude, exe: "/usr/bin/bash", args: []string{"bash", "-c", "npm test"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerFakeMCP, ppid: treeReviewerCommand, exe: "/usr/local/bin/bun", args: []string{"bun", "/work/claude-envoy/dist/envoy-channel.js"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerCrossed, ppid: treeReviewerCommand, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}, ns: testerNamespace},
-	)
+	}
+	for i := range processes {
+		processes[i].pid = ids.pid(processes[i].pid)
+		processes[i].ppid = ids.pid(processes[i].ppid)
+	}
+	pod.add(processes...)
 	managers := []*manager{
-		{role: "tester", child: &child{pid: treeTesterInit}},
-		{role: "reviewer", child: &child{pid: treeReviewerInit}},
+		{role: "tester", child: &child{pid: ids.pid(treeTesterInit)}},
+		{role: "reviewer", child: &child{pid: ids.pid(treeReviewerInit)}},
 		{role: "planner"},
 	}
-	return pod, newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{treeHeldScript: true}})
+	return pod, newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{ids.pid(treeHeldScript): true}}), ids
 }
 
 func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheTree(t *testing.T) {
 	t.Parallel()
-	pod, classifier := podTree(t)
+	pod, classifier, ids := podTree(t)
 	classes := classifier.classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid       int
@@ -606,36 +627,36 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 		session   bool
 		what      string
 	}{
-		{os.Getpid(), true, false, "the launcher"},
-		{treeHeldScript, true, false, "the test database's script, which the launcher holds"},
-		{treeHeldChild, true, false, "a child of the script the launcher holds"},
-		{treePostmaster, true, false, "the test database's postmaster"},
-		{treeBackend, true, false, "a backend of the test database"},
-		{treeOtherPostgres, false, false, "a postgres of the launcher's outside the test database's directory"},
-		{treeExecShell, false, false, "a shell a kubectl exec started"},
-		{treeExecChild, false, false, "what that shell ran"},
-		{treeTesterInit, true, true, "the Oh My Pi role's role-init"},
-		{treeTesterShim, true, true, "the Oh My Pi role's shim"},
-		{treeTesterOmp, true, true, "Oh My Pi, the shim's child"},
-		{treeTesterRenewer, true, true, "the secrets renewer, the shim's child, which no place in the tree tells from the agent"},
-		{treeTesterHelper, true, false, "an Oh My Pi helper"},
-		{treeTesterEval, false, false, "Oh My Pi's JavaScript eval kernel"},
-		{treeTesterKernel, false, false, "a Python kernel"},
-		{treeTesterCommand, false, false, "a command Oh My Pi started"},
-		{treeTesterTest, false, false, "what that command ran"},
-		{treeTesterFakeOmp, false, false, "an omp helper's name under the agent's command"},
-		{treeTesterFakeShim, false, false, "a worker-shim under the agent's command"},
-		{treeTesterOrphanShim, false, false, "a worker-shim the role-init adopted after its shim"},
-		{treeTesterSandbox, false, false, "a sandbox in a PID namespace of its own"},
-		{treeTesterReparented, false, false, "a role's process reparented out of its role-init's subtree"},
-		{treeTesterPostgres, false, false, "a postgres the agent started in the test database's directory"},
-		{treeReviewerInit, true, true, "the Claude Code role's role-init"},
-		{treeReviewerShim, true, true, "the Claude Code role's shim"},
-		{treeReviewerBridge, true, true, "the Claude Code bridge, the shim's child"},
-		{treeReviewerClaude, true, false, "claude, the bridge's child"},
-		{treeReviewerMCP, true, false, "claude's MCP server"},
-		{treeReviewerCommand, false, false, "a command claude started"},
-		{treeReviewerFakeMCP, false, false, "an MCP server's arguments under claude's command"},
+		{ids.pid(treeLauncher), true, false, "the launcher"},
+		{ids.pid(treeHeldScript), true, false, "the test database's script, which the launcher holds"},
+		{ids.pid(treeHeldChild), true, false, "a child of the script the launcher holds"},
+		{ids.pid(treePostmaster), true, false, "the test database's postmaster"},
+		{ids.pid(treeBackend), true, false, "a backend of the test database"},
+		{ids.pid(treeOtherPostgres), false, false, "a postgres of the launcher's outside the test database's directory"},
+		{ids.pid(treeExecShell), false, false, "a shell a kubectl exec started"},
+		{ids.pid(treeExecChild), false, false, "what that shell ran"},
+		{ids.pid(treeTesterInit), true, true, "the Oh My Pi role's role-init"},
+		{ids.pid(treeTesterShim), true, true, "the Oh My Pi role's shim"},
+		{ids.pid(treeTesterOmp), true, true, "Oh My Pi, the shim's child"},
+		{ids.pid(treeTesterRenewer), true, true, "the secrets renewer, the shim's child, which no place in the tree tells from the agent"},
+		{ids.pid(treeTesterHelper), true, false, "an Oh My Pi helper"},
+		{ids.pid(treeTesterEval), false, false, "Oh My Pi's JavaScript eval kernel"},
+		{ids.pid(treeTesterKernel), false, false, "a Python kernel"},
+		{ids.pid(treeTesterCommand), false, false, "a command Oh My Pi started"},
+		{ids.pid(treeTesterTest), false, false, "what that command ran"},
+		{ids.pid(treeTesterFakeOmp), false, false, "an omp helper's name under the agent's command"},
+		{ids.pid(treeTesterFakeShim), false, false, "a worker-shim under the agent's command"},
+		{ids.pid(treeTesterOrphanShim), false, false, "a worker-shim the role-init adopted after its shim"},
+		{ids.pid(treeTesterSandbox), false, false, "a sandbox in a PID namespace of its own"},
+		{ids.pid(treeTesterReparented), false, false, "a role's process reparented out of its role-init's subtree"},
+		{ids.pid(treeTesterPostgres), false, false, "a postgres the agent started in the test database's directory"},
+		{ids.pid(treeReviewerInit), true, true, "the Claude Code role's role-init"},
+		{ids.pid(treeReviewerShim), true, true, "the Claude Code role's shim"},
+		{ids.pid(treeReviewerBridge), true, true, "the Claude Code bridge, the shim's child"},
+		{ids.pid(treeReviewerClaude), true, false, "claude, the bridge's child"},
+		{ids.pid(treeReviewerMCP), true, false, "claude's MCP server"},
+		{ids.pid(treeReviewerCommand), false, false, "a command claude started"},
+		{ids.pid(treeReviewerFakeMCP), false, false, "an MCP server's arguments under claude's command"},
 	} {
 		if got := classes[tc.pid].Protected; got != tc.protected {
 			t.Errorf("%s (pid %d): protected = %v, want %v", tc.what, tc.pid, got, tc.protected)
@@ -760,28 +781,28 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 
 func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.T) {
 	t.Parallel()
-	pod, classifier := podTree(t)
+	pod, classifier, ids := podTree(t)
 	classes := classifier.classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
 		role string
 		what string
 	}{
-		{os.Getpid(), "", "the launcher"},
-		{treeHeldScript, "", "the script the launcher holds"},
-		{treePostmaster, "", "the test database"},
-		{treeExecChild, "", "what a kubectl exec ran"},
-		{treeTesterInit, "tester", "the tester's role-init"},
-		{treeTesterOmp, "tester", "the tester's agent"},
-		{treeTesterTest, "tester", "a command under the tester's agent"},
-		{treeTesterOrphanShim, "tester", "an orphan the tester's role-init adopted"},
-		{treeTesterSandbox, "tester", "a PID namespace of its own under the tester's role-init, by its ancestor"},
-		{treeTesterSandboxChild, "tester", "a process in that namespace, by its ancestor"},
-		{treeTesterReparented, "tester", "a process reparented out of the tester's subtree, by its namespace"},
-		{treeReviewerInit, "reviewer", "the reviewer's role-init"},
-		{treeReviewerMCP, "reviewer", "the reviewer's MCP server"},
-		{treeReviewerFakeMCP, "reviewer", "a command under the reviewer's claude"},
-		{treeReviewerCrossed, "reviewer", "a process whose ancestor and namespace disagree, by its ancestor"},
+		{ids.pid(treeLauncher), "", "the launcher"},
+		{ids.pid(treeHeldScript), "", "the script the launcher holds"},
+		{ids.pid(treePostmaster), "", "the test database"},
+		{ids.pid(treeExecChild), "", "what a kubectl exec ran"},
+		{ids.pid(treeTesterInit), "tester", "the tester's role-init"},
+		{ids.pid(treeTesterOmp), "tester", "the tester's agent"},
+		{ids.pid(treeTesterTest), "tester", "a command under the tester's agent"},
+		{ids.pid(treeTesterOrphanShim), "tester", "an orphan the tester's role-init adopted"},
+		{ids.pid(treeTesterSandbox), "tester", "a PID namespace of its own under the tester's role-init, by its ancestor"},
+		{ids.pid(treeTesterSandboxChild), "tester", "a process in that namespace, by its ancestor"},
+		{ids.pid(treeTesterReparented), "tester", "a process reparented out of the tester's subtree, by its namespace"},
+		{ids.pid(treeReviewerInit), "reviewer", "the reviewer's role-init"},
+		{ids.pid(treeReviewerMCP), "reviewer", "the reviewer's MCP server"},
+		{ids.pid(treeReviewerFakeMCP), "reviewer", "a command under the reviewer's claude"},
+		{ids.pid(treeReviewerCrossed), "reviewer", "a process whose ancestor and namespace disagree, by its ancestor"},
 	} {
 		if got := classes[tc.pid].Role; got != tc.role {
 			t.Errorf("%s (pid %d): role = %q, want %q", tc.what, tc.pid, got, tc.role)
