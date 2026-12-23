@@ -440,7 +440,8 @@ func parsedJSON(text string) (tree any, err error) {
 // (tablesWalk, which passes every stop), a statement that writes a relation a statement the later
 // function sends reads, or one whose writes the census cannot read while the later function sends
 // a statement, or any write while the census cannot read the relations a statement of the later
-// function reads; "" where no write does. It is read once for each entry.
+// function reads. It names each such statement, sorted and joined by "; ", so a judge's at-call
+// can name every one; "" where no write sends one. It is read once for each entry.
 func (r *run) laterAtCall(key SiteKey) string {
 	if why, read := r.carry.atCall[key]; read {
 		return why
@@ -460,13 +461,8 @@ func (r *run) laterAtCall(key SiteKey) string {
 				found = append(found, r.tablesMeet(r.tablesOf(writer, between.first.expr.End(), between.second.expr.Pos(), writer), reads, later)...)
 			}
 		}
-		if len(found) > 0 {
-			slices.Sort(found)
-			why = found[0]
-			if more := len(slices.Compact(found)) - 1; more > 0 {
-				why += fmt.Sprintf(" (and %d more such statements)", more)
-			}
-		}
+		slices.Sort(found)
+		why = strings.Join(slices.Compact(found), "; ")
 	}
 	r.carry.atCall[key] = why
 	return why

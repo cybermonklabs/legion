@@ -76,7 +76,7 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 // A rule over what the write itself wrote is at-call where the call's inputs make it apply: the
 // wait-path check of a parent link the write writes (assertParentLeavesNoDependencyCycle), and of
 // blockers beside it. So is the plan of a close that moves the issue (closeMoveAtCall), which the
-// write makes after the close's settlement.
+// write makes after statements the census cannot read.
 func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
 	if move := input.Rank; move != nil {
@@ -285,16 +285,16 @@ func parentWaitPathAtCall() *ruleAtCall {
 		"the write checks the wait path of the parent link it writes, which only the write itself reads")
 }
 
-// closeMoveAtCall is the plan of a close that moves the issue (planBoardMove), which the write
-// makes after the close's settlement (settleIssueBeforeClose): the census cannot read every
-// statement that settlement sends, so nothing shows the plan reads the rows the check would read,
-// and only the write plans the move. A close that moves nothing plans nothing.
+// closeMoveAtCall is the plan of a close that moves the issue (planBoardMove): before that plan
+// the write runs statements the census cannot read, so nothing shows the plan reads the rows the
+// check would read, and only the write plans the move. A close that moves nothing plans nothing.
 func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 	if call.fields.Rank == nil {
 		return nil
 	}
-	return ruleAtCallOf(apicode.RankInput, "a close plans its move after its settlement, which sends a statement the check cannot read "+
-		"(store.argumentReleaser.TraceRelease's), so only the write plans the move")
+	return ruleAtCallOf(apicode.RankInput, "a close runs statements before its rank plan that the check cannot read "+
+		"(writeIssueAttempt's application_name setting, and the statement the store sends as a connection goes back "+
+		"to the pool), so only the call decides the move")
 }
 
 // issueAskStatesAtCall is the document work of a close (closing) or a reopen of the issue key,

@@ -449,6 +449,8 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "later-call-held-over-a-write", check: ckCarry, naming: []string{"api.tablesWrite at", "writes moves, which api.tablesRead at"}},
 	{kind: "judgecarry", form: "later-call-held-over-an-unread-statement", check: ckCarry,
 		naming: []string{"api.tablesSettled at", "sends a statement whose SQL the census cannot read"}},
+	{kind: "judgecarry", form: "later-call-held-over-two-statements", check: ckCarry, naming: []string{"api.tablesSettled at",
+		"sends a statement whose SQL the census cannot read", "; api.tablesTwoWrite at", "writes moves, which api.tablesRead at"}},
 	{kind: "judgecarry", form: "admitted-later-call", check: ckAdmitted},
 	{kind: "judgecarry", form: "admitted-later-call-held", check: ckAdmitted},
 	{kind: "judgecarry", form: "admitted-later-call-held-failure-at-once", check: ckAdmitted},
