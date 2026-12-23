@@ -677,20 +677,23 @@ use_repo(go_sdk, "go_host_compatible_sdk_label")
 # These repositories fetch the checksummed modules of the named workspace or module files and provide a local GOPROXY.
 go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy_repository")
 
+_go_workspace_module_files = [
+    "@@//:go.work",
+    "@@//:go.work.sum",
+    "@@//packages/daemon:go.mod",
+    "@@//packages/daemon:go.sum",
+    "@@//packages/daemon/stockgit:go.mod",
+    "@@//packages/envoy:go.mod",
+    "@@//packages/envoy:go.sum",
+    "@@//packages/envoy/infra:go.mod",
+    "@@//packages/envoy/infra:go.sum",
+    "@@//tools:go.mod",
+    "@@//tools:go.sum",
+]
+
 go_module_proxy_repository(
     name = "go_module_proxy",
-    srcs = [
-        "@@//:go.work",
-        "@@//:go.work.sum",
-        "@@//packages/daemon:go.mod",
-        "@@//packages/daemon:go.sum",
-        "@@//packages/daemon/stockgit:go.mod",
-        "@@//packages/envoy:go.mod",
-        "@@//packages/envoy:go.sum",
-        "@@//packages/envoy/infra:go.mod",
-        "@@//packages/envoy/infra:go.sum",
-        "@@//tools:go.mod",
-        "@@//tools:go.sum",
+    srcs = _go_workspace_module_files + [
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
         "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
@@ -730,15 +733,23 @@ go_module_proxy_repository(
     ],
 )
 
-# The module lists of the root workspace, the worker image's workspace and each module alone,
-# plus the go.mod files sync and tidy read over the workspace's import skeleton.
-# //bazel/go:check_go_work_sum uses this tree instead of the network.
+go_workspace_skeleton = use_repo_rule("//bazel/go:module_proxy.bzl", "go_workspace_skeleton")
+
+go_workspace_skeleton(
+    name = "go_workspace_imports",
+    roots = [
+        "packages/daemon",
+        "packages/envoy",
+        "tools",
+    ],
+)
+
+# The checksum test reads this proxy offline.
 go_module_proxy_repository(
     name = "go_module_proxy_graph",
-    srcs = ["@@//:go_work"],
-    graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
+    srcs = _go_workspace_module_files,
+    skeleton = "@go_workspace_imports//:skeleton.zip",
+    worker_dockerfile = "//packages/daemon:docker/worker.Dockerfile",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")

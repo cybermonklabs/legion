@@ -145,9 +145,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The Go files of the modules go.work uses, each cut after its imports, and their go.mod files
-# (module_proxy.bzl): the input @go_module_proxy_graph runs go mod tidy and go work sync on, so an
-# edit below a file's imports leaves that tree and :check_go_work_sum's key as they were.
 go_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
@@ -158,14 +155,12 @@ go_import_skeleton(
     visibility = ["//visibility:public"],
 )
 
-# Only changes to the stage's workspace edits reach the checksum test.
 genrule(
     name = "worker_workspace_drops",
     srcs = ["//packages/daemon:docker/worker.Dockerfile"],
     outs = ["worker-workspace-drops.txt"],
     cmd = "$(location worker-workspace-drops.sh) $(location //packages/daemon:docker/worker.Dockerfile) > $@",
     tools = ["worker-workspace-drops.sh"],
-    visibility = ["@go_module_proxy_graph//:__pkg__"],
 )
 
 tool_harness_test(

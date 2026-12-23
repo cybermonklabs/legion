@@ -30,11 +30,10 @@ def _deleted_packages(ctx):
                 deleted[name] = True
     return deleted
 
-def _workspace_packages_repository_impl(ctx):
+def walk_workspace_directories(ctx, roots, visit, state):
     ignored, ignored_basenames = _ignored_directories(ctx)
-    deleted = _deleted_packages(ctx)
-    packages = {}
-    level = [(ctx.workspace_root.realpath, "", "")]
+    workspace = ctx.workspace_root.realpath
+    level = [(ctx.path(str(workspace) + "/" + root) if root else workspace, root, "") for root in roots]
     for _ in range(128):
         if not level:
             break
@@ -44,8 +43,7 @@ def _workspace_packages_repository_impl(ctx):
             names = {entry.basename: True for entry in entries}
             if "go.mod" in names:
                 module = relative
-            if relative not in deleted and ("BUILD.bazel" in names or "BUILD" in names):
-                packages[relative] = module
+            visit(ctx, relative, module, entries, names, state)
             for entry in entries:
                 name = entry.basename
                 child = relative + "/" + name if relative else name
@@ -54,8 +52,18 @@ def _workspace_packages_repository_impl(ctx):
                 if entry.is_dir and entry == entry.realpath:
                     below.append((entry, child, module))
         level = below
-    if level or "" not in packages:
-        fail("could not enumerate the main repository's Bazel packages")
+    if level:
+        fail("could not enumerate the main repository's directories")
+
+def _record_package(_ctx, relative, module, _entries, names, state):
+    if relative not in state.deleted and ("BUILD.bazel" in names or "BUILD" in names):
+        state.packages[relative] = module
+
+def _workspace_packages_repository_impl(ctx):
+    packages = {}
+    walk_workspace_directories(ctx, [""], _record_package, struct(deleted = _deleted_packages(ctx), packages = packages))
+    if "" not in packages:
+        fail("could not find the main repository's root package")
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
 
