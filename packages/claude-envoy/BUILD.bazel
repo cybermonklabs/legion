@@ -230,7 +230,8 @@ bun_test(
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
-    data = _TEST_DATA,
+    data = _TEST_DATA + [":built"],
+    env = _BUILT_ENV,
     script = "test:alone",
     services = ["nats"],
     tags = [

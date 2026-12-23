@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -13,6 +13,7 @@ import { phaseStallFile } from "../src/legion-phase-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
+import { buildPlugin } from "./plugin-build"
 
 type Block =
   | { readonly type: "text"; readonly text: string }
@@ -130,36 +131,23 @@ const BOOT_TOKEN = fixtureSecret("boot")
 
 const PACKAGE = resolve(import.meta.dir, "..")
 
-let pluginScratch: string | undefined
 let pluginCopy: string | undefined
 let pluginBuild: Promise<string> | undefined
 
 function builtPlugin(): Promise<string> {
   pluginBuild ??= (async () => {
-    pluginScratch = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-plugin-"))
-    const out = join(pluginScratch, "plugin")
-    const script = join(PACKAGE, "scripts", "build.ts")
-    const build = Bun.spawn([process.execPath, script, "--out", out], {
-      cwd: tmpdir(),
-      stdout: "ignore",
-      stderr: "pipe",
-    })
-    const [exitCode, stderr] = await Promise.all([build.exited, new Response(build.stderr).text()])
-    if (exitCode !== 0) throw new Error(`scripts/build.ts --out exited ${exitCode}: ${stderr}`)
     pluginCopy = await mkdtemp(
       join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-phase-hook-plugin-"),
     )
     const plugin = join(pluginCopy, "plugin")
-    await cp(out, plugin, { recursive: true })
+    buildPlugin(plugin)
     return plugin
   })()
   return pluginBuild
 }
 
 afterAll(async () => {
-  for (const directory of [pluginScratch, pluginCopy]) {
-    if (directory !== undefined) await rm(directory, { recursive: true, force: true })
-  }
+  if (pluginCopy !== undefined) await rm(pluginCopy, { recursive: true, force: true })
 })
 
 const QUIET_LIMITS: Record<string, string> = {

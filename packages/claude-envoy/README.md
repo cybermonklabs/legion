@@ -1273,6 +1273,8 @@ twice and compares the two builds, which is what the release's build job runs; n
 checkout holds a built copy to compare against.
 `bun packages/claude-envoy/scripts/build.ts --codex-out <dir>` builds the Codex plugin ("Codex
 CLI" above).
+
+`bun_test_alone` uses both plugin builds from `//packages/claude-envoy:built`. Each real-host fixture unpacks its own copy before it changes any test configuration.
 The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
