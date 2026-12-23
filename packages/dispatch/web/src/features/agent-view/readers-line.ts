@@ -21,11 +21,10 @@ const PROBE_STEP_PX = 8;
 /**
  * What `found` answers for the first point down the middle of the viewport `rect`, from `from` px
  * under its top edge in small steps as far as `to`, that it answers anything for. A hit test
- * rather than a `getBoundingClientRect` scan over every turn, the choice
- * `features/shell/ViewportAnchor.tsx`'s `rowAtCenter` documents for the issue list and for the
- * same reason: this runs on every scroll event a scrolled-back reader makes, and a scan forces a
- * layout read per turn above them. A point that lands between two turns walks downward, so the
- * answer there is the turn below - the one being read into.
+ * rather than a `getBoundingClientRect` scan over every turn, because this runs on every scroll
+ * event a scrolled-back reader makes, and a scan forces a layout read per turn above them. A point
+ * that lands between two turns walks downward, so the answer there is the turn below - the one
+ * being read into.
  */
 function probeDown<T>(
   rect: DOMRect,
