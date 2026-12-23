@@ -26,6 +26,7 @@ go_test(
     name = "cievents_test",
     srcs = [
         "apply_test.go",
+        "batch_bound_test.go",
         "copy_token_test.go",
         "delivery_repo_test.go",
         "helpers_test.go",
