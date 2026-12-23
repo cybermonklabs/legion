@@ -19,3 +19,8 @@ import Engine.Proofs.Outbox.GrantSlotFrame
 import Engine.Proofs.Outbox.IssueBasis
 import Engine.Proofs.Outbox.WorkCapture
 import Engine.Proofs.Outbox.WorkRows
+import Engine.Proofs.Outbox.GrantHeld
+import Engine.Proofs.Outbox.ReceiptEpoch
+import Engine.Proofs.Outbox.WorkAuthorStamp
+import Engine.Proofs.Outbox.DrainPhase
+import Engine.Proofs.Outbox.Witness
