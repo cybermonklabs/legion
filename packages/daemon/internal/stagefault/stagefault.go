@@ -27,8 +27,10 @@
 //     outstanding: the request the Legion plugin's ask is answered with, under its own delivery id
 //     (claims/task rule D3). A plan task names the claim's next request where an earlier task of
 //     the same keyed agent came first. A target is in one of drop_first_task and lose_task.
-//   - plugin_pins names plan tasks with a plugin pair. Every launch of a named plan task's claim
-//     loads that pair in place of the daemon's (Seam.Specs), its fresh agent included: a pod
+//   - plugin_pins names plan tasks, or agents of a key, with a plugin pair. Every launch of a named
+//     plan task's claim, or of the named agent's (`agent`, plan.Agent.ID's `key:<key>`, whose claim
+//     works each task of its key and names none at its launch), loads that pair in place of the
+//     daemon's (Seam.Specs), its fresh agent included: a pod
 //     installs it (runtime.SpawnSpec.Plugins), and a tmux pane, which installs nothing, runs under
 //     the OMP profile the pin names (OMP_PROFILE), into which the run installed the pair. The
 //     daemon reads the claim as one no install moves (Seam.Pinned), so it neither relaunches the
@@ -90,17 +92,32 @@ type Target struct {
 // source a pod's install takes (runtime.PluginInstall), and Contract is the daemon API contract the
 // installed pi-legion declares, which that install checks. OMPProfile, where set, is the Oh My Pi
 // profile a tmux pane of the claim runs under (OMP_PROFILE), which holds that pair: the tmux runtime
-// installs no pair, and the daemon's boot gate reads no profile but its own environment's.
+// installs no pair, and the daemon's boot gate reads no profile but its own environment's. A pin
+// names its claim by exactly one of PlanTask and Agent: Agent is the claim's agent
+// (supervise.Claim.SessionAgent, `key:<key>` for an agent of a key, which names no plan task at its
+// launch).
 type Pin struct {
 	Issue      string `json:"issue"`
-	PlanTask   string `json:"plan_task"`
+	PlanTask   string `json:"plan_task,omitempty"`
+	Agent      string `json:"agent,omitempty"`
 	PiLegion   string `json:"pi_legion"`
 	PiEnvoy    string `json:"pi_envoy"`
 	Contract   int    `json:"contract"`
 	OMPProfile string `json:"omp_profile,omitempty"`
 }
 
-func (p Pin) target() Target { return Target{Issue: p.Issue, PlanTask: p.PlanTask} }
+// names is whether p names c: c's issue, and c's agent where p names an agent, else the plan task c
+// works (planTask).
+func (p Pin) names(c supervise.Claim) bool {
+	if p.Issue != c.Issue {
+		return false
+	}
+	if p.Agent != "" {
+		return p.Agent == string(c.SessionAgent)
+	}
+	task := planTask(c)
+	return task != "" && task == p.PlanTask
+}
 
 // Faults is the faults file: one JSON object with these three lists, any of them absent.
 type Faults struct {
@@ -136,9 +153,12 @@ func Parse(data []byte) (Faults, error) {
 		}
 	}
 	for i, p := range faults.PluginPins {
-		err := p.target().check()
+		var err error
 		switch {
-		case err != nil:
+		case p.Issue == "":
+			err = errors.New("names no issue")
+		case (p.PlanTask == "") == (p.Agent == ""):
+			err = errors.New("names not exactly one of plan_task and agent")
 		case p.PiLegion == "":
 			err = errors.New("names no pi_legion")
 		case p.PiEnvoy == "":
@@ -348,16 +368,12 @@ func (f Faults) fault(t Target) fault {
 	return none
 }
 
-// pin is the pin that names c's plan task, if one does.
+// pin is the pin that names c (Pin.names), if one does.
 func (s *Seam) pin(c supervise.Claim) (Pin, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	task := planTask(c)
-	if task == "" {
-		return Pin{}, false
-	}
 	for _, p := range s.current().PluginPins {
-		if p.target() == (Target{Issue: c.Issue, PlanTask: task}) {
+		if p.names(c) {
 			return p, true
 		}
 	}
@@ -395,7 +411,7 @@ func (p pinningSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime
 		env[OMPProfileVariable] = pin.OMPProfile
 		spec.Env = env
 	}
-	p.seam.log.Warn(PinnedLine, "claim", c.Token, "issue", c.Issue, "plan_task", pin.PlanTask, "generation", c.Generation,
+	p.seam.log.Warn(PinnedLine, "claim", c.Token, "issue", c.Issue, "plan_task", pin.PlanTask, "agent", pin.Agent, "generation", c.Generation,
 		"pi_legion", pin.PiLegion, "pi_envoy", pin.PiEnvoy, "contract", pin.Contract, "omp_profile", pin.OMPProfile)
 	return spec, nil
 }
