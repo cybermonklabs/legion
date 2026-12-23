@@ -119,7 +119,7 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 	wrong := report
 	wrong.Secret = "wrong secret"
-	refused(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), http.StatusConflict, "CLAIM_RETIRED")
+	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	// A stored retired claim answers identically when the daemon no longer holds its machine.
 	h.supervisor.mu.Lock()
 	delete(h.supervisor.machines, token)

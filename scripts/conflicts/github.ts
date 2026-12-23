@@ -1,8 +1,6 @@
 import { run, success } from "./git.ts";
 import type { GraphCommit, GraphForcePush, GraphPullRequest } from "./types.ts";
 
-/** The most pull requests one `gh pr list` call reads (GitHub's search returns at most this many
- * results); a list this long may be cut short. */
 const LIST_CAP = 1000;
 
 type Listed = { number: number; headRefName: string };
@@ -77,9 +75,6 @@ function unionByNumber<T extends { number: number }>(...lists: T[][]): T[] {
   return [...byNumber.values()].sort((a, b) => a.number - b.number);
 }
 
-/** Every pull request of `repo` (`owner/name` on GitHub), any state, updated at or after
- * `sinceInstant`, and every one open now, each once and sorted by number; read with the `gh`
- * CLI's credentials. */
 export async function listPullRequests(repo: string, sinceInstant: string): Promise<Listed[]> {
   const [updated, open] = await Promise.all([
     listOnce(

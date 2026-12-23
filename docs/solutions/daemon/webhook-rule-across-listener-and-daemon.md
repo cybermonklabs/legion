@@ -67,11 +67,10 @@ redeploy of the listener.
 
 Both halves are gone. sjawhar/legion#2354 deleted the classifier with the mechanism it read, and
 the listener went on sending the paths to nobody; dispatch://INFRA-609 then removed
-`changed_paths`, `changed_paths_truncated` and `forced` from the normalizer. A push envelope is
-now exactly ten keys — `kind`, `repo`, `ref`, `after`, `before`, `pusher`, `sender`,
-`head_subject`, `commit_count`, `compare_url`. A forwarded fact outlives the policy that asked
-for it, which is the cost of forwarding one: removing it is a second change, ordered against
-every reader.
+`changed_paths`, `changed_paths_truncated` and `forced` from the normalizer.
+The push envelope can now have twelve keys: `kind`, `repo`, `ref`, `after`, `before`, `pusher`, `sender`, `head_subject`, `commit_count`, `compare_url`, `pushed_at`, and `forced`.
+The merge window uses `pushed_at` for the time of a branch move and `forced` to detect a rewrite.
+A forwarded fact outlives the policy that asked for it, which is the cost of forwarding one: removing it is a second change, ordered against every reader.
 
 Two wire facts bit during implementation and belong in any consumer of a new normalized field:
 

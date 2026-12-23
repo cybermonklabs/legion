@@ -726,9 +726,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "why", err)
 		}
 	}
-	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
-	// by its name (runtime.SpawnSpec.OwnConfigFiles), so its pane names none of the overlays
-	// role_config_files names for a deployment role of that name.
+	// role_config_files names Legion's roles alone, so the pane of a role the plan of the claim's
+	// issue defines names none of its overlays (runtime.SpawnSpec.OwnConfigFiles).
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,

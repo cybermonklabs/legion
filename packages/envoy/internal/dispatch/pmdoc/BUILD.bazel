@@ -499,8 +499,7 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its render, named in their data. scripts/gen-go.test.ts copies schema/blocks.json
-# into the web stage's tree it runs gen:go in.
+# compares with its render, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
