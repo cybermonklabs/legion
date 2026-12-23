@@ -4567,14 +4567,16 @@ mode, which the script's header describes in full:
     and `rank`, an issue's rank after and then before another's, the move the web app's board sends.
     Without `pg_walinspect` it first turns autovacuum off on `issues` and on `issue_last_event` (where the build has it),
     so that no autovacuum or analyze writes in the whole records the report gives for each kind.
-    Then the quiet gate: it reads `pg_stat_wal`'s `wal_records` every 10 s
-    and goes on once a 30 s span holds at most 5 records a second
-    (the smallest kind of the four runs at 37796d38 wrote about 490 a second; the script's comment gives the reason),
-    for at most 10 minutes, past which the run fails (exit 4), naming the rate it read, rather than measure on noise.
+    Then the quiet gate: it takes a reading every 10 s
+    and goes on once no row of `issues`, of `issue_last_event` (where the build has it) or of `events`
+    is inserted, updated or deleted over a 30 s span (`n_tup_ins`, `n_tup_upd` and `n_tup_del` of `pg_stat_user_tables`),
+    for at most 10 minutes, past which the run fails (exit 4), naming the counts that moved.
+    It waits on those rows and not on the cluster's WAL rate, which Dispatch's background work after the load keeps above 100 records a second;
+    the gate's last span and the quiet window report that rate beside the rows.
     Then it reads `pg_stat_wal` (`wal_records`, `wal_fpi`, `wal_bytes`), `pg_current_wal_lsn()`,
     the autovacuum and autoanalyze runs of `issues` and of `issue_last_event`,
-    the rows each of them inserted, updated and HOT-updated (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd` of `pg_stat_user_tables`)
-    and the rows inserted in `events`,
+    the rows each of them inserted, updated, HOT-updated and deleted (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd`, `n_tup_del` of `pg_stat_user_tables`)
+    and the rows inserted, updated and deleted in `events`,
     around a quiet window of 60 s with no request (Dispatch's own loops),
     and around each kind, just before its first write and 12 s after its last,
     once every backend has reported its counts (within 10 s of going idle),
@@ -4583,7 +4585,8 @@ mode, which the script's header describes in full:
     c-heap-only reads the counts at least 10 s after the kind's driver stops and again, and takes them only where the two readings are equal.
     Each kind reports its exact LSN range and its operation count.
     A kind's records, full-page images and bytes for each operation are raw,
-    and corrected: less the quiet window's rate over the kind's span, divided by its operations.
+    and corrected: less the quiet window's rate over the kind's span, divided by its operations;
+    each kind reports the quiet window's WAL records a second beside them.
     With `pg_walinspect`, a physical replication slot keeps the phase's WAL until it has been read:
     `pg_get_wal_stats` reads the records of the quiet window and of each kind by resource manager and by record type,
     and `pg_get_wal_block_info` by relation and record type.

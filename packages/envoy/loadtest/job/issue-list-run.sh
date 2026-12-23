@@ -77,9 +77,10 @@
 #                 rank after and then before another's, the move the web app's board sends.
 #                 Without pg_walinspect it first turns autovacuum off on issues and on
 #                 issue_last_event (where the build has it), so that the whole records its report
-#                 then gives for each kind hold none of theirs. Then the quiet gate: pg_stat_wal's
-#                 wal_records read every 10 s until a 30 s span holds at most 5 records a second,
-#                 for at most 10 minutes, past which the run fails, naming the rate it read. Then
+#                 then gives for each kind hold none of theirs. Then the quiet gate: a reading
+#                 every 10 s until no row of issues, issue_last_event or events is inserted,
+#                 updated or deleted over a 30 s span, for at most 10 minutes, past which the run
+#                 fails, naming the counts that moved. Then
 #                 it reads pg_stat_wal (wal_records, wal_fpi, wal_bytes), pg_current_wal_lsn(),
 #                 the autovacuum and autoanalyze counts and time of issues and of
 #                 issue_last_event, the rows inserted, updated and HOT-updated in each of them
@@ -90,7 +91,8 @@
 #                 60 s, past which the run fails, naming the counts that moved. Each kind reports
 #                 its LSN range and operation count. Records, full-page images and bytes per
 #                 operation are raw and corrected by subtracting the quiet-window rate over the
-#                 kind's span. With pg_walinspect, a replication slot keeps the phase's WAL until
+#                 kind's span, beside the cluster's WAL records a second in the quiet window. With
+#                 pg_walinspect, a replication slot keeps the phase's WAL until
 #                 pg_get_wal_stats has read every span by resource manager and by record type, and
 #                 pg_get_wal_block_info by relation and record type: each record once for each
 #                 relation it holds a block of, a relation by its tablespace, database and
@@ -385,7 +387,7 @@
 # text its tools print as well as from their status (a build that failed, a seed or a step that did
 # not say it was done, a probe that did not pass, a step set aside, a named test that reported SKIP
 # or no verdict, a report that gave no verdict, a statement that did not EXPLAIN, a write of the
-# kinds phase not answered 2xx, a kinds phase whose quiet gate never found the stack's WAL quiet
+# kinds phase not answered 2xx, a kinds phase whose quiet gate never found its rows unchanged
 # or whose row counts after a kind never stopped moving, a count v2-tenfold's totals cannot
 # compare with).
 # The manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed pod (any other status, a
@@ -1069,7 +1071,7 @@ measure_block() {
     fi
     # The heap test reads the streamed 7,558-issue listing first and the 75,580 one second; its
     # buffered control's two follow.
-    lines=$(awk '/ dispatch: request / && / method=GET / && / route=\/api\/v1\/issues / { print; if (++n == 2) exit }' "$heap_log")
+    lines=$(awk 'index($0, "msg=\"dispatch: request\"") && index($0, " method=GET ") && index($0, " route=/api/v1/issues ") { print; if (++n == 2) exit }' "$heap_log")
     [ "$(grep -c . <<<"$lines")" = 2 ] || fail "the heap run at B=$b logged no two GET /api/v1/issues request lines ($(basename -- "$heap_log"))"
     line=$(sed -n 1p <<<"$lines")
     small=$(field "$line" bytes) large=$(field "$(sed -n 2p <<<"$lines")" bytes)
@@ -2827,22 +2829,22 @@ kinds=(append create status rank)
 # they send none; kinds_text is an append's comment, of about the length of the mix's (30 words).
 kinds_person=person-0
 kinds_text="The kinds phase writes this comment to read the write-ahead log of one event append and of its update of the issue row, alone, while Dispatch and Postgres carry no other load at all."
-# The quiet gate, before the quiet window: pg_stat_wal's wal_records read every kinds_gate_every_s
-# (10 s) from stack.sh start-dispatch's /healthz on, until the last kinds_gate_span_s (30 s) of
-# readings hold at most kinds_gate_bound WAL records a second, for at most kinds_gate_limit_s
-# (10 min), past which the run fails, naming the rate it read, rather than measure on noise. What
-# writes then is the stack's own work after the load (autovacuum of the tables the load churned, a
-# checkpoint) and Dispatch's loops. The bound, 5 records a second, is set from the four heap-only
-# runs at 37796d38 (heap-base-1, heap-base-2, heap-head-1 and heap-head-2): their smallest kind,
-# status, wrote 13,162 to 15,852 records (raw) in a span of 26 to 28 s, 490 to 610 a second; 5 a
-# second is 135 records over such a span, 1% of the kind's records and 0.7 of a record for each of
-# its 200 writes. Dispatch's leased passes other than the per-write ones ran 0.35 times a second in
-# heap-base-1's kinds-dispatch.log (79 in 227 s), each an update of a lease row or two, so its
-# loops at rest write about 1 to 2 records a second [inference]; a run the gate fails names the
-# rate it read, and kinds/settle.jsonl holds every reading. kinds_quiet_s: the quiet window, no
-# request and Dispatch's own loops alone, longer than a kind's span so that its rate is the loops'
-# mean over several of their ticks rather than whether one of them fell inside it; the report's
-# correction scales that rate to each kind's span.
+# The quiet gate, before the quiet window: a reading (kind_reading) every kinds_gate_every_s (10 s)
+# from stack.sh start-dispatch's /healthz on, until no row of issues, of issue_last_event (where the
+# build has it) or of events is inserted, updated or deleted over the last kinds_gate_span_s (30 s),
+# as pg_stat_user_tables counts them (kinds_gate_rows). Each of those counters only grows, so equal
+# counts at the two ends of the span mean that no row changed inside it. Past kinds_gate_limit_s
+# (10 min) the run fails, naming the counts that moved, rather than measure a kind beside another
+# writer of its rows. The gate waits on these rows, which c-heap-only's terms count, and not on the
+# cluster's WAL rate: in the heap-only runs at 8ff55866 against 7939bd19, Dispatch's background
+# work after the load (its leased passes, the event horizon's lag, the block index and the
+# decision ticks) wrote 116 to 124 WAL records a second for the whole 10 minutes, at the base and
+# at the head alike, a rate that work sets and the rows the terms count do not. The gate's last
+# span and the quiet window give the cluster's WAL rate beside the rows, and kinds/settle.jsonl
+# holds every reading.
+# kinds_quiet_s: the quiet window, no request and Dispatch's own loops alone, longer than a kind's
+# span so that its rate is the loops' mean over several of their ticks rather than whether one of
+# them fell inside it; the report's correction scales that rate to each kind's span.
 # kinds_flush_s: the wait after a kind's last write before its second reading. A backend adds its
 # WAL counts to pg_stat_wal, and its rows' counts to pg_stat_user_tables, when it reports its
 # statistics, at most once a second while it works and within 10 s once it is idle (PostgreSQL's
@@ -2854,8 +2856,18 @@ kinds_text="The kinds phase writes this comment to read the write-ahead log of o
 # to its last reading, and the quiet window's rate is taken off over the whole of it.
 kinds_gate_every_s=10
 kinds_gate_span_s=30
-kinds_gate_bound=5
 kinds_gate_limit_s=600
+# kinds_gate_rows: the jq definitions gate_rows, the row counts of a reading (kind_reading) the
+# quiet gate holds unchanged, the inserts, updates and deletes of issues, of issue_last_event (null
+# for a build without it) and of events; and gate_moved(B; A), the tables whose counts differ
+# between the readings B and A, each with both counts, "" where none does.
+# shellcheck disable=SC2016 # jq's definitions, whose $-words are its own
+kinds_gate_rows='
+  def gate_rows: {issues: [.n_tup_ins, .n_tup_upd, .n_tup_del],
+    issue_last_event: (.issue_last_event | if . == null then null else [.n_tup_ins, .n_tup_upd, .n_tup_del] end),
+    events: [.events_n_tup_ins, .events_n_tup_upd, .events_n_tup_del]};
+  def gate_moved($b; $a): ($b | gate_rows) as $x | ($a | gate_rows) as $y
+    | [$x | keys[] | select($x[.] != $y[.]) | "\(.) \($x[.] | tojson) to \($y[.] | tojson)"] | join(", ");'
 kinds_quiet_s=60
 kinds_flush_s=12
 kinds_rows_every_s=5
@@ -2866,24 +2878,25 @@ kinds_rows_limit_s=60
 kinds_slot=heap_only_kinds
 
 # kind_reading FILE PHASE WHEN: one reading, appended to FILE: pg_stat_wal and the WAL location;
-# the rows inserted, updated and HOT-updated (n_tup_ins, n_tup_upd, n_tup_hot_upd) and the
-# autovacuum and autoanalyze counts and time of issues and of issue_last_event (null for a build
-# without it); and the rows inserted into events. Maintenance counters on either table do not
-# identify the process that emitted WAL.
+# the rows inserted, updated, HOT-updated and deleted (n_tup_ins, n_tup_upd, n_tup_hot_upd,
+# n_tup_del) and the autovacuum and autoanalyze counts and time of issues and of issue_last_event
+# (null for a build without it); and the rows inserted, updated and deleted in events. Maintenance
+# counters on either table do not identify the process that emitted WAL.
 kind_reading() {
   stack_psql dispatch -c "select json_build_object('phase', '$2', 'when', '$3', 'at', c.t, 'epoch', extract(epoch from c.t),
       'lsn', pg_current_wal_lsn()::text, 'records', w.wal_records, 'fpi', w.wal_fpi, 'bytes', w.wal_bytes,
-      'n_tup_ins', s.n_tup_ins, 'n_tup_upd', s.n_tup_upd, 'n_tup_hot_upd', s.n_tup_hot_upd,
+      'n_tup_ins', s.n_tup_ins, 'n_tup_upd', s.n_tup_upd, 'n_tup_hot_upd', s.n_tup_hot_upd, 'n_tup_del', s.n_tup_del,
       'autovacuum_count', s.autovacuum_count, 'autoanalyze_count', s.autoanalyze_count,
       'total_autovacuum_time', s.total_autovacuum_time, 'total_autoanalyze_time', s.total_autoanalyze_time,
       'issue_last_event', (select json_build_object('n_tup_ins', e.n_tup_ins, 'n_tup_upd', e.n_tup_upd,
-        'n_tup_hot_upd', e.n_tup_hot_upd, 'autovacuum_count', e.autovacuum_count,
+        'n_tup_hot_upd', e.n_tup_hot_upd, 'n_tup_del', e.n_tup_del, 'autovacuum_count', e.autovacuum_count,
         'autoanalyze_count', e.autoanalyze_count, 'total_autovacuum_time', e.total_autovacuum_time,
         'total_autoanalyze_time', e.total_autoanalyze_time)
         from pg_stat_user_tables e where e.relid = to_regclass('public.issue_last_event')),
-      'events_n_tup_ins', (select v.n_tup_ins from pg_stat_user_tables v where v.relid = 'public.events'::regclass))
-    from (select clock_timestamp() as t) c, pg_stat_wal w, pg_stat_user_tables s
-    where s.relid = 'public.issues'::regclass" >>"$1" || fail "could not read pg_stat_wal $3 the kinds phase's $2"
+      'events_n_tup_ins', v.n_tup_ins, 'events_n_tup_upd', v.n_tup_upd, 'events_n_tup_del', v.n_tup_del)
+    from (select clock_timestamp() as t) c, pg_stat_wal w, pg_stat_user_tables s, pg_stat_user_tables v
+    where s.relid = 'public.issues'::regclass and v.relid = 'public.events'::regclass" >>"$1" ||
+    fail "could not read pg_stat_wal $3 the kinds phase's $2"
 }
 
 # kind_write DIR KIND I: the I-th write (from 0) of KIND through Dispatch's HTTP API, on the issues
@@ -2961,24 +2974,26 @@ kinds_pick() {
   [ -n "$kinds_rank_anchor" ] || fail "$kinds_project holds fewer than four open issues without the label legion, which the kinds phase writes on"
 }
 
-# kinds_wait_quiet DIR: the quiet gate (kinds_gate_*, above): a reading of pg_stat_wal
-# (kind_reading) every kinds_gate_every_s, appended to DIR/settle.jsonl, until the readings of the
-# last kinds_gate_span_s hold at most kinds_gate_bound records a second; past kinds_gate_limit_s
-# the run fails, naming the rate the last span read.
+# kinds_wait_quiet DIR: the quiet gate (kinds_gate_*, above): a reading (kind_reading) every
+# kinds_gate_every_s, appended to DIR/settle.jsonl, until the readings at the two ends of the last
+# kinds_gate_span_s hold the same gate_rows; past kinds_gate_limit_s the run fails, naming the
+# counts that moved over the last span.
 kinds_wait_quiet() {
-  local dir=$1 back=$((kinds_gate_span_s / kinds_gate_every_s)) started=$SECONDS state rate records seconds
+  local dir=$1 back=$((kinds_gate_span_s / kinds_gate_every_s)) started=$SECONDS state seconds rate moved
   while :; do
     kind_reading "$dir/settle.jsonl" settle reading
-    state="" rate="" records="" seconds=""
-    read -r state rate records seconds < <(jq -s -r --argjson back "$back" '
-      if length > $back then .[-1] as $a | .[-1 - $back] as $b | "\($a.records - $b.records) \($a.epoch - $b.epoch)" else empty end' "$dir/settle.jsonl" |
-      awk -v b="$kinds_gate_bound" '{ r = $1 / $2; printf "%s %.1f %d %.1f\n", (r <= b ? "quiet" : "busy"), r, $1, $2 }') || true
+    state="" seconds="" rate="" moved=""
+    IFS=$'\t' read -r state seconds rate moved < <(jq -s -r --argjson back "$back" "$kinds_gate_rows"'
+      if length > $back then .[-1] as $a | .[-1 - $back] as $b | ($a.epoch - $b.epoch) as $s | gate_moved($b; $a) as $m
+        | [(if $m == "" then "quiet" else "busy" end), ($s * 10 | round / 10), (($a.records - $b.records) / $s * 10 | round / 10), $m]
+        | @tsv
+      else empty end' "$dir/settle.jsonl") || true
     if [ "$state" = quiet ]; then
-      note "kinds: quiet after $((SECONDS - started)) s: $records WAL records in the last $seconds s, $rate a second, at most $kinds_gate_bound"
+      note "kinds: quiet after $((SECONDS - started)) s: no row of issues, issue_last_event or events changed in the last $seconds s, while the cluster wrote $rate WAL records a second"
       return 0
     fi
     if [ -n "$state" ] && ((SECONDS - started >= kinds_gate_limit_s)); then
-      fail "the kinds phase: the stack's WAL never fell to $kinds_gate_bound records a second over $kinds_gate_span_s s in $((SECONDS - started)) s of waiting; its last span read $records records in $seconds s, $rate a second (kinds/settle.jsonl in logs.tgz)"
+      fail "the kinds phase: rows of issues, issue_last_event or events still changed over each span of $kinds_gate_span_s s in $((SECONDS - started)) s of waiting; its last span, $seconds s, moved $moved (kinds/settle.jsonl in logs.tgz)"
     fi
     sleep "$kinds_gate_every_s"
   done
@@ -3082,10 +3097,13 @@ kinds_wal_stats() {
 # rows, LSN bounds and measured maintenance counters remain available independently of it. Each
 # phase's row counts are its two readings' difference, null for a table the build has not; each
 # kind's row_readings are the row counts of its last two readings after (kind_after), each with
-# the seconds since its driver stopped, which c-heap-only's judge holds equal.
+# the seconds since its driver stopped, which c-heap-only's judge holds equal. The quiet window and
+# each kind give the cluster's WAL records a second in the quiet window (quiet_records_per_s), the
+# rate its correction takes off; the gate's last span gives its gate_rows at both ends and the
+# cluster's WAL records a second over it.
 kinds_summary() {
   jq -n --slurpfile meta "$1/meta.json" --slurpfile settle "$1/settle.jsonl" --slurpfile readings "$1/readings.jsonl" \
-    --slurpfile after "$1/after.jsonl" --slurpfile walstats "$1/walstats.jsonl" --rawfile writes "$1/writes.tsv" "$heap_only_lsn$kinds_row_counts"'
+    --slurpfile after "$1/after.jsonl" --slurpfile walstats "$1/walstats.jsonl" --rawfile writes "$1/writes.tsv" "$heap_only_lsn$kinds_row_counts$kinds_gate_rows"'
     (reduce $readings[] as $r ({}; .[$r.phase][$r.when] = $r)) as $at
     | (reduce $walstats[] as $w ({}; .[$w.phase] = $w)) as $stats
     | [$writes | split("\n")[] | select(. != "") | split("\t") | {kind: .[0], status: .[2]}] as $sent
@@ -3115,18 +3133,21 @@ kinds_summary() {
                autovacuum_ms: ($a.issue_last_event.total_autovacuum_time - $b.issue_last_event.total_autovacuum_time),
                autoanalyze_ms: ($a.issue_last_event.total_autoanalyze_time - $b.issue_last_event.total_autoanalyze_time)} end)};
     wal("quiet") as $q
+    | ($q.records / $q.span_s) as $quiet_rate
     | ($meta[0].gate.span_s / $meta[0].gate.every_s) as $back
     | ($meta[0] | del(.kinds))
       + {gate: ($meta[0].gate + {readings: ($settle | length), waited_s: ($settle[-1].epoch - $settle[0].epoch),
            last_span: ($settle[-1] as $a | $settle[-1 - $back] as $b
-             | {span_s: ($a.epoch - $b.epoch), records: ($a.records - $b.records), records_per_s: (($a.records - $b.records) / ($a.epoch - $b.epoch))})}),
-         quiet: ($q + beside("quiet"))}
+             | {span_s: ($a.epoch - $b.epoch), rows_before: ($b | gate_rows), rows_after: ($a | gate_rows), moved: gate_moved($b; $a),
+                records: ($a.records - $b.records), records_per_s: (($a.records - $b.records) / ($a.epoch - $b.epoch))})}),
+         quiet: ($q + beside("quiet") + {quiet_records_per_s: $quiet_rate})}
       + ($meta[0].kinds | with_entries(.key as $k | wal($k) as $w | [$sent[] | select(.kind == $k)] as $s | ($s | length) as $n
           | .value += {writes: $n, answers: ($s | group_by(.status) | map({key: .[0].status, value: length}) | from_entries),
               span_s: $w.span_s, wal: ($w | del(.span_s)),
               per_write: ($w | {records, full_page_images, bytes} | map_values(. / $n)),
               corrected_per_write: ($w | {records, full_page_images, bytes}
                 | with_entries(.value = ((.value - $q[.key] / $q.span_s * $w.span_s) / $n))),
+              quiet_records_per_s: $quiet_rate,
               row_readings: ([$after[] | select(.phase == $k and .when == "stopped")][-1].epoch as $stopped
                 | [$after[] | select(.phase == $k and .when == "after")][-2:] | map(row_counts + {at, after_stop_s: (.epoch - $stopped)}))}
             + beside($k)))
@@ -3184,11 +3205,11 @@ heap_only_kinds() {
     fail "stack.sh start-dispatch before the kinds phase failed (kinds-start.log)"
   kinds_pick "$LOADTEST_ROOT/issue-list-corpus.json"
   jq -n --arg person "$kinds_person" --argjson writes "$kind_writes" --argjson every "$kinds_gate_every_s" --argjson span "$kinds_gate_span_s" \
-    --argjson bound "$kinds_gate_bound" --argjson limit "$kinds_gate_limit_s" --argjson quiet "$kinds_quiet_s" --argjson flush "$kinds_flush_s" \
+    --argjson limit "$kinds_gate_limit_s" --argjson quiet "$kinds_quiet_s" --argjson flush "$kinds_flush_s" \
     --argjson walinspect "$kinds_walinspect" --arg off "${autovacuum_off[*]}" \
     --arg project "$kinds_project" --arg append "$kinds_append_key" --arg status "$kinds_status_key" \
     --arg from "${kinds_statuses[0]}" --arg to "${kinds_statuses[1]}" --arg rank "$kinds_rank_key" --arg anchor "$kinds_rank_anchor" '
-    {person: $person, writes: $writes, gate: {every_s: $every, span_s: $span, bound_per_s: $bound, limit_s: $limit}, quiet_s: $quiet, flush_s: $flush,
+    {person: $person, writes: $writes, gate: {every_s: $every, span_s: $span, limit_s: $limit, unchanged: ["issues", "issue_last_event", "events"]}, quiet_s: $quiet, flush_s: $flush,
      walinspect: $walinspect, autovacuum_off: ($off | split(" ") | map(select(. != ""))),
      kinds: {append: {request: "POST /api/v1/issues/\($append)/comments", issue: $append},
              create: {request: "POST /api/v1/issues", project: $project},
@@ -3410,22 +3431,22 @@ heap_only_tables() {
       | group_by([.table != "issues", .index, .definition])[]
       | "| `\(.[0].index)` of `\(.[0].table)` | \(if .[0].definition == null then "-" else "`\(.[0].definition | gsub("\\s+"; " ") | gsub("\\|"; "\\|"))`" end) | \(map(.run) | join(", ")) |"),
     "",
-    "The quiet gate before the kinds phase: pg_stat_wal read at each interval until the WAL records of its last span were at most its bound a second:",
+    "The quiet gate before the kinds phase: a reading at each interval until no row of issues, issue_last_event or events was inserted, updated or deleted over its last span, beside the WAL records of the cluster in that span (- for a run whose gate read no rows):",
     "",
-    "| run | interval | readings | waited | last span | its WAL records | a second | bound a second |",
+    "| run | interval | readings | waited | last span | rows changed in it | its WAL records | a second |",
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
     (.[] | .run as $run | .kinds.gate | select(. != null)
-      | "| \($run) | \(.every_s | num) s | \(.readings | num) | \(.waited_s | dec2) s | \(.last_span.span_s | dec2) s | \(.last_span.records | num) | \(.last_span.records_per_s | dec2) | \(.bound_per_s | num) |"),
+      | "| \($run) | \(.every_s | num) s | \(.readings | num) | \(.waited_s | dec2) s | \(.last_span.span_s | dec2) s | \(.last_span.moved | if . == null then "-" elif . == "" then "none" else . end) | \(.last_span.records | num) | \(.last_span.records_per_s | dec2) |"),
     "",
-    "The kinds phase, after the load: the quiet window, with no request, and then each kind of write alone, each with the rows of every run together; for each write, its WAL raw / corrected (less the rate of the quiet window over the span of the kind):",
+    "The kinds phase, after the load: the quiet window, with no request, and then each kind of write alone, each with the rows of every run together; for each write, its WAL raw / corrected (less the rate of the quiet window over the span of the kind), beside the WAL records a second of the cluster in the quiet window, the rate the correction takes off:",
     "",
-    "| run | kind | request | writes | answers | span | WAL records | records per write | full-page images per write | WAL bytes per write |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| run | kind | request | writes | answers | span | WAL records | records per write | full-page images per write | WAL bytes per write | WAL records a second in the quiet window |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     (. as $runs | ("quiet", ($kinds | split(" ")[])) as $kind | $runs[] | .run as $run | .kinds | select(. != null)
       | if $kind == "quiet" then
-          "| \($run) | quiet | - | - | - | \(.quiet.span_s | dec2) s | \(.quiet.records | num) | - | \(.quiet.full_page_images | num) in all | \(.quiet.bytes | num) in all |"
+          "| \($run) | quiet | - | - | - | \(.quiet.span_s | dec2) s | \(.quiet.records | num) | - | \(.quiet.full_page_images | num) in all | \(.quiet.bytes | num) in all | \(.quiet.quiet_records_per_s | dec2) |"
         else .[$kind]
-          | "| \($run) | \($kind) | `\(.request)` | \(.writes | num) | \(.answers | to_entries | map("\(.value) \(.key)") | join(", ")) | \(.span_s | dec2) s | \(.wal.records | num) | \(.per_write.records | dec2) / \(.corrected_per_write.records | dec2) | \(.per_write.full_page_images | dec2) / \(.corrected_per_write.full_page_images | dec2) | \(.per_write.bytes | num) / \(.corrected_per_write.bytes | num) |"
+          | "| \($run) | \($kind) | `\(.request)` | \(.writes | num) | \(.answers | to_entries | map("\(.value) \(.key)") | join(", ")) | \(.span_s | dec2) s | \(.wal.records | num) | \(.per_write.records | dec2) / \(.corrected_per_write.records | dec2) | \(.per_write.full_page_images | dec2) / \(.corrected_per_write.full_page_images | dec2) | \(.per_write.bytes | num) / \(.corrected_per_write.bytes | num) | \(.quiet_records_per_s | dec2) |"
         end),
     "",
     "Separate kinds-phase resource-manager counts, reported and judged by no term: Heap, Btree and Transaction, raw and per operation less the same population at the quiet-window rate, and the remaining managers; membership does not identify autovacuum or analyze. The next table gives measured maintenance counters and time on issues beside each range and operation count:",
@@ -3512,7 +3533,7 @@ heap_only_report() {
   {
     report_head c-heap-only ""
     printf '%s\n\n' "How: run-step.sh issue-lists --probe with LOADTEST_STATS_SNAPSHOT=1 took the first snapshot after its reset, the probe and a vacuum (analyze), and the second after the load once Dispatch stopped. stats-before.json and stats-after.json in step.tgz retain pg_stat_user_tables, relation and index sizes, pg_stat_wal and pg_current_wal_lsn(). The mixed-window report gives the exact snapshot LSN range, total WAL records and all resource-manager and record-type counts from workload and background writes. pg_get_wal_stats reads a replication-slot-retained range into stats-wal.json; it cannot identify an API operation or emitting process. Heap2 also includes on-access pruning and multi-insert. The measured autovacuum and autoanalyze counts and time on issues are reported beside the WAL without attributing records to those processes. Without pg_walinspect the breakdown is unavailable. Write and read requests are the access-log lines between the snapshots; WAL bytes are their LSN difference."
-    printf '%s\n\n' "Separate kinds phase (kinds.json, kinds.tgz): Dispatch starts on the database as the load left it. The quiet gate and ${kinds_quiet_s} s quiet window are unchanged. Each of append, create, status and rank then makes ${kind_writes} API operations as $kinds_person. The report gives every kind's operation count and exact LSN range, all resource-manager counts, and measured autovacuum/autoanalyze count and time deltas for issues and issue_last_event. Each after-reading follows the stopped request loop and its ${kinds_flush_s} s flush pause, and is read again every ${kinds_rows_every_s} s until two readings in a row hold the same inserts, updates and HOT updates of issues and issue_last_event and inserts of events (at most ${kinds_rows_limit_s} s). Those row counts, per operation, are the kinds terms, and the judge takes them only where the last two readings are equal. The separate append range also reports record-type counts and issues updates and HOT updates per append. No term judges WAL: the Heap/Btree/Transaction totals, the quiet-window correction, the other managers and the records by record type and by relation are reported, not attributed to maintenance processes. $(if $kinds_walinspect; then echo "pg_walinspect reads the slot-retained WAL ranges: pg_get_wal_stats by resource manager and record type, and pg_get_wal_block_info by relation and record type, each record once per relation it holds a block of, the relations resolved in the measured database before the slot was dropped and any other kept by tablespace, database and relfilenode."; else echo "Without pg_walinspect, autovacuum is off on $(jq -r '.kinds.autovacuum_off | join(" and ")' "$out/heap-only.json"), the report gives each kind's whole WAL records, and no records by relation are read."; fi)"
+    printf '%s\n\n' "Separate kinds phase (kinds.json, kinds.tgz): Dispatch starts on the database as the load left it. The quiet gate waits until no row of issues, issue_last_event or events is inserted, updated or deleted for ${kinds_gate_span_s} s (at most ${kinds_gate_limit_s} s), and the ${kinds_quiet_s} s quiet window follows, whose WAL records a second each kind reports beside its correction. Each of append, create, status and rank then makes ${kind_writes} API operations as $kinds_person. The report gives every kind's operation count and exact LSN range, all resource-manager counts, and measured autovacuum/autoanalyze count and time deltas for issues and issue_last_event. Each after-reading follows the stopped request loop and its ${kinds_flush_s} s flush pause, and is read again every ${kinds_rows_every_s} s until two readings in a row hold the same inserts, updates and HOT updates of issues and issue_last_event and inserts of events (at most ${kinds_rows_limit_s} s). Those row counts, per operation, are the kinds terms, and the judge takes them only where the last two readings are equal. The separate append range also reports record-type counts and issues updates and HOT updates per append. No term judges WAL: the Heap/Btree/Transaction totals, the quiet-window correction, the other managers and the records by record type and by relation are reported, not attributed to maintenance processes. $(if $kinds_walinspect; then echo "pg_walinspect reads the slot-retained WAL ranges: pg_get_wal_stats by resource manager and record type, and pg_get_wal_block_info by relation and record type, each record once per relation it holds a block of, the relations resolved in the measured database before the slot was dropped and any other kept by tablespace, database and relfilenode."; else echo "Without pg_walinspect, autovacuum is off on $(jq -r '.kinds.autovacuum_off | join(" and ")' "$out/heap-only.json"), the report gives each kind's whole WAL records, and no records by relation are read."; fi)"
     jq -s . "$out/heap-only.json" | heap_only_tables
   } >"$out/heap-only.md"
 }
