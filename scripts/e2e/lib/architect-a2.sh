@@ -12,6 +12,8 @@ For the retry control, submit the first decision file twice unchanged using `dis
 
 For each new `declare_wait` call, use a fresh `waitId` from `uuidgen` and `endsOn: [{"type":"work.obligation_opened"}]`; retry a lost reply with the same fields.
 
+Merger: the after-merge check reads one file and takes seconds. After Dispatch reports the protected merge, check for `$LEGION_E2E_RUN/architect-a2-check-release`. If the file is absent, call `declare_wait` with `waiting_on: "rig after-merge check"` and `wake_at` 30 seconds from now (`date -u -d '+30 seconds' +%FT%TZ`). End your turn. When Legion wakes you, check for the file again; when present, run and record the agreed check. The file itself sends no event.
+
 Request verified close with the pull request bound but still open, before giving the merger permission. Request verified close again after Dispatch records the merge, while the after-merge check is still pending. The driver releases that check only after the second refusal. Follow your role instructions from there.
 EOF
 }
@@ -116,14 +118,25 @@ architect_a2_open_handle() {
 }
 
 architect_a2_waits() {
+  local role=${1:-architect}
   docker exec "$rig_postgres_id" psql -X -U legion -d legion -tAc "
     select coalesce(json_agg(w order by w.declared_at), '[]')
     from (select w.wait_id, w.attempt_id, w.state, w.ends_on, w.declared_event_seq, w.declared_at,
-                 w.deadline, w.delivered_at
+                 w.deadline, w.delivered_at, w.waiting_on,
+                 extract(epoch from w.deadline - w.declared_at) as seconds_until_deadline,
+                 w.deadline > now() as before_deadline,
+                 w.delivered_at >= w.deadline as delivered_at_deadline
           from declared_waits w join session_attempts a using (attempt_id)
-          where w.issue_key = '$issue' and a.role = 'architect') w" \
-    >"$run_dir/architect-waits.json.new" &&
-    mv "$run_dir/architect-waits.json.new" "$run_dir/architect-waits.json"
+          where w.issue_key = '$issue' and a.role = '$role') w" \
+    >"$run_dir/$role-waits.json.new" &&
+    mv "$run_dir/$role-waits.json.new" "$run_dir/$role-waits.json"
+}
+
+architect_a2_merger_wait_open() {
+  architect_a2_waits merger &&
+    jq -e 'map(select(.waiting_on == "rig after-merge check" and .state == "open" and
+      .before_deadline and .seconds_until_deadline > 0 and .seconds_until_deadline <= 45)) | last' \
+      "$run_dir/merger-waits.json" >"$run_dir/merger-wait-before-release.json"
 }
 
 architect_a2_check_still_pending() {
@@ -156,6 +169,8 @@ architect_a2_judge() {
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
     --slurpfile waits "$run_dir/architect-waits.json" \
     --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
+    --slurpfile merger_waits "$run_dir/merger-waits.json" \
+    --slurpfile merger_wait_before "$run_dir/merger-wait-before-release.json" \
     --slurpfile before "$run_dir/work-record-before-report.json" \
     --slurpfile live_state "$run_dir/state-with-implementer.json" \
     --slurpfile a1_audit "$run_dir/a1-audit.json" \
@@ -201,6 +216,7 @@ EOF
 
 :::check{#file-on-main run="Read runs/{{ISSUE}}/build.txt at the exact default branch commit you tested." when="after_merge"}
 The file holds exactly the issue key {{ISSUE}} and the tested commit contains the merge.
+Reading the file takes only a few seconds. If the rig has not released this check after the merge, wait 30 seconds and check again at the deadline.
 :::
 EOF
   docker exec -i "$rig_postgres_id" psql -X -U legion -d legion -v ON_ERROR_STOP=1 \
@@ -242,11 +258,13 @@ EOF
   cp "$work/architect-a2-first-decision.json" "$work/architect-a2-replayed-decision.json" "$run_dir/"
   : >"$work/architect-a2-implementer-release"
   until_true 1800 "the protected merge and the second refused close" architect_a2_check_still_pending
+  until_true 120 "the merger to declare its short after-merge check wait" architect_a2_merger_wait_open
   : >"$work/architect-a2-check-release"
   runner watch --until 'done' --timeout 1800 >"$run_dir/done.json"
   architect_a2_records
   architect_a2_events
   architect_a2_waits
+  architect_a2_waits merger
   architect_a2_receipts
   dispatch_human GET "issues/$issue" >"$run_dir/issue-after-receipts.json"
   jq -e --arg issue "$issue" '.key == $issue and .status == "done"' "$run_dir/issue-after-receipts.json" >/dev/null ||

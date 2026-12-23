@@ -16,8 +16,8 @@ begin
     when 'outbox' then
       issue_key := new.issue;
       effect_kind := case
-        when new.kind = 'controller_notice' and new.payload->>'kind' in ('architect-stalled', 'tree-stalled') then new.payload->>'kind'
-        when new.kind = 'notice' and new.payload->>'kind' = 'worker-silent' then 'worker-silent'
+        when new.kind = 'notice' and new.payload->>'kind' = 'catch-up' and new.payload->>'role' = 'architect' then null
+        when new.kind in ('notice', 'controller_notice') then coalesce(new.payload->>'kind', new.kind)
         when new.kind = 'supervise' and new.payload->>'op' = 'start' and new.payload->>'role' <> 'architect' then 'legacy-start'
         when new.kind in ('issue_bundle', 'issue_release') or
           (new.kind = 'supervise' and new.payload->>'op' = 'release') then 'idle-release'

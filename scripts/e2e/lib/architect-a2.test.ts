@@ -61,7 +61,8 @@ const workerEvents = [
 
 function judge(
   legacy: readonly string[],
-  attempts = ["architect", "implementer", "merger", "retro"]
+  attempts = ["architect", "implementer", "merger", "retro"],
+  mergerAtDeadline = true
 ) {
   const fixtures = {
     record: [
@@ -120,6 +121,20 @@ function judge(
     ],
     waits: [[{ ...waits, state: "woken", delivered_at: 1, deadline: 2 }]],
     waits_before: [[{ ...waits, state: "open" }]],
+    merger_wait_before: [{ wait_id: "merger-check", state: "open" }],
+    merger_waits: [
+      [
+        {
+          wait_id: "merger-check",
+          attempt_id: "merger-attempt",
+          waiting_on: "rig after-merge check",
+          state: "woken",
+          declared_event_seq: 9,
+          seconds_until_deadline: 30,
+          delivered_at_deadline: mergerAtDeadline,
+        },
+      ],
+    ],
     live_state: [
       {
         engineAttempts: [
@@ -154,6 +169,7 @@ test("the A2 judge rejects each legacy effect on the otherwise successful issue"
   for (const kind of [
     "architect-stalled",
     "worker-silent",
+    "pr-merged",
     "pending-task",
     "default-plan",
     "tree-stalled",
@@ -172,4 +188,13 @@ test("the A2 judge rejects each legacy effect on the otherwise successful issue"
     "A1 audit did not observe the four A2 session intents"
   );
   expect(missing.exitCode).not.toBe(0);
+});
+
+test("the held after-merge check succeeds only after the merger wakes at its deadline", () => {
+  expect(judge([]).exitCode).toBe(0);
+  const eventWake = judge([], undefined, false);
+  expect(eventWake.stderr.toString()).toContain(
+    "the merger did not wake at its short check deadline"
+  );
+  expect(eventWake.exitCode).not.toBe(0);
 });
