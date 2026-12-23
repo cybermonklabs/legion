@@ -10,17 +10,38 @@ alias(
 
 go_library(
     name = "handle",
-    srcs = ["resolve.go"],
+    srcs = [
+        "overlay.go",
+        "resolve.go",
+        "sessionwork.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/handle",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         ":credential",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/prompts",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/workspace",
         "//packages/envoy/engineevent",
     ],
 )
 
 go_test(
     name = "handle_test",
-    srcs = ["resolve_test.go"],
+    srcs = [
+        "resolve_test.go",
+        "sessionwork_test.go",
+    ],
     embed = [":handle"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/prompts",
+        "//packages/daemon/internal/runtime",
+        "//packages/envoy/engineevent",
+    ],
 )
