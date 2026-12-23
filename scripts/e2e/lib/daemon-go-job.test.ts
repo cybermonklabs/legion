@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -548,15 +549,14 @@ import "testing"
 func TestShared(t *testing.T) { t.Skip("skip") }
 `
   );
-  const go = Bun.spawnSync(["go", "test", "-json", "-count=1", "./a", "./b"], {
-    cwd: dir,
-    env: { ...process.env, GOWORK: "off" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  expect(go.exitCode).toBe(0);
   const events = join(dir, "events.jsonl");
-  writeFileSync(events, go.stdout);
+  writeFileSync(
+    events,
+    goOutputSync(["test", "-json", "-count=1", "./a", "./b"], {
+      cwd: dir,
+      env: { ...process.env, GOWORK: "off" },
+    })
+  );
   const result = Bun.spawnSync(
     [
       "bash",
