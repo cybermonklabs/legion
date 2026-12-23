@@ -83,7 +83,7 @@ The project's controller can call `compact` or `fresh_session` with `issue` and 
 The daemon routes a `provider-errors on <KEY>` alert outside the controller, as it routes every other alert.
 The daemon serves both, and the four other actions on an agent, `POST /legion/v1/agents/stop`, `agents/retry`, `agents/suspend` and `agents/resume`, to the project's controller alone: every other grant, an architect's included, is refused `403 CONTROLLER_REQUIRED` before any claim is read (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
 All six actions also take `planTask`, the task ID in the issue's plan, or `claim`, the agent token shown by `read_state`.
-Use either selector when several tasks run agents of the same role.
+When several agents on an issue share a role, use the task ID for the agent that works that task or use the agent's claim token directly.
 A route refuses a `claim` that is not the token of an agent of that issue `400 INVALID_CLAIM`, answers a token of that form that no claim the daemon supervises holds `404 NO_CLAIM`, and refuses a claim that holds another role than `role` `409 CLAIM_NOT_OF_ROLE`.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.

@@ -1097,7 +1097,7 @@ prompt, or an experiment arm's instructions.
 
 Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
-When several tasks share a role, pass the task ID as `planTask` along with `issue` and `role`.
+When several agents on an issue share a role, pass the task ID as `planTask` to select the agent that works that task.
 The controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` also accept the agent token from `read_state` as `claim` instead of `planTask`.
 For operator commands, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 

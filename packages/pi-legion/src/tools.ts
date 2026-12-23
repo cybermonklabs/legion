@@ -3,13 +3,13 @@ import {
   isLegionRole,
   isStepRole,
   LEGION_ROLES,
-  type LegionStepRole,
   STEP_ROLE_PATTERN,
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
 import {
   LEGION_PHASES,
+  type LegionClaimRequest,
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
@@ -50,6 +50,7 @@ import {
 } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+import type { z } from "zod";
 import pkg from "../package.json";
 
 /** This plugin's own build, which `read_build` answers with: the manifest of the module this
@@ -82,10 +83,7 @@ export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSes
 
 /** The controller's actions on one agent of its project, each naming the agent by `issue` and
  * `role`: the two recoveries and the four the operator runs as `legion claims` commands, which the
- * daemon serves the controller alone, on routes of their own. Declared before every other list of
- * the tool's operations, which take them from here: an agent action added to this list is offered
- * to the controller, takes the shared targeting fields, and reaches its own branch of `execute`, so
- * none can fall through into another operation's. */
+ * daemon serves the controller alone, on routes of their own. */
 const AGENT_ACTIONS = [
   "fresh_session",
   "compact",
@@ -196,13 +194,7 @@ const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
 async function agentAction(
   client: LegionDaemonClient,
   operation: AgentAction,
-  request: {
-    readonly grantId: string;
-    readonly issue: string;
-    readonly role: LegionStepRole;
-    readonly claim?: string;
-    readonly planTask?: string;
-  }
+  request: Readonly<z.input<typeof LegionClaimRequest>>
 ): Promise<ToolResult> {
   switch (operation) {
     case "compact":
@@ -750,7 +742,7 @@ function toolSchema(pi: PiApi): unknown {
       .optional(),
     planTask: z
       .string()
-      .describe("The task ID in the issue's plan, for a controller action")
+      .describe("ID of the `plan_task` block in the issue's current plan")
       .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
@@ -1421,7 +1413,7 @@ export function createLegionTool(deps: {
         "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
         "and for role controller. " +
         "The six agent actions are stop, retry, suspend, resume_agent, compact and fresh_session. Each takes `issue` and `role`. " +
-        "When several tasks on that issue share a role, add `planTask` (task ID) or `claim` (agent token from `read_state`). " +
+        "When several agents on the issue share a role, add `planTask` (current plan task ID) or `claim` (agent token from `read_state`). " +
         "The four lifecycle actions are the operator's own. Each answers " +
         "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
         "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +

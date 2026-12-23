@@ -3828,14 +3828,15 @@ test.each([
 ] as const)(
   "%s sends the selector for one of several agents of the same role",
   async (op, route, fixture) => {
-    const { posted, daemon } = goldenDaemon({ [route]: [fixture, fixture, fixture] });
+    const { posted, daemon } = goldenDaemon({ [route]: fixture });
     const tool = controllerTool(daemon, []);
     const target = { issue: "LEGION-209", role: "implementer" };
-    for (const selector of [
+    const selectors = [
       { planTask: "add-route" },
       { planTask: "update-form" },
       { claim: "legion-omp-legion-209-implementer-2" },
-    ]) {
+    ];
+    for (const selector of selectors) {
       const parameters = { op, ...target, ...selector };
       const result = await tool.execute(
         "",
@@ -3846,8 +3847,10 @@ test.each([
       );
       expect(result.isError).toBeUndefined();
       expect((tool.parameters as z.ZodType).parse(parameters)).toEqual(parameters);
-      expect(posted.at(-1)).toEqual([route, { grantId: "controller-grant-1", ...target, ...selector }]);
     }
+    expect(posted).toEqual(
+      selectors.map((selector) => [route, { grantId: "controller-grant-1", ...target, ...selector }])
+    );
   }
 );
 
