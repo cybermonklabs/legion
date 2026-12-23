@@ -9,6 +9,9 @@ body: |-
   when and the time lost from that attempt's submission, and each attempt writes its admission
   record, its readings of its node and the end of its watch under its own folder of the run's
   cluster folder, `cluster/jobs/<Job>/`, which its own driver alone reads into the run's record.
+  Each arm has a short run file, `runs/native/<arm>/short-p2-s20903.yaml`: a deciding run at 2
+  partitions whose one-times phase of 5 minutes, its decision trace off, leads to the full-store
+  phase, which turns the trace on, for one short Job of each arm before the deciding runs.
 time: 2026-12-23T01:45:00Z
 custom:
     Issue: INFRA-8633

@@ -1,0 +1,33 @@
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20903
+native:
+  layout: scan
+  partitions: 2
+  stopped_replicas: 1
+  deciding: true
+builds:
+  - program: fanoutproto
+    commit: benchmark
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: one-times
+    scale: "1"
+    ramp: 2m
+    duration: 5m
+    decision_trace: off
+  - name: full-store
+    scale: "1"
+    ramp: 0s
+    duration: 11m
+    decision_trace: on
+    events:
+      - event: fill_mailboxes
+        at: 0s
+        hold: 1m
+        drain_bound: 10m
+settle:
+  bound: 2m
