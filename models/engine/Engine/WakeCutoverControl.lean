@@ -1293,5 +1293,477 @@ theorem staleLegacySilenceControl (merge : OpaqueMerge.State) :
 
 #print axioms staleLegacySilenceControl
 
+section DeferredAbortControl
+
+private def laterAsk : PersonAsk := ⟨key, 6, .workDecision 7⟩
+private abbrev laterAddress : NativeDrain.Addr := (.personAsk, 6)
+
+private def laterAuthored (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := accepted merge
+  let w := world s
+  update s (.authorAsk 6 3) { w with agents := { w.agents with
+    personAskIntents := put w.agents.personAskIntents 6 (some laterAsk) } }
+
+private theorem laterAuthorStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (accepted merge) .agent (.fleet (label (.authorAsk 6 3))) (laterAuthored merge) := by
+  let s := accepted merge
+  let t := laterAuthored merge
+  refine lift (.authorAsk _ 6 0 3 laterAsk root rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
+    rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, laterAsk, rfl, ⟨root, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨root, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ ?_
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    change (if decide (6 = id ∧ (world s).agents.personAskIntents id = none) &&
+      ((world t).agents.personAskIntents id).any (fun a => decide (a.key.issue = i)) then
+      (world s).dispatch.issues i |>.map (fun x => ⟨id, .personAsk, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some effect at captured
+    by_cases exactId : id = 6
+    · subst id
+      by_cases exactIssue : i = 0
+      · subst i
+        have stamp : (⟨6, .personAsk, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+        subst effect
+        exact ⟨rfl, rfl, root, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+      · have stored : (world t).agents.personAskIntents 6 = some laterAsk := rfl
+        rw [stored] at captured
+        simp [laterAsk, key, Ne.symm exactIssue] at captured
+    · simp [Ne.symm exactId] at captured
+  · rintro _ ⟨kind, _⟩ written
+    cases kind <;> cases written
+
+private def laterCommitted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := laterAuthored merge
+  let w := world s
+  update s (.commitAsk 6) { w with dispatch := { w.dispatch with
+    personAsks := put w.dispatch.personAsks 6 (some laterAsk) } }
+
+private theorem laterCommitStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (laterAuthored merge) .dispatch (.fleet (label (.commitAsk 6))) (laterCommitted merge) := by
+  let s := laterAuthored merge
+  let t := laterCommitted merge
+  refine lift (.commitAsk _ 6 laterAsk root rfl rfl rfl rfl) rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, trivial⟩ ?_
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ queued
+    cases kind <;> cases queued
+  · rintro i ⟨kind, id⟩ written
+    cases kind <;> try cases written
+    change (decide (6 = id ∧ (world s).dispatch.personAsks id = none) &&
+      ((world t).dispatch.personAsks id).any (fun a => decide (a.key.issue = i))) = true at written
+    have exactId := (of_decide_eq_true (Bool.and_eq_true_iff.mp written).1).1
+    subst id
+    have exactIssue : i = 0 := (of_decide_eq_true (Bool.and_eq_true_iff.mp written).2).symm
+    subst i
+    refine ⟨?_, fun impossible => by cases impossible⟩
+    intro effect stamp
+    have same : (⟨6, .personAsk, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj stamp
+    subst effect
+    exact ⟨root, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+
+private def laterDeclared (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := laterCommitted merge
+  let w := world s
+  update s (.declarePersonWait 0 6 3) { w with agents := { w.agents with
+    personWaitIntents := put w.agents.personWaitIntents 0 (some 6) } }
+
+private theorem laterDeclareStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (laterCommitted merge) .agent (.fleet (label (.declarePersonWait 0 6 3)))
+      (laterDeclared merge) := by
+  refine lift (.declarePersonWait _ 6 0 3 laterAsk root rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
+    rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, laterAsk, rfl, rfl, ⟨root, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨root, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ ?_
+  exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
+
+private def laterDeparted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := laterDeclared merge
+  let w := world s
+  update s (.attemptEnded 3) { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 3 (some ⟨key, .architect, .ended⟩) } }
+
+private theorem laterDepartureStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (laterDeclared merge) .daemon (.fleet (label (.attemptEnded 3))) (laterDeparted merge) := by
+  refine lift (.endAttempt _ 3 ⟨key, .architect, .running⟩ rfl (by decide)) rfl trivial ⟨_, rfl, rfl⟩
+    trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
+  exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
+
+private def oldAnsweredWithLaterIntent (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := laterDeparted merge
+  let f := NativeDuties.recordAnswer s.fleet 5 7 asked
+  { s with fleet := f, native := { s.native with
+    duties := s.native.duties.markSource (.answer 5) key 7
+    choice := s.native.captureChoice s.fleet f } }
+
+private theorem oldAnswerWithLaterIntentStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (laterDeparted merge) .dispatch (.duties (.answer 5 7)) (oldAnsweredWithLaterIntent merge) :=
+  .duties _ trivial (.answer _ _ _ 5 7 asked rfl rfl ⟨rfl, rfl⟩) (by intro _ h; cases h)
+
+private def deferredTicketQueued (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := oldAnsweredWithLaterIntent merge
+  let w := world s
+  wakeCaptured s (.start key 4) { s.fleet with
+    starts := put s.fleet.starts 4 (some retryTicket)
+    fleet := { fleet s with engine := { (fleet s).engine with world := { w with
+      daemon := { w.daemon with attempts := put w.daemon.attempts 4 (some nextAttempt) } } } } }
+
+private theorem deferredTicketQueueStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (oldAnsweredWithLaterIntent merge) .daemon (.fleet (.start key 4))
+      (deferredTicketQueued merge) := by
+  let s := oldAnsweredWithLaterIntent merge
+  let t := deferredTicketQueued merge
+  have admitted : (fleet s).hasAdmittedSlot key := ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  have notUnanswered : ¬ (world s).openPersonWait key := by
+    rintro ⟨id, _, register, _, _, missing⟩
+    have idEq : 5 = id := Option.some.inj register
+    subst id
+    cases missing
+  have actual : TimedFleet.Step s.fleet .daemon (.start key 4) t.fleet :=
+    .start _ _ _ (fleet t) (.engine _ _ _ _ (.retryArchitect _ key 4 root 0 rfl rfl
+      (Or.inl rfl) (List.mem_cons_self ..) rfl notUnanswered (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, admitted⟩)
+      (Nat.le_refl 0) (noAttemptBeforePending merge) rfl rfl
+  refine .fleet s (.native actual) (by intro i missing; cases missing) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
+      Or.inl ⟨root, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known⟩ ?_
+  refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    change (if decide (4 = id ∧ key.issue = i ∧ s.fleet.starts id = none) &&
+      (t.fleet.starts id).any (fun ticket => decide (ticket.key = key)) then
+      (world s).dispatch.issues i |>.map (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some effect at captured
+    by_cases same : id = 4
+    · subst id
+      by_cases scope : i = 0
+      · subst i
+        have found : (⟨4, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+        subst effect
+        exact ⟨rfl, rfl, root, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+      · simp [key, Ne.symm scope] at captured
+    · simp [Ne.symm same] at captured
+  · rintro _ ⟨kind, _⟩ written
+    cases kind <;> cases written
+
+private def wakeWithDeferredIntent (merge : OpaqueMerge.State) := clearAnswered (deferredTicketQueued merge)
+
+private theorem wakeWithDeferredIntentStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (deferredTicketQueued merge) .daemon (.fleet (label (.wakePersonWait 0)))
+      (wakeWithDeferredIntent merge) := by
+  refine lift (.wakePersonWait _ 0 5 rfl rfl) rfl trivial
+    ⟨5, asked, root, rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩ trivial trivial rfl rfl ?_ ?_
+  · exact ⟨trivial, 5, asked, rfl, rfl, rfl, rfl,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, Or.inl ⟨root, rfl, rfl, rfl, rfl, rfl⟩⟩
+  · exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
+
+private def deferredWakeFenced (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := wakeWithDeferredIntent merge
+  let f := NativeDrain.reflect s.fleet 0 root .a2 1
+  { s with fleet := f, native := { s.native with
+    drain := (s.native.drain.freezeWorkers s.fleet 0 1).setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem deferredWakeFenceStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (wakeWithDeferredIntent merge) .dispatch (.drain (.fence 0 .a1)) (deferredWakeFenced merge) :=
+  .drain _ rfl (.fence _ _ 0 root .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+private def deferredCancelAuthorized (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := deferredWakeFenced merge
+  let rows := s.native.drain.rows 0
+  { s with native := { s.native with
+    drain := s.native.drain.setRows 0 { rows with startCancellation := put rows.startCancellation 4 (some 1) } } }
+
+private theorem deferredCancelAuthorizationStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (deferredWakeFenced merge) .dispatch (.drain (.authorizeStartCancellation 0 4))
+      (deferredCancelAuthorized merge) :=
+  .drain _ rfl (.authorizeStartCancellation _ _ 0 4 ⟨4, .start, .a2, 0⟩ retryTicket
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, (by intro h; cases h)⟩, rfl⟩
+    ⟨rfl, rfl, rfl⟩ rfl rfl rfl) (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
+
+private def deferredTicketEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := deferredCancelAuthorized merge
+  let drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose retryAddr .cancelled)
+  { s with fleet := NativeDrain.retireStart s.fleet 4 retryTicket, native := { s.native with drain } }
+
+private theorem deferredCancelStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (deferredCancelAuthorized merge) .daemon (.drain (.cancelStart 0 4))
+      (deferredTicketEnded merge) :=
+  .drain _ rfl (.cancelStart _ _ 0 4 ⟨4, .start, .a2, 0⟩ retryTicket
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, (by intro h; cases h)⟩, rfl⟩
+    rfl ⟨rfl, rfl, rfl⟩ rfl rfl) (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
+
+private def laterAcceptedInDrain (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := deferredTicketEnded merge
+  let w := world s
+  update s (.acceptPersonWait 0) { w with daemon := { w.daemon with
+    personWaits := put w.daemon.personWaits 0 (some 6) } }
+
+private theorem laterAcceptStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (deferredTicketEnded merge) .daemon (.fleet (label (.acceptPersonWait 0)))
+      (laterAcceptedInDrain merge) := by
+  refine lift (.acceptPersonWait _ 0 6 rfl rfl) rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, 6, laterAsk, rfl, rfl, rfl, rfl, ⟨{root with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩⟩ ?_
+  exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
+
+private theorem deferredPrefixFromBoot (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (deferredCancelAuthorized merge) := by
+  let a := ((((runningFromBoot merge).next (authoredStep merge)).next (committedStep merge)).next
+    (declaredStep merge)).next (acceptedStep merge)
+  let b := (((a.next (laterAuthorStep merge)).next (laterCommitStep merge)).next
+    (laterDeclareStep merge)).next (laterDepartureStep merge)
+  exact ((((b.next (oldAnswerWithLaterIntentStep merge)).next (deferredTicketQueueStep merge)).next
+    (wakeWithDeferredIntentStep merge)).next (deferredWakeFenceStep merge)).next (deferredCancelAuthorizationStep merge)
+
+/-- The newer ask is not registered when the woken ticket ends. The daemon
+can then accept it in the active drain, without answering the newer ask or
+handling the original answer duty. -/
+theorem deferredWaitCanBeAcceptedAfterWakeTicketEnds (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (deferredCancelAuthorized merge) ∧
+      RuleRunner.Step Original (deferredCancelAuthorized merge) .daemon (.drain (.cancelStart 0 4))
+        (deferredTicketEnded merge) ∧
+      (deferredTicketEnded merge).fleet.results 4 = some (.obsolete 0) ∧
+      (world (deferredTicketEnded merge)).daemon.personWaits 0 = none ∧
+      RuleRunner.Step Original (deferredTicketEnded merge) .daemon (.fleet (label (.acceptPersonWait 0)))
+        (laterAcceptedInDrain merge) ∧
+      RegisteredWait (laterAcceptedInDrain merge) key 6 ∧
+      (world (laterAcceptedInDrain merge)).dispatch.personAnswers 6 = none ∧
+      DutyOpen (laterAcceptedInDrain merge) key (.work 7) := by
+  exact ⟨deferredPrefixFromBoot merge, deferredCancelStep merge, rfl, rfl, laterAcceptStep merge,
+    ⟨laterAsk, rfl, rfl, rfl, rfl, {root with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩,
+    rfl, ⟨⟨key, 0, 1⟩, rfl, rfl, rfl⟩⟩
+
+#print axioms deferredWaitCanBeAcceptedAfterWakeTicketEnds
+
+private def deferredOrdinaryCovered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  markComplete (markComplete (markComplete (markComplete (markComplete (laterAcceptedInDrain merge)
+    aGrant) aStart) aExecution) aAsk) laterAddress
+
+private theorem deferredOrdinaryEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (laterAcceptedInDrain merge) (deferredOrdinaryCovered merge) := by
+  let s := laterAcceptedInDrain merge
+  let a := markComplete s aGrant
+  let b := markComplete a aStart
+  let c := markComplete b aExecution
+  let d := markComplete c aAsk
+  have first := comp s aGrant ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  have launch := comp a aStart ⟨3, .start, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+    (by intro _; exact ⟨rfl, _, _, .ended, rfl, rfl, rfl, rfl, by decide, rfl⟩)
+  have execution := comp b aExecution ⟨3, .executionGrant, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  have oldAsk := comp c aAsk ⟨5, .personAsk, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  have newAsk := comp d laterAddress ⟨6, .personAsk, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  exact .next (.next (.next (.next (.next .initial first) launch) execution) oldAsk) newAsk
+
+private def deferredCarry (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := deferredOrdinaryCovered merge
+  { s with native := { s.native with dutyDrain := s.native.dutyDrain.record 0 0 (.work 7) intent } }
+
+private theorem deferredAnswerAtFence (merge : OpaqueMerge.State) :
+    NativeDutyDrain.eligible (wakeWithDeferredIntent merge).fleet 0 (.work 7) = some answerDebt :=
+  NativeDutyDrain.eligibleOfSource rfl rfl ⟨root, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+
+private theorem deferredAnswerAtCarry (merge : OpaqueMerge.State) :
+    NativeDutyDrain.eligible (deferredOrdinaryCovered merge).fleet 0 (.work 7) = some answerDebt :=
+  NativeDutyDrain.eligibleOfSource rfl rfl ⟨{root with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+
+private theorem deferredCarryStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (deferredOrdinaryCovered merge) .dispatch (.dutyDrain 0 0 (.work 7) intent)
+      (deferredCarry merge) := by
+  have frozen : (deferredOrdinaryCovered merge).native.dutyDrain.snapshots (0, 0, .work 7) = some answerDebt := by
+    change (NativeDutyDrain.eligible (wakeWithDeferredIntent merge).fleet 0 (.work 7)).orElse (fun _ => none) = _
+    rw [deferredAnswerAtFence]
+    rfl
+  exact .dutyDrain _ _ _ _ _ ⟨rfl, (by intro h; cases h), rfl, rfl, .a1, rfl, Or.inl ⟨rfl,
+    .carry answerDebt answerDebt ((NativeDutyDrain.State.frozenCut rfl).trans frozen)
+    (deferredAnswerAtCarry merge) ⟨rfl, rfl, rfl, fun _ h => h⟩⟩⟩
+
+private theorem onlyDeferredAddress (merge : OpaqueMerge.State) (a : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
+    (stored : ((deferredCarry merge).native.drain.rows 0).effects a = some effect) :
+    a ∈ [aGrant, aStart, aExecution, aAsk, laterAddress, retryAddr] := by
+  obtain ⟨kind, id⟩ := a
+  cases kind <;> try cases stored
+  case admissionGrant gen =>
+    cases gen <;> rcases id with _ | _ | _ | _ | _ | _ | _ | id <;>
+      first | decide | cases stored
+  case start =>
+    rcases id with _ | _ | _ | _ | _ | _ | _ | id <;> first | decide | cases stored
+  case executionGrant =>
+    rcases id with _ | _ | _ | _ | _ | _ | _ | id <;> first | decide | cases stored
+  case personAsk =>
+    rcases id with _ | _ | _ | _ | _ | _ | _ | id <;> first | decide | cases stored
+
+private theorem deferredEffectsCovered (merge : OpaqueMerge.State) :
+    (deferredCarry merge).native.drain.coveredAtSwitch (deferredCarry merge).fleet 0 2 := by
+  apply (deferredCarry merge).native.drain.coveredAtSwitchOfNoneHeld (workers := by intro _ impossible; cases impossible)
+  · intro addr effect found
+    have member := onlyDeferredAddress merge addr effect found
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.cancelled, rfl⟩
+  · intro id
+    rintro ⟨res, held, exactId, _, _, _, pending, _⟩
+    change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at held
+    have same := List.mem_singleton.mp held
+    subst res
+    change 3 = id at exactId
+    subst id
+    cases pending
+
+private theorem deferredCarryKeepsFleet (merge : OpaqueMerge.State) :
+    (deferredCarry merge).fleet = (deferredOrdinaryCovered merge).fleet :=
+  writeDutyDrainKeepsFleet _ _
+
+private theorem deferredProposal (merge : OpaqueMerge.State) :
+    (deferredCarry merge).native.dutyDrain.proposals (0, 0, .work 7) = some intent := rfl
+
+private theorem deferredNoFinal (merge : OpaqueMerge.State) :
+    (deferredCarry merge).native.dutyDrain.dispositions (0, 0, .work 7) = none := rfl
+
+private theorem deferredNotDecided (merge : OpaqueMerge.State) :
+    (world (deferredCarry merge)).dispatch.decided 7 = none := rfl
+
+private theorem deferredNotInvalidated (merge : OpaqueMerge.State) :
+    ¬ ∃ after, (world (deferredCarry merge)).dispatch.issues 0 = some after ∧
+      (key ≠ after.key 0 ∨ after.closed = some key ∨ ∃ stop, after.stopped = some stop ∧ stop.stopped = key) := by
+  rintro ⟨after, stored, invalid⟩
+  have same : ({root with modeEpoch := 1} : Issue) = after := Option.some.inj stored
+  subst after
+  rcases invalid with bad | bad | ⟨_, bad, _⟩
+  · exact bad rfl
+  · cases bad
+  · cases bad
+
+section
+attribute [local irreducible] deferredCarry deferredOrdinaryCovered
+
+private theorem deferredResolvedAnswer (merge : OpaqueMerge.State) :
+    (deferredCarry merge).native.dutyDrain.resolve (deferredCarry merge).fleet 0 0 (.work 7) = some intent := by
+  have eligible : NativeDutyDrain.eligible (deferredCarry merge).fleet 0 (.work 7) = some answerDebt := by
+    rw [deferredCarryKeepsFleet]
+    exact deferredAnswerAtCarry merge
+  exact resolvesWorkCarry _ _ (deferredNoFinal merge) (deferredProposal merge) (deferredNotDecided merge)
+    (deferredNotInvalidated merge) eligible
+
+end
+
+private theorem deferredFrozenSource (merge : OpaqueMerge.State) (duty : NativeDuties.Duty)
+    (debt : NativeDutyDrain.Debt)
+    (stored : (deferredCarry merge).native.dutyDrain.cut (deferredCarry merge).fleet 0 .a2 0 duty = some debt) :
+    NativeDutyDrain.eligible (wakeWithDeferredIntent merge).fleet 0 duty = some debt := by
+  have notGrowing : (deferredCarry merge).native.dutyDrain.growingCuts (0, 0) = none := rfl
+  rw [NativeDutyDrain.State.frozenCut notGrowing] at stored
+  change (NativeDutyDrain.eligible (wakeWithDeferredIntent merge).fleet 0 duty).orElse (fun _ => none) = _ at stored
+  simpa using stored
+
+private theorem deferredCutSupport (merge : OpaqueMerge.State) (duty : NativeDuties.Duty)
+    (debt : NativeDutyDrain.Debt)
+    (stored : (deferredCarry merge).native.dutyDrain.cut (deferredCarry merge).fleet 0 .a2 0 duty = some debt) :
+    duty = .work 7 := by
+  have source := (NativeDutyDrain.eligibleSource (deferredFrozenSource merge duty debt stored)).1
+  cases duty with
+  | work id =>
+    by_cases exactId : id = 7
+    · subst id
+      rfl
+    · change ((put (fun _ => none) 7 (some (⟨key, 0, 1⟩ : OwedRecord)) id).map _) = some debt at source
+      simp [put, exactId] at source
+  | refusal id => cases source
+  | parent id => cases source
+
+private theorem deferredDutyCovered (merge : OpaqueMerge.State) :
+    (deferredCarry merge).native.dutyDrain.covered (deferredCarry merge).fleet 0 .a2 0 := by
+  have ready : ((deferredCarry merge).native.dutyDrain.resolve (deferredCarry merge).fleet 0 0 (.work 7)).isSome := by
+    rw [deferredResolvedAnswer]
+    rfl
+  constructor
+  · intro duty debt stored
+    obtain rfl := deferredCutSupport merge duty debt stored
+    exact ready
+  · intro duty record known
+    by_cases same : duty = .work 7
+    · subst duty
+      exact ready
+    · have different : ((0, 0, duty) : NativeDutyDrain.Address) ≠ (0, 0, .work 7) :=
+        fun bad => same (congrArg (fun a : NativeDutyDrain.Address => a.2.2) bad)
+      change put (fun _ => none) (0, 0, NativeDuties.Duty.work 7) (some intent) (0, 0, duty) =
+        some record at known
+      simp [put, different] at known
+
+private def deferredAborted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := deferredCarry merge
+  let f := NativeDrain.reflect s.fleet 0 {root with modeEpoch := 1} .a2 2
+  let d := (s.native.drain.handoverGrants s.fleet 0 .a2 2).setControl 0 { phase := .active .a2, epoch := 2 }
+  { s with
+    fleet := f
+    native := { s.native with
+      drain := d
+      dutyDrain := Original.afterNativeDutyDrain s 0 f (.abortSwitch 0 1) } }
+
+private theorem deferredAbortStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (deferredCarry merge) .dispatch (.drain (.abortSwitch 0 1)) (deferredAborted merge) :=
+  .drain _ rfl (.abortSwitch _ _ 0 {root with modeEpoch := 1} .a2 .a1 1 rfl (by intro h; cases h)
+    rfl rfl rfl (deferredEffectsCovered merge)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr (deferredDutyCovered merge)))
+
+/-- After a real post-wake ticket cancellation, Dispatch aborts its drain
+with the original open answer and exact slot intact. The later unanswered
+registration was accepted between the ticket result and the abort. -/
+theorem abortCanReturnToDeferredUnansweredWait (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (deferredCancelAuthorized merge) ∧
+      RuleRunner.Step Original (deferredCancelAuthorized merge) .daemon (.drain (.cancelStart 0 4))
+        (deferredTicketEnded merge) ∧
+      (world (deferredTicketEnded merge)).daemon.personWaits 0 = none ∧
+      (world (deferredTicketEnded merge)).agents.personWaitIntents 0 = some 6 ∧
+      (world (deferredTicketEnded merge)).dispatch.personAsks 6 = some laterAsk ∧
+      RuleRunner.Step Original (deferredTicketEnded merge) .daemon (.fleet (label (.acceptPersonWait 0)))
+        (laterAcceptedInDrain merge) ∧
+      RuleRunner.Path Original (laterAcceptedInDrain merge) (deferredCarry merge) ∧
+      RuleRunner.Step Original (deferredCarry merge) .dispatch (.drain (.abortSwitch 0 1)) (deferredAborted merge) ∧
+      RegisteredWait (deferredAborted merge) key 6 ∧
+      (world (deferredAborted merge)).dispatch.personAnswers 6 = none ∧
+      (fleet (deferredAborted merge)).occupied = (fleet (deferredTicketEnded merge)).occupied ∧
+      CutoverRunAt (deferredAborted merge) key 2 ⟨3, key, ⟨1, 0⟩, .needsGrant⟩ ∧
+      ((deferredAborted merge).native.drain.ledger (timed (deferredAborted merge)) 0).phase = .active .a2 ∧
+      ((deferredAborted merge).native.drain.ledger (timed (deferredAborted merge)) 0).epoch = 2 ∧
+      DutyOpen (deferredAborted merge) key (.work 7) ∧
+      (world (deferredAborted merge)).dispatch.obligations 7 = some ⟨key, 0, 1⟩ ∧
+      (deferredAborted merge).native.duties.sources 7 = some (.answer 5, key) ∧
+      ¬ ArchitectOwed (deferredAborted merge) key ∧
+      (∀ id, ¬ (world (deferredAborted merge)).currentArchitect key id) := by
+  refine ⟨deferredPrefixFromBoot merge, deferredCancelStep merge, rfl, rfl, rfl, laterAcceptStep merge,
+    (deferredOrdinaryEdges merge).next (deferredCarryStep merge), deferredAbortStep merge,
+    ⟨laterAsk, rfl, rfl, rfl, rfl, {root with modeEpoch := 2}, rfl, rfl, Or.inl rfl⟩,
+    rfl, rfl, ⟨⟨{root with modeEpoch := 2}, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl,
+    ⟨_, rfl, rfl, rfl⟩, rfl, rfl, ?_, ?_⟩
+  · rintro ⟨⟨_, _, _, _, _, _, _, noWait, _⟩, _, _⟩
+    exact noWait ⟨6, laterAsk, rfl, rfl, rfl, rfl⟩
+  · rintro id ⟨_, running⟩
+    by_cases replacement : id = 4
+    · subst id; cases running
+    · by_cases original : id = 3
+      · subst id; cases running
+      · change put (put (put (put (put ((fun _ => none) : Nat → Option Attempt)
+          3 (some ⟨key, .architect, .pending⟩)) 3 (some ⟨key, .architect, .running⟩))
+          3 (some ⟨key, .architect, .ended⟩)) 4 (some ⟨key, .architect, .pending⟩))
+          4 (some ⟨key, .architect, .ended⟩) id = some ⟨key, .architect, .running⟩ at running
+        simp [put, replacement, original] at running
+
+#print axioms abortCanReturnToDeferredUnansweredWait
+
+end DeferredAbortControl
+
 end
 end Engine.V7.Contracts.Proofs.R9
