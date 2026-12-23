@@ -631,9 +631,6 @@ func stashReflog(git func(args ...string) (string, error)) ([]string, error) {
 // rev-list --no-walk --ignore-missing` prints each named commit and skips a name Git does not hold,
 // where the walks ReadWork and ReadAllWork make would fail on it (`fatal: bad object`): a clone
 // lacks a merged head its fetch found on no branch, as mergedAncestry says. An object that is no
-// commit prints nothing either, so the walk is handed commits alone. Git reads a full object id of
-// the repository's format as that object before any ref, so here and in the walk a head named bare
-// is its commit, whatever ref a role named with its id.
 func heldHeads(git func(args ...string) (string, error), mergedHeads []string) ([]string, error) {
 	if len(mergedHeads) == 0 {
 		return nil, nil

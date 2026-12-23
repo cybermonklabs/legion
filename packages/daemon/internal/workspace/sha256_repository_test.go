@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// objectFormats are the object formats a repository Legion works can be in, one subtest each.
-// Legion is told neither: each step reads it from the repository.
 var objectFormats = []string{"sha1", "sha256"}
 
-// formatOrigin is a bare repository in one object format standing in for GitHub: remote, whose
-// default branch, main, holds head, one commit pushed from work, a work tree of the same format.
 type formatOrigin struct {
 	t      *testing.T
 	format string
@@ -26,7 +22,6 @@ type formatOrigin struct {
 	head   string
 }
 
-// newFormatOrigin makes a formatOrigin of format, its one commit adding README.md.
 func newFormatOrigin(t *testing.T, format string) *formatOrigin {
 	t.Helper()
 	root := t.TempDir()
@@ -39,8 +34,6 @@ func newFormatOrigin(t *testing.T, format string) *formatOrigin {
 	return o
 }
 
-// commit writes content to file in the work tree, commits it on main and pushes main to the
-// remote, and answers the commit's id.
 func (o *formatOrigin) commit(file, content string) string {
 	o.t.Helper()
 	setup := fixturegit.Runner{TB: o.t, Env: setupEnvironment()}
@@ -53,14 +46,11 @@ func (o *formatOrigin) commit(file, content string) string {
 	return setup.Run(o.work, "git", "rev-parse", "HEAD")
 }
 
-// runner is a recordingRunner whose GitHub is the origin.
 func (o *formatOrigin) runner() *recordingRunner {
 	o.t.Helper()
 	return &recordingRunner{t: o.t, remote: o.remote, timeout: testTimeout, tools: testTools(o.t)}
 }
 
-// requireCloneOf fails unless the shared clone is in the origin's object format, holds origin's
-// main at the origin's head, and jj names that head as main@origin.
 func (o *formatOrigin) requireCloneOf(clone string) {
 	o.t.Helper()
 	if format := runSetup(o.t, clone, "git", "rev-parse", "--show-object-format"); strings.TrimSpace(format) != o.format {
@@ -74,8 +64,6 @@ func (o *formatOrigin) requireCloneOf(clone string) {
 	}
 }
 
-// reviewRun is the runner and the git a review read starts: the compiled git, under the fixtures'
-// environment.
 func reviewRun(t *testing.T) (Runner, string) {
 	t.Helper()
 	git := fixturegit.CompiledGit(t)

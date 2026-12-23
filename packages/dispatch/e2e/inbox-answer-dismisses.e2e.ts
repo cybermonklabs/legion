@@ -540,8 +540,6 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await selectWithKeys(page, first);
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
-    // Both seeded asks offer Ship, so `ship` names the answered ask's own card: another ask the
-    // pane still shows would hold a Ship option too.
     const ship = pane.getByTestId(`ask-${first}`).getByRole("radio", { name: "Ship" });
     // `l` focuses the column at once, and the column draws the row from a read of that row alone,
     // which can answer after the focus moved: a Tab before it passes a column that holds no form

@@ -22,7 +22,6 @@ import (
 )
 
 // deployCommit is the commit a deploy of the run runID at head records: head where it is a whole
-// commit (commitid.Valid), else the run id in hexadecimal, padded to 40.
 func deployCommit(head string, runID int64) string {
 	if commitid.Valid(head) {
 		return head

@@ -503,11 +503,6 @@ func ciRunNumberRows(column string) func() []storetest.CheckRow {
 	}
 }
 
-// commitIDRows are values of column, a stored commit, for the checks commitid.Valid mirrors, each
-// answered by it: lower-case hex of every length from 0 to commitIDProbeDigits, and ids of the
-// lengths it takes in other cases and characters, among them the two empty trees, written out
-// here. No row is read from commitid's table, so a length the table drops or gains is probed all
-// the same.
 func commitIDRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
 		const commitIDProbeDigits = 130

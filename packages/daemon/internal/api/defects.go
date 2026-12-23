@@ -73,8 +73,6 @@ func defectCheckInvalid(check string) string {
 // The route refuses what it can judge from the body alone, before anything is recorded: a blank
 // defect (DEFECT_TEXT_REQUIRED), one Dispatch would refuse in a message, by the rule a backward
 // move's reason is held to (DEFECT_TEXT_TOO_LONG, DEFECT_TEXT_DECISION_BLOCK), a head that is no
-// whole commit id of either format (commitid.Valid, DEFECT_HEAD_REQUIRED), and a check that is no
-// block id (DEFECT_CHECK_INVALID).
 // The controller reports nothing, and a phase worker reports only on its own issue
 // (DEFECT_CALLER_NOT_ALLOWED). Who may report and when is judged under the fact lock
 // (DEFECT_BEFORE_LAST_STEP, DEFECT_CALLER_NOT_ALLOWED, DEFECT_ISSUE_CLOSED, TREE_LINGERING).

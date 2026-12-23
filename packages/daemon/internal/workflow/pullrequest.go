@@ -645,14 +645,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the
 // review round (reaskRound). It records nothing for a push whose After is GitHub's zero commit
-// (commitid.Zero): that is GitHub's deletion of the branch, which names no code. intake's
-// decodePush makes no fact of a deletion, and this test holds for a Push from any other source
-// too. It records nothing for a push to a pull request recorded merged either, since the merge has
-// landed: a push after it is not code that merged, and once the merge named its head that head is
-// final (merged). The limit is a merge that names no head, which no source sends in this release
-// (intake's decodePullRequest and daemon's mergeQueueRead both name it): a push made before such a
-// merge but delivered after it is not recorded, so it does not take back an approval of the head
-// the record holds, although it may be the code that merged.
 //
 // A push to a branch that is no issue's (claim.BranchIssue) is the push of a linked pull request's
 // head (intake's decodePush), and that branch can be the base of other pull requests as well: a

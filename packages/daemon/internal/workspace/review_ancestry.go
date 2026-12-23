@@ -622,12 +622,6 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 	return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
 }
 
-// reviewCommitParents is the parents of the verified commit oid, an object of format, as Git reads
-// them from its object (parse_commit_buffer in Git's commit.c): the "parent <id>" lines that
-// directly follow its first line, "tree <id>", each id a full one of format. Git takes no "parent"
-// header that follows another header, and nor does this. A commit Git refuses to parse, whose first
-// line is no tree or whose parent line names no full ID or ends the commit, is refused. Git reads an
-// ID's hex digits in either case, and each parent is answered in lower case.
 func reviewCommitParents(format commitid.Format, oid string, body []byte) ([]string, error) {
 	treeLine, parentLine := len("tree ")+format.HexLength()+1, len("parent ")+format.HexLength()+1
 	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(body[len("tree "):treeLine-1]) {
@@ -645,7 +639,6 @@ func reviewCommitParents(format commitid.Format, oid string, body []byte) ([]str
 	return parents, nil
 }
 
-// reviewHexID is whether digits are some hex digits, of either case.
 func reviewHexID(digits []byte) bool {
 	for _, digit := range digits {
 		if !('0' <= digit && digit <= '9' || 'a' <= digit && digit <= 'f' || 'A' <= digit && digit <= 'F') {

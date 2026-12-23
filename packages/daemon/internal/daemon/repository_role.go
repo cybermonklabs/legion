@@ -120,11 +120,6 @@ const roleFileRecheckWait = 3 * time.Second
 // branch's first read on: commit is the commit the branch stands at as a read of its head or a push
 // that followed one last named it, "" for none, and at is when that was; newest is the commit the
 // newest push applied to the branch left it at, "" before any (GitHub's zero commit, commitid.Zero,
-// for a deletion), and heard when it came; past holds the commits the roleBranchPushMemory latest
-// pushes heard moved the branch from, oldest first, so a push redelivered after later ones, which
-// moved the branch to one of them, is never taken as the newest. Since a read of the head is
-// learned only where it names newest, or roleFileHeadTrust after heard (trusts), neither a read
-// GitHub answers from before a push nor one a push came during teaches the daemon a commit.
 type roleBranchHead struct {
 	commit string
 	at     time.Time

@@ -33,9 +33,6 @@ type parentHistory struct {
 // or a tree that Git sends when asked for its id, regardless of the filter.
 // A pushed commit reached only by a missing tag is still read by the rules.
 // The walk can use tips already in the clone even if the fetch fails. The caller owns scratch removal.
-// The clone's object format is asked only once the lookup has found a public parent: the parent's
-// read and its scratch repository are SHA-1's, and a clone of any format with no public parent,
-// whose push reads nothing of one, writes no failure of the read.
 func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p parentHistory) {
 	p.consequence = "only the destination's tips count as held"
 	url, err := g.publicParentURL(ctx, slug)

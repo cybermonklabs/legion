@@ -477,7 +477,6 @@ type guardedWorkspace struct {
 // `.jj/workspace-config.toml` beside `.jj/workspace-config-id`, and its repository's
 // `config.toml` beside `config-id`. Removing the legacy file leaves jj to open an empty
 // configuration of its own, never one a tree agent wrote. The worker image's jj is 0.46; the tmux
-// daemon refuses a host jj older than 0.44 (internal/daemon's resolveTools).
 //
 // A workspace with no `.jj` is refused when requireJJ and clone are set: it was provisioned with
 // one, and without it a jj command lacking -R walks up to an ancestor holding a `.jj`

@@ -38,7 +38,6 @@
 # DISPATCH_TEST_CI_RECONCILE_INTERVAL), where a deployment runs it every five minutes. No setting
 # and no hook touches the settler, the delivery intake or the record watch.
 #
-# Run it from a checkout on a Linux host with go, awk, python3, git, tmux and jj 0.44 or later (the
 # daemon's boot refuses to start without them), with libpq for the DSN's check, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     LEGION_OMP_PATH=/path/to/omp [LEGION_E2E_NATS_BIN=<nats-server>] \

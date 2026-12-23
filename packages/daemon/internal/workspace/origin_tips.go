@@ -85,12 +85,6 @@ func NewOriginTips(origin GitOrigin, ca []byte, token func(ctx context.Context, 
 	}, nil
 }
 
-// advertisedFormat reads origin's protocol v2 capability advertisement for the repository at url
-// and answers the name of the object format it advertises, or "" where it advertises none, as a
-// SHA-1 server may. upload-pack refuses an ls-refs request that names no format of a repository
-// stored in any format but SHA-1 ("mismatched object format"), and GitHub then answers 200 with an
-// empty body, so the read must know the format before it asks. An advertisement that is not
-// version 2, or that names a format commitid does not hold, is an error.
 func advertisedFormat(ctx context.Context, client *http.Client, url, token string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/info/refs?service=git-upload-pack", nil)
 	if err != nil {
@@ -101,8 +95,6 @@ func advertisedFormat(ctx context.Context, client *http.Client, url, token strin
 		if err != nil {
 			return "", err
 		}
-		// GitHub opens the advertisement with smart HTTP's service line and its flush
-		// (gitprotocol-http); git http-backend leaves both out under version 2.
 		if line == "# service=git-upload-pack" {
 			_, flush, err := readPktLine(reader)
 			if err != nil {
@@ -137,9 +129,6 @@ func advertisedFormat(ctx context.Context, client *http.Client, url, token strin
 	})
 }
 
-// lsRefsRequest is the body of the ls-refs request: the command, the object format where origin
-// advertised one, the delimiter, and the command's arguments, `peel` for an annotated tag's commit
-// and the two prefixes of a branch and a tag, then the flush.
 func lsRefsRequest(format string) string {
 	request := pktLine("command=ls-refs\n")
 	if format != "" {
@@ -148,8 +137,6 @@ func lsRefsRequest(format string) string {
 	return request + "0001" + pktLine("peel\n") + pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") + "0000"
 }
 
-// lsRefs posts the ls-refs request in format to url with token and answers the commit of every ref
-// origin lists (lsRefsAnswer).
 func lsRefs(ctx context.Context, client *http.Client, url, token, format string) (map[string]bool, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(lsRefsRequest(format)))
 	if err != nil {
@@ -160,9 +147,6 @@ func lsRefs(ctx context.Context, client *http.Client, url, token, format string)
 	return askOrigin(client, request, token, lsRefsAnswer)
 }
 
-// askOrigin makes request of origin in git protocol version 2, with token presented over Basic auth
-// as GitHub's x-access-token, and reads its answer with read, bounded at originTipsAnswerBytes. A
-// status other than 200 is an error.
 func askOrigin[T any](client *http.Client, request *http.Request, token string, read func(*bufio.Reader) (T, error)) (T, error) {
 	var none T
 	request.Header.Set("Git-Protocol", "version=2")
@@ -219,8 +203,6 @@ func lsRefsAnswer(reader *bufio.Reader) (map[string]bool, error) {
 
 // readPktLine reads one pkt-line: four hexadecimal digits of length, which counts themselves, then
 // the payload. It answers the payload, or flush for 0000; any other length under 4 (a delimiter or
-// a response end) has no place in a capability advertisement or an ls-refs answer and is an error,
-// and so is an answer that ends before a line does.
 func readPktLine(reader *bufio.Reader) (string, bool, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(reader, header[:]); err != nil {

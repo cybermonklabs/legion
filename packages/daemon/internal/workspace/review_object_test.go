@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// sha1Format is the object format of the review fixtures' repositories, git's default.
 var sha1Format, _ = commitid.FormatNamed("sha1")
 
 // reviewFixture is an issue workspace whose shared clone holds the commits a test makes.

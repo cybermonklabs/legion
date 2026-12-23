@@ -209,7 +209,6 @@ func newRemote(t *testing.T) string {
 	return newRemoteIn(t, "sha1")
 }
 
-// newRemoteIn is newRemote in the object format git's --object-format calls format.
 func newRemoteIn(t *testing.T, format string) string {
 	t.Helper()
 	root := t.TempDir()

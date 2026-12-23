@@ -148,8 +148,6 @@ func isReviewFileMode(mode string) bool {
 	return false
 }
 
-// nextReviewEntry is the first entry of tree, a tree object of format, and the entries after it:
-// `<mode> <path>\0` and the entry's object ID, as many bytes as an ID of format holds.
 func nextReviewEntry(format commitid.Format, tree []byte) (path, mode, oid, rest []byte, err error) {
 	idBytes := format.Size()
 	header, rest, ok := bytes.Cut(tree, []byte{0})

@@ -42,8 +42,6 @@ func newBranchFixture(t *testing.T) *branchFixture {
 	return newBranchFixtureOfFormat(t, "sha1")
 }
 
-// newBranchFixtureOfFormat is newBranchFixture with the remote and the seed in the object format
-// named by format; the clone takes it from the remote, and the workspace from the clone.
 func newBranchFixtureOfFormat(t *testing.T, format string) *branchFixture {
 	t.Helper()
 	root := t.TempDir()

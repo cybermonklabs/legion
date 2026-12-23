@@ -3708,7 +3708,6 @@ export function legionHandoffReportRules(
  * (`HANDOFF_REPORT_UNEXPECTED`). A completion sent again at the same key with another report is
  * refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
  * `DISPATCH_WRITE_FAILED`, which the same completion sent again cures. `commit` on such a
- * completion is the head the report names (`head`, the full lower-case commit id the work the
  * report covers was done against), which is what a completion of an earlier phase entry is taken
  * at. The plugin refuses the implementer's completion before it goes when its `implement` report
  * names no head, when the commit its task's working copy stands on (`@-`, in the directory the

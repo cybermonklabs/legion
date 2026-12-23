@@ -276,10 +276,6 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 	respond(w, struct{}{})
 }
 
-// deleteStagingRefs deletes each of req's refs the origin holds. It reads them first, which needs
-// no clone, and the push that deletes them runs in the clone, made where it has none in the object
-// format of the ids the origin answered (createFor): a push names its refs in its repository's
-// format, and a request to delete names no commit.
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
 	if err := r.makeDirs(); err != nil {
 		return err

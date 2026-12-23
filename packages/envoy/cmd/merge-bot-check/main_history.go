@@ -120,7 +120,6 @@ func historyIndex(history []mainCommit) map[string]int {
 
 // forced is whether update moved main to a commit on history from a commit not below it there, as a
 // force push does: which commits it brought depends on its merge base (arrivals). The update that
-// created main came from the zero commit (commitid.Zero), and is not forced.
 func forced(at map[string]int, update mainUpdate) bool {
 	i, found := at[update.After]
 	j, below := at[update.Before]

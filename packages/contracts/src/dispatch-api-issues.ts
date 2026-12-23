@@ -499,8 +499,6 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  **check's** issue by the system actor `dispatch-check-states` each time that state changes. The
  *  head is open, or one an open pull request has left (a former head, which keeps its states while
  *  that pull request is open, since its tester may have tested it); `head` is its full commit id
- *  as GitHub names it, in either object format Legion works (`COMMIT_ID`), and `pull_requests`
- *  names the open pull requests at the head, or that were at it.
  *  `checks` is the head's whole set of checks. In the set form `check`, `check_version` and
  *  `state` are null: it tells a head's set of checks where no check's own event tells it (a head
  *  with no check, a check removed). `check_artifact_id` is null where the issue has no

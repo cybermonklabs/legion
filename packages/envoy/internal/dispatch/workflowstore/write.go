@@ -31,7 +31,6 @@ import (
 // 128 characters (contracts.StepAgentTextPattern), since `dispatch steps` joins a record's fields
 // with spaces. So are the set model and each model of the answers. An experiment and its variant
 // are a name the daemon's settings declare, under the daemon's rule for those names. A commit is a
-// whole commit id, as a check result's (commitid.Valid, commitRule).
 var (
 	taskForm = regexp.MustCompile(contracts.StepTaskPattern)
 	roleForm = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)

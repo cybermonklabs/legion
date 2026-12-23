@@ -26,7 +26,6 @@
 # The fourth and fifth are driven on the daemon's clock. The planner's task is pending at boot
 # and each of the other two panes answers its own warm-up task before its provider is armed.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.44 or later (the daemon's boot refuses
 # to start without them), awk, bash, tar, bun and python3, as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

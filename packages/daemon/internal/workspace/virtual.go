@@ -186,10 +186,6 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if err != nil {
 		return "", err
 	}
-	// The mount names its commit to vwsd in a SHA-1 commit's 20 bytes (vws-mount below), and
-	// virtualClone's staging repository is SHA-1, git's default, so a repository in another object
-	// format gets the ordinary checkout, which takes the format its listing gives, before anything
-	// fetches into the staging repository.
 	if fetch.format != commitid.SHA1 {
 		return "the repository's objects are " + fetch.format.Name() + ", and a virtual mount takes a SHA-1 commit alone", nil
 	}

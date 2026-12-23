@@ -3017,9 +3017,6 @@ test("a review assignment refuses an empty field, a head that is no full commit 
   expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
 });
 
-// A pull request of a SHA-256 repository has a head of 64 digits, which an assignment names as
-// the full commit ID it is, beside a SHA-1 repository's 40. A head one digit short of that format
-// or one past it is no full commit ID.
 test("a review assignment takes a SHA-256 head of 64 digits and refuses 63 or 65", () => {
   const head = "51de000000000000000000000000000000000000000000000000000000000046";
   const request = {

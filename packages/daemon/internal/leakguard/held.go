@@ -112,11 +112,6 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 }
 
 // advertisedIDs takes distinct full object ids from ls-remote, in the order Git printed them.
-// A line whose first field is no full object id of a format Legion works (commitid.Valid) holds
-// nothing: a revision name, a revision expression, a sha in capitals or a shorter one. The check
-// cannot tell the formats apart, and commitTips's echo comparison keeps an id of the other
-// format's length out of the exclusions. byBranch marks whether at least one branch (a ref under
-// refs/heads/) names each id, even if a tag also names it.
 func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	byBranch = map[string]bool{}
 	for line := range strings.Lines(out) {

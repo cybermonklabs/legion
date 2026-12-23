@@ -74,7 +74,6 @@
 #     testing without changing its branch or plan, and fresh testing, review and acceptance at the
 #     new head allow the merger to start.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.44 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/owner-steps.sh

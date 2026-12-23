@@ -64,8 +64,6 @@ type verifiedHistory struct {
 }
 
 // check is why v, read back from verifiedHistoryFile, is not a record keepVerified writes, or nil
-// when it is: the hash size of an object format (commitid.FormatOfSize), a "sha256:" digest of 64
-// hex digits, each tip an object name of that format, and each pack "<pack name> <its checksum>".
 func (v verifiedHistory) check() error {
 	hexOf := func(text string, digits int) bool {
 		return len(text) == digits && strings.Trim(text, "0123456789abcdef") == ""
@@ -359,7 +357,6 @@ func refNames(gitDir string) ([]string, error) {
 // (historyCheckPrefix), a bare repository of exactly the files /tar streams of the clone (walk):
 // each ref, HEAD and packed-refs copied, and each pack and index linked, since a pack never
 // changes once written. It answers that directory, which the caller removes, and the repository in
-// it, in the object format whose names are hashSize bytes long.
 func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, string, error) {
 	format, ok := commitid.FormatOfSize(hashSize)
 	if !ok {

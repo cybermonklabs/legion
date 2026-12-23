@@ -25,8 +25,6 @@ import (
 )
 
 // The repository the snippet tests read, the commit its main branch names, a commit the link
-// names itself and one of a SHA-256 repository's 64 digits, the commit the branches whose names
-// hold a / name, and the commit of the tag v1.
 const (
 	snippetRepository = "acme/widgets"
 	snippetBranchHead = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
@@ -208,7 +206,6 @@ type snippetRig struct {
 }
 
 // newSnippetRig builds the rig, its GitHub holding acme/widgets's main branch at snippetBranchHead
-// and the file main.go, of 30 lines, at that commit, snippetCommit and snippetCommit256; the branch
 // feature/snippets, whose name holds a /, at snippetSlashHead with main.go; and the tag v1 at
 // snippetTagHead, which holds no fix/main.go, beside the branch v1/fix at snippetSlashHead.
 func newSnippetRig(t *testing.T) *snippetRig {

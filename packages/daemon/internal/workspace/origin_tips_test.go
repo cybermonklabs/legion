@@ -21,8 +21,6 @@ import (
 // acme/widgets would be.
 const originTipsToken = "ghs_origin_tips"
 
-// versionTwo is a protocol v2 capability advertisement that names no object format, as GitHub opens
-// it: the smart HTTP service line and its flush, then version 2 and the capabilities.
 var versionTwo = pktLine("# service=git-upload-pack\n") + "0000" + pktLine("version 2\n") + pktLine("ls-refs=unborn\n") + "0000"
 
 // The read of origin's tips names every commit a branch or a tag of the repository names at origin
@@ -35,11 +33,8 @@ var versionTwo = pktLine("# service=git-upload-pack\n") + "0000" + pktLine("vers
 func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		format string
-		// digits is the length of a full commit id in the format.
-		digits int
-		// emptyTree is git's empty tree in the format, which git holds without an object, so the
-		// origin needs no work tree: main is a root commit, and each other commit a child of it.
+		format    string
+		digits    int
 		emptyTree string
 	}{
 		{format: "sha1", digits: 40, emptyTree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904"},
@@ -112,9 +107,6 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 	token := func(value string) func(context.Context, ghrepo.Repository) (string, error) {
 		return func(context.Context, ghrepo.Repository) (string, error) { return value, nil }
 	}
-	// advertised is an origin that answers the capability advertisement with advertisement and
-	// ls-refs with status and body, its certificate the one every httptest TLS server presents,
-	// trusted.
 	advertised := func(advertisement string, status int, body string) (GitOrigin, []byte) {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {

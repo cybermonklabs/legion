@@ -444,7 +444,6 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 		_ = rolefile.RemoveTree(staging)
 	}()
 	deadline := request.Clock.Now().Add(request.bound())
-	// The staging directory is not yet a repository: git lists a remote from it as from none.
 	if listing == nil {
 		listed, err := remoteRefs(ctx, run, request, staging, held, deadline)
 		if err != nil {
@@ -471,12 +470,6 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	return credential.remove()
 }
 
-// cacheInListedFormat is whether the cache clone gitDir is in the object format of GitHub's
-// listing (remoteListing.Format), as git reports its own (`git rev-parse --show-object-format`).
-// One in another format is removed as a cache clone Fetch did not write is (removeForeignCache),
-// for Fetch to fill afresh in the listing's: a fetch into it would stop at git's refusal. A listing
-// of no format, an empty repository's, keeps the cache: the fill then fails at fetchDefaultBranch,
-// since such a listing names no default branch.
 func cacheInListedFormat(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing) (bool, error) {
 	format, ok := listing.Format()
 	if !ok {
@@ -493,11 +486,6 @@ func cacheInListedFormat(ctx context.Context, run Runner, request FetchRequest, 
 	return false, removeForeignCache(gitDir, request.Repo.String(), fmt.Sprintf("its object format is %s, and GitHub's is %s", current, format.Name()), request.Log)
 }
 
-// fetchDefaultBranch fetches the branch GitHub's HEAD names in listing alone into the bare
-// repository gitDir (cacheFetchInto), under the one-shot credential held, with Fetch's retries,
-// before deadline, and answers the branch's ref. With sweep set, each retry first removes the
-// locks and partial packs a failed attempt left in gitDir, so it starts from the repository as the
-// first attempt found it: the first fill's temporary sibling.
 func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing, held *fetchCredential, deadline time.Time, sweep bool) (string, error) {
 	target := listing.Head
 	if target == "" {
@@ -529,10 +517,6 @@ func cacheFetchInto(gitDir, url, target string) gitHubTransfer {
 	}
 }
 
-// remoteRefs is GitHub's listing of its HEAD and of every ref matching patterns
-// (`git ls-remote --symref <url> HEAD <patterns…>`, parseRemoteListing), run as a transfer under
-// the fetch's credential, retries and deadline. A HEAD that names anything but a branch is the
-// fetch's failure.
 func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (remoteListing, error) {
 	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", request.Origin.URL(request.Repo), "HEAD"}, patterns)
 	result, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "ls-remote", argv: argv, dir: gitDir}, held, deadline)
@@ -549,19 +533,12 @@ func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir st
 	return listing, nil
 }
 
-// remoteListing is what `git ls-remote --symref <url> HEAD [<patterns>]` printed: Head, the ref
-// the remote's HEAD names; HeadID, the object on its `<id>\tHEAD` line; and Refs, every other ref
-// it listed with its object. Head and HeadID are "" where the remote names no HEAD, as GitHub's
-// answer for an empty repository does.
 type remoteListing struct {
 	Head   string
 	HeadID string
 	Refs   map[string]string
 }
 
-// parseRemoteListing reads a remoteListing from what git ls-remote printed. Each `ref: <target>`
-// line other than HEAD's, a symbolic ref the patterns matched, names no object and is passed over.
-// An id that is no full commit id of a format Legion works (commitid.Valid) is refused, naming it.
 func parseRemoteListing(stdout string) (remoteListing, error) {
 	listing := remoteListing{Refs: map[string]string{}}
 	for _, line := range strings.Split(stdout, "\n") {
@@ -600,8 +577,6 @@ func (l remoteListing) Format() (commitid.Format, bool) {
 	return commitid.Format{}, false
 }
 
-// objectFormatArgs is the --object-format git init takes for the listing's format, and none for a
-// listing of no format, which keeps git's default for an empty repository.
 func (l remoteListing) objectFormatArgs() []string {
 	format, ok := l.Format()
 	if !ok {
@@ -610,8 +585,6 @@ func (l remoteListing) objectFormatArgs() []string {
 	return []string{"--object-format=" + format.Name()}
 }
 
-// objectHashArgs is the --object-hash jj git clone takes for the listing's format, for a format
-// other than SHA-1 alone: SHA-1 is jj's default (commitid.SHA1).
 func (l remoteListing) objectHashArgs() []string {
 	format, ok := l.Format()
 	if !ok || format == commitid.SHA1 {

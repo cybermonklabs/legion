@@ -1017,13 +1017,6 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
-// artifact and check version are "" and 0, and an absent serial is 0. A head is a whole commit id
-// (commitid.Valid) of either format, as Dispatch stores a pull request's head from GitHub's. A
-// payload of another issue, with no repository, a head that is no whole commit id, a state outside
-// `yes`, `no` and `unknown`, a reason outside the closed list (checkStateReasons), a CI case
-// outside the closed list (cicase.Known), a field of another JSON type, a check with no state or a
-// state of no check cannot be kept as a state, so each is an error and the consumer terminates the
-// event as poison: a fact the workflow cannot read must not pass in silence, as a nil fact would.
 func decodeCheckState(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		Issue           string   `json:"issue"`
@@ -1745,16 +1738,6 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 //
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.
-//
-// A push to an issue's branch whose after is GitHub's zero commit, every digit 0 in the
-// repository's format (commitid.Zero), is no fact either. It is GitHub deleting the branch, which
-// a repository that deletes a merged pull request's branch (delete_branch_on_merge) does right
-// after every merge. The deletion names no head, so it is no Push. Workflow's push refuses a
-// deletion from any other source too, and says why. A push to a base with that after is still a
-// BasePush: the commit it records (record.PullRequest.BaseMoved) is only a mark that the merge
-// state on record may be stale. It is compared for equality and cleared by the next read, and
-// nothing reads it as a commit. So is the deletion of a linked pull request's head branch, which
-// names no head either and may be another pull request's base.
 func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, error) {
 	ref, _ := rawString(raw, "ref")
 	branch, isHead := strings.CutPrefix(ref, "refs/heads/")

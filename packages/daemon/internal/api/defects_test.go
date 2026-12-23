@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// defectHead is the head of the pull request a role saw a defect at, in a SHA-1 repository.
 const defectHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
 
 // defectText is the defect these tests report.

@@ -2,7 +2,6 @@
 # Run only in an isolated external Job. This proof stops and waits for owned processes.
 # Inputs: loopback PG18 with pgvector (LEGION_TEST_PG_DSN), a separate real JetStream
 # broker (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL), Go, Bun, git,
-# jj >= 0.44, compiled gh, tmux, python3, curl, psql and awk. Run bun install at this checkout first.
 # The supplied normal daemon, not the driver build, is the executable under judgment.
 set -euo pipefail
 

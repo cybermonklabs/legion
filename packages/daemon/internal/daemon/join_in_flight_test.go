@@ -35,8 +35,6 @@ import (
 // out too: the release before writes phases.rounds, which it drops. The tree fence installs
 // triggers on task_attestations and submitted_reviews, so boot also applies it after those
 // pending tables exist, and shared_return_reports_fence and blocker_merge_reads, whose triggers
-// call the fence's function, after the fence. commit_id_formats, later still, widens
-// submitted_reviews' head check, so it is left out with that table.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_tree_fence.up.sql",
 	"_shared_return_reports_fence.up.sql", "_blocker_merge_reads.up.sql", "_commit_id_formats.up.sql"}

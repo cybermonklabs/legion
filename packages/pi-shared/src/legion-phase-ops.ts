@@ -122,12 +122,10 @@ const checkOpening = rfc3339String(
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
 );
 
-/** The refusal of a `head` that is no whole commit id (COMMIT_ID, in its words). */
 const DEFECT_HEAD_REFUSAL = `report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: ${COMMIT_ID_RULE_WORDS}`;
 
 /** `report_defect`'s `head`: the head of the pull request when the role saw the defect, as the
  * daemon takes it (`DEFECT_HEAD_REQUIRED`, from the sha256-defect-heads contract entry on): a
- * whole commit id, the one rule the contracts hold Dispatch and the daemon to (COMMIT_ID,
  * envoy's `commitid.Valid`). A blank one is refused as missing alone (requiredString). */
 const defectHead = requiredString("report_defect", "head").refine(
   (value) => value.trim() === "" || COMMIT_ID.test(value),

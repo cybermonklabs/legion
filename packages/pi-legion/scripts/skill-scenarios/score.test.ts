@@ -398,8 +398,6 @@ stagings.push(async () => {
     return remote;
   };
 
-  // A push that deletes the branch names no commit as its new head: 40 zeros in a SHA-1
-  // repository, and 64 in a SHA-256 one.
   for (const [name, zero] of [
     ["tester-proof-rec-7", "0".repeat(40)],
     ["tester-proof-rec-17", "0".repeat(64)],

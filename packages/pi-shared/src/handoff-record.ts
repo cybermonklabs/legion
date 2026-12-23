@@ -27,7 +27,6 @@ import { staleGitLockNote } from "./git-lock";
  * of the role's own (`FILE_BACKED`) ends with a handoff record on the issue, so its completion
  * carries the report; one of the issue's own phase, where the claim's run stands, that carries none
  * is refused naming the report. The completion's `commit` is the head the report names: every
- * file-backed role's report carries `head`, the full lower-case commit id the work it reports
  * was done against, and the daemon takes a completion of an earlier phase entry only at that head.
  * It is read from the report and never from the workspace, because a sibling role's push moves
  * `legion/<issue>@origin` under a worker whose evidence is older. A report that holds no `head`,

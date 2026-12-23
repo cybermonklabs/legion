@@ -27,7 +27,6 @@
 
 // The route table is read for a type alone, which the compiler erases, so it builds no edge a
 // bundler would follow; the API's constants module builds no schema either, and `go-blank.ts`
-// and `commit-id.ts` import nothing.
 import type { GraphNode, paths } from "./dispatch-api.generated";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 import { goTrimSpace } from "./go-blank";
@@ -362,9 +361,4 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
  *  `contracts.StepTaskRule`. */
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
 
-// COMMIT_ID_PATTERN is a whole commit id, which the tools a client calls refuse a commit outside
-// before any route does, and COMMIT_ID_RULE_WORDS its rule in words, which the refusal of either
-// side gives: `commit-id.ts`'s one definition, which envoy's `commitid.Valid` and `commitid.Words`
-// read too. They are the same bindings, so the package index, which re-exports both modules,
-// answers each name once.
 export { COMMIT_ID as COMMIT_ID_PATTERN, COMMIT_ID_RULE_WORDS } from "./commit-id";

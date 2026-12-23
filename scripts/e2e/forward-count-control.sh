@@ -28,7 +28,6 @@
 #                         that reads its head `CONFLICTING`. DECOY-4 must read `mixed`, and
 #                         DECOY-5 `pending` in the same run.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.44 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3.
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemons migrate and run on; the
 # driver also creates Dispatch's database on the same server and drops it on exit. That server

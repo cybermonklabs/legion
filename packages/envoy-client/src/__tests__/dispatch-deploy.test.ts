@@ -8,7 +8,6 @@ import { runDispatchCli } from "../dispatch-cli";
 
 const directory = temporaryDirectories("dispatch-deploy");
 const commit = "1111111111111111111111111111111111111111";
-/** A build of a SHA-256 repository, whose commit id has 64 digits. */
 const commit64 = "b7bd55c11b781b0ccc43aa6e57f9dadf0660e9d1d4e27e0979ee43a407d454ae";
 const deploy = {
   id: 7,

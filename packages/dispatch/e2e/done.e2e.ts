@@ -615,8 +615,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the browser answer: the route holds no mark once it is off`
     );
     await takeInHand(page, seed.browser);
-    // The last press's write holds Agree until its re-read of the marks answers, and a key
-    // pressed on a held control does nothing: the case is the a key on a ready control.
     await expect(agreeOf(row(page, seed.browser))).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("a");
     await expect(

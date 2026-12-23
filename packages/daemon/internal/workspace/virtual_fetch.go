@@ -16,9 +16,6 @@ import (
 // virtualFetch is what a virtual provision's transfers from GitHub and its asks of the pod's git
 // cache share: the fetch's request, credential and deadline (FetchRequest, fetchCredential), the
 // repository's URL at the origin, the default branch the provision works against and every default
-// branch the clone takes, and the object format GitHub's listing gives (advertise), the issue's
-// bookmark, and the git cache (gitCache), read under the provisioning token (token) into history, a
-// bare repository of the default branch's commits, which hasHistory says is filled.
 type virtualFetch struct {
 	request       FetchRequest
 	held          *fetchCredential
@@ -39,8 +36,6 @@ type virtualFetch struct {
 // default where GitHub still has it), and the default branch the provision works against: the
 // recorded one where GitHub still has it, as a checkout starts a new issue there, else GitHub's
 // HEAD's, so a default branch renamed since the issue was admitted is followed as a checkout
-// follows it. It answers the branches, each ref's commit, and keeps the listing's object format
-// (remoteListing.Format) in format.
 func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string) (map[string]string, error) {
 	listing, err := remoteRefs(ctx, run, f.request, gitDir, f.held, f.deadline, "refs/heads/*")
 	if err != nil {
@@ -57,8 +52,6 @@ func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string)
 		f.defaultBranch = defaults[0]
 	}
 	f.defaults = defaults
-	// A default branch is a listed ref, and parseRemoteListing took each listed id as a full commit
-	// id, so the listing has a format.
 	f.format, _ = listing.Format()
 	return listing.Refs, nil
 }

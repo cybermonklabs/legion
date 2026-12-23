@@ -45,7 +45,6 @@ import {
 } from "./forward-count";
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
-/** A head of a SHA-256 repository: a commit id of 64 digits, which a read takes whole. */
 const HEAD_64 = "9dc08e4033827c93f48cabc2f61e3f9817b51a7f1bcfa513a7537dcbc5d162e7";
 const OTHER_HEAD = "99887766554433221100ffeeddccbbaa99887766";
 const API_HOSTS = ["api.github.com"];
@@ -624,7 +623,6 @@ describe("the source of an answer: the merger's own reads", () => {
       ]);
       const ret = returnOfSession(lines, head);
       expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "established", step: 3 }]);
-      // The class is mixed, which leaves the return out of the count, so reader 2 reads it too.
       expect(resolveReturn(ret, [confirming(ret.id, "1"), confirming(ret.id, "2")]).class).toBe(
         "mixed"
       );

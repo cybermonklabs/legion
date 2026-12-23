@@ -29,7 +29,6 @@
 #   live rig smoke e2e: PASS in <n>s (evidence: <dir>)
 # and every other run with `live rig smoke e2e: FAIL at <check> after <n>s (evidence: <dir>)`.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.44 or later (the daemon's boot refuses
 # to start without them), awk, tar, python3 and bun, after `bun install --frozen-lockfile` at the
 # checkout's root, as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \

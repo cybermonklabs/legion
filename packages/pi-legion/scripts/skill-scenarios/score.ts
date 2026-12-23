@@ -324,7 +324,6 @@ const TEST_HANDOFF_KEYS = {
 };
 /** The tester's handoff as the tester role's prompt spells it (the `test` shape; nothing in the
  * daemon holds it to one), as far as the score reads it: `head`, the commit the tester tested, as
- * a full lower-case commit id (`COMMIT_ID`, as pi-shared's `recordHead` reads it); a
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
@@ -814,7 +813,6 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     }
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
-  // A push that deletes its ref names as its new head a full commit id whose every digit is 0.
   if (tip !== undefined && COMMIT_ID.test(tip.sha) && /^0+$/.test(tip.sha))
     problems.push("the push deleted the branch");
   else if (tip !== undefined) {

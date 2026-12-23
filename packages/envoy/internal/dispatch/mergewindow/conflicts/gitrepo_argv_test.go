@@ -456,8 +456,6 @@ func shown(calls [][]string) [][]string {
 	return out
 }
 
-// argvClone answers the repository o/r of a worker whose origin is unreadable, its clone made in
-// the format of a SHA-1 commit id.
 func argvClone(t *testing.T) *repository {
 	t.Helper()
 	r, err := newHandler(t.TempDir(), "file:///unreadable", 1, false).repository("o/r")

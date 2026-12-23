@@ -205,7 +205,6 @@ func inReview(t *testing.T, h *harness) liveClaim {
 	return tested(t, h, tester)
 }
 
-// submittedReviews reads the daemon's record of each review submitted for LEGION-208.
 func submittedReviews(t *testing.T, h *harness) []record.SubmittedReview {
 	t.Helper()
 	var recorded map[string][]record.SubmittedReview

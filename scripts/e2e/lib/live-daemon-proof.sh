@@ -115,7 +115,6 @@ require_dispatch_cli() {
   export LEGION_E2E_REPO_ROOT="$root"
 }
 
-# check_jj fails the run unless the jj the daemon runs is 0.44 or later: LEGION_JJ_PATH where it is
 # set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
 # on PATH otherwise. approved-version-news.sh calls it in its arguments check: each of its runs
 # boots the whole daemon over the tmux runtime with a project, and its boot refuses a jj older than

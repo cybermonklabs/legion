@@ -23,12 +23,6 @@ import (
 const gitWorktreeLockReason = "legion workspace: its directory may be invisible to other processes sharing this clone"
 
 // rootHeadRef is the unborn ref jj's own colocated `workspace add` writes to HEAD when a
-// workspace's working copy has no real parent yet (verified against jj 0.46.0-sami): its `@-` is
-// jj's root commit, every workspace's history's end, whose id is all zeros in the clone's object
-// format (commitid.Zero) and which has no git tree, since it isn't a real git commit (`git
-// cat-file` reports no such object), so `git read-tree` on it fails ("failed to unpack tree object
-// HEAD"). jj writes this ref and an empty index for exactly that case, which restoreGitWorktree
-// matches instead of failing to restore a workspace that has never had a git-visible commit.
 const rootHeadRef = "ref: refs/jj/root"
 
 // gitWorktreeEntries is the admin directories of the shared clone's git worktrees registered at

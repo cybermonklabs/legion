@@ -914,9 +914,7 @@ function copyAnchoredFile(discovered: FoundFile, dest: string, budget: GitCopyBu
   }
 }
 
-/** A pack's data or index file, named for the pack's checksum in the repository's object format. */
 const PACK_FILE = new RegExp(String.raw`^pack-${COMMIT_ID_HEX}\.(?:pack|idx)$`);
-/** A loose object's file: its id less the two digits its directory takes. */
 const LOOSE_OBJECT = new RegExp(
   `^(?:${COMMIT_ID_FORMATS.map(({ hexLength }) => `[0-9a-f]{${hexLength - 2}}`).join("|")})$`
 );

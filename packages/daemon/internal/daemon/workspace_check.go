@@ -1177,9 +1177,6 @@ func commitList(ids []string) string {
 // declineMessage is what the role is told when the release's check finds work in the workspace
 // that origin does not hold: what the read found, that the release waits for the role's push, and
 // that the daemon pushes nothing. The role reads it in its session; people read it in the role's
-// history, so it follows ASD-STE100. The commit ids in it are full lower-case commit ids of the
-// repository's format, since the daemon reads no other answer from the shim
-// (shimwire.WorkspaceWorkResult.Validate).
 func declineMessage(issue string, work runtime.WorkspaceWork) string {
 	found := append([]string{"The daemon did not release this issue's idle pod. Its workspace holds work that no branch or tag on origin holds."},
 		workFound(work)...)

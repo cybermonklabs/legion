@@ -890,11 +890,6 @@ func TestAnIssuePodsFormatReadIsRetriedAsATransferFromGitHub(t *testing.T) {
 	})
 }
 
-// failsListings is the recording runner that runs its first after listings (`git ls-remote`), each
-// taking took on clock, then fails each of the next failures as git does when GitHub answers one
-// with a 502, and runs every other command, the listings after those included, as the recording
-// runner does. presented is the provisioning token each listing's one-shot credential held as the
-// listing started.
 type failsListings struct {
 	*recordingRunner
 	after     int
@@ -1269,8 +1264,6 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 			}) {
 				t.Errorf("Fetch logged %q, want the planted cache removed and why", logged)
 			}
-			// The first fill reads GitHub's listing in its temporary sibling, which is not yet a
-			// repository, and then makes the fresh cache there.
 			calls := run.Calls()[before:]
 			if len(calls) < 2 || !commandWith(calls[1].Argv, "git", "init", "--bare") || !strings.HasPrefix(calls[1].Argv[len(calls[1].Argv)-1], cache+cloneSuffix) ||
 				!commandWith(calls[0].Argv, "git", "--git-dir="+calls[1].Argv[len(calls[1].Argv)-1], "ls-remote") {
@@ -2299,8 +2292,6 @@ func cacheStream(url string, clock Clock, log func(string)) CacheStream {
 	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, Log: log, Clock: clock}
 }
 
-// bareGitDirLike makes the bare repository gitDir in the object format of the repository remote,
-// as StreamCache's caller makes the git directory a cache stream fills, and answers gitDir.
 func bareGitDirLike(t *testing.T, gitDir, remote string) string {
 	t.Helper()
 	format := strings.TrimSpace(runSetup(t, filepath.Dir(gitDir), "git", "--git-dir="+remote, "rev-parse", "--show-object-format"))
@@ -2473,8 +2464,6 @@ func TestStreamCacheRefusesARepositoryCacheItCannotUse(t *testing.T) {
 			if errors.Is(err, ErrOutsideVolume) {
 				t.Errorf("the fill = %v, want a failure of what the cache streamed, not one outside the volume (ErrOutsideVolume)", err)
 			}
-			// The one read of GitHub is the listing the clone's object format comes from, before
-			// the cache: nothing is fetched from GitHub.
 			var reached [][]string
 			for _, call := range run.Calls() {
 				if slices.Contains(call.Argv, GitHubURL(ghrepo.MustParse("acme/widgets"))) {

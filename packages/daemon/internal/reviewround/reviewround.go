@@ -50,8 +50,6 @@ func AnotherAgentsSentence(commit string) string {
 	return " " + anotherAgentLabel + ": " + commit + "."
 }
 
-// none is what the reviewer's sentence names where there is no commit. A commit is a full commit id
-// in lower-case hex (commitid.Valid), so it is never this word.
 const none = "none"
 
 // RoundSentence is the sentence that ends a reviewer's task, " Last reviewed commit: <commit>."

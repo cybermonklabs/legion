@@ -2371,7 +2371,6 @@ test("request_backward_move names the issue an architect returns from accepting,
 
 /** A report_defect call whose every field holds, at the head `HEAD_SEEN`. */
 const HEAD_SEEN = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b";
-/** The head of a pull request of a SHA-256 repository: a commit id of 64 digits. */
 const HEAD_SEEN_64 = "f1e2b72baeb0fa3b9581bcf4d8776f8aee37929372634117ff3ff121ec9d42d8";
 const DEFECT_REPORT = {
   op: "report_defect",
@@ -2496,7 +2495,6 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       check: "c-after",
     },
   });
-  // A SHA-256 repository's head, 64 digits, goes as it was given.
   posted.length = 0;
   await expect(
     executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: HEAD_SEEN_64 })

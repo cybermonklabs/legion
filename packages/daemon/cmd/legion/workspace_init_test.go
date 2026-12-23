@@ -1856,8 +1856,6 @@ func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The first line is the read of the object format; every transfer from GitHub after the wait
-	// presents the renewed token alone.
 	lines := strings.Split(strings.TrimSpace(string(credential)), "\n")
 	if len(lines) < 2 || !strings.HasSuffix(lines[0], " "+oldToken) || slices.ContainsFunc(lines[1:], func(line string) bool { return !strings.HasSuffix(line, " "+newToken) }) {
 		t.Fatalf("GitHub credentials %q, want the token read before the cache wait on the format read alone, and only the token minted after the wait from then on", credential)
@@ -1944,7 +1942,6 @@ func TestWorkspaceInitProvisionSetsTrunkToTheDefaultBranch(t *testing.T) {
 // workspace.CacheWaitTimeout.
 func TestWorkspaceInitProvisionWritesNoURLCredentials(t *testing.T) {
 	t.Parallel()
-	// A remote, whose listing gives the clone its object format before the fill waits on the cache.
 	v := newIssueVolume(t).withRemote(t, "main")
 	// An address nothing listens on, so every ask of the cache fails at its dial.
 	cache := testport.Refused(t)

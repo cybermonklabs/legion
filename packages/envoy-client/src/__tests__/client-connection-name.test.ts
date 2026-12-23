@@ -12,7 +12,6 @@ import { type AuthHub, startAuthHub } from "./fake-nats-server";
 
 const makeDirectory = temporaryDirectories("client-connection-name");
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
-/** The whole commit of a build from a SHA-256 repository: 64 digits. */
 const COMMIT_64 = "e0afcdbf6ad4adf566c572d7f7c34d4dfb85e5122bba750d6a3a5842f915d39b";
 const hubs: AuthHub[] = [];
 afterEach(() => {

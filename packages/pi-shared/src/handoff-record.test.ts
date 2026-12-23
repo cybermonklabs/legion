@@ -35,9 +35,7 @@ const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
  * branch's tip `TIP`, so a completion carrying it carries what the report says and not what jj
  * answered. */
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
-/** A head a record of a SHA-256 repository names: a commit id of 64 digits. */
 const HEAD_64 = "24cad8b4dbeabf4cddb5eafd08bb6f35c93bbbbab76561714b75ff8eb1f13da8";
-/** The commit a workspace of a SHA-256 repository stands on. */
 const STANDING_64 = "8accd64783894c6c0f3f89c649bd92d210eea3d5d339a8e738446388ec20862c";
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
 /** A handoff report as a file-backed role writes it: its stamps and the head its work was done
@@ -55,11 +53,6 @@ function daemonFixture(name: string): Record<string, unknown> {
   );
 }
 
-/** A jj that answers the report's commands — the commit the workspace stands on, `standing`
- * (`STANDING` unless given), and the branch's tip at origin, `TIP`, when the branch carries
- * `standing`, which it does unless `pushed` is false — and records each call's args. `branch` is
- * what the read of `legion/LEGION-208@origin` alone answers: the commit the branch stands at, or
- * `""` where the branch is not on origin at all; a jj given none is asked no such read. */
 function fakeJj(
   pushed = true,
   branch?: string,
@@ -821,8 +814,6 @@ test("an implementer standing on the merged head of the branch GitHub deleted se
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
 });
 
-// A SHA-256 repository's pull request merges at a head of 64 digits, which the deleted-branch
-// exception keeps whole.
 test("a merged pull request's 64-digit head is kept, and an implementer standing on it reports it as its record names it", async () => {
   const { jj, calls } = fakeJj(false, "", STANDING_64);
   await expect(
@@ -866,8 +857,6 @@ test("an implementer standing on another commit than the merged head of its dele
 
 test("an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push", async () => {
   // No pull request, an open one and one closed without a merge, each at `@-`, and merged ones
-  // whose record holds no head or a head that is no full lower-case commit id: a branch not on
-  // origin is a push the round forgot, and the branch is not read again.
   const cases: readonly LegionIssue["pullRequest"][] = [
     undefined,
     { ...MERGED, state: "open" },

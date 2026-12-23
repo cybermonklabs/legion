@@ -34,7 +34,6 @@
 # person's record. The daemon's plan read decodes a size only with the daemon's decoder of a numeric
 # attribute value; a daemon package without it fails at its read of the stored size 90. The shared
 # wrapper requires go, awk, python3 and libpq, and uses a native nats-server from
-# LEGION_E2E_NATS_BIN or builds its pinned version. The daemon's boot also needs git and jj 0.44
 # or later. This script builds no Dispatch and changes no production setting. Both builds install
 # the schema they can read from the same migrated, disposable store.
 # See docs/plan-task-size.md for the build commands, the observations and the controls.

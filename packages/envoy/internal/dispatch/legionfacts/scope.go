@@ -146,7 +146,6 @@ type projectStanding struct {
 // The build the pass compares is the one the process runs under. The server gives it to the
 // loop (Deps.Build), and the pass carries it both to this read and to the record it writes
 // (markComputedWhole). In the image it is the commit the image build stamped into the binary:
-// a full commit id, which packages/envoy/docker/Dockerfile refuses to leave short. Two releases
 // are two commits, so a release compares different from the record the release before it left,
 // and reads each project whole once under its own commit.
 //
@@ -307,11 +306,6 @@ cross join lateral (
   offset 0) held
 where held.daemon or held.observed or held.stored`
 
-// releaseCommit reports whether build is one a stamped release runs under: the commit the image
-// build stamped into the binary, a full commit id (packages/envoy/docker/Dockerfile), which the
-// registry of live processes records for each process (processes.Instance.Commit). A build no
-// release stamped answers a string of its process that is no commit (cmd/dispatch's processBuild)
-// and registers none.
 func releaseCommit(build string) bool { return commitid.Valid(build) }
 
 // registryLag is how long after a process's first pass the registry of live processes may still

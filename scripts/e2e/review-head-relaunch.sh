@@ -30,7 +30,6 @@
 #     implementer completing at H1; the reviewing task of round 2 reaches the shim launched at H1
 #     in round 1, names H1, and no launch follows. The second check is this walk with the push.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.44 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/review-head-relaunch.sh

@@ -77,8 +77,6 @@ func TestProvisionBoundsEachCommandByItsOwnBudget(t *testing.T) {
 			t.Fatalf("provision %s: %v", round, err)
 		}
 		for _, call := range run.Calls()[before:] {
-			// The shared clone's own steps carry what remains of CloneTimeout: they are recognised
-			// here by isSharedCloneStep, and left to the tests named above.
 			if isSharedCloneStep(call.Argv) {
 				continue
 			}

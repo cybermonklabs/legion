@@ -268,8 +268,6 @@ type handler struct {
 
 // deadlineClock is the part of internal/clock's Clock, with the same signatures, that forwardBy
 // reads (handler.clock), so clock.Real and a clocktest.Fake fit it. The worker builds from the
-// standard library and commitid alone (docker/merge-window.Dockerfile), so it imports no clock
-// package.
 type deadlineClock interface {
 	Now() time.Time
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
@@ -328,8 +326,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // and neither part reads as a Git option.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
-// A commit is a full commit id of either object format in lowercase hex (commitid.Pattern): no ref
-// name, no abbreviation, nothing an option. The same rule reads each object id git answers.
 var shaRule = regexp.MustCompile(commitid.Pattern)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.

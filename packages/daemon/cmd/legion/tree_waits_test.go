@@ -19,8 +19,6 @@ func TestTreeWaits(t *testing.T) {
 	binary := buildLegion(t)
 	const note = "dispatch://EX-2/comment/ace2045a-ae93-4318-ae9a-e76a567631a1"
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	// heads is the pull request's head of each row that names one of its own: a head of a SHA-256
-	// repository, and a head one digit short of that format or one past it, which names no commit.
 	heads := map[string]string{
 		"required-sha256":   strings.Repeat("a", 64),
 		"head-of-63-digits": strings.Repeat("a", 63),

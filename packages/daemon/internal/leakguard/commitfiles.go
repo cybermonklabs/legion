@@ -430,8 +430,6 @@ func (r *fileReader) heldLines() error {
 	return nil
 }
 
-// emptyTree is the tree that holds nothing, in the object format commit's id is of
-// (commitid.FormatOf); "" for an id of no format, which git refuses.
 func emptyTree(commit string) string {
 	format, _ := commitid.FormatOf(commit)
 	return format.EmptyTree()

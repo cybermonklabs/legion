@@ -57,8 +57,6 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 }
 
 func TestRESTRouteReusesSegments(t *testing.T) {
-	// One allocation splits the input, one joins the result, and one prefixes it: a segment with
-	// upper-case letters whose length is no commit id's is not copied to be read as one.
 	for _, row := range []struct{ path, want string }{
 		{"/repos/acme/a/actions/runs/9/jobs", "/repos/{owner}/{repo}/actions/runs/{id}/jobs"},
 		{"/repos/acme/a/actions/workflows/CI.yml/runs", "/repos/{owner}/{repo}/actions/workflows/CI.yml/runs"},

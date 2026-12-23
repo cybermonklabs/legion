@@ -118,11 +118,6 @@ var keepFetchedRefs = 1024
 // scratch, so simultaneous questions cannot move each other's change, priority and landed names,
 // which also label conflict markers. maintaining is set while a pass runs, and maintenance counts
 // the running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for
-// none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats. format
-// is the clone's object format, which every comparison repository takes too: zero until the first
-// fetch reads it from a clone made before or takes it from the commit that makes the clone
-// (create). create writes it under fetch, before any comparison reads it, and under objects too
-// where it replaces an empty clone for a commit of the other format.
 type repository struct {
 	fetch            sync.Mutex
 	objects          sync.RWMutex
@@ -499,7 +494,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-// firstCommit is the first commit shas names, "" for none.
 func firstCommit(shas []string) string {
 	for _, sha := range shas {
 		if sha != "" {
@@ -509,7 +503,6 @@ func firstCommit(shas []string) string {
 	return ""
 }
 
-// makeDirs makes the worker's own directories and the clone's parent.
 func (r *repository) makeDirs() error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -519,9 +512,6 @@ func (r *repository) makeDirs() error {
 	return nil
 }
 
-// createFor makes the clone, where it has none, in the object format of commit (create), and
-// refuses a commit of another format than the clone's (holdsFormatOf). It takes fetch, as a fetch
-// does.
 func (r *repository) createFor(ctx context.Context, commit string) error {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
@@ -531,9 +521,6 @@ func (r *repository) createFor(ctx context.Context, commit string) error {
 	return r.holdsFormatOf([]string{commit})
 }
 
-// holdsFormatOf refuses, naming both formats, a commit id of shas in another object format than
-// the clone's: git can neither fetch it into the clone nor push it from there. A value that is no
-// commit id, which parseCommit keeps from every request, is git's to refuse.
 func (r *repository) holdsFormatOf(shas []string) error {
 	for _, sha := range shas {
 		if format, ok := commitid.FormatOf(sha); ok && format != r.format {
@@ -543,21 +530,6 @@ func (r *repository) holdsFormatOf(shas []string) error {
 	return nil
 }
 
-// create makes the clone when it has none. It initialises a repository beside the clone and
-// renames it into place, so a setup that stops part of the way leaves no clone; a directory with
-// no HEAD is no clone and is replaced, and what the repository kept of it, its known commits, its
-// kept results and its base, goes with it. The clone's remote lives in no file: every git call
-// names it (execute). The clone's object format is that of commit, the first commit the request
-// that makes the clone names, which a caller has held to commitid.Pattern; with no commit, it is
-// the one r holds, read from a clone made before where r holds none. With no format known and no
-// commit, it makes no clone and answers an error. Callers hold fetch.
-//
-// An empty clone of another format than commit's, which a request whose commits the origin lacks
-// made, is replaced too, since git fetches into no repository of another format: under the objects
-// lock, which callers take after fetch as moveBase does, so no question reads it, and with the
-// pooled comparison repositories, made in its format. A clone that holds objects is kept, and the
-// commit is refused (holdsFormatOf): a request of the wrong format must not wipe the clone's
-// commits and kept results.
 func (r *repository) create(ctx context.Context, commit string) error {
 	if err := r.makeDirs(); err != nil {
 		return err
@@ -1566,8 +1538,6 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	return false, err
 }
 
-// initBare makes the runner's directory an empty bare repository of the object format format: a
-// comparison repository reads the clone's object store, so it takes the clone's format.
 func (g *gitRunner) initBare(ctx context.Context, format commitid.Format) error {
 	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+format.Name(), "--", g.dir)
 	return err

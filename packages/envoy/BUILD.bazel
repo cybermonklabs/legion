@@ -96,7 +96,6 @@ exports_files(
 # `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
 # this command names. Its data are the Dockerfile, the .dockerignore and each COPY source (the two
 # notices scripts, go-licenses' module under tools/pinned, packages/envoy's go.mod and go.sum, and
-# the four directories the Dockerfile copies whole, as the context_files of each package under
 # them: every file but the test files and testdata the .dockerignore drops, BUILD.bazel included,
 # so a test file of them reaches no image build and Bazel compiles nothing of the command on the
 # host before Docker compiles it inside the image), and the module tree the build reads as its

@@ -22,7 +22,6 @@
 # EXIT trap and end mark are that shell's (lib/run-verdict.sh). A control that fails ends the
 # script with its status, before the proof's own run starts.
 #
-# Run it from a checkout on a Linux host with go, git, gh, tmux, jj 0.44 or later (the daemon's
 # boot refuses to start without them), awk, python3 and the real Oh My Pi that LEGION_OMP_PATH
 # names, as
 #   LEGION_OMP_PATH=/absolute/path/to/omp \

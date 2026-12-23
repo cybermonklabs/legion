@@ -178,10 +178,8 @@ const (
 	genRepo    = "acme/widgets"
 	genHexA    = "1111111111111111111111111111111111111111"
 	genHexB    = "abcdef0123456789abcdef0123456789abcdef01"
-	// A SHA-256 head, which GitHub spells in 64 hex characters: a head of this core as a SHA-1 one is
-	// (commitid.Valid).
-	genHexC   = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
-	genChecks = "GitHub reported on head h2: unit success"
+	genHexC    = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	genChecks  = "GitHub reported on head h2: unit success"
 )
 
 // genHour is an hour of core.Time, the window a one-hour count of a lost worker's points would read
@@ -3033,9 +3031,6 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 			if before.MergerOwed && !after.MergerOwed {
 				seen["taken, merger no longer owed"] = true
 			}
-			// reviewedHead: a plan role's review step files a SHA-256 repository's commit among its
-			// reviews as it files a SHA-1 one (commitid.Valid). A role the deployment defines keeps a
-			// commit of any spelling, so only the filed review tells the commit's form was read.
 			if i, ran := genLatest(before.Runs, t.ID, t.At, rep.Role); ran && len(rep.Commit) == 64 &&
 				before.Runs[i].ReviewType && before.Runs[i].Given && before.Runs[i].Entry == rep.Entry &&
 				t.Line[t.At-1].Phase == workflow.StepPhase {

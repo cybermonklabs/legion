@@ -451,8 +451,6 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 // compare answers the compare of the two commits basehead names, base...head.
 func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	baseName, headName, ok := strings.Cut(basehead, "...")
-	// A base or head that is no name the fake takes, a branch's or a commit id's (whose hex digits
-	// are a branch name too), is one the repository lacks.
 	if !ok || !branchPattern.MatchString(baseName) || lockOrHead(baseName) || !branchPattern.MatchString(headName) || lockOrHead(headName) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
@@ -750,7 +748,6 @@ func (g *GitRepo) customPull(w http.ResponseWriter, reason string) {
 	})
 }
 
-// commitOf is the commit name names, a branch first and else a full commit id (commitid.Valid), or
 // "" where the repository has neither.
 func (g *GitRepo) commitOf(name string) (string, error) {
 	if commit, err := g.head(name); err != nil || commit != "" || !commitid.Valid(name) {
@@ -835,8 +832,6 @@ func refAnswer(ref, sha string) map[string]any {
 	return map[string]any{"ref": ref, "object": map[string]string{"sha": sha, "type": "commit"}}
 }
 
-// orZero is old, the value a ref must hold for update-ref to move it, or git's id of no object,
-// as long as id, the new commit id, where the ref must not exist yet.
 func orZero(old, id string) string {
 	if old == "" {
 		return strings.Repeat("0", len(id))

@@ -30,9 +30,6 @@ import (
 //     outside the common table, so the issue row's tree never keys the read of claims;
 //   - the final head (head_sha) of each of the issue's pull requests that merged, of any task, read
 //     by pull_requests_issue (issue).
-//
-// Only a value of a commit id's form ($3, commitid.Pattern) is a head, so a null, an empty value
-// and anything else a row holds there answer none. Each head is answered once, in byte order.
 const mergedHeadsSQL = `with held as materialized (
 		select c.token, c.tree from claims c where c.issue = $2 and c.project = $1)
 	select heads.head from issues i

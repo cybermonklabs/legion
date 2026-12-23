@@ -41,7 +41,6 @@ var (
 var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 
 // workflowRunsQuery is each parameter a workflow-runs read may carry, as sent: the commit's whole
-// id, in either case, and the page. The read must name workflowRunsCommit.
 var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?i:` + commitid.Hex + `)$|^(per_page|page)=[0-9]+$`)
 
 // workflowRunsCommit is the parameter that names the commit, which a workflow-runs read must carry.

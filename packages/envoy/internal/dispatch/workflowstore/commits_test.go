@@ -76,7 +76,6 @@ func TestAStepRecordTakesItsCommitsOnce(t *testing.T) {
 	}
 }
 
-// Two commits of a SHA-256 repository's task head, which names its commits by 64 digits.
 const (
 	sha256X = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
 	sha256Y = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"

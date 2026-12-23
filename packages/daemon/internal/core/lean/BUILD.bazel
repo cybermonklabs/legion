@@ -82,8 +82,6 @@ harness_test(
     ],
 )
 
-# The file gen-go.ts --check compares with its render, which //packages/contracts:check_go names
-# in its data.
 # keep
 filegroup(
     name = "reads_contracts",

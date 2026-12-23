@@ -30,8 +30,6 @@ import (
 // reviewAssignRoute is the route an architect assigns its tree's reviewer a pull request on.
 const reviewAssignRoute = "/legion/v1/reviews/assign"
 
-// The heads GitHub's stand-in answers, pull request 42 at sideHead, 43 at nextSideHead and 46, of
-// a SHA-256 repository, at sha256SideHead, and a head it answers for neither.
 const (
 	sideHead       = "51de000000000000000000000000000000000042"
 	nextSideHead   = "51de000000000000000000000000000000000043"
@@ -39,7 +37,6 @@ const (
 	sha256SideHead = "51de000000000000000000000000000000000000000000000000000000000046"
 )
 
-// reviewAssignGitHub answers acme/widgets' pull requests 42, 43 and 46 at their heads, and the pull
 // requests the harness's records name (50 and 51), acme/gadgets' 42 and the fork pull requests 44
 // (its head in outsider/widgets) and 45 (its head in a fork GitHub no longer has) at sideHead, so
 // that only the route's own checks refuse those; each to the review App's token for acme alone

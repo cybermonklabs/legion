@@ -20,14 +20,6 @@ package api
 // Which ref and which path. A link writes its ref and its file's path as one run of segments after
 // `blob/`, and a branch's name may hold a `/` (`feature/snippets`), so the address alone does not
 // say where the ref ends. The route takes the run whole (blob): a first segment that is a whole
-// commit id, in either case, is a commit, and the rest is the path; otherwise each split of the
-// run is a candidate, the ref the first segment, then the first two, and so on, and the first,
-// shortest, whose ref names a commit holding the rest as a file is the answer's. Git keeps one
-// branch from being a prefix of another (a branch `a` and a branch `a/b` cannot both exist), so a
-// run names one branch at most; a ref that names a commit that does not hold the rest still gives
-// way to a longer one, for a tag `a` beside a branch `a/b`. Every split is tried, so a ref of any
-// number of names is read; the blob's own bound (gitHubSnippetBlobMax) bounds the splits, at most
-// 2,175, and so the answer GitHub is read within (githubapp.Client.FileAtRefs).
 //
 // What GitHub is asked. One GraphQL request reads every candidate of a link at once, each ref
 // resolved to its commit and the file at its path in that same commit
@@ -378,8 +370,6 @@ func gitHubSnippetFileKey(owner, name, commit, path string) string {
 	return owner + "/" + name + "@" + commit + ":" + path
 }
 
-// gitHubCommitRef reports whether ref is a whole commit id in either case of its letters, which
-// names its commit with no read: a link may write its commit in upper case.
 func gitHubCommitRef(ref string) bool {
 	return commitid.Valid(strings.ToLower(ref))
 }

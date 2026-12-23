@@ -69,7 +69,6 @@
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.44 or later, awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/retro-after-close.sh
 # LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL server; prerequisites refuses any
