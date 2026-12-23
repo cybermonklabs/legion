@@ -5,7 +5,6 @@ import Engine.Proofs.R12b.EarlyAnswer
 import Engine.Proofs.R12b.Admission
 import Engine.Proofs.R12b.AttachedMode
 import Engine.Proofs.R12b.BootWitness
-import Engine.Proofs.R12b.GitControl
 import Engine.Proofs.R12b.Heartbeat
 import Engine.Proofs.R12b.ParentFork
 import Engine.Proofs.R12b.ReportFork
