@@ -23,12 +23,13 @@
 -- (`internal/dispatch/store/README.md`). A row it stamps while both run
 -- is a row read through GitHub, which is what this migration asks for.
 --
--- One statement over the open rows, through pull_request_heads_open_stale, which is partial on
--- `state = 'open'`: an open row is a pull request not yet merged or closed, in a table that holds
--- a row per pull request Dispatch has seen an event for. It takes ROW EXCLUSIVE on
--- pull_request_heads and a row lock on each open row it updates (one whose checked_at is not
--- null) until the runner's one transaction commits, so a head write of such a pull request waits
--- for that commit. It changes no key, so no foreign key is checked. The migration refuses no row.
+-- One statement over the open rows, which the index pull_request_heads_open_stale, partial on
+-- `state = 'open'`, can serve: an open row is a pull request not yet merged or closed, in a table
+-- that holds one row for each pull request Dispatch stores from a `pull_request` event or a read
+-- of GitHub. It takes ROW EXCLUSIVE on pull_request_heads and a row lock on each open row it
+-- updates (one whose checked_at is not null) until the runner's one transaction commits, so a
+-- head write of such a pull request waits for that commit. It changes no key, so no foreign key
+-- is checked. The migration refuses no row.
 -- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:a5609af35d839437e5d6c198cdae9604b8fc905de1cad7c7a66dd40526581b45
 -- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:674dd5892841844c3ab197641621d50c7cc3b93291becfa93bd596d468e395dc
 --

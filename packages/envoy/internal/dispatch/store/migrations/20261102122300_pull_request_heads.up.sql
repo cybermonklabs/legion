@@ -1,11 +1,11 @@
 -- 20261102122300_pull_request_heads.up.sql
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:a16ce979a9a216ac81cab7772eb77b0adb32a05be557efec3d6ac2d150680318
 --
--- The current head of every pull request Dispatch has seen an event for, so a recorded check
--- result can say whether it ran at the commit the work stands at. This is not
--- delivery_pull_requests, which keeps only the merged pull requests of the delivery population
--- and holds no head commit at all: this table holds open ones too, by any author and in any
--- repository, and keeps one row per pull request rather than one per merge.
+-- The current head of the pull requests Dispatch records from `pull_request` events and reads of
+-- GitHub, so a recorded check result can say whether it ran at the commit the work stands at.
+-- This is not delivery_pull_requests, which keeps only the merged pull requests of the delivery
+-- population and holds no head commit at all: this table holds open ones too, by any author and
+-- in any repository, and keeps one row per pull request rather than one per merge.
 --   repo, number       the pull request, as the rest of Dispatch names one ("owner/repo" and n).
 --   head_sha           the commit its branch stands at; the envelope's head_sha, which on a
 --                      merge ("closed" with merged true) is the final head of the merged work.

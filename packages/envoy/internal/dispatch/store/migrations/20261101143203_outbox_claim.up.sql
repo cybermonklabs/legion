@@ -30,9 +30,11 @@
 -- read the two dropped indexes, still runs without them, at a cost: its predicate
 -- coalesce(payload ->> 'pending', 'false') <> 'true' proves none of these indexes' predicates, so
 -- each of its scans reads all of events in a sequential scan (125 ms on 1,000,000 rows, against
--- 3.4 ms through events_unpublished). It pays that while it serves beside this release in a
--- rolling update, one more reason to deploy this release with `strategy: Recreate`
--- (`internal/dispatch/store/README.md`).
+-- 3.4 ms through events_unpublished). It paid that while it served beside this release in a
+-- rolling update, one more reason this release was deployed with `strategy: Recreate` (below).
+-- The store's README (`internal/dispatch/store/README.md`, "Rolling releases") holds the rolling
+-- rule; it names `0113`, `0117` and `20261111210103`, not this migration, as the migrations with
+-- stop-the-world upgrade requirements.
 --
 -- The three index keys are `(id)`, `(next_attempt_at, id)`, and `(coalesce(issue_key,
 -- artifact_id::text, project_key), id)`, respectively. None holds a published event.

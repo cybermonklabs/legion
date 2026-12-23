@@ -3,7 +3,8 @@
 --
 -- The merge window's reviews: each reviewer's latest opinion of a pull request, which says
 -- whether an approval stands on the pull request's head.
---   repo, number   the pull request, as pull_request_heads names one.
+--   repo, number   the pull request, its repository as DISPATCH_MERGE_WINDOW_REPOS spells it, which
+--                  can differ in letter case from the spelling its pull_request_heads row keeps.
 --   reviewer       the review's author, as GraphQL spells the login: an App's `name[bot]` is
 --                  `name` (delivery/window_facts.go, windowReviewer).
 --   review_id      GitHub's id of the review; with submitted_at, the order two opinions of one

@@ -1,5 +1,8 @@
--- A result stores the session's held role, or '' when it holds none. The previous check rejects
--- held roles with digits such as qa2; use the same grammar as issue_role_holders and IsRole.
+-- A result stores the role its session holds, or '': for a result of no session, a session that
+-- holds none, and, in a project that records proven sessions, a session the credential does not
+-- prove or a role the daemon's publication did not prove (api's readIssueActorRole). The
+-- previous check rejects held roles with digits such as qa2; use the same grammar as
+-- issue_role_holders and IsRole.
 --
 -- This also narrows the check: it no longer admits controller or leading hyphens. Every release
 -- since #6082, including legion-envoy-v35.95.0 (a4e50e0b), writes only '' or an issue role holder's
