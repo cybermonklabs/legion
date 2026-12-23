@@ -389,6 +389,43 @@ theorem firstLateCheckBeforeLegacyInstall (merge : OpaqueMerge.State) :
   ⟨execution merge, firstAtLateCheck merge, ⟨rfl, rfl⟩, rfl, (by intro h; cases h.2),
     rfl, ⟨_, rfl, rfl, rfl⟩, rfl⟩
 
+private def slot : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
+private def clock : NativeDutyDrain.Debt := ⟨key, 0, 1, none⟩
+
+private theorem coveredLegacyFinish (merge : OpaqueMerge.State) :
+    CutoverConclusion (execution merge) 15 0 1 .a2 .a1 false :=
+  ⟨rfl, Or.inl rfl, rfl, rfl, switchCoverage merge, rfl, rfl, rfl, rfl, rfl,
+    fun id held => (noPendingGrant merge id held).elim⟩
+
+private theorem installedLegacy (merge : OpaqueMerge.State) :
+    LegacyDeciderOwns (execution merge) 16 key :=
+  ⟨_, slot, rfl, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, 15, by decide,
+    1, .a2, .a1, false, coveredLegacyFinish merge, rfl, rfl⟩
+
+private theorem lateExit (merge : OpaqueMerge.State) (b : Boundary) :
+    LateDutyCutover (execution merge) b 11 key duty := by
+  refine ⟨0, 9, 10, 15, slot, clock, false, by decide, by decide, by decide, ⟨rfl, rfl, .a1, Or.inl rfl⟩,
+    ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, rfl, rfl, ?_, ?_, coveredLegacyFinish merge,
+    ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, installedLegacy merge⟩
+  · rintro ⟨_, absent, _⟩
+    cases absent
+  · intro k lower upper
+    have point : k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 := by omega
+    rcases point with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ⟨rfl, .a1, rfl⟩, rfl, rfl, rfl⟩
+  · intro k lower upper
+    have point : k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 ∨ k = 16 := by omega
+    rcases point with rfl | rfl | rfl | rfl | rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, rfl⟩
+
+/-- The approved late-source exit applies to the exact first delivery trigger
+and its covered A1 installation. It does not credit an old reader or claim an A1 receipt. -/
+theorem lateSourceExitsThroughExactLegacyCAS (merge : OpaqueMerge.State) (b : Boundary) :
+    ∃ r : Runner Original, FirstExecutable r 11 key duty ∧
+      (world (r.state 11)).currentArchitect key 3 ∧ LateDutyCutover r b 11 key duty :=
+  ⟨execution merge, firstAtLateCheck merge, ⟨rfl, rfl⟩, lateExit merge b⟩
+
+#print axioms lateSourceExitsThroughExactLegacyCAS
+
 #print axioms firstLateCheckBeforeLegacyInstall
 
 #print axioms finishAfterLateDepartureKeepsUnrecordedDuty
