@@ -176,6 +176,12 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
     await Promise.all(marks.map(({ id, quote }) => expectMark(page, id, quote)));
     await placeCaret(page, "after", FIRST);
     await placeCaret(other, "after", EDITED);
+    await page.bringToFront();
+    await expect
+      .poll(() => page.evaluate(() => document.visibilityState), {
+        message: "the observing reader has a visible layout",
+      })
+      .toBe("visible");
     await reportsSettled(page);
     const loaded = await freshReport(page, "the report of the opened document", (report) =>
       ids.every((id) => id in report.marks)
