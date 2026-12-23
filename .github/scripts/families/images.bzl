@@ -438,14 +438,14 @@ def images_targets():
 
     # The cold and warm frozen installs, with only the community skill packages seeded, behind the
     # proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh says how). The cold
-    # install that fills the cache from the package registry is a build action's,
-    # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs; this test
+    # install that fills the cache from the package registry runs in the repository fetch
+    # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs. This test
     # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
     # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
-    # workspace and cache are private. It runs in about 9 s on the build cluster, so it keeps the
-    # default moderate timeout, and a pull request's run (short and moderate tests) runs it.
+    # workspace and cache are private.
     tool_harness_test(
         name = "proof_sdk_offline",
+        size = "small",
         src = "proof-sdk-offline.sh",
         args = [
             "check",

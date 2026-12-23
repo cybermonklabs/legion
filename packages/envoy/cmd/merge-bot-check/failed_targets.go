@@ -38,8 +38,8 @@ no input shows (outside the sandbox, on the network, on a server the job's tests
 external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
 with a failed status goes in, and only when its files all read; every other target is left out,
 as a reason. A target whose own build failed keeps the verdict's failure class, log line and the
-spawn's exit, and whether its class is infrastructure (every class but the action's own error,
-ownFailureClasses), from which the reader names no member, as from a spawn a signal ended. The
+spawn's exit and whether its class is infrastructure, from which the reader names no member,
+as from a spawn a signal ended. The
 out-of-memory kill counts the ordinary run recorded (--oom-kills, ci-leg.sh's oom-kills.json) go
 in as oom_kills, null for a count it could not read; a rise in either marks the file.
 The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
@@ -79,15 +79,9 @@ type legTarget struct {
 func (t legTarget) failedTarget(inputs []string) mergebot.FailedTarget {
 	target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
 	if f := t.Failure; f != nil {
-		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, infrastructureClass(f.Class)
+		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, mergebot.InfrastructureBuildFailureClass(f.Class)
 	}
 	return target
-}
-
-var ownFailureClasses = []string{"spawn.NON_ZERO_EXIT"}
-
-func infrastructureClass(class string) bool {
-	return class != "" && !slices.Contains(ownFailureClasses, class)
 }
 
 type failedTargetsInput struct {
@@ -234,7 +228,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	var oom oomReading
 	if in.oomKills != "" {
 		oom = readOOMReading(in.oomKills)
-		file.OOMKills = &mergebot.OOMKills{Machine: oom.VMStat.rise(), Cgroup: oom.Cgroup.rise()}
+		file.OOMKills = oom.Kills()
 		file.OOMControl = oom.Control
 	}
 	file.Infrastructure = legInfrastructure(verdict, oom)
@@ -242,23 +236,8 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 }
 
 type oomReading struct {
-	VMStat  oomCounts `json:"vmstat"`
-	Cgroup  oomCounts `json:"cgroup"`
-	Control string    `json:"control"`
-	given   bool
-}
-
-type oomCounts struct {
-	Before *int `json:"before"`
-	After  *int `json:"after"`
-}
-
-func (c oomCounts) rise() *int {
-	if c.Before == nil || c.After == nil || *c.After < *c.Before {
-		return nil
-	}
-	n := *c.After - *c.Before
-	return &n
+	mergebot.OOMReading
+	given bool
 }
 
 func readOOMReading(name string) oomReading {
@@ -276,10 +255,10 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 	}
 	if slices.ContainsFunc(verdict.Targets, func(t legTarget) bool { return t.Status == "FAILED_TO_BUILD" }) {
 		for _, count := range []struct {
-			counts oomCounts
+			counts mergebot.OOMCounter
 			source string
 		}{{oom.VMStat, "/proc/vmstat oom_kill"}, {oom.Cgroup, "the job cgroup's memory.events oom_kill"}} {
-			if n := count.counts.rise(); n != nil && *n > 0 {
+			if n := count.counts.Rise(); n != nil && *n > 0 {
 				noun := "processes"
 				if *n == 1 {
 					noun = "process"
@@ -287,7 +266,7 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 				return fmt.Sprintf("the kernel's out-of-memory killer ended %d %s while the run lasted (%s %d to %d)", *n, noun, count.source, *count.counts.Before, *count.counts.After)
 			}
 		}
-		if oom.given && oom.VMStat.rise() == nil && oom.Cgroup.rise() == nil {
+		if oom.given && oom.VMStat.Rise() == nil && oom.Cgroup.Rise() == nil {
 			return "the kernel's out-of-memory kill counts did not read before and after the run, so a kill during it cannot be ruled out"
 		}
 	}

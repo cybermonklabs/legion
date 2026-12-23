@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"gopkg.in/yaml.v3"
 )
 
@@ -31,8 +32,15 @@ type cutoverCheck struct {
 }
 
 var cutoverChecks = map[string]cutoverCheck{
-	"ci-ok":                              {app: githubActionsAppID, required: true},
+	mergebot.CIOKCheck:                   {app: githubActionsAppID, required: true},
 	"pr-title":                           {app: githubActionsAppID, required: true},
+	checknames.MergeBotCheck:             {app: legionAppID, required: true},
+	checknames.DispatchVerificationCheck: {app: dispatchAppID},
+}
+
+var oneJobCutoverChecks = map[string]cutoverCheck{
+	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
+	"private-names":                      {app: githubActionsAppID},
 	checknames.MergeBotCheck:             {app: legionAppID, required: true},
 	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
@@ -137,8 +145,20 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 			rulesetChecks = append(rulesetChecks, rule.Parameters.RequiredChecks...)
 		}
 	}
-	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks)
-	mainRequiresVerification := checkMainRules(&out, r.MainRules)
+	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
+	var singleJob bool
+	if workflowErr == nil {
+		singleJob, workflowErr = oneJobCIWorkflow(top)
+	}
+	var want map[string]cutoverCheck
+	if workflowErr == nil {
+		want = cutoverChecks
+		if singleJob {
+			want = oneJobCutoverChecks
+		}
+	}
+	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks, want)
+	mainRequiresVerification := checkMainRules(&out, r.MainRules, want)
 	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification)
 	checkBypassActors(&out, r.Ruleset)
 	checkMainProtection(&out, r.MainProtection)
@@ -155,13 +175,26 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.fail("the record's %s text has git blob hash %s, not its sha %s", ciWorkflowPath, blob, r.CIWorkflow.SHA)
 		return out
 	}
-	triggers, err := workflowTriggers(r.CIWorkflow.Text)
+	if workflowErr != nil {
+		out.unread("%s: %v", ciWorkflowPath, workflowErr)
+		return out
+	}
+	triggers, err := workflowTriggers(top)
 	if err != nil {
 		out.unread("%s: %v", ciWorkflowPath, err)
 		return out
 	}
 	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", ciWorkflowPath, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
-	if !slices.Contains(triggers, "merge_group") {
+	if singleJob {
+		for _, event := range []string{"pull_request", "push"} {
+			if !slices.Contains(triggers, event) {
+				out.fail("%s has no %s trigger", ciWorkflowPath, event)
+			}
+		}
+		if slices.Contains(triggers, "merge_group") {
+			out.fail("%s has a merge_group trigger; the one-job merge train uses push", ciWorkflowPath)
+		}
+	} else if !slices.Contains(triggers, "merge_group") {
 		out.fail("%s has no merge_group trigger, which the rollback to GitHub's merge queue needs", ciWorkflowPath)
 	}
 	return out
@@ -217,7 +250,7 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 	}
 }
 
-func checkMainRules(out *result, rules *[]branchRule) bool {
+func checkMainRules(out *result, rules *[]branchRule, want map[string]cutoverCheck) bool {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
 		return false
@@ -236,7 +269,7 @@ func checkMainRules(out *result, rules *[]branchRule) bool {
 			out.fail("main has a workflows rule from ruleset %d, which requires workflow runs outside the cutover's required checks", rule.RulesetID)
 		}
 	}
-	return checkCutoverSet(out, "main", checks)
+	return checkCutoverSet(out, "main", checks, want)
 }
 
 func checkMainProtection(out *result, protection *branchProtection) {
@@ -262,9 +295,15 @@ func checkMainProtection(out *result, protection *branchProtection) {
 	}
 }
 
-func checkCutoverSet(out *result, source string, checks []requiredCheck) (requiresVerification bool) {
+func checkCutoverSet(out *result, source string, checks []requiredCheck, wants map[string]cutoverCheck) (requiresVerification bool) {
 	for _, check := range checks {
-		want, known := cutoverChecks[check.Context]
+		if check.Context == checknames.DispatchVerificationCheck && check.IntegrationID != nil && *check.IntegrationID == dispatchAppID {
+			requiresVerification = true
+		}
+		if wants == nil {
+			continue
+		}
+		want, known := wants[check.Context]
 		switch {
 		case !known:
 			out.fail("%s has extra required check %s", source, check.Context)
@@ -272,12 +311,10 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) (requir
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)
 		case *check.IntegrationID != want.app:
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, want.app)
-		case check.Context == checknames.DispatchVerificationCheck:
-			requiresVerification = true
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(cutoverChecks)) {
-		if !cutoverChecks[name].required {
+	for _, name := range slices.Sorted(maps.Keys(wants)) {
+		if !wants[name].required {
 			continue
 		}
 		if !slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == name }) {
@@ -287,22 +324,42 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) (requir
 	return requiresVerification
 }
 
-func workflowTriggers(text string) ([]string, error) {
+func readWorkflow(text string) (mapping, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var doc, next yaml.Node
 	if err := decoder.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("not YAML: %w", err)
+		return mapping{}, fmt.Errorf("not YAML: %w", err)
 	}
 	if err := decoder.Decode(&next); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return nil, fmt.Errorf("not YAML: %w", err)
+			return mapping{}, fmt.Errorf("not YAML: %w", err)
 		}
-		return nil, errors.New("it holds more than one YAML document")
+		return mapping{}, errors.New("it holds more than one YAML document")
 	}
-	top, err := mappingPairs(&doc)
+	return mappingPairs(&doc)
+}
+
+func oneJobCIWorkflow(top mapping) (bool, error) {
+	node, found := top.values["jobs"]
+	if !found {
+		return false, nil
+	}
+	jobs, err := mappingPairs(node)
 	if err != nil {
-		return nil, err
+		return false, fmt.Errorf("its jobs: key %w", err)
 	}
+	if len(jobs.keys) != 1 || jobs.keys[0].Value != mergebot.CICheck {
+		return false, nil
+	}
+	fields, err := mappingPairs(jobs.values[mergebot.CICheck])
+	if err != nil {
+		return false, fmt.Errorf("its %s job %w", mergebot.CICheck, err)
+	}
+	name, named := fields.values["name"]
+	return !named || name.Kind == yaml.ScalarNode && name.Value == mergebot.CICheck, nil
+}
+
+func workflowTriggers(top mapping) ([]string, error) {
 	on, found := top.values["on"]
 	if !found {
 		return nil, errors.New("it has no on: key")

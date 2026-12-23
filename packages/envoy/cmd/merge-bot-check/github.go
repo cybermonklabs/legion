@@ -226,6 +226,9 @@ func artifactDeadline() time.Duration {
 }
 
 func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact, read func(*zip.Reader) error) error {
+	if a.Expired {
+		return fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
+	}
 	client := *c.http
 	client.Timeout = artifactDeadline()
 	resp, sent, err := c.respond(ctx, &client, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
@@ -259,9 +262,6 @@ func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact
 }
 
 func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
-	if a.Expired {
-		return nil, fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
-	}
 	var b []byte
 	err := c.artifactArchive(ctx, repo, a, func(z *zip.Reader) error {
 		if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {

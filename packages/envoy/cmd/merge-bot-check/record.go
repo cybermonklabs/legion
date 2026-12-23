@@ -33,11 +33,12 @@ type runActor struct {
 }
 
 type job struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	Conclusion  string `json:"conclusion"`
-	CheckRunURL string `json:"check_run_url"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	CheckRunURL string    `json:"check_run_url"`
+	Steps       []runStep `json:"steps,omitempty"`
 }
 
 type ruleset struct {
@@ -207,9 +208,17 @@ type goalJournalDay struct {
 }
 
 type runEvidence struct {
-	Run           workflowRun                            `json:"run"`
-	Jobs          []job                                  `json:"jobs"`
-	FailedTargets map[string]*mergebot.FailedTargetsFile `json:"failed_targets"`
+	Run            workflowRun                            `json:"run"`
+	Jobs           []job                                  `json:"jobs"`
+	FailedTargets  map[string]*mergebot.FailedTargetsFile `json:"failed_targets"`
+	MainCI         *mainBazelContext                      `json:"main_ci,omitempty"`
+	MainCIError    string                                 `json:"main_ci_error,omitempty"`
+	BazelReadError string                                 `json:"bazel_read_error,omitempty"`
+}
+
+type mainBazelContext struct {
+	Run     int64                   `json:"run"`
+	Targets []mergebot.FailedTarget `json:"targets"`
 }
 
 type landedRecord struct {

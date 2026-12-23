@@ -63,6 +63,8 @@ type fileSystem interface {
 	write(f *os.File, content []byte) error
 	sync(f *os.File) error
 	chmod(path string, mode fs.FileMode) error
+	lstat(path string) (fs.FileInfo, error)
+	ownerIdentity() processIdentity
 	lchown(path string, uid, gid int) error
 	link(oldname, newname string) error
 	lock(f *os.File) error
@@ -73,6 +75,17 @@ type fileSystem interface {
 }
 
 type osFileSystem struct{}
+
+type processIdentity struct {
+	uid, gid int
+	groups   func() ([]int, error)
+}
+
+func (osFileSystem) lstat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
+
+func (osFileSystem) ownerIdentity() processIdentity {
+	return processIdentity{uid: os.Geteuid(), gid: os.Getegid(), groups: os.Getgroups}
+}
 
 func (osFileSystem) mkdir(path string, perm fs.FileMode) error { return os.Mkdir(path, perm) }
 
@@ -106,7 +119,7 @@ func writeDir(fsys fileSystem, dir string, lock *specDirLock, files, after map[s
 	if err := writable(dir); err != nil {
 		return nil, false, err
 	}
-	old, err := os.Lstat(dir)
+	old, err := fsys.lstat(dir)
 	if err != nil {
 		return nil, false, err
 	}
@@ -218,7 +231,7 @@ func linkOrCopy(fsys fileSystem, from, to string, content []byte) error {
 }
 
 func copyFile(fsys fileSystem, from, to string, content []byte) error {
-	info, err := os.Lstat(from)
+	info, err := fsys.lstat(from)
 	if err != nil {
 		return err
 	}
