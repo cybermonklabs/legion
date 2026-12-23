@@ -36,15 +36,13 @@
 // loads, runs golangci-lint's depguard over each tree's fixture packages, and fails where the
 // report and a row's expected set differ, or where a named row's literal, Rules and write's rules,
 // or a planted file disagree. It takes golangci-lint from PATH, or the executable that
-// --golangci-lint names (the golangci-lint //.github/scripts:dispatch_boundary installs), and
-// refuses one whose release is not GolangciVersion of tools/quality/internal/tools/golangci.go,
-// whether that executable is the stock build or a custom build of that release. prove --rows
+// --golangci-lint names, and requires the version pinned in tools/quality/internal/tools/golangci.go
+// for both the stock and custom builds. prove --rows
 // prints the rows and runs neither go list nor golangci-lint. prove writes nothing in the checkout.
 //
 // build-golangci-lint builds golangci-lint from tools/pinned/golangci-lint at the path it names,
-// outside the repository's Go workspace: the build that //.github/scripts:dispatch_boundary passes
-// to lint and prove. Before it builds, it refuses a tools/pinned/golangci-lint/go.mod that requires
-// another release than GolangciVersion, and after, an executable whose release is not that one.
+// outside the repository's Go workspace. It checks the version in tools/pinned/golangci-lint/go.mod
+// before building and the executable's version after building.
 package main
 
 import (

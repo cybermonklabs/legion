@@ -59,10 +59,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			replaceCIOK(p)
 			p.RunningChecks = []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
-		// Under a ruleset that requires ci-ok (botRequired), only a success of the check run named
-		// exactly ci-ok passes it. Where its run tested nothing at the head, ci-ok's job posts a
-		// passing verdict under another name (.github/scripts/ci-targets/gate.py), which
-		// contracts.NamesCIOK still reads as ci-ok's.
+		// The legacy gate recognizes both its canonical name and its qualified check names.
 		{"a failed ci-ok at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			replaceCIOK(p)
 			p.FailedChecks = []string{mergebot.CIOKCheck}

@@ -8,7 +8,7 @@ if [[ $goflags == *-overlay=* ]]; then
   printf '%s\n' 'code-rules-vet: remove -overlay from GOFLAGS; this command hashes the files in the checkout.' >&2
   exit 2
 fi
-wrapper=$PWD/../../.github/scripts/go-vet-tool.sh
+wrapper=$PWD/../../bazel/go/go-vet-tool.sh
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 

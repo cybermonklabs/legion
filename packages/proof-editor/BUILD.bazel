@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
 
@@ -278,16 +279,26 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "reads_github_scripts",
-    srcs = glob(
-        [
-            "src/**/*.ts",
-            "src/**/*.tsx",
-        ],
-        allow_empty = True,
-    ),
-    visibility = ["//.github/scripts:__pkg__"],
+with_tools_test(
+    name = "proof_sdk_offline",
+    size = "small",
+    args = [
+        "bazel/bun/proof-sdk-offline.sh",
+        "check",
+        "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//:bun_install_inputs",
+        "//bazel/bun:ci-fault-proxy.py",
+        "//bazel/bun:proof-sdk-offline.sh",
+        "@proof_sdk_offline_fetch//:fetch",
+    ],
+    test = "//bazel/sh:harness.sh",
+    tools = [
+        "bun",
+        "tar",
+    ],
 )
 
 filegroup(

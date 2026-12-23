@@ -1,7 +1,6 @@
 // Package mergegroupcancel decides which ci.yaml runs a merge queue event must
 // force-cancel. It reads no clock or external state and changes none of its inputs.
-// The header of .github/scripts/merge-group-cancels.sh explains the shared rules;
-// .github/merge-group-cancels.cases.json holds both implementations to one table.
+// The table in merge-group-cancels.cases.json holds the recorded decision cases.
 package mergegroupcancel
 
 import (

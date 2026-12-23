@@ -65,7 +65,27 @@ step_test(
         "PI_ENVOY_VERSION",
         ".",
     ],
-    data = [
+    data = [":release_worker_image_inputs"],
+    deadline = 3600,
+    env_inherit = [
+        "HOME",
+        "LEGION_WORKER_TAR_CACHE",
+        "PI_ENVOY_VERSION",
+        "PI_LEGION_VERSION",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:1200",
+        "x86_64",
+    ],
+    deps = [":worker_image_build"],
+)
+
+# keep
+filegroup(
+    name = "release_worker_image_inputs",
+    srcs = [
         "docker/worker.Dockerfile",
         ":context_tree",
         "//:.dockerignore",
@@ -103,20 +123,7 @@ step_test(
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
     ],
-    deadline = 3600,
-    env_inherit = [
-        "HOME",
-        "LEGION_WORKER_TAR_CACHE",
-        "PI_ENVOY_VERSION",
-        "PI_LEGION_VERSION",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:1200",
-        "x86_64",
-    ],
-    deps = [":worker_image_build"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
@@ -206,7 +213,7 @@ exports_files(
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
@@ -226,7 +233,6 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
@@ -311,7 +317,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -325,22 +330,13 @@ exports_files(
 )
 
 # keep
-go_srcs(
-    name = "legion_go_srcs",
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-    deps = ["//packages/daemon/cmd/legion"],
-)
-
-# keep
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
