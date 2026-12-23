@@ -1,7 +1,8 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StatusChangeEntry } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -295,7 +296,8 @@ const omp = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "ses-1" };
 
 async function run(
   argv: readonly string[],
-  host: Record<string, string> = omp
+  host: Record<string, string> = omp,
+  fetchImpl?: typeof fetch
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
@@ -317,9 +319,29 @@ async function run(
       },
       readText: (path) => readFileSync(path, "utf-8"),
       cwd: stateDir,
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
     }
   );
   return { code, stdout, stderr };
+}
+
+async function runOnRetryClock(argv: readonly string[]) {
+  // Run the same keyed stand-in without sockets so the clock can follow the retry schedule
+  // without charging the waits for a real response against the command's deadline.
+  const fetchImpl = (async (input, init) => server.fetch(new Request(input, init))) as typeof fetch;
+  jest.useFakeTimers();
+  try {
+    let finished = false;
+    const result = run(argv, omp, fetchImpl).finally(() => {
+      finished = true;
+    });
+    await turnsUntil("the close to finish its retries", () => finished, {
+      each: () => jest.advanceTimersByTime(25),
+    });
+    return await result;
+  } finally {
+    jest.useRealTimers();
+  }
 }
 
 /** The one request of `method` to `path`, which must be the only one the run made. */
@@ -351,7 +373,7 @@ describe("dispatch issue-update closes with a reason", () => {
       const message = `Dispatch could not clear the release check (${status}).`;
       statusDryRun = { status, body: { code: refusal, error: message } };
 
-      const { code, stdout } = await run(close);
+      const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
 
       expect(made()[0]).toBe(`GET ${issuePath}`);
       const preflights = requests.slice(1);
@@ -366,8 +388,7 @@ describe("dispatch issue-update closes with a reason", () => {
       expect(code, stdout).toBe(1);
       expect(stdout).toContain(`${refusal}: ${message}`);
       expect(stdout).toContain("the reason was not posted and the close was not sent");
-    },
-    30_000
+    }
   );
 
   test("a close whose link change the dry run refuses for its basis posts no reason and sends no close", async () => {
@@ -421,7 +442,7 @@ describe("dispatch issue-update closes with a reason", () => {
     patchAnswer = { status: 503, body: { code: "ISSUE_CHECKS_CHANGED", error: message } };
     noteRecipients = dryRun.body.write_recipients;
 
-    const { code, stdout } = await run(close);
+    const { code, stdout } = await runOnRetryClock(close);
 
     expect(made().slice(0, 3)).toEqual([
       `GET ${issuePath}`,
@@ -446,7 +467,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(stdout).toContain("The reason was posted; the issue stayed open");
     expect(stdout).toContain("Retrying this call posts its reason again");
     expect(stdout).toContain("Recipients: nobody.");
-  }, 30_000);
+  });
 
   test.each([
     [409, "ISSUE_CHECKS_NOT_PASSING", "The release check failed."],
@@ -462,7 +483,7 @@ describe("dispatch issue-update closes with a reason", () => {
         event_ids: [7],
       };
 
-      const { code, stdout } = await run(close);
+      const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
 
       expect(made().slice(0, 3)).toEqual([
         `GET ${issuePath}`,
@@ -482,8 +503,7 @@ describe("dispatch issue-update closes with a reason", () => {
           : "Retrying this call posts its reason again, so retry with a reason"
       );
       expect(stdout).toContain("Recipients: session:ses-9 (routed).");
-    },
-    30_000
+    }
   );
 
   test("an include-children close refused after preview reports the posted reason and its recipients", async () => {

@@ -6991,6 +6991,37 @@ test("an epic group's Merge whose heading line goes with no heading line in sigh
   expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
 });
 
+test("a merge whose source fails its checks after the moves shows Dispatch's reason", async () => {
+  const user = userEvent.setup();
+  const rows = mergeRows("in_progress");
+  rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
+  const sent = answerOnRows(rows);
+  const message = "The release check stopped passing.";
+  answerStatusChanges().mockImplementation(async (key, input) => {
+    sent.push(["status-change", key, input]);
+    if (rows.find((row) => row.key === "CORE-3")?.parent === "CORE-2") {
+      throw new ApiError(409, { code: "ISSUE_CHECKS_NOT_PASSING", error: message });
+    }
+    return { issue: savedIssue(key), changed: [] };
+  });
+  table(rows, "?group=epic");
+  await mergeInto(user, "CORE-1", "Target");
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+      name: "Merge",
+    })
+  );
+
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    `The source epic CORE-1 remains open: ${message}`
+  );
+  expect(sent).toEqual([
+    ["status-change", "CORE-1", sourceDoneDryRun],
+    ["PATCH", "CORE-3", { parent: "CORE-2" }],
+    ["status-change", "CORE-1", sourceDoneDryRun],
+  ]);
+});
+
 // A child of a merge's source can be in another project, which this table does not list, so the
 // merge does not move it. Before the close, the listing read again still counts it under the
 // source, and Dispatch's dry run of the close names it: Dispatch answers that dry run as the rule

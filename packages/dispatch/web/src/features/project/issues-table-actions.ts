@@ -1,3 +1,4 @@
+import { isIssueCloseRefusal } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -817,8 +818,13 @@ export function useIssueTableActions({
     try {
       await dryRunStatusChange(client, source, { status: "done" });
     } catch (error) {
-      if (!isParentStatusConflict(error))
-        throw mergeCloseRefusal(source, error, "Dispatch could not check the issues under it. ");
+      if (!isParentStatusConflict(error)) {
+        const context =
+          error instanceof ApiError && isIssueCloseRefusal(error.status, error.code)
+            ? ""
+            : "Dispatch could not check the issues under it. ";
+        throw mergeCloseRefusal(source, error, context);
+      }
       const held = (error.issues ?? []).map(
         ({ key, title }) => `${key} “${title}” (project ${issueProject(key)})`
       );
