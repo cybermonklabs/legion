@@ -253,6 +253,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":  {"5678ms", nil},
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":    {"61s", nil},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":         {"2s", nil},
+	"DISPATCH_TEST_OIDC_GIVE_UP":                 {"invalid-secret", nil},
 	"DISPATCH_TEST_POOL_IDLE":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":         {"1h1ns", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":        {"invalid-secret", nil},

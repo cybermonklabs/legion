@@ -306,6 +306,12 @@ type bootConfig struct {
 	// discovery attempts for both issuers. Zero keeps the production defaults. Only
 	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, under the test hooks, sets it.
 	OIDCDiscoveryRetry time.Duration
+	// OIDCGiveUp is when each read of the sign-in issuer, the service-account token issuers and
+	// IAP's key set ends, and each refresh of a lapsed sign-in, in place of its own bound
+	// (oidcGiveUpClock), so a test of its own issuer's answers does not take a slow machine for the
+	// issuer's outage. Its zero value keeps every bound. Only DISPATCH_TEST_OIDC_GIVE_UP, under the
+	// test hooks, and a test that builds its process's boot itself set it.
+	OIDCGiveUp clock.Deadline
 	// ListenerRosterUncached makes every read of the listener's session list ask the listener
 	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, under
 	// the test hooks, sets it.

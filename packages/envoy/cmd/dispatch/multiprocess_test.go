@@ -4790,7 +4790,7 @@ func TestASignInStartedOnOneProcessCompletesOnTheOther(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, multiprocessServerURL+"/auth/callback")
-	env := cookieSignIn(issuer)
+	env := issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer))
 	env["DISPATCH_SERVER_URL"] = multiprocessServerURL
 	pair := startPair(t, env)
 	issuer.SignInAs(map[string]any{
@@ -4862,7 +4862,7 @@ func TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey(t *
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
 	pair := newPair(t)
-	pair.start(t, cookieSignIn(issuer))
+	pair.start(t, issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)))
 
 	session := signInThrough(t, pair.a, issuer)
 	for _, target := range []struct {
@@ -5095,10 +5095,10 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
 	pair := newPair(t)
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK1 + " " + rotationK0, Env: cookieSignIn(issuer),
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK1 + " " + rotationK0, Env: issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)),
 	})
 	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK0 + " " + rotationK1, Env: cookieSignIn(issuer),
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK0 + " " + rotationK1, Env: issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)),
 	})
 	pair.a.waitHealthy(t)
 	pair.b.waitHealthy(t)
@@ -5251,7 +5251,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: cookieSignIn(issuer), Binary: binary,
+			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)), Binary: binary,
 		})
 		process.waitHealthy(t)
 		return process

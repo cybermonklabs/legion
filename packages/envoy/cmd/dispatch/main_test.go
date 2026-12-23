@@ -122,7 +122,9 @@ func iapIdentityEnvironment(overrides map[string]string) map[string]string {
 }
 
 // iapKeySet is a key set served on this machine in IAP's place, so no test calls Google, with the
-// ES256 key it publishes; iapBoot is boot pointed at it, as no setting can point a server.
+// ES256 key it publishes; iapBoot is boot pointed at it, as no setting can point a server, with
+// its reads ending at the test's give-up (OIDCGiveUp), so a slow key set is not taken for IAP's
+// outage.
 func iapKeySet(t *testing.T) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	keys := oidctest.New(t)
@@ -138,6 +140,7 @@ func iapBoot(t *testing.T, keys *oidctest.Issuer, overrides map[string]string) b
 		t.Fatalf("resolve an IAP boot: %v", err)
 	}
 	boot.IAPKeySetURL = keys.URL() + "/keys"
+	boot.OIDCGiveUp = clock.DeadlineAt(testwait.GiveUpAt(t))
 	return boot
 }
 

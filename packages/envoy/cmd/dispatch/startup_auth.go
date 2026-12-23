@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,8 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -88,12 +91,43 @@ func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.Ver
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
 // DISPATCH_TEST_OIDC_DISCOVERY_RETRY sets, as the spacing between failed attempts and as the
-// background loop's first wait, where it is set, and none of their own otherwise.
+// background loop's first wait, where it is set, and none of their own otherwise; then boot's
+// give-up (oidcGiveUp).
 func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
-	return []oidc.LazyOption{
+	return append([]oidc.LazyOption{
 		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
 		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
+	}, oidcGiveUp(boot)...)
+}
+
+// oidcGiveUp is the wait arm that ends each read of an issuer Dispatch builds at boot's
+// OIDCGiveUp, in place of the read's own bound: the sign-in code flow and the service-account
+// tokens take it through oidcDiscoveryRetry, and IAP's key set (requestIdentityFor) directly. It
+// is no option at all where OIDCGiveUp is unset, as in every deployment, so each read keeps its
+// own bound there.
+func oidcGiveUp(boot bootConfig) []oidc.LazyOption {
+	giveUp := oidcGiveUpClock(boot)
+	if giveUp == nil {
+		return nil
 	}
+	return []oidc.LazyOption{oidc.WithWaitArm(giveUp.WithTimeout)}
+}
+
+// oidcGiveUpClock is the clock that ends each wait it bounds at boot's OIDCGiveUp, in place of the
+// wait's own bound: oidcGiveUp's arm, and the clock a lapsed confirmation's refresh is bounded on
+// (identity.Membership.Clock, in requestIdentityFor), whose own 15 s would otherwise end a refresh
+// the armed code flow still waits on. It is nil where OIDCGiveUp is unset, as in every deployment.
+func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
+	if boot.OIDCGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.OIDCGiveUp}
+}
+
+type giveUpTimeouts struct{ at clock.Deadline }
+
+func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return g.at.WithTimeout(clock.Real(), ctx, bound)
 }
 
 // brokerTokenVerifier decides callers presenting an access token the secrets broker issued, under

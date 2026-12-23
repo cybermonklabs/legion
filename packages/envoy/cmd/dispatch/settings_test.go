@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -495,7 +496,9 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // case that gives no document service (built.Docs) gets one over the router's store, event broker,
 // identity and server URL, which is shut down once t ends. The identity and the router share one
 // identity cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
-// (signInRouterOn), and otherwise one on the real clock, as main builds it.
+// (signInRouterOn), and otherwise one on the real clock, as main builds it. A cookie identity's
+// membership refreshes a lapsed sign-in at the test's give-up (clocktest.TimeoutsAtGiveUp) rather
+// than at its own 15 s, which no case measures, so a slow pool is not taken for an outage.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	if built.SigningKey.Empty() {
@@ -511,6 +514,9 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.IdentityCache = identity.NewCache(clock.Real())
 	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
+	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
+		cookie.Membership.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	}
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {

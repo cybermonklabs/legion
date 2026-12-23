@@ -35,6 +35,11 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A send held past the window can be held past the claim lease too.
   A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop, whose pass ends with the delivery sweep, then makes no pass before the test gives up.
 
+- Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuers (`issuerReadsEndAtTheGiveUp` in `packages/envoy/cmd/dispatch`).
+  The process gives each read of its sign-in issuer, its service-account token issuers and IAP's key set that moment in place of the read's own bound, through one `oidc.WithWaitArm`, and bounds each refresh of a lapsed sign-in by it in place of `Membership.Confirm`'s 15 s (`identity.Membership.Clock`).
+  A test that builds the process's boot itself sets `bootConfig.OIDCGiveUp`, as `iapBoot` does; `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp`.
+  Unset, every read and refresh keeps its own bound.
+
 - A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only a Dispatch under `DISPATCH_TEST_HOOKS=1` writes it.
   The line names the request's method, path and remote address, and no listener send.
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.

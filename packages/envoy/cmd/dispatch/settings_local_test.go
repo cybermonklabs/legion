@@ -573,6 +573,25 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
 		}
 	},
+	"DISPATCH_TEST_OIDC_GIVE_UP": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.OIDCGiveUp.IsZero() {
+			t.Errorf("DISPATCH_TEST_OIDC_GIVE_UP unset: OIDCGiveUp = %q, want the zero value (each read's own bound)", boot.OIDCGiveUp)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 23, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_OIDC_GIVE_UP": want.String()})
+			if got := boot.OIDCGiveUp; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_OIDC_GIVE_UP=%q: OIDCGiveUp = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "10s", "0", "2026-12-23"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_OIDC_GIVE_UP": invalid},
+				fmt.Sprintf("DISPATCH_TEST_OIDC_GIVE_UP=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_OIDC_GIVE_UP": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_OIDC_GIVE_UP")
+	},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.RedeliveryInterval != 0 {
 			t.Errorf("DISPATCH_TEST_REDELIVERY_INTERVAL unset: RedeliveryInterval = %v, want 0 (redeliver.Interval's two minutes)", boot.RedeliveryInterval)

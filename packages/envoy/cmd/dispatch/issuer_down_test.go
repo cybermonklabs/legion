@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,7 +56,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 	podIssuer.FailDiscovery(http.StatusServiceUnavailable)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SigningKey: "issuer-down-signing-key",
-		Env: map[string]string{
+		Env: issuerReadsEndAtTheGiveUp(t, map[string]string{
 			"DISPATCH_IDENTITY":             "cookie",
 			"DISPATCH_SIGNIN_ISSUER":        signInIssuer.URL(),
 			"DISPATCH_SIGNIN_CLIENT_ID":     cookieClientID,
@@ -66,7 +67,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 			"DISPATCH_OIDC_AUDIENCE":        issuerDownAudience,
 			// Retry promptly without continuously reading the stand-ins while they are down.
 			"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": "100ms",
-		},
+		}),
 	})
 	process.waitHealthy(t)
 
@@ -184,6 +185,16 @@ const (
 	cookiePerson       = "alice@example.test"
 	loopbackCallback   = "http://127.0.0.1/auth/callback"
 )
+
+// issuerReadsEndAtTheGiveUp gives the process started with env DISPATCH_TEST_OIDC_GIVE_UP at the
+// test's own give-up, and returns env: each read of its stand-in issuers, and each refresh of a
+// lapsed sign-in, then ends there rather than at a bound the test does not measure, so a slow
+// machine's stand-in is not taken for the issuer's outage.
+func issuerReadsEndAtTheGiveUp(t *testing.T, env map[string]string) map[string]string {
+	t.Helper()
+	env["DISPATCH_TEST_OIDC_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	return env
+}
 
 // signInThrough signs cookiePerson in on the process, the whole code flow a browser walks:
 // /auth/start for the issuer's authorization URL and the state cookie, the issuer's own sign-in,

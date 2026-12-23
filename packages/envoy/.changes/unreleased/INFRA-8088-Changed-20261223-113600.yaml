@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A Dispatch test process takes the test-only setting `DISPATCH_TEST_OIDC_GIVE_UP`, an RFC 3339
+  moment or `none`, refused without `DISPATCH_TEST_HOOKS=1`: each read of its sign-in issuer, its
+  service-account token issuers and IAP's key set then ends at that moment in place of the read's
+  own bound (10 s for a discovery attempt, a key-set read and a token request), and so does each
+  refresh of a lapsed sign-in in place of its 15 s. A test that starts Dispatch against its own
+  stand-in issuers sets its give-up there, so a slow machine's stand-in is not taken for the
+  issuer's outage. Unset, as in every deployment, every bound stays as it was.
+time: 2026-12-23T11:36:00Z
+custom:
+  Issue: INFRA-8088
