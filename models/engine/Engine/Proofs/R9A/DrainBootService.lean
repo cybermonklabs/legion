@@ -30,7 +30,7 @@ private theorem nativeKeepsForeignControl {s t : NativeDrain.State} {f g p e i}
   cases move <;> try rfl
   all_goals
     expose_names
-    simp [NativeDrain.State.setControl, put, foreign _ rfl rfl]
+    simp [NativeDrain.State.setControl, put, foreign _ rfl rfl, NativeDrain.State.handoverGrantsKeepsControl]
 
 private theorem attachedNoPhaseWrite {s t : OpaqueModeDrain.State} {p e}
     (move : OpaqueModeDrain.Step .original s p e t) (quiet : NativeDrain.mirrorsControl e = false) :
@@ -48,7 +48,8 @@ private theorem modePreservesMirror {s t : RuleRunner.State} {p e limits}
     cases c
     obtain ⟨phase, epoch, process⟩ := synced
     simp_all
-  · have notMirrored : NativeDrain.mirrorsControl e = false := Bool.eq_false_of_not_eq_true mirrored
+  · have notMirrored : NativeDrain.mirrorsControl e = false := by
+      cases h : NativeDrain.mirrorsControl e <;> simp_all
     cases move
     expose_names
     have oldControl : s.native.drain.control i = some c := by
@@ -80,6 +81,11 @@ private theorem stepPreservesMirror {s t : RuleRunner.State} {p e limits}
   case drain =>
     expose_names
     exact drainPreservesMirror (.drain s identified move keepsMode routed duties) cfg old
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact old
+  case releaseEndInput =>
+    intro i attached c stored
+    unfold RuleRunner.NativeState.recordReleaseEnd at stored
+    split at stored <;> exact old i attached c stored
   all_goals
     intro i attached c stored
     apply old i attached c
@@ -115,7 +121,7 @@ private theorem crashedModeMirrors (r : Runner Original) (boot : Boots r) {limit
   | none =>
     unfold NativeDrain.State.ledger at crashed
     rw [stored] at crashed
-    cases (world (r.state n)).dispatch.issues issue <;> cases crashed
+    cases row : (NativeDrain.world (timed (r.state n))).dispatch.issues issue <;> simp_all
   | some c =>
     have eq := bootedExplicitMirror r boot cfg n issue attached c stored
     simp [RuleRunner.State.attachedControlAgrees, NativeDrain.State.ledger, stored, eq]
@@ -154,7 +160,7 @@ private theorem bootLeavesLive {s t : RuleRunner.State} {p : Part} {issue : Issu
       cases move
       cases ‹OpaqueModeDrain.Step _ _ _ _ _›
       rfl
-    refine ⟨fun no => by cases live.symm.trans no, ?_⟩
+    refine ⟨(fun no => by cases live.symm.trans no), ?_⟩
     cases move
     rfl
 

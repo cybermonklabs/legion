@@ -42,7 +42,9 @@ private theorem freshViewsCurrent {f : TimedFleet.State} {c : GapControls.Cursor
   have epoch : key.epoch = row.row.basis.epoch := congrArg EscalationKey.epoch keyed
   refine ⟨row.row.status, ?_⟩
   rw [seen, epoch]
-  simp [GapControls.Snapshot.read, found]
+  change (Option.map (fun x : Issue => (x.row.status, x.row.basis.epoch))
+    (f.fleet.engine.world.dispatch.issues key.issue)) = _
+  rw [found] <;> rfl
 
 private theorem sameRowsTransfer {s t : TimedFleet.State} (same : snapshots t = snapshots s)
     {key : EscalationKey} (current : t.current key) : s.current key := by
@@ -58,8 +60,8 @@ private theorem sameRowsTransfer {s t : TimedFleet.State} (same : snapshots t = 
   | some old =>
     rw [prior] at obs
     have stamp : (row.row.status, row.row.basis.epoch) = (old.row.status, old.row.basis.epoch) := Option.some.inj obs
-    have status := congrArg Prod.fst stamp
-    have epoch := congrArg Prod.snd stamp
+    have status : row.row.status = old.row.status := congrArg Prod.fst stamp
+    have epoch : row.row.basis.epoch = old.row.basis.epoch := congrArg Prod.snd stamp
     refine ⟨old, prior, exactKey.trans ?_, ?_⟩
     · exact congrArg (EscalationKey.mk key.issue) epoch
     · simpa only [Issue.active, ← status] using active
@@ -88,6 +90,7 @@ private theorem CursorUpdate.keepsCoherent {s t : RuleRunner.State} (step : Curs
       refine ⟨Nat.le_succ_of_le old.1, ?_, ?_⟩
       · intro impossible
         change before.acknowledged = before.published + 1 at impossible
+        have bound := old.1
         omega
       · intro behind key current
         obtain ⟨row, found, keyed, active⟩ := current
@@ -97,7 +100,9 @@ private theorem CursorUpdate.keepsCoherent {s t : RuleRunner.State} (step : Curs
         refine ⟨previous.row.status, ?_⟩
         change before.observed.issues key.issue = _
         rw [previousRead, keyEpoch, ← epoch]
-        simp [GapControls.Snapshot.read, stored]
+        change (Option.map (fun x : Issue => (x.row.status, x.row.basis.epoch))
+          ((world s).dispatch.issues key.issue)) = _
+        rw [stored] <;> rfl
   | refresh sync =>
     obtain ⟨head, exactView⟩ := sync after found
     refine ⟨Nat.le_of_eq head, fun _ => exactView, ?_⟩
@@ -112,7 +117,8 @@ private theorem CursorUpdate.keepsKey {s t : RuleRunner.State} (step : CursorUpd
   | held same _ => exact known after (same.symm.trans found)
   | disconnected previous changed _ =>
     cases Option.some.inj (changed.symm.trans found)
-    exact known _ previous
+    have seen := known _ previous
+    exact seen
   | publish equality _ =>
     cases prior : s.gap with
     | none => simp [equality, prior] at found
@@ -126,7 +132,10 @@ private theorem rowsOwned {f g : TimedFleet.State} {p e} (actual : TimedFleet.St
     (notDispatch : p ≠ .dispatch) : snapshots g = snapshots f := by
   have frame : g.fleet.engine.world.dispatch.issues = f.fleet.engine.world.dispatch.issues :=
     writesOnlyOwnedFacts actual (.core .issue) notDispatch
-  simp only [GapControls.Snapshot.read, frame]
+  funext issue
+  change Option.map _ (g.fleet.engine.world.dispatch.issues issue) =
+    Option.map _ (f.fleet.engine.world.dispatch.issues issue)
+  rw [frame]
 
 private theorem rowsToBack {s t : RuleRunner.State} (same : snapshots t.fleet = snapshots s.fleet) :
     ActiveEpochBack (world s).dispatch.issues (world t).dispatch.issues := by
@@ -139,7 +148,7 @@ private theorem maybePublished {s t : RuleRunner.State} (p : Part)
     (after : t.gap = s.gap.map fun c => { c with published := if p = .dispatch then c.published + 1 else c.published })
     (rows : snapshots t.fleet = snapshots s.fleet) : CursorUpdate s t := by
   by_cases dispatch : p = .dispatch
-  · exact .publish (by simp only [after, dispatch, if_true, published]) (rowsToBack rows)
+  · exact .publish (by rw [after]; simp only [ite_eq_left dispatch] <;> rfl) (rowsToBack rows)
   · exact .held (by simp [after, dispatch]) rows
 
 private theorem gapUpdate {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p (.gap e) t) :
@@ -150,9 +159,9 @@ private theorem gapUpdate {s t : RuleRunner.State} {p e} (step : RuleRunner.Step
     expose_names
     by_cases dispatch : p = .dispatch
     · exact .publish (by simp only [tracked, Option.map_some, GapControls.State.afterFleet,
-        GapControls.Cursor.withFleet, GapControls.State.cursor, dispatch, if_true, published]) (timedActiveEpochBack actual)
+        GapControls.Cursor.withFleet, GapControls.State.cursor, ite_eq_left dispatch, published]) (timedActiveEpochBack actual)
     · exact .held (by simp only [tracked, GapControls.State.afterFleet, GapControls.Cursor.withFleet,
-        GapControls.State.cursor, dispatch, if_false]) (rowsOwned actual dispatch)
+        GapControls.State.cursor, ite_eq_right dispatch]) (rowsOwned actual dispatch)
   case disconnect => exact .disconnected (by assumption) rfl rfl
   case receive =>
     refine .refresh (fun c found => ?_)
@@ -180,10 +189,20 @@ private theorem changeRunRows {f g : TimedFleet.State} {i : IssueId} {x y : Issu
 private theorem concludedRows {flag s t f next p event}
     (step : NativeFinalization.StepWith flag s f p event t next) : snapshots next = snapshots f := by
   cases step <;> try rfl
-  · unfold NativeFinalization.observeOpenFleet
-    split <;> first | rfl | exact changeRunRows (by assumption) rfl rfl rfl
-  · unfold NativeFinalization.recordFleet
-    split <;> first | rfl | exact changeRunRows (by assumption) rfl rfl rfl
+  case select =>
+    expose_names
+    exact changeRunRows found rfl rfl rfl
+  case observeOpen =>
+    expose_names
+    unfold NativeFinalization.observeOpenFleet
+    split <;> first | rfl | exact changeRunRows found rfl rfl rfl
+  case approve =>
+    expose_names
+    exact changeRunRows found rfl rfl rfl
+  case record =>
+    expose_names
+    unfold NativeFinalization.recordFleet
+    split <;> first | rfl | exact changeRunRows found rfl rfl rfl
 
 private theorem originalCursorUpdate {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     CursorUpdate s t := by
@@ -196,10 +215,11 @@ private theorem originalCursorUpdate {s t : RuleRunner.State} {p e} (step : Rule
   case mode =>
     expose_names
     obtain ⟨row, found, _, _⟩ := observes
-    refine maybePublished _ rfl (changeRunRows found ?_ rfl rfl)
+    let updated := { row with modeEpoch := t.epoch, stepless := RuleRunner.modeIsA2 t }
+    refine maybePublished _ rfl (changeRunRows (y := updated) found ?_ rfl rfl)
     change put _ _ (((NativeDrain.world s.fleet).dispatch.issues issue).map _) = _
-    rw [found]
-    rfl
+    have stored : (NativeDrain.world s.fleet).dispatch.issues issue = some row := found
+    rw [stored] <;> rfl
   case acceptReady =>
     cases ‹Move _ .daemon (.receiveRunning _) _›
     unfold NativeTiming.acceptReady
@@ -226,7 +246,10 @@ private theorem originalCursorUpdate {s t : RuleRunner.State} {p e} (step : Rule
     | exact .held rfl rfl
     | exact .publish rfl (rowsToBack rfl)
     | skip
-    all_goals exact .publish rfl (rowsToBack (changeRunRows (by assumption) rfl rfl rfl))
+    case cancelStart => exact maybePublished .daemon rfl rfl
+    all_goals
+      expose_names
+      exact .publish rfl (rowsToBack (changeRunRows found rfl rfl rfl))
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> exact .held rfl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact .held rfl rfl
@@ -241,7 +264,9 @@ private theorem originalCursorUpdate {s t : RuleRunner.State} {p e} (step : Rule
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact .held rfl rfl
     case delivery => contradiction
-    case check => exact .held rfl (changeRunRows (by assumption) rfl rfl rfl)
+    case check =>
+      expose_names
+      exact .held rfl (changeRunRows found rfl rfl rfl)
     case finalized =>
       expose_names
       have frames := concludedRows recorded
@@ -277,10 +302,10 @@ theorem bootedRunViewCoherent (r : Runner Original) (boot : Boots r) (n : Nat) :
   | succ n old => exact (cursorUpdateAt r n).keepsCoherent old
 
 theorem currentKeyViewPersists (r : Runner Original) (n m : Nat) (key : EscalationKey)
-    (from : n ≤ m) (known : CursorKnowsKey (r.state n) key)
+    (after : n ≤ m) (known : CursorKnowsKey (r.state n) key)
     (current : ∀ j, n ≤ j → j ≤ m → (timed (r.state j)).current key) : CursorKnowsKey (r.state m) key := by
-  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le from
-  clear from
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le after
+  clear after
   induction d with
   | zero => exact known
   | succ d prior =>
@@ -299,7 +324,7 @@ theorem staleCurrentViewNeedsReconnect (r : Runner Original) (boot : Boots r) (n
     have ⟨bound, equal, next⟩ := bootedRunViewCoherent r boot n c attached
     have differs : c.acknowledged ≠ c.published := fun head => incoherent (freshViewsCurrent (equal head) current)
     have notNext : c.acknowledged + 1 ≠ c.published := fun one => incoherent (next one key current)
-    exact ⟨c, attached, by omega⟩
+    exact ⟨c, rfl, by omega⟩
 
 /-- A stable active run eventually has its exact key in the cursor.
 Misreading an active run takes more than one unread publication, so the
