@@ -88,65 +88,19 @@ _HEAD_BAZEL = "registry_head_bazel"
 # The .github/ci-tools.yaml row of the Bazel release for each machine rctx.os.arch names.
 _BAZEL_ROW = {"amd64": "bazel", "x86_64": "bazel", "aarch64": "bazel-aarch64", "arm64": "bazel-aarch64"}
 
-# The head's files that the bazel_format fixture's tree holds, as the head has them: what the
-# nested Bazel reads to resolve the head's module graph, from go.work and the go.mod of each module
-# go_deps reads, and to load and run its //:gazelle. A Bazel run offline on the tree names a file
-# the tree lacks; this list holds each one such runs named.
-_TREE_FILES = [
+# The head's files that the bazel_format fixture's tree holds, as the head has them, beside those
+# the rule finds from them (_registry_head_tree): what the nested Bazel reads to resolve the head's
+# module graph and to load and run its //:gazelle. A Bazel run offline on the tree names a file the
+# tree lacks.
+_TREE_ROOTS = [
     ".bazelrc",
     ".bazelversion",
     "BUILD.bazel",
     "MODULE.bazel",
     "MODULE.bazel.lock",
     "REPO.bazel",
-    "bazel/bun/defs.bzl",
-    "bazel/ci_tools_excerpt.bzl",
-    "bazel/go/defs.bzl",
-    "bazel/go/inner_archive.bzl",
-    "bazel/go/services.bzl",
-    "bazel/go/srcs.bzl",
-    "bazel/images/tags.bzl",
-    "bazel/patches/rules_itest-hold-service-ports.patch",
-    "bazel/patches/rules_itest-processstate-race.patch",
-    "bazel/seaweedfs/collection.bzl",
-    "bazel/sh/defs.bzl",
-    "bazel/tools/defs.bzl",
     "go.work",
     "go.work.sum",
-    "packages/daemon/go.mod",
-    "packages/daemon/go.sum",
-    "packages/daemon/stockgit/go.mod",
-    "packages/envoy/go.mod",
-    "packages/envoy/go.sum",
-    "packages/envoy/infra/go.mod",
-    "packages/envoy/infra/go.sum",
-    "packages/envoy/source_checks.bzl",
-    "packages/test-fixtures/sleep-rule/sleep_rule.bzl",
-    "patches/rules_go-action-memory.patch",
-    "patches/rules_go-sdk-test-srcs.patch",
-    "tools/go.mod",
-    "tools/go.sum",
-]
-
-# The packages that hold a file of _TREE_FILES other than the root, which the tree marks with an
-# empty BUILD.bazel: a load or a label needs the package to exist, and the nested Bazel reads no
-# target of it.
-_TREE_PACKAGES = [
-    "bazel",
-    "bazel/bun",
-    "bazel/go",
-    "bazel/images",
-    "bazel/patches",
-    "bazel/seaweedfs",
-    "bazel/sh",
-    "bazel/tools",
-    "packages/daemon",
-    "packages/daemon/stockgit",
-    "packages/envoy",
-    "packages/envoy/infra",
-    "packages/test-fixtures/sleep-rule",
-    "patches",
-    "tools",
 ]
 
 # The files the tree holds empty, one for each glob of the root BUILD.bazel that must match a file
@@ -173,23 +127,93 @@ _EXTENSION_ARCHIVES = [
     ("https://github.com/bats-core/bats-core/archive/v1.10.0.tar.gz", "a1a9f7875aa4b6a9480ca384d5865f1ccf1b0b1faead6b47aa47d79709a5c5fd"),
 ]
 
+def _read_head(rctx, workspace, head, name):
+    path = workspace.get_child(name)
+    if not path.exists:
+        fail("%s: the head has no %s" % (_HEAD_BAZEL, name))
+    rctx.watch(path)
+    head[name] = rctx.read(path)
+
+def _label_path(name, label):
+    """The repository path of the file label names in the file name, or None for another repository's."""
+    if label.startswith("//"):
+        package, _, file = label[2:].partition(":")
+    elif label.startswith(":"):
+        package, file = name.rpartition("/")[0], label[1:]
+    else:
+        return None
+    return package + "/" + file if package else file
+
+def _go_work_modules(go_work):
+    """The go.mod and go.sum paths of each module a go.work uses."""
+    dirs, block = [], False
+    for line in go_work.splitlines():
+        line = line.split("//")[0].strip()
+        if block:
+            if line == ")":
+                block = False
+            elif line:
+                dirs.append(line)
+        elif line == "use (":
+            block = True
+        elif line.startswith("use "):
+            dirs.append(line.removeprefix("use ").strip())
+    paths = []
+    for directory in dirs:
+        directory = directory.strip('"').removeprefix("./")
+        for file in ["go.mod", "go.sum"]:
+            paths.append(file if directory in ["", "."] else directory + "/" + file)
+    return paths
+
+def _registry_head_tree(rctx, workspace, head):
+    """Reads into head, and returns, the paths of the fixture's tree.
+
+    They are _TREE_ROOTS, the go.mod and go.sum of each module go.work uses, each patch that
+    MODULE.bazel names, and each file that a load of a BUILD.bazel or .bzl file among them names,
+    so a load the head adds reaches the tree with no edit here.
+    """
+    tree, queue = [], list(_TREE_ROOTS)
+    for _ in range(10000):
+        if not queue:
+            break
+        name = queue.pop(0)
+        if name in tree:
+            continue
+        _read_head(rctx, workspace, head, name)
+        tree.append(name)
+        text = head[name]
+        found = []
+        if name == "go.work":
+            found = _go_work_modules(text)
+        elif name == "MODULE.bazel":
+            found = [_label_path(name, s) for s in text.split('"')[1::2] if s.startswith("//") and s.endswith(".patch")]
+        elif name.endswith(".bzl") or name.endswith("BUILD.bazel"):
+            for part in text.split("load(")[1:]:
+                part = part.lstrip()
+                if part.startswith('"'):
+                    found.append(_label_path(name, part[1:].split('"', 1)[0]))
+        for path in found:
+            if path and path not in tree and path not in queue and workspace.get_child(path).exists:
+                queue.append(path)
+    if queue:
+        fail("%s: the tree's files do not end" % _HEAD_BAZEL)
+    return tree
+
 def _registry_head_bazel_impl(rctx):
     workspace = rctx.path(rctx.attr._workspace).dirname
     head = {}
-    for name in _TREE_FILES + [".github/ci-tools.yaml"]:
-        path = workspace.get_child(name)
-        if not path.exists:
-            fail("%s: the head has no %s" % (_HEAD_BAZEL, name))
-        rctx.watch(path)
-        head[name] = rctx.read(path)
-
-    tree = list(_TREE_FILES)
+    _read_head(rctx, workspace, head, ".github/ci-tools.yaml")
+    tree = _registry_head_tree(rctx, workspace, head)
     for name in tree:
         rctx.file("_tree/" + name, head[name], executable = False)
-    for name in [package + "/BUILD.bazel" for package in _TREE_PACKAGES] + _TREE_PLACEHOLDERS:
-        tree.append(name)
+
+    # Each directory of the tree's files is a package, which a load or a label needs, and the
+    # nested Bazel reads no target of it.
+    packages = {name.rpartition("/")[0]: True for name in tree}
+    markers = [package + "/BUILD.bazel" for package in sorted(packages) if package and package + "/BUILD.bazel" not in tree]
+    for name in markers + _TREE_PLACEHOLDERS:
         rctx.file("_tree/" + name, "", executable = False)
-    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree"] + sorted(tree))
+    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree"] + sorted(tree + markers + _TREE_PLACEHOLDERS))
     if result.return_code != 0:
         fail("%s: tar: %s" % (_HEAD_BAZEL, result.stderr))
     rctx.delete("_tree")
@@ -206,7 +230,7 @@ def _registry_head_bazel_impl(rctx):
         archives = _EXTENSION_ARCHIVES,
     )
     list_repository_cache(rctx, _HEAD_BAZEL)
-    for name in _TREE_FILES:
+    for name in tree:
         if name.endswith("go.sum") or name.endswith("go.work.sum"):
             rctx.file("sums/head/" + name, head[name], executable = False)
     rctx.file("sums/gazelle/go.sum", cache.gazelle_sum, executable = False)
