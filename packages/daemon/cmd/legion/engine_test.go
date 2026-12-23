@@ -39,7 +39,7 @@ func TestEngineEventsCommand(t *testing.T) {
 			(&operatorMachine{t: t, dir: t.TempDir()}).provesAnIdentity(broker)
 			t.Setenv("AGENT_SECRETS_KEY_DIR", "")
 			config, _ := workflowConfig(t, 1234, "")
-			rewrite(t, config, "https://dispatch.test", server.URL)
+			rewrite(t, config, "https://dispatch.test", strings.Replace(server.URL, "://", "://fixture:unused@", 1))
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"legion", "engine", "events", "--project", "DEMO", "--after", "0", "--config", config}, &stdout, &stderr)
 			if code != tc.code || len(served) != 1 {

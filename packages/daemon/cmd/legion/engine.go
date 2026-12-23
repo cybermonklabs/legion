@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -68,10 +67,6 @@ func engineReadClient(configPath string) (*dispatch.HTTPClient, error) {
 	}
 	if cfg.DispatchURL == "" {
 		return nil, errors.New("dispatch_url is required to read engine events")
-	}
-	endpoint, _ := url.Parse(cfg.DispatchURL) // LoadForValidation checked the URL.
-	if endpoint.User != nil {
-		return nil, errors.New("dispatch_url must not contain credentials")
 	}
 	return daemon.EngineReadClient(cfg, os.Getenv, slog.New(slog.DiscardHandler))
 }
