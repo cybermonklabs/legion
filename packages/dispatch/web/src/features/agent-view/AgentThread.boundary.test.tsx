@@ -2591,6 +2591,45 @@ test("a call about subagents that starts none, such as a wait for them, joins no
   expect(headerWords("c1")).toEqual(["Subagent", "close_agent"]);
 });
 
+// The same rule on a recorded Codex session's frames (`conversation-kinds.frames.json`), whose
+// turns start one subagent with spawn_agent, then wait for it and close it: its turns from the
+// spawn to the close, with every frame that is no turn, so those turns are the newest the thread
+// draws in full.
+test("a recorded Codex session's wait_agent and close_agent calls, after its spawn_agent call, each keep their own header and join no run", () => {
+  const frames: { kind: string; message?: { parts?: { toolCallId?: string }[] } }[] = JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dir,
+        "../../../../..",
+        "claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"
+      ),
+      "utf8"
+    )
+  );
+  const turnOf = (toolCallId: string) =>
+    frames.findIndex(({ message }) =>
+      message?.parts?.some((part) => part.toolCallId === toolCallId)
+    );
+  const spawn = turnOf("call_Fsi0vkvz0zBfMdMpaR9MIKK0");
+  const close = turnOf("call_wOOUdPCjcrHhG19jX5dhrGCA");
+  render(
+    <Harness
+      messages={threadOf(
+        frames.filter(({ kind }, index) => kind !== "message" || (index >= spawn && index <= close))
+      )}
+    />
+  );
+  // The spawn starts one subagent and is the only call of its kind that starts any, so no run of
+  // subagent starts forms unless the wait or the close joins it.
+  expect(screen.queryByTestId("agent-tool-group-toggle")).toBeNull();
+  // Each header as the recording titles the call: the wait by its tool, the close by its target.
+  expect(headerWords("call_kQHISmugl0v6Uvu2ZjvgX2CJ")).toEqual(["Subagent", "wait_agent"]);
+  expect(headerWords("call_wOOUdPCjcrHhG19jX5dhrGCA")).toEqual([
+    "Subagent",
+    "01a28853-bd72-7e81-abef-00f93d2243c0",
+  ]);
+});
+
 /** A person's turn that holds `images`, with the placeholder its text carries for each, as the
  *  wire sends it. */
 function pictureTurn(images: AgentStreamImage[]): KeyedMessage[] {
