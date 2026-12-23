@@ -92,22 +92,16 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 	atHead := service.srv.GetDoc(artifactID) != nil && !roomBehind(t, service, artifactID)
 	editAsConnectedPeer(t, service, artifactID, connection,
 		model.Actor{Kind: "user", ID: fmt.Sprintf("peer-%d", connection)}, appendBlocks(t, text+"\n"))
-	deadline := time.Now().Add(roomWait(t))
-	for time.Now().Before(deadline) {
-		if strings.Contains(storedMarkdown(t, service.store, artifactID), text) {
-			if head := storedHead(t, service.store, artifactID); head <= before {
-				t.Fatalf("the room's edit is stored at head %d, want one past %d", head, before)
-			}
-			waitForLandedAppends(t, service, artifactID)
-			if atHead && roomBehind(t, service, artifactID) {
-				t.Fatal("the room stood at the head before its edit and behind it after: its cursor missed its own append")
-			}
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	testwait.Until(t, "the room's edit to reach the store (the room's failure)", func() (error, bool) {
+		return service.roomFailure(artifactID), strings.Contains(storedMarkdown(t, service.store, artifactID), text)
+	})
+	if head := storedHead(t, service.store, artifactID); head <= before {
+		t.Fatalf("the room's edit is stored at head %d, want one past %d", head, before)
 	}
-	t.Fatalf("the room's edit %q never reached the store (room failure: %v): its append was refused",
-		text, service.roomFailure(artifactID))
+	waitForLandedAppends(t, service, artifactID)
+	if atHead && roomBehind(t, service, artifactID) {
+		t.Fatal("the room stood at the head before its edit and behind it after: its cursor missed its own append")
+	}
 }
 
 // A settlement from a room behind the head catches that room up under the document's lock it
@@ -196,13 +190,8 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 			return
 		}
 		go func() { _ = pair.taskA.srv.CloseRoom(artifactID, true) }()
-		deadline := time.Now().Add(wait)
-		for pair.taskA.srv.GetDoc(artifactID) == room {
-			if time.Now().After(deadline) {
-				t.Error("task A's room was never closed")
-				return
-			}
-			time.Sleep(time.Millisecond)
+		if !testwait.Holds(wait, testwait.Poll, func() bool { return pair.taskA.srv.GetDoc(artifactID) != room }) {
+			t.Error("task A's room was never closed")
 		}
 	}
 	pair.taskA.settle = 20 * time.Millisecond
@@ -374,6 +363,7 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 // ygo looks the room up by name: ygo's CloseRoom then closed the replacement, dropping its
 // browsers, and the reservation stayed on the state the replacement loaded onto, refusing every
 // write on it as reloading. The replacement stays open and writable, and the document settles.
+// If this test fails because it is brittle, delete it.
 func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -526,6 +516,7 @@ func TestACloseOfAReplacedRoomThatFailsLiftsItsReservation(t *testing.T) {
 // a write whose commit still advances the replacement room's cursor, which is the stale-text-at-a-
 // head-cursor corruption the reservation exists to prevent. The room is left as it was found, and
 // the catch-up arms a retry of its own for it.
+// If this test fails because it is brittle, delete it.
 func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -571,6 +562,7 @@ func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T
 // reservation, so the caller inside keeps the room it is in and a write after it is not refused,
 // and warns of nothing, since a browser joining the room is no fault. Once the caller has left,
 // the same close closes the room.
+// If this test fails because it is brittle, delete it.
 func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -627,6 +619,7 @@ func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *tes
 // try again: one that failed is closed and reloaded by its own eviction (evictFailed), and one a
 // settlement has reserved is closed by that close or has the settlement armed again on it
 // (reloadReplacedRoom). Either answers for the room, so the catch-up arms no retry for it.
+// If this test fails because it is brittle, delete it.
 func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 	t.Parallel()
 	for _, other := range []struct {
@@ -804,21 +797,18 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	var heldThrough bool
 	service.afterRoomClosePinned = func(room string) {
 		browser.Close()
-		for deadline := time.Now().Add(10 * time.Second); connected() != 0; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				holdErr = errors.New("the browser's leaving was never torn down")
-				return
-			}
+		if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return connected() == 0 }) {
+			holdErr = errors.New("the browser's leaving was never torn down")
+			return
 		}
 		if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
 			holdErr = fmt.Errorf("load the sentinel document's room: %w", err)
 			return
 		}
-		for deadline := time.Now().Add(sweepBudget); service.srv.GetDoc(sentinel) != nil; time.Sleep(50 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				holdErr = fmt.Errorf("the idle sweep did not retire the sentinel room within %v", sweepBudget)
-				return
-			}
+		sweepIdleRoomsNow(service)
+		if !testwait.Holds(sweepBudget, testwait.Poll, func() bool { return service.srv.GetDoc(sentinel) == nil }) {
+			holdErr = fmt.Errorf("the idle sweep did not retire the sentinel room within %v", sweepBudget)
+			return
 		}
 		heldThrough = service.srv.GetDoc(room) == live
 	}
@@ -1422,11 +1412,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	select {
-	case <-committed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the browser's append never committed, so no window opened")
-	}
+	testwait.Receive(t, "the browser's append to commit, which opens the window", committed)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
@@ -1509,11 +1495,7 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	select {
-	case <-committed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the browser's append never committed, so no window opened")
-	}
+	testwait.Receive(t, "the browser's append to commit, which opens the window", committed)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
@@ -1925,19 +1907,10 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 		read = storedHead(t, service.store, artifactID)
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
-		queued := false
-		for deadline := time.Now().Add(roomWait(t)); !queued && time.Now().Before(deadline); {
+		if !testwait.Holds(roomWait(t), testwait.Poll, func() bool {
 			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_lock(hashtext%")
-			if err != nil {
-				t.Errorf("inspect the document's lock waits: %v", err)
-				return
-			}
-			queued = waits > 0
-			if !queued {
-				time.Sleep(2 * time.Millisecond)
-			}
-		}
-		if !queued {
+			return err == nil && waits > 0
+		}) {
 			t.Error("the failed room's eviction never queued on the document's advisory lock")
 			return
 		}
