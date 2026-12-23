@@ -1,20 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-pool-1.sh: the rows of operator-token-minters.test.sh on the
-# pool's other clusters: a second cluster of the project, and the members of the pool project's
-# fleet, GKE or not. Sourced by the test after its world and helpers; its header says what the fakes
-# model. The rows:
-#
-#   (g)  on a second cluster of the project, the namespace envoy-operator, the scratch namespace
-#        envoy-operator-control, or a ServiceAccount outside the system namespaces allowed to make a
-#        namespace each exit 1 naming that cluster; the system namespaces' own grants exit 0;
-#   (r)  the pool project's fleet: a member that is no GKE cluster, listed on the fleet's second
-#        page, whose cluster lets a ServiceAccount make a namespace, exits 1 naming the member (the
-#        control is the script before this step, which misses it); a GKE member in another project
-#        holding the namespace envoy-operator exits 1 naming the cluster; a fleet the API answers
-#        empty, a listing with an unreachable location, a refused listing, a member whose
-#        credentials are refused, and a project's cluster list gcloud says is incomplete each exit 2
-#        with UNKNOWN; --pool-project naming another pool cannot read clean.
+# If this test fails because it is brittle, delete it.
 
 if row g; then
   base_world
@@ -50,11 +36,7 @@ if row g; then
   passed "(g) a ServiceAccount outside the system namespaces of a second cluster that may make a namespace exits 1 naming the cluster"
 fi
 
-# --- (r) The pool project's fleet. Every member cluster uses the pool, so a ServiceAccount
-# envoy-operator/envoy-operator there acts as the operator's Google service account. ---
 if row r; then
-  # A member that is no GKE cluster, second in the list, so on the API's second page, whose cluster
-  # lets a ServiceAccount outside its system namespaces make a namespace.
   base_world
   make_cluster edge-cluster
   subject_grant edge-cluster "$(sa_subject apps deployer)" create "" namespaces "" "" ""

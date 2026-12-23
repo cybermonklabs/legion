@@ -9,7 +9,6 @@ interface Draft {
   readonly body: string;
 }
 
-/** One stream read the page made: the body the test feeds, and the signal the read was given. */
 interface HeldRead {
   readonly path: string;
   readonly signal: AbortSignal;
@@ -21,7 +20,6 @@ const bytes = new TextEncoder();
 const reads: HeldRead[] = [];
 const readStream = spyOn(api, "readStream");
 
-/** Each stream read answers a body the test feeds frame by frame (`reads`). */
 function holdReads(): void {
   readStream.mockImplementation(async (path, signal) => {
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -120,8 +118,6 @@ test("a new path stops the old read and shows none of its draft", async () => {
   }
 });
 
-// Every run of one ask reads the same path, and the path is null between two runs: the next
-// run's read starts with none of the run before's draft, which was its whole reply.
 test("a null path drops the draft, so the same path read again starts with none", async () => {
   holdReads();
   const path = "/api/v1/asks/a/rewrite/stream";
@@ -145,11 +141,6 @@ test("a null path drops the draft, so the same path read again starts with none"
   }
 });
 
-// A run whose process stopped sends no event, so the end frame is the caller's one word that the
-// run ended: the caller reads how. The draft stays until that read has landed, the promise the
-// caller answers settling, so the page goes from the last draft to what the read says; then it
-// goes, so it does not outlive its run where the read still says it runs. A stream that goes, or
-// one the hook stops, says nothing of the end.
 test("the end frame tells the caller the run ended and keeps the draft until the caller's read lands, and a drop or a stop does not tell it", async () => {
   holdReads();
   const ends: string[] = [];
@@ -168,21 +159,17 @@ test("the end frame tells the caller the run ended and keeps the draft until the
     await waitFor(() => expect(hook.result.current).toEqual({ body: "Ship" }));
     act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
     await waitFor(() => expect(ends).toEqual(["/api/v1/asks/a/rewrite/stream"]));
-    // Nothing signals that the draft stays, so the test gives the hook's promise chain a frame and
-    // two turns, in which a draft the end frame dropped would go, before it reads the draft.
     await afterFrameAndTasks();
     expect(hook.result.current).toEqual({ body: "Ship" });
     await act(async () => read.resolve());
     await waitFor(() => expect(hook.result.current).toBeUndefined());
 
-    // A stream that goes before its end: its draft goes, and the caller hears nothing.
     hook.rerender({ path: "/api/v1/asks/b/rewrite/stream" });
     await waitFor(() => expect(reads).toHaveLength(2));
     act(() => reads[1]?.give(draftFrame("Hold")));
     await waitFor(() => expect(hook.result.current).toEqual({ body: "Hold" }));
     act(() => reads[1]?.close());
     await waitFor(() => expect(hook.result.current).toBeUndefined());
-    // A read the hook stops, as its path goes: the caller hears nothing either.
     hook.rerender({ path: "/api/v1/asks/c/rewrite/stream" });
     await waitFor(() => expect(reads).toHaveLength(3));
     hook.rerender({ path: null });

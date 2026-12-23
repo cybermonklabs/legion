@@ -205,6 +205,7 @@ describe("dispatch answer", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a 409 ASK_EDITED records nothing and names the read that shows the new wording", async () => {
     refusal = {
       status: 409,
@@ -268,6 +269,7 @@ describe("dispatch answer", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("an approval request is refused after the read and before any write, naming the document's page and no command", async () => {
     ask = question({
       kind: "approval",

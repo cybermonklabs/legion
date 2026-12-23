@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "realhub_test",
-    # The timed admission cases need more than the medium timeout's five minutes in a slow run.
     timeout = "long",  # keep
     srcs = [
         "commands_test.go",
@@ -23,13 +22,10 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 600,  # keep
-    # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
-    # Admission timing is measured alone (exclusive-if-local), with no other test target running beside it.
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],  # keep
-    # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
