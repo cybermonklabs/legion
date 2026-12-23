@@ -4532,12 +4532,20 @@ func wtobWB21Answer(*identifierWToBCase, *identifierWToBRules) error { return ni
 // failure's cost attributes B appends (redeliver/sweep.go:173-189,325 at B, :334 at W) in the
 // windows wtobFxSweepFailedWindows names. The sweep line is found where B's other lines of the
 // stream are W's lines in order by level and text; their attributes are left to the comparison, so
-// any other change of theirs stays a difference of its own. A window's loop log can span two
+// any other change of theirs stays a difference of its own. B's scheduled architecture pass lines
+// are WB-58's to take out, so they stand outside that count. A window's loop log can span two
 // streams, its own process's and, for a case's first window, the booting process's
 // ("<window>|boot|loop-log"), so the one failure line each side logs is counted across them.
 func wtobWB21Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, stream := range wtobFxStreams(c.W.Logs, c.B.Logs, "loop-log") {
-		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		w := c.W.Logs[stream]
+		var b []r4LogEntry
+		var at []int
+		for j, e := range c.B.Logs[stream] {
+			if !wtobWB58Scheduled(e) {
+				b, at = append(b, e), append(at, j)
+			}
+		}
 		if slices.ContainsFunc(w, func(e r4LogEntry) bool { return e.Attrs["msg"] == wtobFxSweepText }) || len(b) <= len(w) {
 			continue
 		}
@@ -4547,7 +4555,7 @@ func wtobWB21Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 			_, status := e.Attrs["status"]
 			_, path := e.Attrs["path"]
 			if wtobFxLine(e, "INFO", wtobFxSweepText) && status && path {
-				lines = append(lines, j)
+				lines = append(lines, at[j])
 				continue
 			}
 			rest = append(rest, e)

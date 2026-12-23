@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -258,6 +259,30 @@ func wtobV3TestWB58(t *testing.T) {
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB58Observation))
 	}
+	t.Run("loop-log-beside-WB-21", func(t *testing.T) {
+		// A window's loop log holds the pass's lines beside the sweep's, as run
+		// 20261223T020444Z-617d8fa00156-dbc4 recorded in r4/cause/*/cut (W 1 line, B 3), so WB-21
+		// counts its sweep line with WB-58's lines out.
+		read := line(1, "webhook redelivery sweep read a page", "status", "200")
+		sweep := line(2, wtobFxSweepText, "status", "200", "path", "/app/hook/deliveries")
+		loop := func(b ...r4LogEntry) identifierWToBObservationCase {
+			return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/cause/webhook_redelivery/cut",
+				W: r4Observation{Logs: map[string][]r4LogEntry{"cut-clean|loop-log": {read}}}, B: r4Observation{Logs: map[string][]r4LogEntry{"cut-clean|loop-log": b}}}
+		}
+		both := func(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+			if err := wtobWB21Observation(c, out); err != nil {
+				return err
+			}
+			return wtobWB58Observation(c, out)
+		}
+		passed := loop(read, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1)))
+		wtobFxExpect(t, "WB-21 and WB-58 on a loop log with a pass", true, wtobFxR4(compareWToB, passed, both))
+		wtobFxExpect(t, "WB-21 alone on a loop log with a pass", false, wtobFxR4(compareWToB, passed, wtobWB21Observation))
+		wtobFxExpect(t, "WB-21 and WB-58 on a sweep line between the pass's lines", true,
+			wtobFxR4(compareWToB, loop(read, source(pass, true, wtobFxNum(1)), sweep, finished(pass, wtobFxNum(1))), both))
+		wtobV3ExpectNamed(t, "two sweep lines beside a pass", "holds 2 sweep lines",
+			wtobFxR4(compareWToB, loop(read, sweep, source(pass, true, wtobFxNum(1)), sweep, finished(pass, wtobFxNum(1))), both))
+	})
 }
 
 // wtobV3TestWB59 holds the record event a step or plan write B accepts appends, and its publish,
@@ -371,7 +396,8 @@ func wtobV3TestWB59(t *testing.T) {
 }
 
 // wtobV3TestWB60 holds the lists B's announcement rows carry: B's own build's row its two lists,
-// another build's row null, where W's rows lack both columns.
+// another build's row null, where W's rows lack both columns; and each side's own build's row its
+// build's tuple_kinds.
 func wtobV3TestWB60(t *testing.T) {
 	const own = "ccd91893fa34555c182f7d76a900ce083359971d"
 	image := func(commit string, published any, lists ...any) map[string]any {
@@ -408,6 +434,55 @@ func wtobV3TestWB60(t *testing.T) {
 		"the columns on W":                   {onW, "W's server_build_announcements row holds"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB60Answer))
+	}
+	t.Run("tuple-kinds", wtobV3TestWB60TupleKinds)
+}
+
+// wtobV3TestWB60TupleKinds holds the tuple_kinds of each side's own build's announcement row as
+// run 20261223T020444Z-617d8fa00156-dbc4 at B' ccd91893 recorded them in r4/cause/*/cut: W's 18
+// kinds and B's 19, attests the one B adds.
+func wtobV3TestWB60TupleKinds(t *testing.T) {
+	const wOwn, own, third = "6cece6d2631cdcae657df24b08c873a9acc6e08d", "ccd91893fa34555c182f7d76a900ce083359971d", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61"
+	wKinds := []any{"anchored_to", "authored_by", "changed_by_run", "constrained_by", "decided_by", "followed_by", "from_ask", "has_kind",
+		"in_document", "mentions", "needs", "owned_by", "parent", "part_of", "prevented_by", "serves", "shaped", "triggered_by"}
+	bKinds := slices.Insert(slices.Clone(wKinds), 1, any("attests"))
+	emits, fields := []any{"step.recorded", "plan.recorded"}, []any{}
+	side := func(win identifierTimeWindow, build, table, commit string, kinds []any) identifierObservedAnswer {
+		image := func(published any) map[string]any {
+			row := map[string]any{"seq": wtobFxNum(1), "commit": commit, "announced_at": "2026-12-17T12:00:30+00:00", "published_at": published, "tuple_kinds": kinds}
+			if build == own && commit == own {
+				row["emits"], row["emits_fields"] = emits, fields
+			}
+			return row
+		}
+		row := wtobFxRow("seq=1", "changed", image(nil), image("2026-12-17T12:01:01+00:00"))
+		a := wtobFxNeutral(wtobFxDelta(win, map[string][]r4TableRow{table: {row}}, nil, nil), nil)
+		a.BuildCommit, a.BuiltCommit = build, build
+		return a
+	}
+	const announcements = "server_build_announcements"
+	compare := func(mode identifierComparisonMode, w, b identifierObservedAnswer, builders ...wtobFxBuilder) identifierComparisonResult {
+		rules, errs := wtobFxRules(identifierWToBCase{Mode: mode, W: w, B: b}, builders...)
+		return wtobFxCompare(mode, w, b, rules, errs)
+	}
+	w, b := side(wtobFxLWin, wOwn, announcements, wOwn, wKinds), side(wtobFxRWin, own, announcements, own, bKinds)
+	wtobFxExpect(t, "each side's own build's list", true, compare(compareWToB, w, b, wtobWB60Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, compare(compareBToH, w, b, wtobWB60Answer))
+	wtobFxExpect(t, "no rule", false, compare(compareWToB, w, b))
+	wtobFxExpect(t, "another table", false, compare(compareWToB, side(wtobFxLWin, wOwn, "server_processes", wOwn, wKinds),
+		side(wtobFxRWin, own, "server_processes", own, bKinds), wtobWB60Answer))
+	wtobFxExpect(t, "another build's rows", false, compare(compareWToB, side(wtobFxLWin, wOwn, announcements, third, wKinds),
+		side(wtobFxRWin, own, announcements, third, bKinds), wtobWB60Answer))
+	for name, tc := range map[string]struct {
+		w, b identifierObservedAnswer
+		want string
+	}{
+		"B's list on W":             {side(wtobFxLWin, wOwn, announcements, wOwn, bKinds), b, "W's own build's announcement lists tuple_kinds"},
+		"a kind fewer on B":         {w, side(wtobFxRWin, own, announcements, own, slices.Delete(slices.Clone(bKinds), 18, 19)), "B's own build's announcement lists tuple_kinds"},
+		"no list on B":              {w, side(wtobFxRWin, own, announcements, own, nil), "B's own build's announcement lists tuple_kinds"},
+		"B's list in another order": {w, side(wtobFxRWin, own, announcements, own, append([]any{"attests"}, slices.Delete(slices.Clone(bKinds), 1, 2)...)), "B's own build's announcement lists tuple_kinds"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, compare(compareWToB, tc.w, tc.b, wtobWB60Answer))
 	}
 }
 
