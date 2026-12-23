@@ -809,6 +809,36 @@ theorem sameNumericAskAndTerminal :
     .fleet _ closeMove closeCapture, .fleet _ finishMove finishCapture,
     rfl, rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩⟩
 
+private theorem typedCaptureKeepsStamp {s : State} {f t : TimedFleet.State} {e : TimedFleet.Event}
+    {i : IssueId} {a : Addr} {effect : Effect}
+    (allowed : s.permitsFleet f e t .original) (capture : captureCommit f t e i a = true)
+    (queued : (s.rows i).effects a = some effect) : (s.ledger f i).epoch = effect.epoch := by
+  obtain ⟨_, _, live, _, _, _⟩ := (allowed.2.2 i a capture).1 effect queued
+  rcases live with active | impossible
+  · exact active.2.2.1
+  · cases impossible
+
+/-- A fence does not reauthor an ask. The durable ask write would still
+select its typed address, but the runner rejects the stale queue stamp. -/
+theorem staleTypedAskDoesNotCommit :
+    ∃ drain fenced : State, ∃ before next : TimedFleet.State,
+      Step drain authored .dispatch (.fence 0 .a1) fenced before ∧
+      (fenced.rows 0).effects (.personAsk, 2) = some askStamp ∧
+      (fenced.ledger before 0).epoch = 1 ∧
+      captureCommit before next askEvent 0 (.personAsk, 2) = true ∧
+      ¬ fenced.permitsFleet before askEvent next .original := by
+  let fenced := queuedAsk.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+  let before := reflect authored 0 issue .a2 1
+  let next := reflect asked 0 issue .a2 1
+  have effect : (fenced.rows 0).effects (.personAsk, 2) = some askStamp := rfl
+  refine ⟨queuedAsk, fenced, before, next,
+    .fence _ _ 0 issue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide), effect, rfl, rfl, ?_⟩
+  intro permits
+  have stale : (1 : Nat) = 0 := typedCaptureKeepsStamp permits rfl effect
+  exact (by decide : (1 : Nat) ≠ 0) stale
+
+#print axioms staleTypedAskDoesNotCommit
+
 #print axioms sameNumericAskAndTerminal
 
 end EqualRequestIds
