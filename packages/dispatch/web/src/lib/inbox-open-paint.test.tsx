@@ -16,13 +16,9 @@ import {
 } from "./inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, INBOX_OPEN_NAMING_ATTRIBUTE } from "./timing-contract";
 
-/** A frame of one of the timing modules, wherever it sits in a stack. */
 const TIMING_FRAME =
   /\/(?:lib\/(?:inbox-open-paint|browser-timing-draws|browser-timings|inbox-open-end|inbox-open-watch|inbox-open-reader-watch)|features\/inbox\/inbox-open-timing)\.tsx?(?:\?[^:\s)]*)?:\d+/;
 
-/** Every page write happy-dom routes a change through: the node-changing calls, the attribute
- *  calls (a style, class or data write sets its attribute), the properties that replace a node's
- *  content or class, and the calls that move the focus. */
 const WRITE_MEMBERS = [
   "after",
   "append",
@@ -65,9 +61,6 @@ const WRITE_MEMBERS = [
   "toggleAttribute",
 ];
 
-/** Records each page write, and each forced React commit, made while a timing module runs: its
- *  frame is on the stack, whether its watcher's callback, its start at the press or its mark called
- *  the write itself or called something that made it. */
 function spyOnTimingWrites(): { readonly writes: string[]; readonly restore: () => void } {
   const writes: string[] = [];
   const limit = Error.stackTraceLimit;
@@ -136,8 +129,6 @@ function spyOnTimingWrites(): { readonly writes: string[]; readonly restore: () 
 
 const RESULT = '#inbox-pane [data-inbox-thread="thread-1"]';
 
-/** A body the test's painter builds in slices, a paragraph each task, each tagged as it is built,
- *  pending until its last slice; drawing other words, or a new identifier, builds it again. */
 function SlicedBody({ words }: { words: readonly string[] }): ReactNode {
   const identifier = useInboxOpenElementTiming();
   const body = useRef<HTMLDivElement>(null);
@@ -163,8 +154,6 @@ function SlicedBody({ words }: { words: readonly string[] }): ReactNode {
   return <div ref={body} {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }} />;
 }
 
-/** A code block whose stub add-on, once React has committed, colours it: it writes an attribute
- *  and children into its own element. */
 function ColouredCode({ source }: { source: string }): ReactNode {
   const identifier = useInboxOpenElementTiming();
   const block = useRef<HTMLPreElement>(null);
@@ -185,8 +174,6 @@ function ColouredCode({ source }: { source: string }): ReactNode {
   );
 }
 
-/** A sideways scroller that the page names while its content overflows and gives its own label
- *  back when it stops (`named`), as the scroller watcher does. */
 function NamedScroller({ named }: { named: boolean }): ReactNode {
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -209,8 +196,6 @@ function NamedScroller({ named }: { named: boolean }): ReactNode {
   );
 }
 
-/** A session's byline: its shown name in an inner text box of its link, built again for each name
- *  and state it shows, and marked as naming while the registry has not settled. */
 function Byline({ name, settled }: { name: string; settled: boolean }): ReactNode {
   const identifier = useInboxOpenElementTiming();
   return (
@@ -228,7 +213,6 @@ function Byline({ name, settled }: { name: string; settled: boolean }): ReactNod
   );
 }
 
-/** Shows the identifier its owner draws under (`useInboxOpenElementTiming`). */
 function IdentifierProbe(): ReactNode {
   return <span data-identifier={useInboxOpenElementTiming() ?? ""} />;
 }
@@ -270,35 +254,18 @@ function page({
 interface TimedPage {
   readonly main: HTMLElement;
   readonly screen: ReturnType<typeof mockFirstScreen>;
-  /** The holds each press started, which record its entries, insertions and reader's scrolls. */
   readonly holds: readonly InboxPaintHold[];
-  /** Draws the result as `parts` say, as a commit of the Inbox does. */
   readonly draw: (parts: PageParts) => Promise<void>;
-  /** Moves the clock to `at` and runs the timers due by then. */
   readonly to: (at: number) => Promise<void>;
-  /** Runs the page's next animation frame at `at`. */
   readonly frame: (at: number) => Promise<void>;
-  /** Has Chromium paint, at `at`, every tagged element not painted since it was put in. */
   readonly paint: (at: number) => Promise<void>;
-  /** Presses at `at` to open the thread under `generation` and watches its result; `leave` ends
-   *  the open's selection. */
   readonly open: (generation: string, at: number) => Promise<{ readonly leave: () => void }>;
-  /** The identifier the probe shows. */
   readonly identifier: () => string | null | undefined;
 }
 
 let pageCase = 0;
 
-/**
- * A timed Inbox page under a stand-in for Chromium's paint observer, with every element in the
- * main content laid out in view; answers the page writes the timing modules made while `body`
- * ran. Each step of `body` ends once the page's mutation records have reached their observers, the
- * press's hold's and the watch's among them, so their callbacks run while the writes are watched.
- * A failure of `body` fails the row, naming each write the timing modules made before it, since a
- * write can break what `body` reads next.
- */
 async function timingWritesOn(body: (page: TimedPage) => Promise<void>): Promise<string[]> {
-  // Each case needs its own page-lifetime observer and visit.
   const timings: typeof BrowserTimings = await import(
     `./browser-timings.ts?class-guard-${pageCase++}`
   );
@@ -421,14 +388,11 @@ async function timingWritesOn(body: (page: TimedPage) => Promise<void>): Promise
   throw new Error(`${message}\n\nafter the timing modules wrote: ${made}`, { cause: failure });
 }
 
-/** The open's one mark, which must be its result's own paint. */
 function expectElementMark(screen: ReturnType<typeof mockFirstScreen>): void {
   expect(screen.mark).toHaveBeenCalledTimes(1);
   expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ render_source: "element" });
 }
 
-// The rows below that find no write cannot tell a spy blind to the timing modules' frames from one
-// that saw none, so this row gives it writes to find.
 test("the spy records a write, a move of the focus and a forced commit that the timing modules' mark makes", async () => {
   const writes = await timingWritesOn(async ({ draw, frame, main, open, paint, screen }) => {
     screen.mark.mockImplementation(() => {
@@ -456,7 +420,6 @@ test("the timing modules write nothing while a body is drawn again as it attache
   const writes = await timingWritesOn(async ({ draw, frame, main, open, paint, screen }) => {
     await open("1", 100);
     await draw({ generation: "1", words: SLICES });
-    // Its first slice is on the page and the rest are still to come.
     expect(main.querySelectorAll("p")).toHaveLength(1);
     await draw({ generation: "1", words: ["Redrawn first", "Redrawn second", "Redrawn third"] });
     await frame(116);
@@ -525,7 +488,6 @@ test("the timing modules write nothing while the reader scrolls, presses, touche
     await draw({ generation: "1", named: true, words: ["Before the table"] });
     const scroller = main.querySelector<HTMLElement>("[role=region]");
     if (scroller === null) throw new Error("The scroller was not named.");
-    // A scroller whose content overflows it, pressed on its scrollbar.
     for (const [name, value] of [
       ["scrollHeight", 400],
       ["clientHeight", 100],
@@ -588,8 +550,6 @@ test("the timing modules write nothing while a byline settles", async () => {
   expect(writes).toEqual([]);
 });
 
-// The end rule reads the press's record of what was put into the page, so that record must be
-// made while the open waits, from its press.
 test("the press's hold records each element put into the result from the press, and none put in before it", async () => {
   const writes = await timingWritesOn(async ({ draw, holds, main, open, to }) => {
     await draw({ generation: "1", words: ["Drawn before the press"] });

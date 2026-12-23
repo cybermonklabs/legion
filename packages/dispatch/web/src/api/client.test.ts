@@ -101,7 +101,6 @@ test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer 
   ]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("four no-route answers throw the message that a release is in progress", async () => {
   const stub = scriptedFetch(Array.from({ length: 4 }, () => () => noRoute("GET", "/auth/whoami")));
   const wait = recordedSleep();

@@ -1,48 +1,3 @@
-/**
- * The check that no production body or credential is kept in a run's records: every member of a
- * Job's `artifacts.tar.gz` (a gzip tar archive), and plain files such as a `parity.json` or the
- * body of a pull request. An input that is a gzip stream is read as such an archive. A member that
- * is a gzip stream (a `.gz` attachment) or a zip archive (a Playwright `trace.zip`), and a plain
- * file that is a zip archive, are read inflated, each zip entry with its name, and so is an archive
- * or a stream they hold.
- *
- *   bun e2e/acceptance/artifact-leak-check.ts --forbidden <file outside the repository> \
- *     [--rule strict|loopback-exempt] <artifacts.tar.gz | file>...
- *
- * The forbidden file names, one per line, what only production holds: the deployment's origin, the
- * configured login, the Cloud Logging project, location, bucket, view and namespace, and the
- * production object ids a sizing read. This repository is public, so that file is kept outside it,
- * and one inside it is refused. Each rule counts its matches in every member's bytes, inflated
- * where they are compressed, and in the names of an archive's members and a zip's entries:
- *
- * - `forbidden`: a line of the forbidden file, in any case, standing whole: no letter, digit or
- *   `_` beside an end of it that is one.
- * - `authorization`: an Authorization header with a scheme and a value, or a Bearer credential.
- * - `session-cookie`: Dispatch's session or principal cookie, or Identity-Aware Proxy's cookie,
- *   holding a value, as a `name=value` pair or a cookie object, or a session cookie's signed value
- *   alone. The process-pin cookies of the two-process harness (`e2e/harness-processes.ts`) are
- *   none of these. Under `--rule loopback-exempt` (`strict`, the default, counts every one), a
- *   session cookie in a Playwright trace's record of the Job's own server's traffic counts only
- *   where its signed value names a login of the forbidden file: a network entry whose request's
- *   host is exactly 127.0.0.1, ::1 or localhost, and every record of a call that names at least
- *   one host, each such a host: its absolute URL, each URL its log says it requested (every hop of
- *   a redirect), its result's URL and its added cookies' domains. That cookie is the session of
- *   the server the Job started, no production credential; any other record, a console message
- *   included, counts.
- * - `token`: a token in its issuer's form: a Google access or refresh token, a GitHub token, a JWT
- *   (an OIDC ID token or an IAP assertion), a Dispatch personal token, or an OAuth
- *   `access_token`, `refresh_token` or `id_token` field holding a value.
- * - `production-record`: a member named `production.md` or `production.err`, which
- *   `inbox-open-press.sh` writes in its production mode.
- *
- * It prints one line for each input, `<input>: <n> files under the <cookie rule> rule, <rule>
- * <count>, ...` or `<input>: <n> files under the <cookie rule> rule, no finding`, and never a
- * matched text or a member's name. It exits 0 when no rule counted anything, 1 when one did, and
- * 2 when its command line, the forbidden file or an input cannot be read, a compressed member that
- * cannot be inflated included; each input it cannot read is named on stderr, and the inputs it
- * read still print their counts.
- */
-
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,11 +22,8 @@ const REPOSITORY = fileURLToPath(new URL("../../../..", import.meta.url));
 
 const PRODUCTION_RECORDS: Record<string, true> = { "production.md": true, "production.err": true };
 
-/** A quote around a key or a value, bare, or escaped as it is in JSON held inside a string. */
 const QUOTE = String.raw`(?:\\?["'])?`;
 
-/** A JSON object's `"name"` and `"value"` members, in either order, the name one of `names` and
- *  the value not empty: the shape of a HAR header and of a Playwright or HAR cookie. */
 function namedValue(names: string): string {
   const name = String.raw`"name"\s*:\s*"(?:${names})"`;
   const value = String.raw`"value"\s*:\s*"[^"]+"`;
@@ -82,7 +34,6 @@ const AUTHORIZATION = new RegExp(
   [
     String.raw`\bauthorization${QUOTE}[ \t]*[:=][ \t]*${QUOTE}[a-z][a-z0-9-]*[ \t]+[\w.~+/=-]+`,
     namedValue("(?:proxy-)?authorization"),
-    // A digit or a symbol in the credential keeps prose ("an agent bearer token") out.
     String.raw`\bbearer[ \t]+(?=[\w.~+/-]*[\d_.~+/-])[\w.~+/-]{8,}=*`,
   ].join("|"),
   "gi"
@@ -90,7 +41,6 @@ const AUTHORIZATION = new RegExp(
 
 const SESSION_COOKIES = String.raw`dsession|dprincipal|(?:__Host-)?GCP_IAA?P_AUTH_TOKEN\w*`;
 
-/** A session cookie's signed value, the login it names base64url-encoded in its second part. */
 const SIGNED_SESSION = String.raw`\b2\.([\w-]{2,})\.\d+\.\d{13}\.[0-9a-f]{64}\b`;
 
 const SESSION_COOKIE = new RegExp(
@@ -102,14 +52,9 @@ const SESSION_COOKIE = new RegExp(
   "g"
 );
 
-/** How a session cookie counts: under `strict`, wherever it stands; under `loopback-exempt`, not
- *  in a trace record of the Job's own server's traffic (`serverTraffic`) unless it names a login of
- *  the forbidden file. */
 const COOKIE_RULES = ["strict", "loopback-exempt"] as const;
 type CookieRule = (typeof COOKIE_RULES)[number];
 
-/** The hosts the Job's own server answers on, as a URL's `hostname` or a cookie's `domain` spells
- *  them; a lookalike such as `127.0.0.1.example` or `localhost.example` is none of them. */
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 const loopbackUrl = (url: unknown) =>
@@ -118,13 +63,8 @@ const loopbackUrl = (url: unknown) =>
 const field = (value: unknown, key: string): unknown =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 
-/** A call's log line of a request it sent, one for each hop of a redirect: `→ GET <url>`. */
 const REQUEST_LOG = /^\u2192 [A-Z]+ (\S+)$/u;
 
-/** The hosts one trace record names for its call: a `before`'s `params.url` where it is absolute (a
- *  relative one names no host until the call resolves it), each URL its log says it requested, its
- *  `after`'s `result.response.url`, and the domain of each cookie it adds (or its `url`'s host, or
- *  none). */
 function callHosts(record: unknown): string[] {
   const hostOf = (url: unknown) => (typeof url === "string" ? URL.parse(url)?.hostname : undefined);
   const params = field(record, "params");
@@ -143,8 +83,6 @@ function callHosts(record: unknown): string[] {
   return named;
 }
 
-/** The calls of a trace entry that are the Job's own server's traffic: those whose records name at
- *  least one host (`callHosts`), each a loopback host. */
 function ownCalls(records: readonly unknown[]): ReadonlySet<string> {
   const hosts = new Map<string, string[]>();
   for (const record of records) {
@@ -159,9 +97,6 @@ function ownCalls(records: readonly unknown[]): ReadonlySet<string> {
   );
 }
 
-/** Whether a trace record is the Job's own server's traffic: a network entry whose request's host
- *  is a loopback host, or any record (its call, its log, its result) of one of `own` calls. Every
- *  other record, a console message among them, is not, whatever it holds. */
 function serverTraffic(record: unknown, own: ReadonlySet<string>): boolean {
   if (field(record, "type") === "resource-snapshot")
     return loopbackUrl(field(field(field(record, "snapshot"), "request"), "url"));
@@ -169,7 +104,6 @@ function serverTraffic(record: unknown, own: ReadonlySet<string>): boolean {
   return typeof callId === "string" && own.has(callId);
 }
 
-/** Whether a session cookie's matched text holds a signed value naming one of `logins`. */
 function namesLogin(cookie: string, logins: ReadonlySet<string>): boolean {
   for (const [, login] of cookie.matchAll(new RegExp(SIGNED_SESSION, "g")))
     if (
@@ -183,9 +117,6 @@ function namesLogin(cookie: string, logins: ReadonlySet<string>): boolean {
   return false;
 }
 
-/** Counts the rules in a trace entry (one JSON record a line) under `loopback-exempt`: in the Job's
- *  own server's traffic a session cookie counts only where it names a login of the forbidden file,
- *  and every other rule counts as anywhere. A line that is no JSON counts whole. */
 function countTraceRecords(
   found: Map<Rule, number>,
   scanners: readonly Scanner[],
@@ -195,7 +126,6 @@ function countTraceRecords(
   const lines = text.split("\n").filter((line) => line.trim() !== "");
   const records = lines.map((line) => {
     try {
-      // The counts read each line's bytes as Latin-1; its record is read as the UTF-8 it is.
       return {
         line,
         record: JSON.parse(Buffer.from(line, "latin1").toString("utf8")) as unknown,
@@ -205,8 +135,6 @@ function countTraceRecords(
       return { line, record: undefined, parsed: false };
     }
   });
-  // A call names the URLs it resolved only in its later records, after the request that set or
-  // sent a cookie, so every record is read before any is judged.
   const own = ownCalls(records.map(({ record }) => record));
   for (const { line, record, parsed } of records) {
     if (!parsed || !serverTraffic(record, own)) {
@@ -237,8 +165,6 @@ const TOKEN = new RegExp(
   "g"
 );
 
-/** The forbidden strings as one pattern over a member's bytes read as Latin-1, so each string is
- *  matched by its UTF-8 bytes; the longest first, so a string that holds another counts once. */
 function forbiddenPattern(strings: readonly string[]): RegExp {
   const alternatives = [...strings]
     .sort((a, b) => b.length - a.length)
@@ -285,7 +211,6 @@ interface Member {
 
 const BLOCK = 512;
 
-/** `bytes` up to their first NUL, read as UTF-8, as a tar header holds a name. */
 function cString(bytes: Buffer): string {
   const end = bytes.indexOf(0);
   return bytes.subarray(0, end === -1 ? bytes.length : end).toString("utf8");
@@ -304,7 +229,6 @@ function checksumHolds(header: Buffer, offset: number): boolean {
   return sum === octal(header, 148, 156, offset);
 }
 
-/** The `path` record of a pax extended header's records (`<length> <key>=<value>\n` each). */
 function paxPath(records: Buffer, offset: number): string | undefined {
   let path: string | undefined;
   for (let at = 0; at < records.length; ) {
@@ -320,9 +244,6 @@ function paxPath(records: Buffer, offset: number): string | undefined {
   return path;
 }
 
-/** The members of a tar archive, each named by its GNU long-name or pax header where it has one.
- *  An archive that ends before its end-of-archive block, or a header whose checksum fails, is no
- *  tar archive this reads. */
 function* tarMembers(tar: Buffer): Generator<Member> {
   let longName: string | undefined;
   for (let at = 0; ; ) {
@@ -360,9 +281,6 @@ const zipped = (bytes: Buffer) =>
   bytes.length >= 4 &&
   (bytes.readUInt32LE(0) === 0x04034b50 || bytes.readUInt32LE(0) === 0x06054b50);
 
-/** The entries of a zip archive, by its central directory, each stored or deflated, inflated. An
- *  archive this cannot read whole (zip64, encrypted, another compression) is refused, never
- *  skipped. */
 function* zipEntries(zip: Buffer): Generator<{ name: string; content: Buffer }> {
   let end = -1;
   for (let at = zip.length - 22; at >= Math.max(0, zip.length - 22 - 0xffff); at -= 1)
@@ -406,19 +324,13 @@ function countMatches(found: Map<Rule, number>, scanners: readonly Scanner[], te
   }
 }
 
-/** The session-cookie rule a run judges by, and the forbidden file's lines in lower case, the
- *  logins a session cookie may name. */
 interface Judging {
   readonly rule: CookieRule;
   readonly logins: ReadonlySet<string>;
 }
 
-/** A zip entry of a Playwright trace's records (`<n>-trace.trace`, `test.trace`,
- *  `trace.network`). */
 const traceRecords = (name: string) => /\.(?:trace|network)$/.test(name);
 
-/** Counts the rules in `content`, inflated where it is a gzip stream or a zip archive, and in the
- *  name of each zip entry; under `loopback-exempt`, a trace's records by `countTraceRecords`. */
 function countContent(
   found: Map<Rule, number>,
   scanners: readonly Scanner[],
@@ -441,7 +353,6 @@ function countContent(
   else countMatches(found, scanners, content.toString("latin1"));
 }
 
-/** What one input holds: its files, and the count of each rule that found anything. */
 interface Scan {
   readonly files: number;
   readonly found: Map<Rule, number>;
@@ -456,7 +367,6 @@ function scanInput(path: string, scanners: readonly Scanner[], judging: Judging)
   const found = new Map<Rule, number>();
   let files = 0;
   for (const member of members) {
-    // A plain file's name is the one its caller gave it, not the run's.
     if (archived) countMatches(found, scanners, member.name);
     if (PRODUCTION_RECORDS[basename(member.name)] === true)
       found.set("production-record", (found.get("production-record") ?? 0) + 1);

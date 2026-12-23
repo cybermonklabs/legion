@@ -168,7 +168,6 @@ test("a list row is as new as a read of the same ask only where no write the rea
     revision: 2,
   };
   expect(askRowAsNew(read, read)).toBe(true);
-  // A reply moves none of these: the row whose turn it moved is as new as the read.
   expect(askRowAsNew({ ...read, waiting_on: "agent" }, read)).toBe(true);
   expect(askRowAsNew({ ...read, revision: 3, edited_at: "2026-11-16T10:00:00Z" }, read)).toBe(true);
   for (const older of [
@@ -194,7 +193,6 @@ test("a list row less than a millisecond older than a read of the same ask is no
     edited_at: "2026-11-16T09:00:00.000900Z",
     revision: 2,
   };
-  // Half a millisecond earlier, in the one millisecond `Date.parse` reads both times as.
   const earlier = "2026-11-16T09:00:00.000400Z";
   expect(askRowAsNew({ ...read, edited_at: earlier }, read)).toBe(false);
   expect(askRowAsNew({ ...read, asked_of_at: earlier }, read)).toBe(false);

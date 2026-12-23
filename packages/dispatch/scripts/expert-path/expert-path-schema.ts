@@ -58,8 +58,6 @@ export const PRESS_SERVER_PARTS = {
   "live-send": { [ROUTES.live]: `Server POST ${ROUTES.live}` },
 } as const satisfies Partial<Record<Step, Readonly<Record<string, string>>>>;
 
-/** The Inbox open's reads a record times from format 7, the R1 production record's, on: the
- *  thread's own issue message, and a decision question's readiness. */
 export const INBOX_R1_ROUTES: readonly string[] = [ROUTES.issueMessage, ROUTES.readiness];
 export type PressStep = keyof typeof PRESS_SERVER_PARTS;
 export const PRESS_STEPS = Object.keys(PRESS_SERVER_PARTS) as PressStep[];
@@ -264,15 +262,11 @@ export function figureRank(figure: Figure): number {
   return typeof figure === "number" ? figure : figure.atLeast;
 }
 
-/** What the ranking reads of a run: its time, or that it ran over the bound, which ranks it above
- *  every measured run whatever its `ms`. */
 export interface RankedRun {
   readonly ms: number;
   readonly overBound?: boolean | undefined;
 }
 
-/** The median, p90 and max of `sorted`, at least one run in ascending order with the runs over the
- *  bound on top, and the run at the p90's rank. */
 export function rankedFigures<T extends RankedRun>(
   sorted: readonly T[]
 ): {
@@ -511,37 +505,19 @@ export interface InboxEvent {
   browser: string;
   hasServer: boolean;
   serverPart?: string | undefined;
-  /** A missing observation's page record of why its mark ended at an estimate. Only its lower
-   *  bound and whether its reader left it with a hold still holding decide anything
-   *  (`aboveByLowerBound`, `leftBeforeTarget`). */
   missedPaint?: InboxOpenMissedPaint;
-  /** A native end's page record of the elements its end credited: a native time all the same,
-   *  counted apart (`InboxCohort.credited`). */
   movedIntoView?: MovedIntoView;
 }
 export interface InboxCohort {
-  /** The cohort's opens, those left before the target never among them. */
   total: number;
-  /** Missing observations whose reader left them while a hold still held, at or before the
-   *  target (`leftBeforeTarget`): no opens of the population, so in no other count and no p90. */
   leftBeforeTarget: number;
   judged: number;
   native: number;
-  /** Judged native ends whose page credited an element its own layout moved into view. */
   credited: number;
   bound: number;
-  /** Missing observations counted above the target by their lower bound, never as a time. */
   byLowerBound: number;
-  /** Eligible opens whose reader scrolled before completion and after Chromium painted an element
-   *  in view out of view, which keep unknown time; a scroll marked `before_paint` is no cause. */
   readerScroll: number;
-  /** Eligible opens whose reader resized the window before completion and after Chromium painted
-   *  an element in view out of view, which keep unknown time; a resize marked `before_paint` is no
-   *  cause. */
   readerResize: number;
-  /** Eligible opens with a scroll before completion and after Chromium painted an element in view
-   *  out of view that the page could not tell from its own or the reader's, which keep unknown
-   *  time; such a scroll marked `before_paint` is no cause. */
   ambiguousScroll: number;
   preRepair: number;
   uncertain: number;

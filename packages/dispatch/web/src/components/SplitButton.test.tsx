@@ -48,7 +48,6 @@ function menuGroups(): { key: string | null; label: string }[][] {
   );
 }
 
-// If this test fails because it is brittle, delete it.
 test("the chevron opens the card's other actions in their groups, each item showing its key", async () => {
   const user = userEvent.setup();
   const view = render(

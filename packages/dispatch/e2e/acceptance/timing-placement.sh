@@ -1,50 +1,8 @@
 #!/usr/bin/env bash
-# The placement of one timing Job (inbox-open-press.md, "The timing launch path"): where the Job
-# ran and with what, as one object that every record of the Job holds the same, and one line that
-# its log and its report print. At the repository root of a build Job's checkout:
-#
-#   bash packages/dispatch/e2e/acceptance/timing-placement.sh run <command>
-#   bash packages/dispatch/e2e/acceptance/timing-placement.sh end <record.json>
-#
-# The object:
-#   {"job": <the Job's name>, "runId": <the legion-remote-test run>,
-#    "label": {"key": <the timing label's key>, "value": <the pod's value of it>},
-#    "node": <spec.nodeName>, "cpuRequestMillis": <requests.cpu in 1m, a number>,
-#    "instanceType": <the machine type the Job's node selector names, null for an untimed Job>,
-#    "cpuModel": <the "model name" of /proc/cpuinfo's first processor, or null>,
-#    "builtCommit": <the checkout's HEAD>, "side": "candidate" | "base",
-#    "timed": <whether the Job was launched timed>,
-#    "calibration": {"before": <unit>, "after": <unit, or null until the command ends>}, or null
-#      for an untimed Job,
-#    "startedAt": <RFC 3339>, "endedAt": <RFC 3339, or null until the command ends>,
-#    "pressure": {"start": <reading>, "end": <reading>}}
-# A unit is timing-calibration.mjs's answer ({"ms", "runs", "check"}), or null where node gave
-# none: the fixed CPU work run before the command, so before the browser starts, and again when
-# the placement ends, so after the last press of a record that ends it with `end`.
-# A reading is run.json's (e2e/inbox-open-press-record.ts, PressureReading): the node's and the
-# container's processor and disk stall files at one moment.
-#
-# timing-job-launch.sh makes every Job of the issue run its command through `run`, with the values
-# the downward API and the launch give the pod exported (NODE_NAME, TIMING_CPU_REQUEST_MILLIS,
-# TIMING_LABEL_KEY, TIMING_LABEL_VALUE, TIMING_SIDE, TIMING_TIMED, TIMING_INSTANCE_TYPE,
-# TIMING_RUN_ID, TIMING_PLACEMENT_FILE) beside the runner's PROOF_JOB_NAME and RT_ROOT. `run` starts the
-# placement, writes {"placement": <the started object>} to TIMING_PLACEMENT_FILE and prints
-# `placement-start: <object>` before the command, so a Job killed before its end still records its
-# node and its start. It then runs the command with bash, ends the placement unless the command
-# ended it, writes the ended object to TIMING_PLACEMENT_FILE, prints `placement: <object>` and
-# exits with the command's code.
-# `end`, which a Job script with a record of its own runs once that record is written, ends the
-# placement, writes it into <record.json> as its "placement", prints the line and leaves the ended
-# object for `run`, so every file of one Job holds one object; the placement's pressure is the
-# record's own "pressure" where the record holds one. Outside `run` (no TIMING_PLACEMENT_STATE)
-# `end` writes nothing: a record with no placement was not launched through the launch path.
 set -uo pipefail
 
-# The stall files and /proc/cpuinfo are read under TIMING_PRESSURE_ROOT, unset in a Job, so a test
-# can hand it files.
 root=${TIMING_PRESSURE_ROOT:-}
 
-# The fixed CPU work unit, as one JSON object, or null where node does not answer one.
 calibrate() {
   local unit
   unit=$(node "${RT_ROOT:-.}/packages/dispatch/e2e/acceptance/timing-calibration.mjs" 2>/dev/null) &&
@@ -54,7 +12,6 @@ calibrate() {
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-# A reading of the stall files now, as e2e/inbox-open-press-record.ts's readPressure makes it.
 reading() {
   jq -cn --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" \
     --arg nodeIo "$(cat "$root/proc/pressure/io" 2>/dev/null)" \
@@ -72,8 +29,6 @@ reading() {
       cgroup: {io: ($cgroupIo | stall_file), cpu: ($cgroupCpu | stall_file)}}'
 }
 
-# Ends the placement in TIMING_PLACEMENT_STATE, or takes the one ended there already, writes it
-# into the record $1 and prints the line.
 end_placement() {
   local record=$1 placement after=null
   if jq -e '.endedAt == null and .timed == true' "$TIMING_PLACEMENT_STATE" >/dev/null 2>&1; then

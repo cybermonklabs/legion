@@ -360,7 +360,6 @@ async function pressedChunks(names: RegistryNames, held: boolean) {
   }
 }
 
-// If this test fails because it is brittle, delete it.
 test("one set of names, named in two orders, reads each chunk under one query key at one address, whether the page cut it or a press chunked it outside a held cut", async () => {
   const ids = Array.from({ length: 101 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const oneWay = { roles: ["reviewer", "implementer"], sessions: ids };

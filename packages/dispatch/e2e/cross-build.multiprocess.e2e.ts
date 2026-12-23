@@ -334,7 +334,6 @@ function noRetiredTabOfB(): string | undefined {
 
 for (const pageProcess of dispatchProcesses) {
   const server: DispatchProcess = pageProcess === "a" ? "b" : "a";
-  // If this test fails because it is brittle, delete it.
   test(`a page of ${builds[pageProcess]} works against the server of ${builds[server]}`, async ({
     browser,
   }) => {
@@ -480,7 +479,6 @@ for (const pageProcess of dispatchProcesses) {
 
 for (const pageProcess of dispatchProcesses) {
   const peer: DispatchProcess = pageProcess === "a" ? "b" : "a";
-  // If this test fails because it is brittle, delete it.
   test(`an already-loaded page of ${builds[pageProcess]} lazy-loads from ${builds[peer]}`, async ({
     browser,
   }) => {
@@ -583,7 +581,6 @@ async function storedClients(artifactId: string): Promise<Set<number>> {
 }
 
 // SLOW(>=2s): the lock is held for more than five seconds by design.
-// If this test fails because it is brittle, delete it.
 test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a writer holds the document's lock, and its saved rows are applied`, async ({
   browser,
 }) => {
@@ -655,7 +652,6 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
         )
         .toBe(0);
       const opened = docSockets[0]?.opened ?? Date.now();
-      // Past five seconds from the socket's opening, the lock still held: a token answer that waited for the lock closes the tab's one socket at five seconds, so six show it stayed open and opened no other.
       await page.waitForTimeout(Math.max(0, opened + 6_000 - Date.now()));
       expect(held.events.at(-1)?.what, "the document's lock, held through the checks").toBe(
         "acquired"
@@ -692,7 +688,6 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
 for (const pageProcess of ["b", "a"] as const) {
   const other: DispatchProcess = pageProcess === "a" ? "b" : "a";
   // SLOW(>=2s): the kept write is only observable across a real reload, so the row pays two
-  // If this test fails because it is brittle, delete it.
   test(`a kept write a page of ${pageProcess.toUpperCase()} kept while Dispatch was unreachable lands once from a page of ${other.toUpperCase()} after a reload in the same tab`, async ({
     browser,
   }) => {
@@ -844,7 +839,6 @@ for (const pageProcess of ["b", "a"] as const) {
 }
 
 // SLOW(>=2s): a real stop and start of Dispatch B, two Conversation page loads, the reconnect's
-// If this test fails because it is brittle, delete it.
 test("a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A", async ({
   browser,
 }) => {
@@ -972,7 +966,6 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       .poll(() => closes, "the rotation's close, then the close of a retired build's page")
       .toEqual([1012, 4001, 4002]);
     expect((await liveSocketsProxied()).map((socket) => socket.upstream)).toEqual(["b", "a", "a"]);
-    // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
     await page.waitForTimeout(3_000);
     expect(closes, "the page opened no live socket after the retired build's close").toHaveLength(
       3
@@ -1028,7 +1021,6 @@ test("a tab of a retired build keeps its refused write and its drafts through th
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a document holding newer content shows that state and no replace drop zone", async ({
   browser,
 }) => {
@@ -1154,7 +1146,6 @@ function watchReads(page: Page, path: string): { answers: ReadAnswer[]; sent: st
 }
 
 // SLOW(>=2s): a Conversation page load and two reads of the body, each sent again after each of
-// If this test fails because it is brittle, delete it.
 test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b} is answered no route for the comment's body, saves nothing over another session's body, and keeps the edit in the editor`, async ({
   browser,
 }) => {
@@ -1235,7 +1226,6 @@ test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b
 });
 
 // SLOW(>=2s): three page loads in one tab - the previous build's page, this tree's and the
-// If this test fails because it is brittle, delete it.
 test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sent by a page of ${builds.a} reloaded in the same tab, which shows it beside the body, and a page of ${builds.b} reloaded after it finds the record as it wrote it and makes the edit`, async ({
   browser,
 }) => {
@@ -1382,7 +1372,6 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
 });
 
 // SLOW(>=2s): two page loads in one tab, the previous build's page and this tree's, with the
-// If this test fails because it is brittle, delete it.
 test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stored it, its answer lost, is ended as made by a page of ${builds.a} reloaded in the same tab, which sends nothing`, async ({
   browser,
 }) => {
@@ -1522,7 +1511,6 @@ async function keptBodySaves(page: Page, path: string): Promise<unknown[]> {
 }
 
 // SLOW(>=2s): three page loads in one tab, and the save's deadline (`SEND_DEADLINE_MS`, 30 s) of
-// If this test fails because it is brittle, delete it.
 test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in the Pending changes of a page of ${builds.b} reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of ${builds.a} reloaded after it sends the save held to the ETag the edit was made against`, async ({
   browser,
 }) => {
@@ -1709,7 +1697,6 @@ for (const [ends, typedBefore, typedAfter] of [
   ["with no whitespace at its ends (the control)", "", "!"],
 ] as const) {
   // SLOW(>=2s): two page loads in one tab, an editor's read of the body, and the save made again
-  // If this test fails because it is brittle, delete it.
   test(`a comment edit (e): a save of an edit ${ends} a page of ${builds.a} kept unsent is made by a page of ${builds.b} reloaded in the same tab, as typed less its ends, each block keeping its id`, async ({
     browser,
   }) => {
@@ -1838,7 +1825,6 @@ function noRoleMentions(): string | undefined {
 }
 
 // SLOW(>=2s): a Conversation page load, and a send that waits for its parties' states, which a B
-// If this test fails because it is brittle, delete it.
 test(`a page of ${builds.a} sends a comment naming a session and a role against the server of ${builds.b}`, async ({
   browser,
 }) => {
@@ -1938,7 +1924,6 @@ async function admissionAnswered(
 const controlClients = [4_000_000_001, 4_000_000_002] as const;
 
 // SLOW(>=2s): two documents each typed into offline and removed under a page whose admission meets
-// If this test fails because it is brittle, delete it.
 test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a document removed under the server of ${builds.a} and shows that server's sentence, where the same step under its own server deletes them`, async ({
   browser,
 }) => {
@@ -1995,7 +1980,6 @@ async function hideFromAlice(key: string): Promise<void> {
 }
 
 // SLOW(>=2s): B's page loaded and measured, a document typed into offline on a page of B against
-// If this test fails because it is brittle, delete it.
 test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits of a document whose project the server of ${builds.a} hides from its person, which answers its text read as it answers an id no document has`, async ({
   browser,
 }) => {
@@ -2071,7 +2055,6 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
 });
 
 // SLOW(>=2s): another browser's edit that Dispatch A relays and loses when it is killed, a page of
-// If this test fails because it is brittle, delete it.
 test(`saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of ${builds.b} deletes an edit a page of ${builds.a} typed on another browser's edit that failed to store, and a page of ${builds.a} shows it after a reload`, async ({
   browser,
 }) => {
@@ -2300,7 +2283,6 @@ function reportResidual(residual: "R-1" | "R-2" | "R-4", words: string, noResult
 }
 
 // SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
-// If this test fails because it is brittle, delete it.
 test(`residual R-1: a page of ${builds.b} admitted read-only by the server of ${builds.a} prunes the rows of its own key that change nothing`, async ({
   browser,
 }) => {
@@ -2324,7 +2306,6 @@ function documentAdmissions(page: Page): string[] {
 }
 
 // SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
-// If this test fails because it is brittle, delete it.
 test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${builds.a} drops the rows of its own key whose text the document already holds`, async ({
   browser,
 }) => {
@@ -2335,7 +2316,6 @@ test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${b
 });
 
 // SLOW(>=2s): a document typed into offline on a page of A that B serves, and that page reloaded
-// If this test fails because it is brittle, delete it.
 test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOUND by the server of ${builds.b} keeps its saved edits and shows them in the removed-document view`, async ({
   browser,
 }) => {
@@ -2370,7 +2350,6 @@ test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOU
 });
 
 // SLOW(>=2s): a document typed into offline on a page of A, Dispatch A stopped, a page of B whose
-// If this test fails because it is brittle, delete it.
 test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 deletes the rows saved in its own key and none a page of ${builds.a} saved, which a page of ${builds.a} lists once A serves again`, async ({
   browser,
 }) => {
@@ -2437,7 +2416,6 @@ function failedRegion(page: Page): Locator {
 }
 
 // SLOW(>=2s): a document page load whose references wait on the rolling-release waits (1, 2 and
-// If this test fails because it is brittle, delete it.
 test(`a page of ${builds.a} against the server of ${builds.b} reads its references as their targets' names`, async ({
   browser,
 }) => {
@@ -2473,7 +2451,6 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
 });
 
 // SLOW(>=2s): an issue written through A with a document removed, restores tried and a check's
-// If this test fails because it is brittle, delete it.
 test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
@@ -2624,7 +2601,6 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
 });
 
 // SLOW(>=2s): alice types into a document offline on a page of A and on a page of B, the document is
-// If this test fails because it is brittle, delete it.
 test(`saved edits (login): bob is shown none of the edits alice saved on a page of ${builds.a}, which stay stored, and is shown the edit a page of ${builds.b} saved, which names no login`, async ({
   browser,
 }) => {

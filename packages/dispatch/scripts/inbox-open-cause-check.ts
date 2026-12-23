@@ -1,62 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-/**
- * The check of the Inbox open's cause record, which names what makes an open slow and what is
- * done about each cause, against the stored runs of record:
- *
- *   bun scripts/inbox-open-cause-check.ts <record.md> --historical-marks <n> \
- *     --configured-login-marks <n> --part-sum-tolerance-ms <ms> --deferred-issue <issue key> \
- *     <press directory>...
- *
- * The directories are the gate and profile Jobs' `out/press` directories, as
- * `scripts/inbox-open-causes.ts` reads them. The other inputs are what the record answers to of
- * its issue (`CauseFacts`). It prints each offence and exits 1, or exits 0 when there is none; a
- * missing input or a directory it cannot read exits 2.
- *
- * A figure of a run of record carries its source as a code span, which the check computes again:
- *
- * - `` `gate <side> <kind> <sequence> <measure> = <desktop> / <intermediate> / <phone>` ``, or with
- *   one layout before the kind and one value: a gate table's column (`n`, `at-bound`,
- *   `no-figure`, `reads`, `two-reads`, `before-read`, `read`, `decoded-bytes`, `read-to-mark`,
- *   `mark`, `source`) over the side's gate runs, or the judge's `p50` or `p90`;
- * - `` `gate <side> all <aggregate> = <value>` ``: over every gate run of the side, `cells`,
- *   `presses`, `pass <gate>` (cells whose gate passes), `count <count>` (the judge's count summed),
- *   `source <render source>` (presses whose mark carries it), and from the access log of the
- *   presses' requests `requests`, `requests-over-100ms`, `slowest-request` and `route <route>`;
- * - `` `profile <run id> <layout> <kind> <sequence> <measure> = <value>` ``: a column of the
- *   profile parts table of that run (`n`, `press`, `native`, `before`, `request`, `server`, `db`,
- *   `db-calls`, `db-wait`, `network`, `transfer`, `body-read`, `parse`, `draw`, `decoded-bytes`,
- *   `wire-bytes`), or `parts = before <v>, request <v>, …` naming several.
- *
- * Its rules, each named in the offence:
- *
- * - `tables`: each table the script makes from the directories stands in the record unchanged;
- * - `figure`: each tagged figure is the one computed again;
- * - `part-sum`: each profiled press's named parts sum to its time within the posted tolerance:
- *   before request, request, the transfer and the body read with the time they share counted
- *   once, parse and draw;
- * - `trace`: each cause row names a profile run of record;
- * - `parts`: each cause row states every named part of a base and of a candidate profile cell;
- * - `handler-only`: no cause row rests on handler or database time alone;
- * - `disposition`: each cause row's repair cell opens with exactly one disposition: `Repaired:`
- *   with a commit and, in its candidate evidence, a head run or row; `<deferred issue>:` with a
- *   commit or a proof link; or `R2:` naming an R2 record of the record;
- * - `bound-link`: each candidate press that ended at its bound in the gates of record has a row of
- *   the candidate bound runs naming its run, its press and a cause row, and runs with no candidate
- *   gate run decide none;
- * - `over-target`: each candidate cell whose 90th percentile can be over `TARGET_MS` in the gates
- *   of record, each open of unknown time counted over the bound, has a row of the over-target
- *   steps, and each such row names a cause row or an R2 record, never a diagnostic note, which is
- *   a cause no over-target step names; runs with no candidate gate run, or a candidate gate run
- *   that judged no cell, decide none;
- * - `historical`: the historical bound marks number the production record's all-people count,
- *   each with its evidence or why it has none, and each unknown with its reason, its telemetry
- *   work, and no ms or CPU figure without a joined request-log line;
- * - `r2`: each R2 record has an `Owner`, a `Why it cannot be changed here` and a
- *   `Stance against R1's exclusions` line, and no owner is a browser: a browser's measurement
- *   limitation never counts as a cause that cannot be changed here.
- */
 import type { AccessLine } from "./inbox-open-access-log";
 import {
   buildOf,
@@ -77,16 +21,10 @@ import {
 const usage =
   "usage: bun scripts/inbox-open-cause-check.ts <record.md> --historical-marks <n> --configured-login-marks <n> --part-sum-tolerance-ms <ms> --deferred-issue <issue key> <press directory>...";
 
-/** What the record answers to of its issue, which the caller passes. */
 export interface CauseFacts {
-  /** The production record's count of the Inbox open's all-people runs over the bound. */
   readonly historicalMarks: number;
-  /** The configured login's count, among the all-people runs, named where a record gives it in
-   *  place of the all-people count. */
   readonly configuredLoginMarks: number;
-  /** How far a profiled press's named parts may sum from its time, posted before the runs. */
   readonly partSumToleranceMs: number;
-  /** The issue whose fix a cause row may defer to. */
   readonly deferredIssue: string;
 }
 
@@ -151,7 +89,6 @@ const PROFILE_TABLE: Record<string, (stats: ProfileStats) => string> = {
   "wire-bytes": (stats) => shown(stats.wireBytes),
 };
 
-/** A figure as the judge prints it: tenths of a millisecond, or its word for no time. */
 function judged(value: number | string | null | undefined): string {
   if (typeof value === "number") return value.toFixed(1);
   return value ?? "-";
@@ -162,7 +99,6 @@ const written = (value: string) => value.trim().replaceAll(",", "");
 interface Tag {
   readonly text: string;
   readonly source: "gate" | "profile";
-  /** The side of a gate tag, the run id of a profile tag. */
   readonly of: string;
   readonly words: readonly string[];
   readonly values: string;
@@ -178,7 +114,6 @@ function tagsIn(text: string): Tag[] {
   }));
 }
 
-/** The figures the tagged values must equal, by the stored runs. */
 class Records {
   readonly gates: readonly GateRun[];
   readonly profiles: readonly ProfileRun[];
@@ -192,7 +127,6 @@ class Records {
     return this.profiles.find((run) => run.placement.runId === runId)?.placement.side;
   }
 
-  /** Each tagged value's figure computed again, or why it cannot be. */
   figures(tag: Tag): { expected: string[]; actual: string[] } | string {
     const actual = tag.values.split(" / ").map(written);
     if (tag.source === "profile") return this.profileFigures(tag, actual);
@@ -307,7 +241,6 @@ class Records {
   }
 }
 
-/** The lines under each `## ` heading. */
 function sections(record: string): Map<string, string[]> {
   const result = new Map<string, string[]>();
   let current = "";
@@ -322,7 +255,6 @@ function sections(record: string): Map<string, string[]> {
   return result;
 }
 
-/** The body rows of the table in `lines` whose header row starts with `header`. */
 function tableRows(lines: readonly string[], header: string): string[][] {
   const start = lines.findIndex((line) => line.startsWith(header));
   if (start === -1) return [];
@@ -341,7 +273,6 @@ function tableRows(lines: readonly string[], header: string): string[][] {
   return rows;
 }
 
-/** The `### <prefix><title>` blocks of `lines`, each with its lines. */
 function blocks(lines: readonly string[], prefix: string): Map<string, string[]> {
   const result = new Map<string, string[]>();
   let current: string | undefined;
@@ -388,10 +319,6 @@ function checkFigures(record: string, records: Records, offences: Offence[]): vo
   }
 }
 
-/** The own read's transfer and body read together, each instant once: the report's body read
- *  starts at the response's first byte when the main thread is free, so it can hold the transfer.
- *  Their places follow from the report's parts: the transfer starts after before-request and
- *  request, and the body read ends where parse and draw before the press's end begin. */
 function readSpanMs(press: ProfilePress, pressMs: number): number {
   const transfer = press.transferMs ?? 0;
   if (press.bodyReadMs === null) return transfer;
@@ -594,8 +521,6 @@ function checkBoundsAndSteps(
       });
     }
     for (const entry of run.cells) {
-      // An open of unknown time may have run past the target, so a cell is under it only by the
-      // judge's 90th percentile with each such open taken as over the bound.
       const upper = entry.p90Range?.[1];
       const over =
         typeof upper !== "number" ||
@@ -718,8 +643,6 @@ function checkR2(record: string, r2: Map<string, string[]>, offences: Offence[])
   }
 }
 
-/** Each offence of the cause record `record` against the stored runs `runs`, by what it answers to
- *  of its issue, `facts`. */
 export function checkCauseRecord(
   record: string,
   runs: readonly Run[],
@@ -763,7 +686,6 @@ export function checkCauseRecord(
   return offences;
 }
 
-/** The command line's record, directories and facts, or why it is refused. */
 function commandLine(args: string[]): { record: string; directories: string[]; facts: CauseFacts } {
   const { values, positionals } = parseArgs({
     args,

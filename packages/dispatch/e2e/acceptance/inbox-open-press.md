@@ -793,4 +793,3 @@ TIMING_KUBECONFIG=<manager kubeconfig> \
   (cd packages/dispatch && bun e2e/acceptance/timing-record-check.ts \
     --head <head> <dir>/out/press/run.json)
 ```
-

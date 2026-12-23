@@ -40,9 +40,6 @@ export function installInboxApiMocks(): InboxApiMocks {
       edges: [],
       node: graphNode({ id: "", kind: "ask" }),
     });
-    // A decision's readiness read refused, in a document the artifact read does not say is
-    // retired, which ends its early form: a suite that does not test that form keeps the column's
-    // path with no early stage. Its own rows answer both reads.
     mocks.blockReadiness = spyOn(api, "blockReadiness").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: "no readiness seeded" })
     );

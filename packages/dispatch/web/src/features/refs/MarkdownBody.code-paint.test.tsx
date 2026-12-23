@@ -23,7 +23,6 @@ afterEach(() => {
   globalThis.Worker = pageWorker;
 });
 
-/** The code block of `container` once its colours have come. */
 function colouredBlock(container: HTMLElement): Promise<HTMLElement> {
   return waitFor(() => {
     const coloured = container.querySelector<HTMLElement>("pre");

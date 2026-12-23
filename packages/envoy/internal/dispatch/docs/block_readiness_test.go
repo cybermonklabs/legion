@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// readinessWire is the projection as its route answers it, so these rows hold the service to the
-// wire the early decision form reads.
 type readinessWire struct {
 	Node      map[string]any    `json:"node"`
 	Ask       *model.TextAsk    `json:"ask"`
@@ -33,7 +31,6 @@ func blockReadinessOf(service *Service, artifactID, blockID string, query url.Va
 	if query.Has("schema_creatable") {
 		creatable = new(query.Get("schema_creatable"))
 	}
-	// The sockets these rows compare with are a person's (mustDialPage), so readiness is read as one.
 	answer, err := service.BlockReadiness(context.Background(), PersonCaller("alice"), artifactID, blockID, query.Get("schema_version"), creatable)
 	if err != nil {
 		return readinessWire{}, err
@@ -228,8 +225,6 @@ func TestBlockReadinessAgreesWithSocketAdmission(t *testing.T) {
 				fleetProcess(t, service, 0, 0, 0)
 			}
 			answer := readBlockReadiness(t, service, artifactID, blocks[0].ID, test.query)
-			// Every socket joins read-only (Service.authorize) and only its token's answer can
-			// make it writable, so the edit that shows its admission is sent after the token.
 			connection := mustDialPage(t, server.URL, artifactID, test.query)
 			authenticated := tokenWritable(t, connection, artifactID, test.query.Get("schema_version"))
 			socket := probeWritable(t, connection, artifactID)

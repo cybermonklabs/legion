@@ -45,8 +45,6 @@ for (const kind of ["question", "approval"] as const) {
             ?.textContent
         ).toBe(ask.question)
       );
-      // Authored words are timed inside a body; a React owner's own words, such as a byline's
-      // name, in the inner box it builds for them.
       for (const target of card?.querySelectorAll("[elementtiming]") ?? []) {
         expect(
           target.closest("[data-inbox-open-body]") ??

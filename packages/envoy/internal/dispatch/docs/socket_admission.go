@@ -252,8 +252,6 @@ func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room str
 	return retired
 }
 
-// documentRetiredCode is the code of the socket's refusal of a retired document (refuseRetired),
-// which BlockReadiness answers as that refusal.
 const documentRetiredCode = "DOCUMENT_RETIRED"
 
 func documentNotFound(w http.ResponseWriter) {
@@ -424,18 +422,10 @@ func sharesPresenceReadOnly(connection *connectionState) bool {
 	return connection != nil && connection.caller.Actor.Kind != "user"
 }
 
-// admitsWriting is the rule of whether caller's page may write a document: a person's caller (kind
-// "user", PersonCaller), with the document's issue open (issueOpenLocked) and the live fleet
-// admitting the page beside the document's own since (schemaFleet.admits). Every other caller, a
-// broker-issued token's session among them, is read-only. authorize decides each socket by it, and
-// BlockReadiness answers it for the caller that asks before any socket opens.
 func admitsWriting(caller SocketCaller, issueOpen bool, fleet schemaFleet, page schemaPage, documentSince int) bool {
 	return caller.Actor.Kind == "user" && issueOpen && fleet.admits(page, documentSince)
 }
 
-// issueOpenLocked is whether the issue of a socket admitted on read is open: read's answer, unless
-// state records a close later than read began, which recordIssueLocked keeps over read. It records
-// nothing. Its caller holds state.mu.
 func (state *roomState) issueOpenLocked(read issueRead) bool {
 	return read.open && (!read.at.Before(state.closedRead) || !state.closed)
 }

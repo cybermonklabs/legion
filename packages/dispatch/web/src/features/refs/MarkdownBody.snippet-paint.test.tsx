@@ -14,14 +14,10 @@ import { watchPaint } from "./painted-holders-fixture";
 import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
-// The page keeps each link's answer, so the next row's body would draw this one's at once.
 afterEach(() => invalidateGitHubSnippets());
 
-/** A body that is one GitHub line link alone in its paragraph, to two lines of a file the
- *  highlighter draws plain, so the row needs no worker. */
 const LINKED = "[notes.txt](https://github.com/acme/widgets/blob/main/notes.txt#L1-L2)";
 
-/** The route's answer for the lines `LINKED` names. */
 function notes(): GitHubSnippetRead {
   return {
     metadata: { deadline: Date.now() + 86_400_000, repositoryId: "3130" },
@@ -35,7 +31,6 @@ function notes(): GitHubSnippetRead {
 
 const PREFIX = inboxOpenPrefix("0", "thread-1");
 
-/** The figure of `container` once its snippet is drawn. */
 function drawnFigure(container: HTMLElement): Promise<HTMLElement> {
   return waitFor(() => {
     const figure = container.querySelector<HTMLElement>("figure[data-github-snippet]");

@@ -113,12 +113,8 @@ import { settledState, settledValue } from "./settled";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser, signIn } from "./users";
 
-// A candidate's open that never reaches its mark or never settles its placement waits out each
-// bound (`openThreadStages`) and still writes its records, which a row of five opens needs.
 test.setTimeout(360_000);
 
-/** How long the reader-switch row holds the candidate's own read of the reopened thread: past any
- *  open that completes on what the cache held, so a stale draw cannot be overtaken by the read. */
 const STALE_OPEN_MS = 500;
 test.use({ trace: "off" });
 
@@ -294,8 +290,6 @@ for (const state of DECISION_STATES) {
       if (state === "schema-read-only") await raiseDecisionSchema(page);
       await holdReadMarks(page);
       await enableOpenMarks(page);
-      // Only a candidate reads the readiness its early form waits on; the base completes the press
-      // in its placed block, which is the expected result of every stage.
       const stages =
         PARITY_BUILD === "candidate" ? await holdDecisionStages(page, thread, document) : undefined;
       await page.goto("/?assignee=everyone");
@@ -318,13 +312,6 @@ for (const state of DECISION_STATES) {
   });
 }
 
-/**
- * Holds, from the page's first load, each read of the decision `thread`'s readiness sent after
- * `arm`, until its press has drawn its block, in the document the pane already draws, as the
- * selected result: the block is found before the readiness answers and draws its own card, as
- * when the editor still drawn from another decision's open finds it first. `arm` also starts a
- * watch of the pane's early stage, which `earlyDrawn` reads.
- */
 async function holdReadinessUntilBlock(
   page: Page,
   thread: ParityThread,
@@ -396,13 +383,10 @@ test("decision: a second decision pressed in the document the pane already draws
   try {
     await holdReadMarks(page);
     await enableOpenMarks(page);
-    // Only a candidate reads the readiness an early form waits on; the base draws the block the
-    // drawn document holds, which is the expected result of both captures.
     const held =
       PARITY_BUILD === "candidate"
         ? await holdReadinessUntilBlock(page, second, document)
         : undefined;
-    // The page opens at the decoy, so neither decision is drawn before its press.
     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(decoy.row)}`);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", decoy.row);
     for (const thread of [first, second])
@@ -431,8 +415,6 @@ test("decision: a second decision pressed in the document the pane already draws
   }
 });
 
-/** Answers each GET of `path` with `status` from the page's first load, as a server failing that
- *  read would. */
 async function failReads(page: Page, path: string, status: 404 | 500): Promise<void> {
   await page.route(
     (url) => url.pathname === path,
@@ -449,14 +431,8 @@ async function failReads(page: Page, path: string, status: 404 | 500): Promise<v
   );
 }
 
-/** How long a held-sync row holds each document socket's frames from the server: far past the
- *  watch's five settled frames, and under the page's own wait for its first sync
- *  (`FIRST_SYNC_WAIT_MS`, 2.5 s), after which its editor may never be built. */
 const HELD_SYNC_MS = 800;
 
-/** Holds every frame the server sends on each document socket `page` opens from now on, as a slow
- *  room would, and hands them over in order at `release`, or `afterMs` after that socket opened.
- *  `released` says whether a release has come. */
 async function holdDocumentSync(
   page: Page,
   afterMs?: number
@@ -527,8 +503,6 @@ test("spec-comment: an anchor naming a block its drawn document lacks, with the 
   await holdReadMarks(page);
   await enableOpenMarks(page);
   await page.goto("/?assignee=everyone");
-  // Neither build's editor is built without that sync, so no outcome is drawn: a base that never
-  // settles fails its recording, and a candidate's answers with its failure.
   if (PARITY_BUILD === "base")
     await expect(openFailureStage(page, seed, thread)).rejects.toThrow(
       "the base's result never settled its placement"
@@ -545,7 +519,6 @@ test("spec-comment: with the document's first sync held, the open's early stage 
   const thread = seed.threads["spec-comment"];
   const records: StagedParityRecord[] = [];
   try {
-    // A base has no mark to release the sync at, so its hold ends on the timer.
     const sync = await holdDocumentSync(page, PARITY_BUILD === "base" ? HELD_SYNC_MS : undefined);
     await holdReadMarks(page);
     await enableOpenMarks(page);
@@ -568,8 +541,6 @@ test("spec-comment: with the document's first sync held, the open's early stage 
   }
 });
 
-/** Answers the decision's readiness read, from the page's first load, with `change` made to what
- *  the server answers for `block`, a block its document holds. */
 async function rewriteReadiness(
   page: Page,
   block: string,
@@ -586,8 +557,6 @@ async function rewriteReadiness(
   });
 }
 
-/** The reads that fail and the rows that name what their document lacks, for which each
- *  document-backed kind's open is held to the base's outcome. */
 const FAILURES = {
   "document-404": "a document read answered 404",
   "document-500": "a document read answered 500",
@@ -650,7 +619,6 @@ for (const { kind, failure } of FAILURE_CASES) {
             node: { type: "paragraph", content: [{ type: "text", text: "Not the decision." }] },
           }));
         } else {
-          // The row names a block the document lacks while the readiness answers as served.
           await moveDecisionBlock(seeded);
           await rewriteReadiness(page, block, (answer) =>
             JSON.parse(
@@ -676,9 +644,6 @@ for (const { kind, failure } of FAILURE_CASES) {
   });
 }
 
-/** The Inbox's three layouts: the column beside the list from 1280 px (`READING_PANE_QUERY`), the
- *  reading view in place of the list below that, and a phone's below 768 px
- *  (`PHONE_VIEWPORT_QUERY`). */
 const ANCHORED_LAYOUTS = [
   { layout: "desktop", viewport: { width: 1280, height: 720 } },
   { layout: "intermediate", viewport: { width: 1024, height: 768 } },
@@ -711,7 +676,6 @@ for (const kind of ["spec-comment", "document-comment"] as const) {
           ...(placed.failure === undefined ? {} : { failure: placed.failure }),
         });
         expectNoCandidateFailures(records);
-        // The base has no unread placement, so its rectangles are recorded and not held to it.
         if (PARITY_BUILD === "candidate")
           expect(anchoredOpenDifferences(geometry, key)).toEqual([]);
       } finally {
@@ -721,15 +685,10 @@ for (const kind of ["spec-comment", "document-comment"] as const) {
   }
 }
 
-/** The public repository, commit and file whose lines the snippet row's links name. They are
- *  fixed, so that both builds' recordings draw the same headers. */
 const SNIPPET_REPO = "acme/inbox-parity";
 const SNIPPET_COMMIT = "3826a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7";
 const SNIPPET_PATH = "src/first.go";
 
-/** The snippet row's replies, each holding only a GitHub line link: alone in a paragraph, which
- *  the snippet's figure takes the place of, and alone in a tight list item, which stays around the
- *  figure. Each names lines of its own, so their figures tell them apart. */
 const SNIPPET_REPLIES = [
   { shape: "paragraph", from: 10, to: 12, body: (link: string) => link },
   { shape: "list-item", from: 20, to: 22, body: (link: string) => `- ${link}` },
@@ -752,7 +711,6 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
       visibility: "PUBLIC",
     },
   });
-  // The snippet route answers lines only to a reader who sees a project naming the repository.
   await createProject({ key: "SNIP", name: "Snippet source" });
   await putProjectDefaultRepository("SNIP", SNIPPET_REPO);
   const key = "issue-comment/github-snippet";
@@ -762,7 +720,6 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
     const lines = linesOf(from, to);
     const reply = await writeReply(thread, body(link));
     seed.aliases[reply.id] = `${key}/${shape}`;
-    // After every seeded reply, in the order written.
     await sql(
       `update comments set created_at = '2026-01-01T00:1${index + 1}:00Z' where id = ${sqlLiteral(reply.id)}::uuid`
     );
@@ -791,7 +748,6 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
       },
     });
   }
-  // The replies are the only ones Alice has not read, so each open places them in view.
   await sql(
     `update user_threads set read_through = '2026-01-01T00:10:30Z', replied_at = '2026-01-01T00:1${replies.length}:00Z', last_reply_id = ${sqlLiteral(replies[replies.length - 1].id)}::uuid where thread_id = ${sqlLiteral(thread.id)}::uuid and login = 'alice'`
   );
@@ -803,12 +759,8 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
     await enableOpenMarks(page);
     await page.goto("/?assignee=everyone");
     await expect(selectedRow(page)).toHaveCount(1);
-    // The automatic selection has landed; which row it holds decides only whether to press ours.
     if ((await selectedRow(page).getAttribute("data-inbox-row")) !== thread.row)
       await selectRow(page, thread.row);
-    // The first open reads the snippets, and the page keeps the answers: the recorded open draws
-    // the figures from them as each reopened body is built, before that body first paints, so the
-    // open completes with the lines drawn.
     for (const { id, lines } of replies)
       await expect(figures(id).locator("pre code")).toHaveText(lines.join("\n"));
     const marks = PARITY_BUILD === "candidate" ? await watchOpenMarks(page, thread.row) : undefined;
@@ -837,8 +789,6 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
       Object.fromEntries(replies.map(({ shape, figure }) => [shape, [figure]]))
     );
     if (marks !== undefined) {
-      // The open times only a body in view, so each figure must be in view for its mark to say
-      // that the figure's body painted.
       for (const { id } of replies) await expect(figures(id)).toBeInViewport();
       const made = await marks();
       await attachJson(info, "github-snippet-open-marks", made);
@@ -858,14 +808,9 @@ test("issue-comment: replies holding only a GitHub line link, in a paragraph and
   }
 });
 
-/** The late-byline row's reply, written by a session no seeded turn names, so that only its
- *  byline reads that session's registry entry. */
 const LATE_BYLINE_REPLY =
   "The reviewer's reply, whose byline is named only once its words painted.";
 
-/** Holds each read of the agent registry that names `session` until `release`, as the open
- *  completion rows hold it, so a byline naming that session stands unnamed meanwhile. `seen`
- *  counts the reads held or let through. */
 async function holdRegistryReads(
   page: Page,
   session: string
@@ -884,10 +829,6 @@ async function holdRegistryReads(
   return { release: gate.resolve, seen: () => seen };
 }
 
-/** From the page's first script on, keeps each element Element Timing reports painted, and
- *  answers a wait until each of `scopes` holds such an element still in the page. Chromium hands
- *  an entry to every observer in one task, so the page's own open watch has judged it by the
- *  time the wait sees it. */
 async function recordPaintedElements(
   page: Page
 ): Promise<(scopes: readonly string[]) => Promise<void>> {
@@ -924,7 +865,6 @@ test("issue-comment: a session's reply whose byline is named only after its body
   const thread = seed.threads["issue-comment"];
   const key = "issue-comment/late-byline";
   await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
-  // The byline settles on the registry's title, which must differ from the name it shows unread.
   await expect
     .poll(
       async () => {
@@ -946,7 +886,6 @@ test("issue-comment: a session's reply whose byline is named only after its body
     asSession(OTHER_SESSION)
   );
   seed.aliases[reply.id] = `${key}/reply`;
-  // After every seeded reply, and the only one Alice has not read, so the open places it in view.
   await sql(
     `update comments set created_at = '2026-01-01T00:11:00Z' where id = ${sqlLiteral(reply.id)}::uuid`,
     `update user_threads set read_through = '2026-01-01T00:10:30Z', replied_at = '2026-01-01T00:11:00Z', last_reply_id = ${sqlLiteral(reply.id)}::uuid where thread_id = ${sqlLiteral(thread.id)}::uuid and login = 'alice'`
@@ -959,8 +898,6 @@ test("issue-comment: a session's reply whose byline is named only after its body
     await enableOpenMarks(page);
     const painted = PARITY_BUILD === "candidate" ? await recordPaintedElements(page) : undefined;
     const registry = await holdRegistryReads(page, OTHER_SESSION.session_id);
-    // The page opens at the decoy, so the reply's byline is first drawn by the recorded open, whose
-    // watch then counts its registry read among the reads placement waits for.
     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(seed.press.decoy.row)}`);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.press.decoy.row);
     await expect(page.locator(seed.press.decoy.drawn)).toBeVisible();
@@ -986,9 +923,6 @@ test("issue-comment: a session's reply whose byline is named only after its body
           `${turn} [data-agent-name="${OTHER_SESSION.session_id}"]`,
         ]);
       }
-      // The body shown has painted two frames on, on either build; and an open that takes no hold
-      // for the name ends in its entries' own task or at the sample of the frame after, so the name
-      // settles only once such an open has ended.
       await nextFrames(page);
       registry.release();
     };
@@ -1174,8 +1108,6 @@ for (const kind of [
   });
 }
 
-/** The thread shapes an own send from the Inbox reads again by the thread's own scoped read. An
- *  open decision takes no reply in its thread: its send is the question back of its answer box. */
 const OWN_SEND_SHAPES = [
   { shape: "issue-comment legacy row", kind: "issue-comment", legacy: true },
   { shape: "document-comment legacy row", kind: "document-comment", legacy: true },
@@ -1188,9 +1120,6 @@ const OWN_SEND_SHAPES = [
   { shape: "agent", kind: "agent", legacy: false },
 ] as const;
 
-/** Whether `path`, with its query, reads `thread`'s own scoped key, opened from its legacy row
- *  where `legacy`: the selected reply's or the root's comment read, the ask's, the issue
- *  message's, or the agent conversation's, as its list or its `?root=` read. */
 function readsScopedKey(thread: ParityThread, legacy: boolean, path: string): boolean {
   const url = new URL(path, "http://page");
   if (thread.kind === "agent")
@@ -1294,14 +1223,6 @@ for (const { shape, kind, legacy } of OWN_SEND_SHAPES) {
   });
 }
 
-/** Records, from the page's first script on, each Element Timing entry the page receives, with
- *  the page clock's time at its arrival, each read mark the page sends (a `PUT` to one of
- *  `paths`), with the time on the browser's own clock and on the page's, and each element the
- *  dwell's own observer watches and each report it makes, with the page clock's time and whether
- *  that report has the element in view by the dwell's rule: the page's clock, which the row
- *  spends, times the mark's dwell, and the browser's times every paint. A text block of the
- *  reading pane put in with no `elementtiming`, as the base builds them, is given one before its
- *  first paint, so either build's paints are read alike. */
 async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<void> {
   await page.addInitScript((paths) => {
     const clock = Reflect.get(window, "__pwClock") as
@@ -1317,9 +1238,6 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
     const marks: { browser: number; page: number }[] = [];
     const reports: { at: number; target: Element; inView: boolean }[] = [];
     const observed: Element[] = [];
-    // The dwell's observer is the one `useDwell` builds with its 21 shares, and its rule for "in
-    // view" is `readable` in `useDwell.ts`, both the same at either build: three-quarters of the
-    // element in view, or, for one taller than the box it is read in, three-quarters of that box.
     const readableHeight = (entry: IntersectionObserverEntry) => {
       const root = entry.rootBounds?.height ?? window.innerHeight;
       for (let node = entry.target.parentElement; node !== null; node = node.parentElement) {
@@ -1335,8 +1253,6 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
       entry.isIntersecting &&
       (entry.intersectionRect.height >= 0.75 * entry.boundingClientRect.height ||
         entry.intersectionRect.height >= 0.75 * readableHeight(entry));
-    // The row's own reading of whether `element` is in view, by that rule through an observer of
-    // its own, which no product code builds.
     const inViewNow = (element: Element) =>
       new Promise<boolean>((resolve) => {
         const observer = new Native(([entry]) => {
@@ -1346,8 +1262,6 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
         observer.observe(element);
       });
     Reflect.set(window, "__dwellPaints", { inViewNow, marks, observed, paints, reports });
-    // A class field or private field would be compiled to helpers outside this function, which
-    // the page never receives, so the dwell's observers are kept in a set instead.
     const dwellObservers = new WeakSet<IntersectionObserver>();
     class Watched extends Native {
       constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
@@ -1419,9 +1333,6 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
   }, paths);
 }
 
-/** Waits two frames the browser draws, through its own `requestAnimationFrame`, which the page's
- *  clock keeps in `__pwClock.builtins`. The dwell's observer usually reports in them, but it need
- *  not: a step timed from its report waits for that report (`reportedInView`). */
 function browserFrames(page: Page): Promise<void> {
   return page.evaluate(() => {
     const clock = Reflect.get(window, "__pwClock") as
@@ -1434,16 +1345,12 @@ function browserFrames(page: Page): Promise<void> {
   });
 }
 
-/** How many reports the dwell's observer has made so far (`watchDwellPaints`). */
 function dwellReports(page: Page): Promise<number> {
   return page.evaluate(
     () => (Reflect.get(window, "__dwellPaints") as { reports: unknown[] }).reports.length
   );
 }
 
-/** Whether the dwell's observer has reported, after the first `since` reports, an element it
- *  watches inside `host` in view. While it has not, the element it watches there latest is brought
- *  into view, as a reader would: the pane's own placement can scroll the column once it is shown. */
 function reportedInViewNow(host: Locator, since: number): Promise<boolean> {
   return host.evaluateAll((hosts, since) => {
     const { observed, reports } = Reflect.get(window, "__dwellPaints") as {
@@ -1458,11 +1365,6 @@ function reportedInViewNow(host: Locator, since: number): Promise<boolean> {
   }, since);
 }
 
-/** Waits, a frame at a time, for that report, and answers whether it came: the dwell's timer
- *  starts at it, and the page's clock runs on its own once installed, so an exposure timed against
- *  the dwell is spent from it. With no report by the deadline, `turn` is brought into view and read
- *  by the row's own observer: in view, the page watches it for no read mark, which the row's
- *  read-mark gate then decides; out of view, the row cannot place the reply at all. */
 async function reportedInView(
   page: Page,
   host: Locator,
@@ -1471,13 +1373,9 @@ async function reportedInView(
 ): Promise<boolean> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    // The page's reports only grow, so a report once read stays, and a miss is read again at
-    // the next frame until the deadline.
     if (await reportedInViewNow(host, since)) return true;
     await browserFrames(page);
   }
-  // The row's observer answers with its first record, which the browser takes at its next
-  // rendering step after the scroll, and a miss throws "cannot decide" rather than give a verdict.
   const inView = await turn.evaluate((element) => {
     element.scrollIntoView({ block: "nearest" });
     const { inViewNow } = Reflect.get(window, "__dwellPaints") as {
@@ -1489,11 +1387,6 @@ async function reportedInView(
   throw new Error("cannot decide: the row could not bring the thread's reply into view");
 }
 
-/** How long, on the page's clock, the dwell's observer had held an element it watches inside
- *  `host` in view, with no report of it out of view since, when the page sent its first read
- *  mark; null where no mark went or no such report came before it. The dwell's timer starts at
- *  the first report of such a run and a report out of view cancels it, so a mark sent before one
- *  dwell of it is one sent without the dwell. */
 function heldInViewAtMark(host: Locator): Promise<number | null> {
   return host.evaluateAll((hosts) => {
     const { marks, reports } = Reflect.get(window, "__dwellPaints") as {
@@ -1513,15 +1406,11 @@ function heldInViewAtMark(host: Locator): Promise<number | null> {
   });
 }
 
-/** Spends `ms` of the page's clock, which runs the dwell's timer, then makes one round trip, which
- *  answers only once any read mark the timer sent has left the page. */
 async function spendDwell(page: Page, ms: number): Promise<void> {
   await page.clock.runFor(ms);
   await page.evaluate(() => fetch("/api/v1/me/state").then(({ status }) => status));
 }
 
-/** How much sooner than one dwell after a paint's arrival its read mark may go on the page's clock:
- *  the dwell's observer can report the frame before the entry of the paint it saw arrives. */
 const DWELL_LEAD_MS = (2 * 1000) / 60;
 
 for (const kind of [
@@ -1555,8 +1444,6 @@ for (const kind of [
       `/api/v1/me/threads/${thread.id}/read`,
       `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`,
     ];
-    // The dwell is a page timer (`DWELL_MS`), so the page's own clock spends it, installed before
-    // the first load.
     await page.clock.install();
     await watchDwellPaints(page, markPaths);
     await page.addInitScript(() => {
@@ -1576,14 +1463,11 @@ for (const kind of [
     });
     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
     await expect(inboxPane(page).locator(parityResultSelector(thread)).first()).toBeAttached();
-    // A decision's document draws other blocks' threads below its own, so its newest reply is
-    // looked for inside its own block.
     const host =
       thread.block === undefined
         ? inboxPane(page)
         : inboxPane(page).locator(parityResultSelector(thread));
     const newest = host.locator("[data-inbox-thread-turn], [data-reply]").last();
-    // A mount alone must send no read mark: one dwell and 150 ms more would have sent it.
     await spendDwell(page, DWELL_MS + 150);
     const mount = structuredClone(marks);
     expect(mount).toEqual([]);
@@ -1592,18 +1476,12 @@ for (const kind of [
         const style = document.querySelector<HTMLStyleElement>("#parity-unseen");
         if (style === null) throw new Error("the hidden-stage control was not installed");
         style.disabled = visible;
-        // In the column's view before the frame that first paints it, so that paint is one in
-        // view: a scroll after it would move the reply in with no entry of it.
         if (visible) turn.scrollIntoView({ block: "nearest" });
       }, visible);
-    // An open ask or a decision waits on its reader and is never watched (below), so its
-    // observer reports nothing to wait for.
     const marksNothing = kind === "open-ask" || kind === "decision";
     const before = await dwellReports(page);
     await expose(true);
     await browserFrames(page);
-    // Only this thread's own read mark counts: a document in the pane can draw other threads,
-    // whose watched replies the same observer reports.
     const unreported =
       !marksNothing &&
       !(await reportedInView(
@@ -1612,25 +1490,20 @@ for (const kind of [
         newest,
         before
       ));
-    // The short exposure is timed from that report, so with none it is not read.
     let short: Json[] | null = null;
     if (!unreported) {
-      // A third of the dwell is too short to mark: a mark sent by its end would be early.
       await spendDwell(page, Math.floor(DWELL_MS / 3));
       short = structuredClone(marks);
       expect(short).toEqual([]);
     }
     await expose(false);
     await browserFrames(page);
-    // Hidden content must not complete its dwell: one dwell and 150 ms would have marked it.
     await spendDwell(page, DWELL_MS + 150);
     const hidden = structuredClone(marks);
     expect(hidden).toEqual([]);
     await expose(true);
     await browserFrames(page);
     if (!marksNothing) {
-      // The dwell's timer is armed only once its observer has reported the reply, so the jump
-      // repeats until the mark is sent.
       await expect
         .poll(
           async () => {
@@ -1675,8 +1548,6 @@ for (const kind of [
         (first?.page ?? Number.NaN) - Math.min(...seen.map(({ arrived }) => arrived)),
         `${kind}: how long on the page's clock after the newest reply's first paint in view its read mark went, against the dwell`
       ).toBeGreaterThanOrEqual(DWELL_MS - DWELL_LEAD_MS);
-      // A first paint is reported once, so the paints alone cannot show a mark sent at once on a
-      // later return into view; the dwell's own reports can.
       const held = await heldInViewAtMark(inboxPane(page).locator(parityResultSelector(thread)));
       expect(
         held,
@@ -1687,9 +1558,6 @@ for (const kind of [
         `${kind}: how long on the page's clock the dwell's observer had held the thread's reply in view when its read mark went, against the dwell`
       ).toBeGreaterThanOrEqual(DWELL_MS - DWELL_LEAD_MS);
     } else {
-      // An open ask or decision waits on its reader, so the server lists it in her Waiting on you
-      // and never in her unread replies (`myRepliesOwner` in `api/replies.go`), the one set a read
-      // mark watches (`useMarkThreadRead`): one dwell and 150 ms shows none is sent.
       await spendDwell(page, DWELL_MS + 150);
     }
     const sustained = structuredClone(marks);
@@ -1735,8 +1603,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     expect(reserved, "the reader-boundary fixture must reserve an existing parent node").toBe(
       thread.id
     );
-    // Bob's own legacy row of the block reply, whose excerpt differs by reader: a scoped read of
-    // it that alice's page never makes.
     await insertLegacyRow("bob", thread, blockReply, {
       repliedAt: "2026-01-01T00:10:00Z",
       lastReply: blockReply,
@@ -1749,8 +1615,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         ).some((listed) => listed.thread_id === blockReply)
       )
       .toBe(true);
-    /** The excerpt `entries`, the page's cached comment reads, hold for `reply` in the read of
-     *  `key`, aliased; undefined where they hold no such reply. */
     const cachedExcerpt = (entries: CacheEntry[], key: string, reply: string) => {
       const found = replyBlocks(entries.find((entry) => entry.key[1] === key)?.data ?? null).find(
         (each) => each.id === reply
@@ -1767,7 +1631,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           const used = watchReplyView(tab, blockReply, seed.aliases);
           await holdReadMarks(tab);
           await enableOpenMarks(tab);
-          // A participation row is stored for each reader; it does not grant access to its owner.
           await sql(`insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
           select ${sqlLiteral(reader)}, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id from user_threads where login = 'alice' and thread_id = ${sqlLiteral(thread.id)}::uuid on conflict do nothing`);
           const focused = await getComment(blockReply, {
@@ -1797,23 +1660,15 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           await isolated.close();
         }
       }
-      // The reply's event reaches the page after bob's reopen in the first pass and before it in
-      // the second. The base drew these threads from the owner's list, which holds the reply only
-      // once that event has landed and the list is read again, so each order has one answer, and
-      // the row holds the event at the socket to force it rather than racing its batch window.
       const events = await holdConversationEvents(page);
       await holdReadMarks(page);
       await enableOpenMarks(page);
-      // Both readers open bob's own row of the thread: once the event lands the Inbox list is read
-      // again as bob, and alice's other rows of the thread leave it. Alice's read of that row is the
-      // one the page holds when bob reopens it.
       const own = (
         (await listMyReplies({ state: "inbox", kind: ["reply"] }, { login: "bob" })).rows ?? []
       ).find((listed) => [thread.id, ...thread.members].includes(listed.thread_id));
       if (own === undefined) throw new Error("bob's Inbox lists no row of the thread");
       const target = { row: `reply:${own.thread_id}`, id: thread.id };
       const listedRow = inboxList(page).locator(`[data-inbox-row="${target.row}"]`);
-      // Only the candidate keeps a scoped read of a comment; the base has none to check.
       const scoped = PARITY_BUILD === "candidate";
       let legacyHold: Promise<void> | undefined;
       let legacyReads = 0;
@@ -1831,7 +1686,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         );
       }
       for (const order of ["event-after-open", "event-before-open"] as const) {
-        // Each pass starts from alice's own read of the thread, in a page loaded for her.
         await signIn(context, "alice");
         await page.goto("/?assignee=everyone");
         await expect(listedRow).toHaveCount(1);
@@ -1864,7 +1718,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           .toBe(true);
         await navigateInApp(page, `/issues/${seed.press.issue}`);
         if (order === "event-before-open") {
-          // The event also marks the Inbox list stale: the list is read again on the way back.
           const listed = page.waitForResponse((response) => {
             const url = new URL(response.url());
             return (
@@ -1872,8 +1725,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
             );
           });
           events.release();
-          // Released at once, the event lands within the page's batch window and the reads it
-          // refreshes are read again within one refresh interval, all before the reader goes back.
           await pause(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS);
           await navigateInApp(page, "/?assignee=everyone");
           await (await listed).finished();
@@ -1881,11 +1732,8 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           await navigateInApp(page, "/?assignee=everyone");
         }
         await expect(listedRow).toHaveCount(1);
-        // The thread's own read, which only the candidate makes, answers well after an open that
-        // draws what the cache held would have completed: the order in which a stale read shows.
         const ownRead = `**/api/v1/comments/${own.thread_id}*`;
         const holdOwnRead = async (route: Route) => {
-          // Held past the moment an open drawing the cached view would complete, so that order shows.
           await pause(STALE_OPEN_MS);
           await route.continue();
         };
@@ -2010,8 +1858,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
       const inboxPath = info.outputPath("owner-access-inbox.json");
       await writeFile(inboxPath, JSON.stringify({ listed, threadDrawn }));
       await info.attach("owner-access-inbox", { path: inboxPath, contentType: "application/json" });
-      // The comparison holds the candidate to what the base answers this reader, whatever that is:
-      // which seeded objects each read hands over and what the Inbox draws, not a rule of its own.
       const seeded = (value: unknown): string[] => {
         const text = JSON.stringify(value);
         return Object.entries(seed.aliases)
@@ -2029,11 +1875,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         code: typeof path.body?.code === "string" ? path.body.code : null,
         seeded: seeded(path.body),
       });
-      // The thread's own read (path 2) is held to the base only while the reader's owner list for
-      // the thread answers. Where that list refuses, the candidate answers the read as it answers
-      // an unknown comment id, which the base does not, so in both builds the read leaves the
-      // compared evidence and the owner list's own refusal stays compared; the read's answer is
-      // kept beside the record, uncompared, for the cause record.
       const focusedPath = info.outputPath("owner-access-focused.json");
       await writeFile(
         focusedPath,
@@ -2051,8 +1892,6 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         const missing = randomUUID();
         const answerOf = async (id: string) => {
           const read = await context.request.get(`/api/v1/comments/${id}`);
-          // An answer names its target by the id it was asked for, and the server stamps each
-          // answer with the time it is sent, so both are read past as the API's own test does.
           const named = (text: string) =>
             text.replaceAll(id, "{comment}").replace(/"as_of":"[^"]*"/g, "");
           const text = await read.text();
@@ -2230,8 +2069,6 @@ test("a stopped turn withdraws exactly its reported messages live; no-answer and
   }
 });
 
-/** The R4 row's two anchors, each in a section of its own of the spec, so thread A and thread B
- *  stand in one document. */
 const REOPEN_QUOTES = [
   "the first reopen anchor stands here",
   "the second reopen anchor stands here",
@@ -2254,12 +2091,6 @@ const REOPEN_ROOT = "The root of thread A holds the words the reader selects bef
 const REOPEN_DRAFT = "Half a reply for the reopen";
 const REOPEN_SENT = "A send held across the reopen.";
 
-/** From the page's first script on, records each write of an `elementtiming` value to an element
- *  in the page, and each timed element's words as they stood when it went into the page, before
- *  the paint that follows. An owner tags what it builds before it goes on the page and attaches a
- *  holder's words whole, so while every timed element is its owner's no write is recorded, and
- *  each timed element holds the words it went in with. Answers the read of both for the timed
- *  elements inside `scope`. */
 async function recordTimedElements(
   page: Page
 ): Promise<(scope: string) => Promise<{ writes: string[]; changed: string[] }>> {
@@ -2308,9 +2139,6 @@ async function recordTimedElements(
     }, scope);
 }
 
-/** A scroll call the page made while a reopen's reading place was watched, that moved the turn at
- *  the column's top in that reopen's first placed frame: where that turn stood below the column's
- *  top before the call and after it. */
 interface ScrollCall {
   readonly at: number;
   readonly call: string;
@@ -2318,10 +2146,6 @@ interface ScrollCall {
   readonly to: number;
 }
 
-/** From the page's first script on, wraps every call that scrolls an element (`scrollIntoView`,
- *  `scrollTo`, `scrollBy`, `scroll`, the `scrollTop` and `scrollLeft` setters, and `focus`, which
- *  scrolls what it focuses into view) and records each one that moves the turn a reopen's reading
- *  place is measured from (`sampleReadingPlace`) while that place is watched. */
 async function recordScrollCalls(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const calls: ScrollCall[] = [];
@@ -2375,41 +2199,22 @@ async function recordScrollCalls(page: Page): Promise<void> {
   });
 }
 
-/** Where a reopen's first placed frame shows its thread, and how its reading place moves after.
- *  The turn at the column's top is the first of the thread's drawn turns whose bottom is below
- *  the column's top, and where it stands is how far its top is below the column's top. */
 interface ReadingPlace {
-  /** In the first frame that shows the thread placed in its document with its row selected, after
-   *  a frame that did not, whether or not any of it is in the column: the turn at the column's
-   *  top, by its place in the thread (0 the root, n its nth reply), and where it stands, which is
-   *  below the column's foot where the column shows the thread below it; where the thread stands
-   *  wholly above the column, turn -1 and the place of the turn `chosen` names. */
   readonly first: { readonly turn: number; readonly top: number } | null;
-  /** In that same frame, the column's height, and the boxes of the turn `chosen` names and of the
-   *  comment's mark `mark` names (the union of its drawn spans), each by its top and bottom below
-   *  the column's top; null where it is not drawn. */
   readonly placed: {
     readonly column: number;
     readonly chosen: Edges | null;
     readonly mark: Edges | null;
   } | null;
-  /** At each frame after that one, how far the turn at the column's top in the frame before has
-   *  moved; a frame that shows the thread unplaced, or that turn gone, moves it infinitely far. */
   readonly moves: readonly number[];
-  /** The scroll calls that moved the first placed frame's turn (`recordScrollCalls`). */
   readonly calls: readonly ScrollCall[];
 }
 
-/** A box by its top and bottom below the column's top. */
 interface Edges {
   readonly top: number;
   readonly bottom: number;
 }
 
-/** Samples a reopen's reading place (`ReadingPlace`) from now until the read it answers, at every
- *  frame: `host` is the thread placed in its document, `row` its row, `turns` its turns' ids, the
- *  root first, `chosen` the turn the first placed frame is judged by and `mark` the comment's
- *  mark. Its first placed frame's turn is the reference `recordScrollCalls` measures calls by. */
 async function sampleReadingPlace(
   page: Page,
   watched: {
@@ -2486,8 +2291,6 @@ async function sampleReadingPlace(
               [...document.querySelectorAll(`[data-id="${CSS.escape(mark)}"]`)].flatMap(drawn)
             ),
           };
-          // A frame that shows the thread wholly above the column is a first placed frame too:
-          // the turn there is none, and the chosen turn is the place every later move is from.
           sampled.first =
             anchor === null
               ? { top: Math.round((chosenBox?.top ?? Number.NaN) * 10) / 10, turn: -1 }
@@ -2507,8 +2310,6 @@ async function sampleReadingPlace(
     });
 }
 
-/** The run a sampled reopen was recorded in: the checkout's commit, the sha256 of this spec file,
- *  the Chromium version and the viewport at the sampled reopen. */
 interface ReopenScenario {
   readonly commit: string;
   readonly spec: string;
@@ -2530,9 +2331,6 @@ async function reopenScenario(page: Page, info: TestInfo): Promise<ReopenScenari
   };
 }
 
-/** The reply box drawn for thread A after the sampled reopen: whether one is drawn, its words,
- *  whether it holds the focus, its caret and selection (start, end, direction), and whether the
- *  box the reader typed the draft into before the reopen is still on the page. */
 interface ComposerState {
   readonly caret: readonly (number | string | null)[];
   readonly drawn: boolean;
@@ -2541,13 +2339,6 @@ interface ComposerState {
   readonly value: string;
 }
 
-/** What the base build shows in the R4 row's sampled reopen, with the run it was recorded in: as
- *  evidence of the base's own placement, the turn at the column's top in thread A's first placed
- *  frame and where it stands (`ReadingPlace`), the read marks the page sent after A's first
- *  open, each by the reply it reads through, and the longest unbroken time A's newest message
- *  stood three quarters in the column until then; and, which the candidate's must equal, each of
- *  A's tables by its sideways offset once the reopen settled and the reply box drawn for A after
- *  it (its focus, its caret and whether the box typed into is still on the page). */
 interface BaseReopen extends ReopenScenario {
   readonly first: { readonly turn: number; readonly top: number };
   readonly marks: readonly number[];
@@ -2556,11 +2347,8 @@ interface BaseReopen extends ReopenScenario {
   readonly tables: readonly number[];
 }
 
-/** The base run writes its `BaseReopen` here, in the row's output directory. */
 const BASE_REOPEN_FILE = "r4-base-reopen.json";
 
-/** Every `BaseReopen` under the base run's output directory, which
- *  `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names; none where it names none. */
 async function readBaseReopens(): Promise<BaseReopen[]> {
   const directory = process.env.DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS;
   if (directory === undefined || directory === "") return [];
@@ -2578,8 +2366,6 @@ async function readBaseReopens(): Promise<BaseReopen[]> {
 test("R4: a reopen in one document keeps the composer's draft, with its focus, caret and selection as the base keeps them, the selected row, the reading position, the fold, the pending and the refused send, the read marks and the delivery target, and every timed element is its owner's", async ({
   page,
 }, info) => {
-  // The base run takes the same steps up to the sampled reopen, records what that reopen shows
-  // (`BaseReopen`) for the candidate run to match, and holds itself to none of R4's states.
   const candidate = PARITY_BUILD === "candidate";
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "REOPEN", name: "Reopen in one document" });
@@ -2633,7 +2419,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
       return [root.id, other.id].every((id) => listed.some((row) => row.thread_id === id));
     })
     .toBe(true);
-  // What the page marks the thread read through: the newest reply A's Inbox row carries.
   const newestShownAt = (
     (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? []
   ).find((row) => row.thread_id === root.id)?.reply.created_at;
@@ -2669,9 +2454,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     await documentRead.promise;
     return route.fallback();
   });
-  // From the page's first script on, the longest unbroken time A's newest message stands three
-  // quarters in the column, by frames, early stage included: the read mark's dwell counts from
-  // the first frame of such a time.
   await page.addInitScript(
     ({ newest, thread }) => {
       const exposure: { longest: number; since: number | null } = { longest: 0, since: null };
@@ -2703,7 +2485,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   await page.goto("/?assignee=everyone");
   const pane = inboxPane(page);
   const threadA = `[data-inbox-thread="${root.id}"]`;
-  // Both builds place the thread under its block, in the slot the drawn document holds for it.
   const placedHost = `[data-testid="inbox-pane"] [data-document-drawn="true"] [data-dispatch-thread-slot] ${threadA}`;
   const placedA = page.locator(placedHost);
   const rowOf = (row: string) => inboxList(page).locator(`[data-inbox-row="${row}"]`);
@@ -2713,8 +2494,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   ]);
   if (where === "elsewhere") await selectRow(page, rowA);
 
-  // A first open whose reader selects words of the root's body: in the candidate's early stage,
-  // before placement, and in the base, which draws no early stage, once placed.
   const selectWords = (scope: string, from: number, to: number) =>
     page.evaluate(
       ({ from, scope, to }) => {
@@ -2762,18 +2541,10 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     await selectWords(`${threadA} [data-inbox-thread-turn="${root.id}"]`, 4, 26);
   }
 
-  // A real Mermaid and code draw. The read mark watches only the thread's newest message, by the
-  // base's rule (`useMarkThreadRead`): once that message stands three quarters on screen for the
-  // dwell, the page marks the thread read through the row's newest reply, and through nothing
-  // else. Both builds are read the same way, once the marks, the column and that message's place
-  // stand still across two dwells.
   await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
   await expect(
     placedA.locator('pre[data-language="ts"] > code .proof-code-token').first()
   ).toBeAttached();
-  // An Inbox body wraps a code block's long line: its box fits the column, it has nothing to
-  // scroll sideways, and it holds the whole line. Reply six also keeps its diagram's source in a
-  // `pre` of its own, so the code block is read by its language.
   const codeBlock = () =>
     placedA
       .locator(`[data-inbox-thread-turn="${replies[5].id}"] pre[data-language="ts"]`)
@@ -2819,15 +2590,9 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     }),
     { intervals: [2 * DWELL_MS], timeout: 15_000 }
   );
-  // The longest exposure is a running maximum the page has kept since its first script, so one
-  // read after the settled frame already holds the answer of every frame before it.
   const firstOpenExposure = await page.evaluate(
     () => (Reflect.get(window, "__newestExposure") as { longest: number }).longest
   );
-  // The page's dwell watch clips by the viewport and its clipping boxes, arms in an effect after
-  // paint once the owner's unread set is read, and starts its timer in its observer's callback,
-  // so an exposure from two frames short of the dwell to a quarter second past it is one this
-  // frame count cannot judge. Outside it, both builds are held to the rule, the base as its oracle.
   const frame = 1000 / 60;
   if (firstOpenExposure >= DWELL_MS - 2 * frame && firstOpenExposure <= DWELL_MS + 250) {
     const undecidedPath = info.outputPath("r4-marks.json");
@@ -2854,7 +2619,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   };
   const marksAfterFirstOpen = readMarks.map(markedReply);
 
-  /** The column's scroll and the share of each of turns `ids` of thread A inside the column. */
   const shownShares = (ids: readonly string[]) =>
     page.evaluate(
       ({ ids, thread }) => {
@@ -2876,11 +2640,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
       { ids, thread: threadA }
     );
 
-  // The read mark still works once the thread stands in its block. First the reader's wheel
-  // brings A's first unread reply wholly into view while the newest message stands less than three
-  // quarters in view, and the page marks nothing: on the same content the base marks no more than
-  // the candidate (`r4-marks.json`). Then the wheel brings the newest message three quarters into
-  // view, and after the dwell, not before, the page sends one mark, through the row's newest reply.
   const expectNewestMarked = async () => {
     expect(
       readMarks,
@@ -2917,8 +2676,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
         const reply = at(unread);
         const message = at(latest);
         const height = column.height;
-        // The lowest scroll that holds the reply wholly inside the column shows the least of the
-        // newest message, which stands below it.
         const target = Math.min(
           scroller.scrollHeight - scroller.clientHeight,
           Math.max(0, Math.ceil(reply.bottom - height + 2))
@@ -3027,8 +2784,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     await expect(fold, "cannot decide: thread A draws no folded reply group").toBeVisible();
   }
 
-  // A scroller give-back: the ten-column table stops overflowing once the column widens. After the
-  // reopen the table keeps its sideways offset wherever the base keeps it.
   const wide = placedA.locator(`[data-inbox-thread-turn="${replies[4].id}"] table`);
   if (candidate) {
     await expect(
@@ -3054,7 +2809,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     expect(offset, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
   }
 
-  // A live edit to one body while the reader holds a selection in another.
   const rootWords = await selectWords(`${threadA} [data-inbox-thread-turn="${root.id}"]`, 0, 12);
   await editComment(replies[6].id, { body: "Reply seven, changed by a live edit." }, asSession());
   await expect(placedA.getByText("Reply seven, changed by a live edit.")).toBeVisible();
@@ -3068,8 +2822,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     });
   }
 
-  // Each reopen goes to B and back to A in the page's own history, as a reader's back and
-  // forward do, so no press moves the focus out of the composer.
   const reopen = async () => {
     await navigateInApp(page, `/?assignee=everyone&item=${encodeURIComponent(rowB)}`);
     await expect(rowOf(rowB)).toHaveAttribute("data-inbox-selected", "true");
@@ -3082,7 +2834,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     await expect(placedA).toBeVisible();
   };
 
-  // A pending send survives a reopen, and so does its refusal.
   const comments = `**/api/v1/issues/${issue.key}/comments`;
   const refuse = await refusePosts(page, comments);
   const field = await showReplyBox(page);
@@ -3106,14 +2857,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   }
   await page.unroute(comments);
 
-  // The sampled reopen: the reader writes a draft and leaves a caret and a selection in it. A
-  // reopen is a new open, so its first placed frame shows the turn the base's unread-selection and
-  // reading-order rules pick for the read state the reader left (the first reply written after
-  // the reader's read mark, else the thread's first turn) with its start inside the column, and
-  // the comment's mark in view wherever the mark and that start fit in one column; where they do
-  // not, the turn keeps its place at the column's top. From that frame until the open settles
-  // the content-relative reading position moves by no more than a pixel in any frame, and no
-  // scroll call moves it away.
   await showReplyBox(page);
   await field.fill(REOPEN_DRAFT);
   await field.evaluate((box) => {
@@ -3122,8 +2865,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     box.setSelectionRange(2, 6, "backward");
     Reflect.set(window, "__composer", box);
   });
-  // Thread A stands read through reply four, as seeded, and through each reply a mark the page
-  // has sent since names.
   const markedSoFar = readMarks.map(markedReply);
   const readThrough = Math.max(4, ...markedSoFar);
   const firstUnread = readThrough < replies.length ? readThrough + 1 : 0;
@@ -3147,17 +2888,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   const tables = await placedA
     .locator("table")
     .evaluateAll((all) => all.map((table) => table.scrollLeft));
-  // The reply box drawn for A after the reopen, and whether the box the draft was typed into
-  // before it is still that element on the page. This row opens the reply box only after
-  // placement, so it judges the box across a reopen; across placement within one open, the
-  // draft, focus, caret and selection are held by inbox-document-place.e2e.ts's rows "placement
-  // keeps the reply's draft, focus, caret and selection, the open fold, and the turn the reader
-  // reads where it stands", "precomputed placement: a successful early reply survives older
-  // document bytes", "a decision's answer box keeps its pick, draft, focus, caret and selection
-  // through placement", "early actions: Change answer saves and Cancel restores before older
-  // placement arrives" and "early actions: settled-thread replies and header copies retain their
-  // targets through placement", and by PaneDocument.test.tsx's "placement keeps the reply the
-  // reader started, its focus and its caret".
   const composer: ComposerState = await field.evaluateAll((boxes) => {
     const area = boxes[0] as HTMLTextAreaElement | undefined;
     const savedConnected = (Reflect.get(window, "__composer") as HTMLTextAreaElement).isConnected;
@@ -3239,8 +2969,6 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     place.calls.filter((call) => Math.abs(call.to - first.top) > 1),
     "scroll calls after A's first placed frame that moved its turn away from where that frame showed it"
   ).toEqual([]);
-  // Across a reopen the reply box is judged by the base's: it holds the draft again, and its focus,
-  // its caret and whether the box typed into is still the element on the page are the base's.
   const baseComposer = (base as Partial<BaseReopen>).composer;
   if (baseComposer === undefined) {
     throw new Error("cannot decide: the base record holds no composer after the reopen");
@@ -3268,10 +2996,7 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   expect(readMarks, "the read marks the page sent, after three reopens").toEqual(firstRead.marks);
   await expectNewestMarked();
 
-  // A reply sent after the reopen lands under thread A's root, on the issue.
   await pane.getByRole("button", { exact: true, name: "Send" }).click();
-  // The draft's words stand in the reply box until the send lands, so the stored reply is read
-  // from Dispatch until it holds it, and the words are then looked for in a turn.
   const sent = async () =>
     ((await getComment(root.id)).replies ?? []).filter((reply) => reply.body === REOPEN_DRAFT);
   await expect

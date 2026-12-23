@@ -63,14 +63,8 @@ import { answeredAsk, thread } from "./ask-card-fixture";
 import { BlockContent } from "./early-decision";
 import { ThreadBody } from "./ThreadBody";
 
-// Each React part an Inbox open waits on draws its words in an inner box it builds tagged with the
-// open's identifier, in the commit that builds it, whether or not an open is timed: these rows run
-// each such owner with no timed open, and with one that starts before, during and after the
-// owner's own wait, and hold that every run draws the same.
-
 beforeAll(warmMarkdownRenderer);
 
-/** The spies a run installed, restored as it ends. */
 const spies: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -81,7 +75,6 @@ afterEach(() => {
 const THREAD = "thread-1";
 const RESULT = `#inbox-pane [data-inbox-thread="${THREAD}"]`;
 
-/** When the timed open, if any, starts against the owner's own wait. */
 type Moment = "untimed" | "before" | "during" | "after";
 const MOMENTS: readonly Moment[] = ["untimed", "before", "during", "after"];
 
@@ -100,11 +93,9 @@ const session: Agent = {
 };
 
 const PLANNER = { id: "planner", kind: "session" } as const;
-/** What a session's byline draws before the registry names it, and once it has. */
 const UNNAMED = "session:planner…";
 const NAMED = "Planner";
 
-/** The agent registry's read of the sessions the owner names, held until the returned settle. */
 function heldRegistry(): () => Promise<void> {
   const answer = Promise.withResolvers<void>();
   spies.push(
@@ -117,25 +108,14 @@ function heldRegistry(): () => Promise<void> {
   return () => act(async () => answer.resolve());
 }
 
-/** One owner of a timed part, drawn as the selected result's. */
 interface OwnerCase {
-  /** Mocks the reads the owner makes, and gives the client it reads through and what ends its
-   *  wait. */
   readonly arrange: () => { readonly client: QueryClient; readonly settle: () => Promise<void> };
-  /** The owner as its host draws it before (`settled` false) and after its wait. */
   readonly draw: (settled: boolean) => ReactNode;
-  /** Whether a text box may show `words` at a task's end. */
   readonly allowed: (words: string) => boolean;
-  /** Whether the text boxes, in page order, show what the owner shows once its wait is over. */
   readonly settled: (words: readonly string[]) => boolean;
-  /** The link, control or editable area the reader holds the focus in once the owner settles,
-   *  and what the reader does there before the result is selected again. */
   readonly focus: (root: HTMLElement) => HTMLElement | null;
   readonly hold?: (focused: HTMLElement) => Promise<void>;
-  /** What the reader holds: each element that keeps its identity through a reselection, and the
-   *  state it keeps. */
   readonly kept: (root: HTMLElement) => readonly unknown[];
-  /** Whether the owner marks itself as still waiting, where it does so. */
   readonly waiting?: (root: HTMLElement) => boolean;
 }
 
@@ -144,11 +124,6 @@ const textBoxes = (root: ParentNode) => [
 ];
 const boxWords = (root: ParentNode) => textBoxes(root).map((box) => box.textContent ?? "");
 
-/**
- * Watches `root` from before anything is drawn in it: every element that carries an Inbox open's
- * identifier must have been inserted carrying it, no tag is written onto, or taken off, an element
- * already on the page, and every text box shows, at each task's end, words its owner may show.
- */
 function watchTags(root: HTMLElement, allowed: (words: string) => boolean) {
   const built = new WeakSet<Element>();
   const retagged = new Set<string>();
@@ -189,8 +164,6 @@ function watchTags(root: HTMLElement, allowed: (words: string) => boolean) {
   };
 }
 
-/** The page as drawn, with React's own ids, the Markdown painter's block ids and the tags' values
- *  named by their order, so two mounts of the same drawing read the same. */
 function drawn(root: HTMLElement): string {
   const names = new Map<string, string>();
   const name = (value: string, kind: string) => {
@@ -207,11 +180,6 @@ function drawn(root: HTMLElement): string {
     .replace(/«[^»]*»|:r[0-9a-z]+:|_r_[0-9a-z]+_/g, (id) => name(id, "id"));
 }
 
-/**
- * Draws `owner` as the selected result's on a page whose paints a stand-in observes, times an open
- * at `moment`, ends the owner's wait, selects the result again under a new generation, and gives
- * the page as drawn then.
- */
 async function drawThrough(owner: OwnerCase, moment: Moment): Promise<string> {
   const main = document.createElement("main");
   main.id = "main-content";
@@ -290,13 +258,11 @@ async function drawThrough(owner: OwnerCase, moment: Moment): Promise<string> {
       { each: advance }
     );
     tags.check(again, moment);
-    // A new generation builds every text box again, and nothing the reader holds.
     expect(
       textBoxes(main).some((box) => boxes.includes(box)),
       moment
     ).toBe(false);
     expect(owner.settled(boxWords(main)), moment).toBe(true);
-    // Compared one by one: a failed `toEqual` would print the elements' whole object graphs.
     expect(
       owner.kept(main).map((value, index) => value === kept[index]),
       moment
@@ -315,8 +281,6 @@ async function drawThrough(owner: OwnerCase, moment: Moment): Promise<string> {
   }
 }
 
-/** Holds that `owner` draws the same, tags and all, with no timed open and with one at every
- *  moment of its wait. */
 async function drawsTheSameTimedOrNot(owner: OwnerCase): Promise<void> {
   const drawings = new Map<Moment, string>();
   for (const moment of MOMENTS) {
@@ -429,8 +393,6 @@ test("an option row's text box is built again when its pending part completes, t
     expect(pending?.querySelector("[data-markdown-pending]")).not.toBeNull();
     await worker.waitForRequests(1);
     await act(() => worker.answer(0));
-    // The box is built again once the label stands complete: in the mutation pass after the
-    // label's last formatting change, which removes its mark of pending.
     await onRealTurns(
       () =>
         view.container.querySelector("[data-markdown-pending]") === null &&
@@ -449,8 +411,6 @@ test("an option row's text box is built again when its pending part completes, t
 
 const LONG_REASON = `Superseded by the rollout plan${" words".repeat(400)}`;
 
-/** A question alice asked in its decision block, which the Planner resolved with `LONG_REASON`,
- *  long enough to parse in the worker. */
 const RESOLVED_BY_PLANNER: Ask = {
   anchor: null,
   answer: null,
@@ -546,10 +506,8 @@ test("a resolved record's byline link keeps its element and the focus while the 
   }
 });
 
-/** An option's label holding CORE-1's picture `shot.png` at its latest version. */
 const PICTURE_LABEL = "See ![shot.png](dispatch://CORE-1/artifact/shot-png)";
 
-/** CORE-1's summary, listing its picture `shot.png` at version 1. */
 const SHOT_SUMMARY: IssueReferenceSummary = {
   documents: [
     {
@@ -567,8 +525,6 @@ const SHOT_SUMMARY: IssueReferenceSummary = {
   title: "Core one",
 };
 
-/** An open's view of the option `withTimedPictureOption` draws: its page, each paint the row gives
- *  the stand-in observer, the marks sent, and when the open was pressed, at the latest. */
 interface TimedPictureOption {
   readonly load: () => void;
   readonly main: HTMLElement;
@@ -577,13 +533,7 @@ interface TimedPictureOption {
   readonly paint: (renderTime: number) => void;
 }
 
-/**
- * Draws the selected result's option whose label is `PICTURE_LABEL` on a shown page, with every
- * element of it laid out in view and every picture loading until `load`, times an open of it from
- * before it is drawn (`timedInboxOpens`), and runs `row`. The row stubs the summary's read first.
- */
 async function withTimedPictureOption(row: (option: TimedPictureOption) => Promise<void>) {
-  // The bytes route is same-origin: at happy-dom's `about:blank` no relative `src` resolves.
   const page = window as unknown as HappyDOMWindow;
   const address = location.href;
   page.happyDOM.setURL("https://dispatch.test/");
@@ -661,7 +611,6 @@ async function withTimedPictureOption(row: (option: TimedPictureOption) => Promi
   }
 }
 
-/** The picture drawn in the option's text box, once it is. */
 function pictureInBox(main: HTMLElement): Promise<HTMLImageElement> {
   return waitFor(() => {
     const found = textBoxes(main)[0]?.querySelector("img");
@@ -678,8 +627,6 @@ test("a picture still loading in an option's label keeps the open from ending be
     expect(marks(), "a mark while the picture's summary is read").toEqual([]);
     await act(async () => summary.resolve(SHOT_SUMMARY));
     const image = await pictureInBox(main);
-    // The stand-in paints the loading picture too, which Chromium does not: what keeps the open
-    // is the hold on the picture's load.
     act(() => paint(performance.now()));
     expect(marks(), "a mark while the picture loads").toEqual([]);
     load();
@@ -696,7 +643,6 @@ test("a picture in an option's label that fails to load ends the open at the pai
     const image = await pictureInBox(main);
     act(() => paint(performance.now()));
     expect(marks(), "a mark while the picture loads").toEqual([]);
-    // A load that fails is the browser's own event, which no reader action stands for.
     act(() => {
       image.dispatchEvent(new Event("error"));
     });
@@ -712,9 +658,6 @@ test("a picture in an option's label that fails to load ends the open at the pai
   });
 });
 
-/** An open's view of the result `withTimedResult` draws: its page, each paint the row gives the
- *  stand-in observer, of the tagged elements `paints` takes, the marks sent, and when the open was
- *  pressed, at the latest. */
 interface TimedResult {
   readonly main: HTMLElement;
   readonly marks: () => unknown[];
@@ -722,8 +665,6 @@ interface TimedResult {
   readonly paint: (renderTime: number, paints?: (element: Element) => boolean) => void;
 }
 
-/** Draws `owner` as the selected result's on a shown page, with every element of it laid out in
- *  view, times an open of it from before it is drawn (`timedInboxOpens`), and runs `row`. */
 async function withTimedResult(
   owner: ReactNode,
   client: QueryClient,
@@ -769,20 +710,12 @@ async function withTimedResult(
   }
 }
 
-/** That the open's one mark ends no earlier than the paint at `painted`. */
 async function endsNoEarlierThan({ marks, opened }: TimedResult, painted: number): Promise<void> {
   await waitFor(() => expect(marks()).toHaveLength(1));
   const [mark] = marks() as { duration_ms: number }[];
   expect(mark.duration_ms).toBeGreaterThanOrEqual(painted - opened);
 }
 
-/**
- * Draws `owner` as the selected result's (`withTimedResult`) with the text of its preview
- * (`preview`) parsing in the faked worker, and holds that the open waits through the parse, though
- * the rest of the result painted, and ends no earlier than the paint of the preview's element
- * built again around its formatted words. `reveal` is the reader's act on the drawn result that
- * draws the preview, where one does.
- */
 async function endsAtItsPreviewsPaint(
   owner: ReactNode,
   client: QueryClient,
@@ -822,7 +755,6 @@ async function endsAtItsPreviewsPaint(
   });
 }
 
-/** A GitHub issue's body, long enough to parse in the worker, which GitHub's read answers. */
 const LONG_ISSUE = { body: `The widget crashes on start${" again".repeat(400)}`, title: "Crash" };
 
 test("a body that is one GitHub issue ends the open at the paint of its card's preview, built again once the issue's body parses", async () => {
@@ -855,8 +787,6 @@ test("a reply quote, as a composer draws one, ends the open at the paint of its 
   );
 });
 
-/** The references read of the ask `ask-1`: one node cites it, a comment of OPS-1 but for what
- *  `node` says, with the excerpt `excerpt` where it has one. */
 function citedByOne(excerpt: string | undefined, node: Partial<GraphEdge["node"]> = {}): void {
   spies.push(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
@@ -884,7 +814,6 @@ function citedByOne(excerpt: string | undefined, node: Partial<GraphEdge["node"]
   );
 }
 
-/** The reader's press of Referenced by on the ask card drawn in `main`. */
 function openReferencedBy(main: HTMLElement): void {
   const toggle = [...main.querySelectorAll("button")].find(
     ({ textContent }) => textContent === "Referenced by (1)"
@@ -893,12 +822,9 @@ function openReferencedBy(main: HTMLElement): void {
   toggle.click();
 }
 
-/** The ask `ask-1`, cited once, as its card is handed it. */
 const citedAsk = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
 
 test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a citing comment's excerpt, built again once the excerpt parses", async () => {
-  // Past the clamp's length, so the row draws it as a preview, and long enough to parse in the
-  // worker.
   citedByOne(`The rollout plan cites this ask${" again".repeat(400)}`);
   await endsAtItsPreviewsPaint(
     <AskCard ask={citedAsk} initialThread={thread(citedAsk)} />,
@@ -908,11 +834,6 @@ test("an ask card's Referenced by, opened in its Inbox result, ends the open at 
   );
 });
 
-/**
- * Draws the card of `citedAsk` as the selected result's (`withTimedResult`), opens its Referenced
- * by, and holds that the open waits for the part of a row that `part` names, which shows `words`,
- * though the rest of the result painted, and ends no earlier than that part's paint.
- */
 async function referencedByEndsAt(part: string, words: string): Promise<void> {
   await withTimedResult(
     <AskCard ask={citedAsk} initialThread={thread(citedAsk)} />,
@@ -945,7 +866,6 @@ test("an ask card's Referenced by, opened in its Inbox result, ends the open at 
   );
 });
 
-// A citing issue is listed by its title, the line it is, drawn as no stored body is.
 test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a citing issue's title", async () => {
   citedByOne("Roll out the release train", {
     id: "OPS-1",
@@ -958,9 +878,6 @@ test("an ask card's Referenced by, opened in its Inbox result, ends the open at 
   );
 });
 
-/** A renderer of an option's words that draws nothing until its engine has loaded, as the page's
- *  own engine does for a stored text while its chunk is still on the way (`renderWithEngine`),
- *  and draws them at once in a mount after that, as the loaded engine does. */
 function lateWords(): { readonly load: () => void; readonly renderText: AskTextRenderer } {
   let loaded = false;
   const waiting = new Set<() => void>();
@@ -987,10 +904,6 @@ function lateWords(): { readonly load: () => void; readonly renderText: AskTextR
 
 const reactGlobals = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
-// The box is built again in the microtask that sees its words attach, so no later task, and no
-// frame between the two, can paint the complete words in the box drawn without them: Chromium
-// would time that paint, the box's first, and never the new box's. Outside `act`, React puts an
-// update it is not made to commit at once into a task of its scheduler's.
 test("an option row's text box drawn before its words is built again in the microtasks of the task its words attach in", async () => {
   const words = lateWords();
   const view = renderWithQueries(
@@ -1050,7 +963,6 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
 }
 
 const SEND = "Send";
-/** What the composer's quote of the Planner's reply shows: its lead, then the reply's words. */
 const QUOTED_REPLY = "— Looked at it.";
 const DRAFT = "A draft kept";
 const composerField = (root: HTMLElement) =>
@@ -1087,8 +999,6 @@ test("an Agent thread's composer, drawn once the registry answers for its sessio
       const field = composerField(root);
       return [field, sendButton(root), field?.value, field?.selectionStart, field?.selectionEnd];
     },
-    // The reply's byline, the composer's "Replying to" name, its quote of the reply, a preview
-    // that times its own words, and Send's words.
     settled: (words) => words.join("|") === [NAMED, NAMED, QUOTED_REPLY, SEND].join("|"),
     waiting: (root) =>
       root.querySelector(`[data-inbox-thread="message-1"][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !==
@@ -1212,7 +1122,6 @@ test("an approval chip's label and an earlier approval's words are built tagged 
   });
 });
 
-/** The block a malformed decision's early form draws the content of (`BlockContent`). */
 function malformedBlock(): ProseMirrorNode {
   const parsed = loadedEngine()?.parse(
     ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n"

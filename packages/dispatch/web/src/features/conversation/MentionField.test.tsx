@@ -425,7 +425,6 @@ async function nextFrame(): Promise<void> {
   });
 }
 
-// If this test fails because it is brittle, delete it.
 test("an inline field refits when its own width changes, and grows where it stands when a scrollbar narrows it", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -512,7 +511,6 @@ function lineGeometry(): { readAtHeights: string[]; restore: () => void } {
   };
 }
 
-// If this test fails because it is brittle, delete it.
 test("an inline field shrinks when a paste over a selection lengthens its text but takes away its line breaks", async () => {
   const user = userEvent.setup();
   const geometry = lineGeometry();
@@ -536,7 +534,6 @@ test("an inline field shrinks when a paste over a selection lengthens its text b
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("an inline field is fitted to a draft it mounts with, and grows and shrinks from there as typed", async () => {
   const user = userEvent.setup();
   const prototype = HTMLTextAreaElement.prototype;
@@ -594,7 +591,6 @@ function borderTextareas(): () => void {
   return () => sheet.remove();
 }
 
-// If this test fails because it is brittle, delete it.
 test("a fitted inline field holds its borders, so it never scrolls, as restored, typed, pasted and deleted", async () => {
   const user = userEvent.setup();
   const unborder = borderTextareas();
@@ -707,7 +703,6 @@ function stubFonts(): { fonts: EventTarget; restore: () => void } {
   return { fonts, restore: () => Reflect.deleteProperty(document, "fonts") };
 }
 
-// If this test fails because it is brittle, delete it.
 test("a fitted box is fitted again when the page's typeface arrives, inline and in a host's look", () => {
   const { fonts, restore } = stubFonts();
   const prototype = HTMLTextAreaElement.prototype;

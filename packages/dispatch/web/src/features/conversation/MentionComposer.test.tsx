@@ -1712,7 +1712,6 @@ test.each([0, 200])(
   }
 );
 
-// If this test fails because it is brittle, delete it.
 test("opening the picker refetches the live agents", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);

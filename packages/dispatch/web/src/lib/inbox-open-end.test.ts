@@ -21,8 +21,6 @@ const PREFIX = inboxOpenPrefix("7", "thread-1");
 const SHOWN = { height: 20, width: 200 };
 const EMPTY = { height: 0, width: 0 };
 
-/** An entry of `element`'s paint under the open's prefix, presented at `renderTime`, painted in
- *  view unless `intersectionRect` says otherwise. */
 function paint(
   element: string,
   renderTime: number,
@@ -37,8 +35,6 @@ function paint(
   };
 }
 
-/** The end rule over `entries` for the elements `inView` at moment 1000, each put into the page
- *  when `inserted` says. */
 function endOf(
   entries: readonly InboxOpenEntry<string>[],
   inView: readonly string[],
@@ -53,8 +49,6 @@ function endOf(
   });
 }
 
-// The completion lab's page script parses this text by itself and builds the prefix again from
-// its parts (`e2e/inbox-open-completion-page.ts`), so the text's form is pinned here.
 test("an Inbox result's identifiers carry its selection generation and its thread", () => {
   expect(PREFIX).toBe("inbox-open:7:thread-1:");
   expect(inboxOpenIdentifier(PREFIX, "body")).toBe("inbox-open:7:thread-1:body");
@@ -99,8 +93,6 @@ test("a paint from before the element's latest insertion does not show it, and o
   });
 });
 
-// Chromium presents a frame after its paint phase, so a frame painted before an insertion can be
-// presented after it: the paint phase decides where the browser gives it.
 test("a frame painted before an insertion and presented after it does not show the element", () => {
   expect(endOf([paint("para", 270, { paintTime: 250 })], ["para"], { para: 260 })).toEqual({
     missing: [{ element: "para", reason: INBOX_OPEN_MISSING.beforeInsertion }],
@@ -145,13 +137,8 @@ test("an element whose only paint after its insertion came out of view is named 
   ).toEqual({ missing: [{ element: "para", reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
 });
 
-/** The times the watcher's frame callback ran: `moved` entered the view at 320, in the frame
- *  sampled at 316, whose paint phase began at 318. */
 const FRAMES = [300, 316, 332, 348];
 
-/** The end rule at moment 1000, as `endOf`, given the watcher's records: when each element entered
- *  the view (`entered`, by default `moved` at 320), the frames sampled (`FRAMES`), and the reader's
- *  acts, each with the elements whose scroller it moved. */
 function endWithMoves(
   entries: readonly InboxOpenEntry<string>[],
   inView: readonly string[],
@@ -183,10 +170,8 @@ function endWithMoves(
   });
 }
 
-/** `moved` painted at 230 while it stood below the view, and presented at 240. */
 const OUT_OF_VIEW = paint("moved", 240, { intersectionRect: EMPTY, paintTime: 230 });
 
-/** An entry of `part` painted in the frame that moved `moved` into view, presented at 330. */
 function inTheMovingFrame(part: string): InboxOpenEntry<string> {
   return paint(part, 330, { paintTime: 318 });
 }
@@ -279,8 +264,6 @@ test("an element put into the page again since its paint out of view gets no cre
   ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.beforeInsertion }] });
 });
 
-// An element's entering-view records last the whole watch: one from before its latest paint out
-// of view shows nothing of that paint, and its frame is not the frame that moved it in again.
 test("an element that entered the view before its latest paint out of view gets no credit from that entering", () => {
   expect(
     endWithMoves(
@@ -338,12 +321,10 @@ test("an element's latest insertion is its own or that of an element around it, 
   expect(at(1_000)).toBe(300);
   inserted.set(para, 400);
   expect(at(1_000)).toBe(400);
-  // A put-in recorded after the decision is not one the decision saw.
   expect(at(350)).toBe(300);
   expect(inboxOpenLatestInsertion(body, () => undefined, 1_000)).toBeUndefined();
 });
 
-/** `html` in the page, read back as its first element. */
 function drawn(html: string): HTMLElement {
   document.body.innerHTML = html;
   return document.body.firstElementChild as HTMLElement;
@@ -365,7 +346,6 @@ test("an element whose words sit in a block inside it is not demanded", () => {
 });
 
 test("an empty cell is not demanded, and a cell with words is", () => {
-  // happy-dom computes no `table-cell` display, so the cells are given a block's.
   const table = drawn(
     "<table><tr><td style='display: block'></td><td style='display: block'>4</td></tr></table>"
   );
@@ -431,7 +411,6 @@ test("the painter's holders include a Mermaid block's disclosure summary and its
 });
 
 test("a Mermaid block's summary and refusal status with words are demanded", () => {
-  // happy-dom computes no display for `summary`, so the summary is given a block's.
   const diagram = drawn(
     "<div class='dispatch-mermaid'><details open><summary style='display: block'>Diagram source</summary></details><div role='status'>The diagram could not be drawn</div></div>"
   );
@@ -439,7 +418,6 @@ test("a Mermaid block's summary and refusal status with words are demanded", () 
   expect(inboxOpenDemanded(diagram.querySelector("[role=status]") as Element)).toBe(true);
 });
 
-/** `element` laid out at `rect`, and scrolling when `scroller` gives its client box. */
 function place(
   element: Element,
   rect: DOMRect,
@@ -473,7 +451,6 @@ test("a cell scrolled out of its table's own sideways scroller is not in view", 
   expect(inboxOpenInView(far as Element)).toBe(false);
 });
 
-// happy-dom computes no longhand from the `overflow` shorthand, so each box names its longhands.
 test("a box an overflow-hidden ancestor cuts off is not in view, and one inside it is", () => {
   const clip = drawn(
     "<div style='overflow-x: hidden; overflow-y: hidden'><div><p>inside</p><p>cut</p></div></div>"
@@ -497,7 +474,6 @@ test("a box in a scroller, in an overflow-hidden box and in the window is in vie
   place(sideways as Element, new DOMRect(0, 50, 400, 600), { height: 600, width: 400 });
   place(para, new DOMRect(100, 300, 200, 20));
   expect(inboxOpenInView(para)).toBe(true);
-  // Each cut alone hides it: the sideways scroller's, the clip's, the pane's and the window's.
   for (const rect of [
     new DOMRect(450, 300, 40, 20),
     new DOMRect(100, 660, 200, 20),
@@ -519,7 +495,6 @@ test("a hidden box, or one the browser does not show, is not in view", () => {
   expect(inboxOpenInView(para)).toBe(false);
 });
 
-// `aria-hidden` hides a box from assistive technology alone: the browser still paints it.
 test("a painted box under aria-hidden is in view", () => {
   const decorated = drawn("<div aria-hidden='true'><p>words</p></div>");
   const para = decorated.querySelector("p") as HTMLElement;
@@ -527,8 +502,6 @@ test("a painted box under aria-hidden is in view", () => {
   expect(inboxOpenInView(para)).toBe(true);
 });
 
-/** Lays out the words of each text node `words` names at its rectangle, as a Range over them
- *  reports it; happy-dom lays out no words. Answers what puts the layout back. */
 function layOutWords(words: ReadonlyMap<Node, DOMRect>): () => void {
   const rects = spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
     const rect = words.get(this.startContainer);
@@ -537,8 +510,6 @@ function layOutWords(words: ReadonlyMap<Node, DOMRect>): () => void {
   return () => rects.mockRestore();
 }
 
-/** A list item at the foot of an Inbox column whose visible area ends at 696 px: its box runs
- *  from 694.97 to 714.97, and its words, a 14 px font on a 20 px line, start `wordsTop` down. */
 function itemAtTheColumnFoot(wordsTop: number) {
   const column = drawn(
     "<section data-inbox-pane-scroller style='overflow-y: auto'><ul><li>Item 259 of the long body.</li></ul></section>"
@@ -552,8 +523,6 @@ function itemAtTheColumnFoot(wordsTop: number) {
   return { item, restore };
 }
 
-// Chromium credits a text holder with its painted words, not its box: a column edge that cuts the
-// box above its first line of words leaves the element painted out of view.
 test("an element whose box overlaps the view by a pixel but whose words lie wholly outside it is not in view", () => {
   const { item, restore } = itemAtTheColumnFoot(696.47);
   try {
@@ -587,8 +556,6 @@ test("an element's words inside an inline element of it are its words", () => {
   }
 });
 
-// The window's cut of the box comes before any word is read, so a long thread's boxes below the
-// fold cost no style read; words that spill out of such a box go uncounted.
 test("a box wholly below the window is not in view though its words overflow up into it", () => {
   const para = drawn("<p>words that spill upward</p>");
   place(para, new DOMRect(0, 800, 200, 20));
@@ -620,8 +587,6 @@ test("a picture, and a box with no words of its own, keep the box rule", () => {
   }
 });
 
-// A picture nothing sizes lays out 0 × 0 until its load gives it a size: it lies in view by where
-// its box stands, though it paints no area yet.
 test("a picture at no size is in view by its place only where that place lies in every cut", () => {
   const column = drawn("<section style='overflow-y: auto'><img alt=''></section>");
   place(column, new DOMRect(0, 0, 600, 696), { height: 696, width: 600 });
@@ -629,7 +594,6 @@ test("a picture at no size is in view by its place only where that place lies in
   place(picture, new DOMRect(12, 40, 0, 0));
   expect(inboxOpenInView(picture)).toBe(false);
   expect(inboxOpenInView(picture, "placed")).toBe(true);
-  // Below the column's foot, still in the window; below the window; left of the window.
   for (const rect of [
     new DOMRect(12, 696, 0, 0),
     new DOMRect(12, 900, 0, 0),
@@ -643,8 +607,6 @@ test("a picture at no size is in view by its place only where that place lies in
   expect(inboxOpenInView(picture, "placed")).toBe(false);
 });
 
-/** A code block in a 600 px column that scrolls its two lines sideways inside its 300 px box,
- *  their words laid out at `first` and `second`. */
 function scrolledCode(first: DOMRect, second: DOMRect) {
   const column = drawn(
     "<section style='overflow-y: auto'><pre style='overflow-x: auto'><span>const first = 1;</span>\n<span>const second = 2;</span></pre></section>"
@@ -662,8 +624,6 @@ function scrolledCode(first: DOMRect, second: DOMRect) {
   return { code, restore };
 }
 
-// A holder that clips its own overflow paints none of its words outside its own box, though they
-// lie in the column: a code block scrolled sideways, or a name cut with an ellipsis.
 test("a code block whose every word is scrolled out of its box is not in view", () => {
   const { code, restore } = scrolledCode(
     new DOMRect(320, 15, 180, 16),
@@ -688,8 +648,6 @@ test("a code block scrolled sideways is in view by the words its box still shows
   }
 });
 
-/** A byline's cut name box, 80 px wide at `left`, in a sideways scroller that shows 200 to 600 px,
- *  its name's words running on from its box to 400 px. */
 function cutName(left: number) {
   const scroller = drawn(
     "<div style='overflow-x: auto'><a href='#s'><span data-inbox-open-text style='display: inline-block; overflow-x: hidden; overflow-y: hidden'>A session with a very long name</span></a></div>"
@@ -724,7 +682,6 @@ test("a text holder's words are cut by its table's sideways scroller", () => {
   );
   place(scroller, new DOMRect(0, 0, 300, 100), { height: 100, width: 300 });
   const [near, far] = scroller.querySelectorAll("td");
-  // Both cells' boxes reach into the scroller; only the near cell's words do.
   place(near as Element, new DOMRect(200, 10, 120, 20));
   place(far as Element, new DOMRect(290, 10, 120, 20));
   const restore = layOutWords(

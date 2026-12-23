@@ -12,26 +12,16 @@ import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 
-/** The class of the copy of a cell's block the drawer reads a one-line width from. */
 const COPY_CLASS = "proof-cell-line-copy";
 
-/** The custom property the drawer writes a cell's one-line width in, which the page's table rules
- *  read (`styles.css`). */
 const CELL_LINE = "--proof-cell-line";
 
-/** The browser's frames, held for a row to run where a browser would: each runs its animation
- *  callbacks before it paints. */
 interface Frames {
-  /** Runs the animation callbacks asked for so far, as the next frame does before its paint. */
   readonly run: () => void;
-  /** How many times the drawer read `cell`'s words, by the copies it read in it. */
   readonly reads: (cell: Element) => number;
   readonly restore: () => void;
 }
 
-/** The object on `object`'s prototype chain that owns `name`. A spy restores what it replaced on
- *  the object it was put on, so one put on an object that only inherits `name` leaves an own copy
- *  there, in front of any later spy on the owner. */
 function ownerOf<T extends object, K extends keyof T>(object: T, name: K): Pick<T, K> {
   for (let at: object | null = object; at !== null; at = Object.getPrototypeOf(at)) {
     if (Object.hasOwn(at, name)) return at as Pick<T, K>;
@@ -39,11 +29,6 @@ function ownerOf<T extends object, K extends keyof T>(object: T, name: K): Pick<
   throw new Error(`nothing on the prototype chain owns ${String(name)}`);
 }
 
-/**
- * Holds the page's animation frames, and gives what happy-dom lays out as nothing the sizes a
- * browser gives: each cell on the page a box, and each copy the drawer reads the width of its
- * words on one line, 8 px a character.
- */
 function holdFrames(): Frames {
   const callbacks = new Map<number, FrameRequestCallback>();
   const reads = new Map<Element, number>();
@@ -101,7 +86,6 @@ afterEach(() => {
   frames = undefined;
 });
 
-/** A table whose rows' words differ in length, so each cell has a one-line width of its own. */
 function table(rows: number): string {
   return [
     "| Number | Words |",
@@ -110,23 +94,14 @@ function table(rows: number): string {
   ].join("\n");
 }
 
-/** What the drawer measures for `cell`: the widest of its blocks' words on one line. */
 function oneLineWidth(cell: Element): string {
   return `${Math.max(0, ...Array.from(cell.children, (block) => (block.textContent?.length ?? 0) * 8))}px`;
 }
 
-/**
- * Watches every cell of `body` at each frame's paint. A frame comes after the task that ran
- * before it and that task's microtasks, which deliver the page's mutation records, and runs its
- * animation callbacks before it paints, as a browser's does. Answers the faults: a cell painted
- * with no one-line width, or one whose width changed after it was painted, which moves cells
- * already painted.
- */
 function watchCellPaints(
   body: HTMLElement,
   held: Frames
 ): { painted: () => Promise<void>; faults: string[] } {
-  /** Each cell's width at the last frame that painted it. */
   const shown = new WeakMap<Element, string>();
   const faults: string[] = [];
   let frame = 0;
@@ -153,8 +128,6 @@ function watchCellPaints(
   };
 }
 
-// Outside an Inbox scope the drawer starts once a paint has landed, so only an Inbox body's sliced
-// paint gives each cell its width before the frame that first paints it.
 for (const preserve of [false, true]) {
   test(`an Inbox body's ${preserve ? "preserving" : "replacing"} paint in slices gives each cell its one-line width before the frame that first paints it, and changes none after`, async () => {
     const held = holdFrames();
@@ -186,13 +159,11 @@ for (const preserve of [false, true]) {
       const cells = [...body.querySelectorAll("td, th")];
       expect(cells.length).toBe(2 * 151);
       expect(watch.faults).toEqual([]);
-      // What the drawer measures is its own: the width of each cell's words on one line.
       expect(
         cells.filter(
           (cell) => (cell as HTMLElement).style.getPropertyValue(CELL_LINE) !== oneLineWidth(cell)
         ).length
       ).toBe(0);
-      // A table filled over several tasks costs no more reads than one drawn whole.
       const reads = cells.map((cell) => held.reads(cell));
       expect({ cells: cells.length, reads: reads.reduce((sum, count) => sum + count, 0) }).toEqual({
         cells: 2 * 151,
@@ -225,7 +196,6 @@ test("a body attached whole gives each cell its one-line width before its first 
   }
 });
 
-/** A result selected in generation `generation`, as the Inbox draws the selected thread. */
 function Selected({
   children,
   generation,
@@ -248,10 +218,6 @@ function Selected({
   );
 }
 
-/** How far `table` scrolls sideways as a browser lays it out in a column 467 px wide: each cell
- *  as wide as its one-line width, or one character (1em, 16 px) where it carries none, since its
- *  words may break anywhere, and 26 px of padding and border; each column as wide as its widest
- *  cell. */
 function widthReach(table: HTMLTableElement): number {
   const columns: number[] = [];
   for (const row of table.querySelectorAll("tr")) {
@@ -263,9 +229,6 @@ function widthReach(table: HTMLTableElement): number {
   return Math.max(0, columns.reduce((sum, width) => sum + width, 0) - 467);
 }
 
-/** Gives every table a sideways scroll a browser holds within `widthReach`, clamped at each read
- *  and write and staying clamped when the table widens, and none off the page. Answers the
- *  restore. */
 function scrollWithinWidths(): () => void {
   const offsets = new WeakMap<Element, number>();
   const reach = (table: HTMLTableElement): number => (table.isConnected ? widthReach(table) : 0);
@@ -285,7 +248,6 @@ function scrollWithinWidths(): () => void {
   };
 }
 
-/** The completion spec's table: a header of `c1` to `c10` over `rows` rows of `r1c1` to `r1c10`. */
 function wideTable(rows: number, columns: number): string {
   const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
   return [
@@ -322,7 +284,6 @@ test("a reselected table of more than a batch, which scrolls sideways only once 
     view.rerender(draw("2", false));
     tasks = pageTasks(() => {});
     view.rerender(draw("3", true));
-    /** Each frame at which the new table could scroll to the reader's offset and stood elsewhere. */
     const moved: string[] = [];
     let able = 0;
     for (let frame = 1; frame < 400 && body.hasAttribute("data-markdown-pending"); frame += 1) {
@@ -356,7 +317,6 @@ test("a reselection that redraws a cell with other words gives that cell no copi
   const held = holdFrames();
   frames = held;
   const before = wideTable(3, 2);
-  // The body changes as it is selected again: one cell draws other words than it drew.
   const after = before.replace("| r2c2 |", "| r2c2 changed |");
   const trees = new Map([before, after].map((markdown) => [markdown, displayTree(markdown)]));
   const draw = (markdown: string, generation: string, selected: boolean) => (
@@ -380,8 +340,6 @@ test("a reselection that redraws a cell with other words gives that cell no copi
     tasks = pageTasks(() => {});
     view.rerender(draw(after, "3", true));
     tasks.until(() => body.querySelector("table") !== old);
-    // The end of the task that put the new table in, before the frame whose callbacks the drawer
-    // reads its cells in.
     const cells = [...(body.querySelector("table") as HTMLTableElement).querySelectorAll("td, th")];
     expect(
       cells.map((cell, at) => [

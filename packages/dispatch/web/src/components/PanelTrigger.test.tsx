@@ -377,7 +377,6 @@ function BarTrigger({ count, look }: { count?: number; look: BarLook }) {
   );
 }
 
-// If this test fails because it is brittle, delete it.
 test("in the bar's look the trigger is quiet at rest, on a tint with its count while the count is above zero, and its glyph alone with its count as a badge where the bar asks", () => {
   const view = render(<BarTrigger count={0} look={{}} />);
   try {
@@ -412,7 +411,6 @@ test("in the bar's look the trigger is quiet at rest, on a tint with its count w
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a trigger outside any bar keeps its own look, its count said at zero as well", () => {
   const view = render(<Host count={0} />);
   try {

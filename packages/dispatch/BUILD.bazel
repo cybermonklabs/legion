@@ -74,7 +74,6 @@ filegroup(
     ],
 )
 
-# Run the Inbox list and Dismissed window apart from the send matrices.
 web_test_shard(
     name = "bun_test_web_inbox",
     size = "medium",
@@ -978,7 +977,6 @@ _MULTIPROCESS_PHASES = [
     for shard in range(1, 4)
 ]
 
-# If this test fails because it is brittle, delete it.
 [
     bun_script_test(
         name = "e2e_multiprocess_" + phase,
@@ -1005,7 +1003,6 @@ test_suite(
     tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
 )
 
-# keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
     before = _HOST_BROWSER_BEFORE,
@@ -1043,7 +1040,6 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# If this test fails because it is brittle, delete it.
 bun_script_test(
     name = "e2e_cross_build_previous",
     size = "small",

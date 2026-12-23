@@ -471,7 +471,6 @@ test("a question map whose read the scheduler sent fails once is read once more 
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("hovering an issue warms the full issue and its spec text, which the hover card shows", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();
@@ -483,7 +482,6 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
 });
 
-// If this test fails because it is brittle, delete it.
 test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();
@@ -495,7 +493,6 @@ test("hovering an issue's document warms its issue summary and its text, not the
   expect(reads.getIssue).not.toHaveBeenCalled();
 });
 
-// If this test fails because it is brittle, delete it.
 test("hovering a project document warms its summary and the version it pins", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();
@@ -512,7 +509,6 @@ test("hovering a project document warms its summary and the version it pins", as
   expect(reads.getProjectArtifact).not.toHaveBeenCalled();
 });
 
-// If this test fails because it is brittle, delete it.
 test("hovering an ask, a comment or a message warms its own read and nothing of its issue or document", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();
@@ -536,7 +532,6 @@ test("hovering an ask, a comment or a message warms its own read and nothing of 
   expect(reads.getProjectDocumentSummary).not.toHaveBeenCalled();
 });
 
-// If this test fails because it is brittle, delete it.
 test("hovering a block of a comment or message warms its graph read alone, no summary of a document", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();

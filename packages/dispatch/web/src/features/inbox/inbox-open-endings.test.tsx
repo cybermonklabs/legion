@@ -52,10 +52,6 @@ import type { InboxListRow } from "./list-row";
 import { DocumentPane } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 
-// Each row times an open of one result the Inbox draws, through the components that draw and arm
-// it, and holds which paint ends it: the paint of the part the result draws last, whose tag is the
-// only thing that makes the open wait for it.
-
 beforeAll(warmMarkdownRenderer);
 installInboxApiMocks();
 
@@ -65,7 +61,6 @@ afterEach(() => {
   restoreParseWorker();
 });
 
-/** The page's main region, which an open's watch reads, put in the page. */
 function mainRegion(): HTMLElement {
   const main = document.createElement("main");
   main.id = "main-content";
@@ -73,7 +68,6 @@ function mainRegion(): HTMLElement {
   return main;
 }
 
-/** Lays every element of `main` out in view, as a column showing all of its result lays it out. */
 function laidOut(main: HTMLElement): void {
   spies.push(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
@@ -82,26 +76,16 @@ function laidOut(main: HTMLElement): void {
   );
 }
 
-/** One open mark's context, as the page sends it. */
 type Mark = Readonly<Record<string, unknown>>;
 
-/** A timed Inbox open (`timedOpen`). */
 interface TimedOpen {
   readonly open: InboxOpenTiming;
-  /** When the open's press came. */
   readonly started: number;
-  /** Has Chromium paint, now, each element of the page's main region that carries an
-   *  `elementtiming`, has not painted before and `paints` takes; answers the paint's time. */
   readonly paint: (paints?: (element: Element) => boolean) => Promise<number>;
   readonly marks: () => Mark[];
   readonly restore: () => void;
 }
 
-/**
- * A timed Inbox open of what `main` draws, as a press on the Inbox page makes one, on a shown page
- * whose Element Timing a stand-in delivers only as `paint` gives it. With `bound`, the press's
- * bound is armed as the Inbox arms it (`useInboxOpenTiming`).
- */
 function timedOpen(main: HTMLElement, { bound = false }: { bound?: boolean } = {}): TimedOpen {
   const address = location.href;
   const rum = spyOnRum("changed");
@@ -126,8 +110,6 @@ function timedOpen(main: HTMLElement, { bound = false }: { bound?: boolean } = {
   return {
     open,
     started: press.started,
-    // A millisecond passes first, on whichever clock the row runs, so the paint comes after every
-    // insertion before it; the page then answers it.
     async paint(paints = () => true) {
       const held = jest.isFakeTimers();
       if (held) {
@@ -171,7 +153,6 @@ function client(): QueryClient {
   return made;
 }
 
-/** The Inbox's reading column for `row`, under the writes the Inbox provides its heads. */
 function readingColumn(row: InboxListRow, open: InboxOpenTiming, queries: QueryClient) {
   return (
     <MemoryRouter>
@@ -186,7 +167,6 @@ function readingColumn(row: InboxListRow, open: InboxOpenTiming, queries: QueryC
   );
 }
 
-/** The issue's spec, the document the decisions below stand in. */
 const SPEC: Artifact = {
   created_at: "2026-10-01T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
@@ -202,8 +182,6 @@ const SPEC: Artifact = {
   versions: [],
 };
 
-/** Every read the column and the document make of the spec, answered from the cache under the
- *  document page's own keys, and its issue, open or `closed`. */
 function seedSpec(queries: QueryClient, closed = false): void {
   queries.setQueryData(["artifact", SPEC.id], SPEC);
   queries.setQueryData(["artifact", SPEC.id, "text"], {
@@ -227,7 +205,6 @@ function seedSpec(queries: QueryClient, closed = false): void {
   );
 }
 
-/** The decision `ship_it` of the spec, as its Inbox row carries it. */
 const shipIt = issueAsk({
   author: { id: "bob", kind: "user" },
   block_artifact: { id: SPEC.id, primary: true, slug: "spec" },
@@ -236,7 +213,6 @@ const shipIt = issueAsk({
   question: "Ship behind a flag?",
 });
 
-/** Draws `blocks` as the editor draws them once the room syncs, each stamped with its block id. */
 function drawBlocks(blocks: string): (inner: CreateEditor) => CreateEditor {
   return (inner) => async (root, options) => {
     const handle: EditorHandle = await inner(root, options);
@@ -245,7 +221,6 @@ function drawBlocks(blocks: string): (inner: CreateEditor) => CreateEditor {
   };
 }
 
-/** The decision `ask`'s column, its document drawn by `runtime`, its open `open`. */
 function decisionColumn(
   ask: InboxRow,
   open: InboxOpenTiming | undefined,
@@ -273,13 +248,9 @@ function decisionColumn(
   );
 }
 
-/** Whether `element` stands in the card of the ask `ask-1`. */
 const inAskCard = (element: Element) =>
   element.closest(`[data-ask-card="ask-1"], [data-ask-record="ask-1"]`) !== null;
 
-// Done's answered ask is the ask's own card, read from the ask when the row is opened, with the
-// thread the reader dismissed where the row carries it (`AskThreadPane`): the open waits for that
-// read, and ends at the paint of the card drawn from it.
 for (const [shape, dismissed] of [
   ["", undefined],
   [" carrying its dismissed thread", dismissedAskThread("ask-1", "2026-10-09T00:00:00Z")],
@@ -322,7 +293,6 @@ for (const [shape, dismissed] of [
   });
 }
 
-/** The decision block of `markdown`, as the engine parses it. */
 function askNode(markdown: string): ProseMirrorNode {
   let found: ProseMirrorNode | undefined;
   loadedEngine()
@@ -337,7 +307,6 @@ function askNode(markdown: string): ProseMirrorNode {
 
 const SHIP_IT_BLOCK = ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n";
 
-/** The readiness of the block `ship_it`, writable, its node carrying `serverAttrs`. */
 function readinessOf(serverAttrs: Readonly<Record<string, unknown>> = {}): BlockReadiness {
   const node = askNode(SHIP_IT_BLOCK);
   return {
@@ -348,7 +317,6 @@ function readinessOf(serverAttrs: Readonly<Record<string, unknown>> = {}): Block
   };
 }
 
-/** Runs the page's animation frames, as the browser runs them between tasks. */
 async function frames(): Promise<void> {
   for (const _ of [0, 1, 2]) {
     await act(nextFrame);
@@ -356,15 +324,11 @@ async function frames(): Promise<void> {
   }
 }
 
-/** That the open's only mark is its press's bound's, with no record of a missed paint. */
 function boundMarkOnly(marks: readonly Mark[]): void {
   expect(marks).toEqual([expect.objectContaining({ over_bound_ms: PRESS_LIMIT_MS })]);
   expect(marks[0]).not.toHaveProperty("missed_paint");
 }
 
-// A decision whose block its drawn document is found not to hold before any early form of it drew
-// draws nothing of the question, so its open has no result to end on: it is left to its press's
-// bound, rather than held for a body that never comes.
 test("an open of a decision whose block is gone from a document already drawn is not armed, and its bound sends its mark", async () => {
   const main = mainRegion();
   laidOut(main);
@@ -414,8 +378,6 @@ test("an open of a decision whose block is gone from a document already drawn is
   }
 });
 
-// An early form that drew is the open's result, whatever the document then draws: its paint ends
-// the open, and the block found gone afterwards adds no mark of the bound.
 test("an open of a decision whose early form drew ends at that form's paint, though the document then draws without its block", async () => {
   const main = mainRegion();
   laidOut(main);
@@ -460,7 +422,6 @@ test("an open of a decision whose early form drew ends at that form's paint, tho
   }
 });
 
-/** The Planner session, live, which takes a Send. */
 const planner: Agent = {
   capabilities: ["steer", "btw"],
   dir: "/work",
@@ -492,16 +453,12 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** That the open's only mark is one ending at the paint at `paintedAt`. */
 function endedAt(timed: TimedOpen, paintedAt: number): void {
   expect(timed.marks()).toEqual([
     expect.objectContaining({ duration_ms: paintedAt - timed.started, render_source: "element" }),
   ]);
 }
 
-// The composer of an Agent conversation comes once the registry answers for its session, after the
-// turns have painted: Send's words are the last part of the result drawn, and the open waits for
-// their box's paint.
 test("an open of an Agent conversation whose registry answers after its turns painted ends at the paint of its composer's Send words", async () => {
   const registry = Promise.withResolvers<void>();
   spies.push(
@@ -560,7 +517,6 @@ test("an open of an Agent conversation whose registry answers after its turns pa
   }
 });
 
-/** A comment of alice's on CORE-1, as the comment read answers it. */
 function comment(id: string, body: string, overrides: Partial<Comment> = {}): Comment {
   return {
     ...commentDeliveryFields(),
@@ -582,8 +538,6 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
   };
 }
 
-// A body that is one reference draws that reference's card under it, and the card of a deleted
-// target draws the deleted line in its title's place: the open waits for that line's paint.
 test("an open of a comment thread whose root is one reference to a deleted comment ends at the paint of its card's deleted line", async () => {
   spies.push(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
@@ -627,7 +581,6 @@ test("an open of a comment thread whose root is one reference to a deleted comme
   }
 });
 
-/** A reply on the ask `ask-1`, of alice's but for what `overrides` says. */
 function askReply(body: string, overrides: Partial<Comment> = {}): Comment {
   return comment("reply-1", body, {
     ask_id: "ask-1",
@@ -640,7 +593,6 @@ const PLANNER_REPLY = askReply("Looked at the build.", {
   author: { id: "planner", kind: "session" },
 });
 
-/** Holds the registry's read of each session's state until the call it answers is made. */
 function heldRegistry(): () => Promise<void> {
   const registry = Promise.withResolvers<void>();
   spies.push(
@@ -653,16 +605,9 @@ function heldRegistry(): () => Promise<void> {
   return () => act(async () => registry.resolve());
 }
 
-/** Whether `element` stands in a reply's byline. */
 const inReplyByline = (element: Element) =>
   element.closest("[data-reply] [data-agent-name]") !== null;
 
-/**
- * Holds that the open `timed`, of a result `main` draws with `PLANNER_REPLY` in view, sends no mark
- * while the reply's byline waits for the registry, though the rest of the result painted; none
- * once the registry answers (`settle`) before the byline's name box, built again around the
- * session's name, paints; and then one, ending at that paint.
- */
 async function endsAtTheReplysByline(
   main: HTMLElement,
   timed: TimedOpen,
@@ -684,9 +629,6 @@ async function endsAtTheReplysByline(
   endedAt(timed, await timed.paint());
 }
 
-// Done's plain row draws the ask's settled card, whose thread stands beside its record: the
-// registry is asked for its replies' sessions only once the ask's read answers, and the open
-// waits for their names.
 test("an open of an answered ask in Done with a session's reply in view ends at the paint of the reply's byline, once the registry names its session", async () => {
   const settle = heldRegistry();
   const ask = answeredCardAsk({ author: { id: "bob", kind: "user" } });
@@ -713,8 +655,6 @@ test("an open of an answered ask in Done with a session's reply in view ends at 
   }
 });
 
-// An approval request draws the replies on its ask under its question's element, not inside it:
-// the open waits for their bylines' names as for the question's words.
 test("an open of an approval request with a session's reply in view ends at the paint of the reply's byline, once the registry names its session", async () => {
   const settle = heldRegistry();
   const request = issueAsk({
@@ -770,8 +710,6 @@ test("an open of an approval request with a session's reply in view ends at the 
   }
 });
 
-// The card frame draws a settled ask's card for a question in no document, its thread beside its
-// record: a reply there whose words are still formatting holds the open.
 test("an open of a settled ask's card with a reply still formatting ends at the paint of the reply's formatted words", async () => {
   const worker = installFakeParseWorker();
   const reply = askReply(`Looked at the build${" again".repeat(400)}`);
@@ -815,11 +753,8 @@ test("an open of a settled ask's card with a reply still formatting ends at the 
 
 const RELEASE_QUESTION = "Which release path?";
 
-/** Whether `element` stands in a recorded option row. */
 const inRecordRow = (element: Element) => element.closest("li[data-selected]") !== null;
 
-// A Reply row on an ask that is no decision draws the ask's card inline in its thread: the open
-// waits for the card's question and its record, and ends at whichever of them paints last.
 for (const [part, last] of [
   [
     "question",
@@ -860,14 +795,11 @@ for (const [part, last] of [
   });
 }
 
-/** Whether `element` is a text holder of a decision block's own content (`BlockContent`). */
 const blockContentHolder = (element: Element) =>
   element.closest(
     "[data-inbox-decision] .dispatch-markdown[data-inbox-open-body]:not([data-ask-question])"
   ) !== null;
 
-// A malformed decision's early form draws its block's own content in place of its question: the
-// content's holders are what its open waits for.
 test("an open of a malformed decision drawn in its early form ends at the paint of its block content's holders", async () => {
   spies.push(
     spyOn(api, "blockReadiness").mockResolvedValue(
@@ -903,7 +835,6 @@ test("an open of a malformed decision drawn in its early form ends at the paint 
   }
 });
 
-/** Draws the decision block of `markdown` in the live editor, as its build draws it. */
 function drawAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
   return (inner) => async (root, options) => {
     const handle: EditorHandle = await inner(root, options);
@@ -918,8 +849,6 @@ function drawAskBlock(markdown: string): (inner: CreateEditor) => CreateEditor {
   };
 }
 
-// In a closed issue's document the decision's block draws its own record of its options, with no
-// card: the record rows are the only parts of the block the open times.
 test("an open of a decision whose block draws its attribute record with options, in the live editor, ends at the paint of its record rows", async () => {
   const queries = client();
   seedSpec(queries, true);

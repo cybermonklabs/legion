@@ -18,7 +18,6 @@ const entryChecks: readonly string[] = Object.values(INBOX_ENTRY_CHECK);
 const incompleteChecks: readonly string[] = Object.values(INBOX_OPEN_INCOMPLETE);
 const ambiguousLimits: readonly string[] = Object.values(INBOX_AMBIGUOUS_SCROLL);
 type MissedPaint = InboxOpenMissedPaint;
-/** The elements an Inbox open's element end credited, as its mark names them. */
 export type MovedIntoView = Extract<InboxOpenWatchRecord, { moved_into_view: unknown }>;
 
 const record = (value: unknown) =>
@@ -44,15 +43,12 @@ function list<T>(field: unknown, item: (row: Record<string, unknown>) => T | und
   }
   return rows;
 }
-/** A list of identifiers, whole, or none where it is out of its shape. */
 function ids(field: unknown): string[] | undefined {
   if (!Array.isArray(field) || field.length > INBOX_OPEN_RECORD_LIMIT) return;
   const listed = field.filter((each): each is string => id(each) !== undefined);
   return listed.length === field.length ? listed : undefined;
 }
 
-/** The fields of a missed-paint record other than its lower bound, its end reason and the acts
- *  it names, whole, or none where one is out of its shape. */
 function missedPaintFields(
   raw: Record<string, unknown>
 ):
@@ -129,8 +125,6 @@ function missedPaintFields(
   };
 }
 
-/** An act a missed-paint record names, whole: its time, and its mark where the page made it
- *  before Chromium's out-of-view paint, which can only be `true`; none where it is out of shape. */
 function readerAct(value: unknown): InboxOpenReaderAct | undefined {
   const raw = record(value);
   const at = time(raw?.at_ms);
@@ -138,13 +132,6 @@ function readerAct(value: unknown): InboxOpenReaderAct | undefined {
   return { at_ms: at, ...(raw?.before_paint === true ? { before_paint: true as const } : {}) };
 }
 
-/** A page's record of why an Inbox open ended at a frame estimate, whole and as the page wrote
- *  it, or none: a record with any field out of its shape names nothing. Its lower bound's
- *  `kept_view` is its hold's (`KEPT_VIEW`), and the bound lies at or after the press and, where
- *  the caller has the mark's time from the press (`pressToMark`), at or before the mark. A `left`
- *  that says a hold still held names one of the completion holds in its bound: a pass that got
- *  past every hold (`target_unpainted`, `nothing_in_view`) held nothing back, and such an open
- *  would leave the population. */
 export function projectMissedPaint(value: unknown, pressToMark?: number): MissedPaint | undefined {
   const raw = record(value);
   if (raw === undefined) return;
@@ -167,7 +154,6 @@ export function projectMissedPaint(value: unknown, pressToMark?: number): Missed
     hold === undefined ||
     keptView !== KEPT_VIEW[hold] ||
     ms < 0 ||
-    // The page rounds the record's times to a tenth of a millisecond, and not the mark's.
     (pressToMark !== undefined && ms > Math.round(pressToMark * 10) / 10) ||
     (raw.left !== undefined && typeof holding !== "boolean") ||
     (holding === true &&
@@ -190,9 +176,6 @@ export function projectMissedPaint(value: unknown, pressToMark?: number): Missed
   };
 }
 
-/** A page's record of the elements an Inbox open's element end credited (`moved_into_view` and
- *  its `moved_into_view_more`), whole and as the page wrote it, or none: a record with no item, or
- *  with any field out of its shape, names nothing. */
 export function projectMovedIntoView(value: {
   moved_into_view?: unknown;
   moved_into_view_more?: unknown;

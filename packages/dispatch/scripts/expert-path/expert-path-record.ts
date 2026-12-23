@@ -219,9 +219,6 @@ function currentRule(step: Step): StepRule {
   };
 }
 
-/** The Inbox open as a record of an earlier format holds it: without the server parts of
- *  `routes`, reads its Inbox did not time yet, and without diagnostics, which only a read with
- *  the repair manifest writes, in format 7. */
 function inboxOpenWithout(routes: readonly string[]): StepRule {
   return {
     ...currentRule("inbox-open"),
@@ -246,8 +243,6 @@ const BEFORE_FOCUSED_COMMENT: RecordFormat = {
   steps: { ...CURRENT.steps, "inbox-open": previousInboxOpen },
 };
 
-/** Format 7: the Inbox open's R1 production record, which times every read an open sends
- *  (`INBOX_R1_ROUTES` among them) and carries its joint event evidence. */
 const INBOX_R1: RecordFormat = {
   ...CURRENT,
   steps: Object.fromEntries(STEP_IDS.map((step) => [step, currentRule(step)])),

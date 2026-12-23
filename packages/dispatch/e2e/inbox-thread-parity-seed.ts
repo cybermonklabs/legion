@@ -49,10 +49,8 @@ export interface ParityThread {
   subtree: string[];
   legacyRow?: string;
   blocks: string[];
-  /** A decision's block in its document, which both builds draw the decision in. */
   block?: string;
 }
-/** The stable names a recording gives the ids a seed made, which differ in each run. */
 export interface ParityAliases {
   aliases: Record<string, string>;
 }
@@ -79,8 +77,6 @@ function uuid(kind: number, node: number): string {
   return `38260000-${String(kind + 1).padStart(4, "0")}-4000-8000-${String(node).padStart(12, "0")}`;
 }
 
-/** Pushes the agent root out of the session list's newest-fifty window with fifty newer
- *  conversations, and pins the session so the rail keeps a registry reader mounted. */
 export async function evictAgentRoot(): Promise<string[]> {
   await putAgentState(THREAD_SESSION.session_id, { pinned: true });
   const roots: string[] = [];
@@ -98,8 +94,6 @@ export async function evictAgentRoot(): Promise<string[]> {
   return roots;
 }
 
-/** Where the session list's window holds `root`, as `process` (either process when absent)
- *  answers it: -1 where the window leaves the root out. */
 export async function agentRootWindow(root: string, process?: DispatchProcess) {
   const conversations = await listAgentMessages(
     THREAD_SESSION.session_id,
@@ -135,8 +129,6 @@ export async function seedThreadParity(
         : null;
     const issue = artifact === null && kind !== "agent" ? press.issue : null;
     aliases[id] = `${kind}/root`;
-    // The kind's other press row is an ask of the same document, whose id the server makes at
-    // random in each run, so its name is aliased wherever a capture reads it.
     if (storage === "ask") {
       const other = press.rows[kind][1].row.replace(/^(reply|agent):/, "");
       if (other !== id) aliases[other] ??= `${kind}/second`;
@@ -154,9 +146,6 @@ export async function seedThreadParity(
             ) select coalesce(jsonb_agg(id order by created_at, id), '[]') from prior`
       )
     ) as string[];
-    // The server makes these turns' ids at random in each run, and both builds order equal times
-    // by id, so one shared time would draw them in a different order in each run. A millisecond
-    // apart keeps the order they were written in; the named equal pair below keeps fixed ids.
     for (const [position, old] of prior.entries()) {
       aliases[old] = `${kind}/seed-${position}`;
       await sql(
@@ -167,9 +156,6 @@ export async function seedThreadParity(
       await sql(
         `update asks set created_at = ${sqlLiteral(PARITY_TIME)}::timestamptz, answer = case when answer is null then null else jsonb_set(answer, '{at}', '"2026-01-01T00:00:10Z"') end where id = ${sqlLiteral(id)}::uuid`
       );
-      // Every read of an answer takes its time from the ask's node (`NodeAnswer.ApplyTo` in
-      // `asks/settle.go`), which Settle writes with the row's, so the node takes the row's time
-      // too: left at the seeding's own, the answer reads newer than every reply below.
       await sql(
         `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
           select t.from_kind, t.from_id, t.kind, t.to_kind, a.answer->>'at', now(), t.who, 0, null, true
@@ -256,8 +242,6 @@ export async function seedThreadParity(
     await sql(
       `update ${table} set created_at = '2026-01-01T00:10:00Z' where id = ${sqlLiteral(block.id)}::uuid`
     );
-    // An open decision's asker reads its thread as any participant does: her row is written here
-    // whether or not her write of the document made one, so its session replies stand unread.
     await sql(
       kind === "decision"
         ? `insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
@@ -316,9 +300,6 @@ export async function seedThreadParity(
   return { aliases, press, threads };
 }
 
-/** Lists `reply` for `login` as a legacy Inbox row, `reply:<reply>`, whose newest reply by
- *  another is `lastReply` at `repliedAt`: the current writer climbs to the head, so only SQL can
- *  keep a row that names a reply. */
 export async function insertLegacyRow(
   login: string,
   owner: Pick<ParityThread, "issue" | "artifact">,
@@ -512,7 +493,6 @@ export async function seedConversationControl(
   );
   const mapping = new Map<string, string>([[thread.id, root.id]]);
   const prefix = randomUUID().slice(0, 24);
-  // Equal-time replies use id order, which the control must preserve too.
   for (const [index, row] of rows
     .filter((row) => row.id !== thread.id)
     .sort((left, right) => left.id.localeCompare(right.id))
@@ -552,9 +532,6 @@ export async function seedConversationControl(
   };
 }
 
-/** The states a decision row is pressed in for its stages: from its question row, open and with
- *  its block malformed four ways; from its Reply row, answered, with its issue closed, and with
- *  the page's schema raised past the document's (`raiseDecisionSchema`), so it reads read-only. */
 export const DECISION_STATES = [
   "open",
   "answered",
@@ -575,9 +552,6 @@ function stateBlock(page: Page) {
   return documentEditor(page).locator(`[data-dispatch-ask-block="${STATE_BLOCK}"]`);
 }
 
-/** An issue whose spec holds one decision in `state`, the thread its row opens, and the spec's
- *  artifact id, which the decision's document read names. Alice also has a decoy thread on another
- *  issue, so a press can first take the selection off the decision's row. */
 export async function seedDecisionState(
   context: BrowserContext,
   state: DecisionState
@@ -634,7 +608,6 @@ export async function seedDecisionState(
     if (state === "closed") await patchIssue(issue.key, { status: "done" });
   } else if (state !== "open") {
     await malformDecision(context, issue.key, state);
-    // Settlement marks a block it cannot read and leaves its ask as it was, still listed.
     await expect
       .poll(async () => (await getInbox()).some((listed) => listed.id === askId))
       .toBe(true);
@@ -659,8 +632,6 @@ export async function seedDecisionState(
   };
 }
 
-/** A thread of alice's on another issue than the decisions', so a press can first take the
- *  selection off a decision's row, or the page open at it; answers its row. */
 async function writeDecoy(): Promise<{ row: string; root: string }> {
   const decoy = await createIssue({ project: "DECIDE", title: "A small decoy" });
   const decoyRoot = await createComment(decoy.key, { body: "A decoy thread." });
@@ -677,10 +648,6 @@ async function writeDecoy(): Promise<{ row: string; root: string }> {
 
 const PAIR_BLOCKS = ["pair-decision-first", "pair-decision-second"] as const;
 
-/** An issue whose spec holds two open decisions, each a row of alice's, the threads those rows
- *  open in the spec's order, and the spec's artifact id, which both blocks' readiness reads name.
- *  Alice also has a decoy thread on another issue (`writeDecoy`), which the page can open at, so
- *  neither decision is drawn before its press. */
 export async function seedDecisionPair(): Promise<{
   seed: ParityAliases;
   threads: readonly [ParityThread, ParityThread];
@@ -756,9 +723,6 @@ export async function seedDecisionPair(): Promise<{
   };
 }
 
-/** Edits the decision in the live document, where no write route's check runs, so the block
- *  breaks a rule every write route refuses (`INVALID_ASK_BLOCK`), and waits until settlement has
- *  marked it with the server's own reason, which opens with the block's id. */
 async function malformDecision(
   context: BrowserContext,
   issueKey: string,
@@ -798,17 +762,8 @@ async function malformDecision(
   }
 }
 
-/** The options of the crossed decision: the first is a paragraph its block holds under the
- *  question, and the second is written after it. */
 const CROSSED_OPTIONS = ["Option A", "Option B"] as const;
 
-/** Opens the decision in one page per option, all in `context`, and while neither edit reaches
- *  the server or the other page has the first make the paragraph holding its option a list and
- *  the second write its option as a list after that paragraph; then lets both through at once, so
- *  the merged block holds two lists, as `ask-concurrent-edit.e2e.ts` crosses them: no write route
- *  can make such a block. A list may stand only last in a block, so each page's list is its last
- *  block; and the two edits stand at two places, so the lists merge in one order every run, where
- *  inserts at one place would be ordered by each page's own random client id. */
 async function crossOptionLists(
   issueKey: string,
   context: BrowserContext,
@@ -837,9 +792,6 @@ async function crossOptionLists(
       if (index === 0) {
         await placeCaret(page, "before", option, stateBlock(page));
       } else {
-        // The option first, then the `- ` input rule before it: inserted into an empty item, the
-        // text lands in the question, since the block hides an empty option while it reads as
-        // malformed.
         await placeCaret(page, "after", CROSSED_OPTIONS[0], stateBlock(page));
         await page.keyboard.press("Enter");
         await page.keyboard.insertText(option);
@@ -850,17 +802,12 @@ async function crossOptionLists(
     })
   );
   await Promise.all(opened.map(({ transport }) => transport.release()));
-  // The provider waits a reconnect delay drawn from [0, RECONNECT_SPREAD_MS), which the pages'
-  // own clocks spend.
   await Promise.all(opened.map(({ page }) => page.clock.runFor(RECONNECT_SPREAD_MS)));
   return opened.map(({ page }) => page);
 }
 
-/** A block no document of the seed holds. */
 export const MISSING_BLOCK = "parity-missing-block";
 
-/** Points `thread`'s anchor at a block its document does not hold, with its anchor not orphaned,
- *  so its row names a block the drawn document lacks. */
 export async function anchorToMissingBlock(thread: ParityThread): Promise<void> {
   await sql(
     `update comments set anchor = jsonb_set(anchor, '{block_id}', to_jsonb(${sqlLiteral(MISSING_BLOCK)}::text)) where id = ${sqlLiteral(thread.id)}::uuid`
@@ -877,7 +824,6 @@ export async function anchorToMissingBlock(thread: ParityThread): Promise<void> 
     .toEqual({ block: MISSING_BLOCK, orphaned: false });
 }
 
-/** Deletes the words `thread`'s anchor quotes from its document, which orphans the anchor. */
 export async function orphanAnchor(thread: ParityThread): Promise<void> {
   const { anchor } = (await getComment(thread.id)).comment;
   if (anchor === null || anchor === undefined) throw new Error(`${thread.kind} has no anchor`);
@@ -896,7 +842,6 @@ export async function orphanAnchor(thread: ParityThread): Promise<void> {
     .toBe(true);
 }
 
-/** The document `thread` opens in: its decision block's, or its anchor's. */
 export async function threadDocument(thread: ParityThread): Promise<string> {
   if (thread.storage === "ask") {
     const { ask } = await getAsk(thread.id);
@@ -908,8 +853,6 @@ export async function threadDocument(thread: ParityThread): Promise<string> {
   return anchor.artifact_id;
 }
 
-/** Points the decision `thread` at a block its document does not hold, with its ask still open
- *  and listed, so its row names a block the drawn document lacks. */
 export async function moveDecisionBlock(thread: ParityThread): Promise<void> {
   await sql(
     `update asks set block_id = ${sqlLiteral(MISSING_BLOCK)} where id = ${sqlLiteral(thread.id)}::uuid`

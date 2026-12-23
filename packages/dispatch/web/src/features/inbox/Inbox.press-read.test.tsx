@@ -169,8 +169,6 @@ function serve(row: MyReplyRow, asks: InboxRow[] = []) {
   return serveRows([replyRow("not-opened"), row, replyRow("also-not-opened")], asks);
 }
 
-/** The Inbox's reads, with `rows` in its thread read and `asks` open. Answers the spy of the
- *  registry's read. */
 function serveRows(rows: readonly MyReplyRow[], asks: InboxRow[] = []) {
   const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const mocks = [
@@ -190,9 +188,6 @@ function serveRows(rows: readonly MyReplyRow[], asks: InboxRow[] = []) {
   return states;
 }
 
-/** Done's reads, with none of the Inbox's own open asks: the dismissed threads `dismissed` and the
- *  answers `entries`, with no Agree marks, and Done's list laid out. Answers the spy of the
- *  registry's read. */
 function serveDone(entries: readonly MyAnswerRow[], dismissed: readonly MyReplyRow[] = []) {
   restores.push(layDismissedRows("inbox-list", false));
   const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
@@ -238,8 +233,6 @@ function timedVisit() {
   return { begin, lastPress: () => latest, mark: rum.mark, paint: visibility.emit };
 }
 
-/** A click on `row`; one that is not `trusted`, as a script's, opens the row untimed
- *  (`beginNamedPress`). */
 function press(row: HTMLElement, trusted = true) {
   const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
   if (trusted) Object.defineProperty(event, "isTrusted", { value: true });
@@ -247,8 +240,6 @@ function press(row: HTMLElement, trusted = true) {
 }
 
 function threadRead(row: Pick<ReadCase, "answer" | "path" | "words">, refusals = 0) {
-  // A body is read once, so a read sent again after a cancel is answered with a Response of its
-  // own.
   const response = Promise.withResolvers<() => Response>();
   const sent: { beforeCommit: boolean; headers: Headers }[] = [];
   const transport = createApiClient(async (url, init) => {
@@ -322,7 +313,6 @@ for (const width of [1440, 1024, 390]) {
         press(shortRow(id));
         const timing = visit.lastPress();
         expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
-        // An Agent conversation's list read names no root before its signal.
         const noRoot = row.method === "listAgentMessages" ? [undefined] : [];
         expect(read.reads[row.method]).toHaveBeenCalledWith(
           ...row.args,
@@ -399,9 +389,6 @@ for (const row of cases.filter(
   });
 }
 
-// The thread draws once the registry has named the sessions its bylines name (`ThreadBody`), so a
-// Reply row's newest reply's author, a session here, is read at the press rather than after the
-// thread's own read has answered.
 for (const row of cases.filter((candidate) => candidate.row.kind !== "agent")) {
   test(`a pressed ${row.kind} sends the registry's read of the session its row names beside its own read`, async () => {
     restores.push(movableReadingPaneWidth(1440).restore);
@@ -428,9 +415,6 @@ for (const row of cases.filter((candidate) => candidate.row.kind !== "agent")) {
   });
 }
 
-// A question's card names its asker (`ReadingPane`), and its row already says who that is, so the
-// press reads the asker's registry state before the selection commits, rather than once the card's
-// readers mount.
 test("a pressed question sends the registry's read of its asker before the selection commits", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const asked = issueAsk({ author: { id: "asker-1", kind: "session" }, id: "pressed-ask" });
@@ -457,7 +441,6 @@ test("a pressed question sends the registry's read of its asker before the selec
   }
 });
 
-/** The reader's answer to another ask, the row Done opens on. */
 const otherAnswer = answerEntry({
   ask_id: "ask-other",
   at: "2026-10-08T02:00:00Z",
@@ -466,20 +449,17 @@ const otherAnswer = answerEntry({
   ref: "/issues/CORE-1/asks/ask-other",
 });
 
-/** Done's answers: the reader's answer to the ask `root`, and to another ask. */
 const doneAnswers = [
   answerEntry({ ask_id: root, ref: `/issues/CORE-1/asks/${root}` }),
   otherAnswer,
 ];
 
-/** The read of the ask `root` that Done's row of it opens with. */
 const doneRead = {
   answer: askRead(answeredAsk({ id: root, options: [] })),
   path: `/asks/${root}`,
   words: "Which release path?",
 };
 
-/** Waits for the reading column's card of the ask `root`, and answers it. */
 const doneCard = () =>
   waitFor(() => {
     const card = document.querySelector<HTMLElement>(
@@ -489,9 +469,6 @@ const doneCard = () =>
     return card;
   });
 
-// Done's row of an ask opens the ask's own card, read from the ask, with the thread the reader
-// dismissed where the row carries it: the press sends that read, as a Reply row's on an ask does,
-// rather than leave it to the card once the selection has committed.
 for (const done of [
   { dismissed: [], id: root, kind: "Done row" },
   {
@@ -509,7 +486,6 @@ for (const done of [
       defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
     });
     const { unmount } = renderInbox("/?show=done&item=ask-other", { client, main: true });
-    // The dismissed thread's newest reply is the session s1's (`replyRow`).
     const namesReplier = () => states.mock.calls.filter(([sessions]) => sessions.includes("s1"));
     try {
       await waitFor(() => expect(rowIds()).toContain(done.id));
@@ -619,8 +595,6 @@ for (const row of cases.filter(
       press(shortRow("reply:also-not-opened"));
       await waitFor(() => expect(screen.queryByText(row.words)).toBeNull());
       await client.invalidateQueries({ queryKey: row.key, refetchType: "none" });
-      // The read after the event stays out, so whatever the reopened thread draws is the read
-      // it held from before the event.
       read.reads[row.method].mockReturnValue(Promise.withResolvers<never>().promise);
       press(shortRow(`reply:${root}`));
       await waitFor(() => expect(selectedIds()).toEqual([`reply:${root}`]));
@@ -717,13 +691,6 @@ test("a refused pressed thread ends its open when its read is given up", async (
   }
 });
 
-// A second press on the row being read starts no second open. Leaving the row cancels its read
-// (the comment read takes its query's AbortSignal), so a press that returns to it while that read
-// was out sends the read again at the press, before the selection commits, timed for the return,
-// and that open ends at the paint of the result its own read brought.
-//
-// Control: startOpen sending no press read (startInboxRowRead skipped for a timed press) leaves
-// the pane's own read to go after the commit, and the row fails on the reads' beforeCommit.
 test("repeated presses keep one open, and a return after the read was cancelled reads again and ends at its paint", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   serve(cases[0].row);
@@ -786,9 +753,6 @@ const decisionRow = replyRow(decisionRoot, {
   ref: `/issues/CORE-7/asks/${decisionRoot}`,
 });
 
-/** The decision block's thread listed as `serveRows` lists it, by default its Reply row beside two
- *  others, its ask's read held until `answer`, and each read of its document counted: its issue's,
- *  its block's readiness and the document itself, the last two held out. */
 function serveDecision(serveRows = () => serve(decisionRow)) {
   serveRows();
   const ask = Promise.withResolvers<AskRead>();
@@ -820,8 +784,6 @@ function serveDecision(serveRows = () => serve(decisionRow)) {
   };
 }
 
-/** The decision block's rows, each with the address that lists it beside a row already open: its
- *  Reply row, and Done's row of the decision carrying that thread, which the reader dismissed. */
 const decisionListings = [
   { address: "/?item=reply:not-opened", kind: "Reply row", serveRows: () => serve(decisionRow) },
   {
@@ -859,8 +821,6 @@ for (const listing of decisionListings) {
       await waitFor(() => expect(selectedIds()).toEqual([id]));
       expect(decision.issueReads()).toBe(0);
       expect(decision.reads.readiness).not.toHaveBeenCalled();
-      // No observer hears the ask's answer while TanStack holds its notifications, so the column
-      // has not drawn the ask: whatever reads go out now went out from the answer itself.
       const held = holdNotifications();
       restores.push(held.tell);
       await decision.answer();
@@ -898,8 +858,6 @@ test("a pressed decision block's Reply row whose tab goes hidden before its ask 
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    // No observer hears the ask's answer while TanStack holds its notifications, so the column
-    // has not drawn the ask: whatever reads go out now went out from the answer itself.
     const held = holdNotifications();
     restores.push(held.tell);
     await decision.answer();
@@ -924,8 +882,6 @@ test("a pressed decision question sends its document's issue and readiness reads
     issue_key: "CORE-7",
   });
   serve(replyRow("unrelated"), [asked]);
-  // Each read records whether the selection had yet to commit, and so the column to mount, as it
-  // went out.
   const issueReads: boolean[] = [];
   (api.getIssue as Mock<typeof api.getIssue>).mockImplementation(async (key) => {
     if (key === "CORE-7") issueReads.push(!selectedIds().includes(asked.id));
@@ -960,12 +916,8 @@ test("a pressed decision question sends its document's issue and readiness reads
   }
 });
 
-/** The decision block `ship_it` as its document holds it. */
 const SHIP_IT_BLOCK = ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n";
 
-// A decision question comes with its facts in its row, so the read its result waits on is its
-// block's readiness: the press times that read, and the mark names it, which joins the open to the
-// server's line for that read.
 test("a pressed decision question's mark names its block's readiness read, timed for its press", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const asked = issueAsk({
@@ -1007,10 +959,6 @@ test("a pressed decision question's mark names its block's readiness read, timed
   const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
   try {
     await waitFor(() => expect(rowIds()).toContain(asked.id));
-    // The column builds the document instead of the early form where the decision's reads stay
-    // out past the open's target (`EARLY_READ_GRACE_MS`), and builds it beside one drawn once the
-    // selection settles (`DOCUMENT_SETTLE_MS`). On the fake clock neither timer comes, so the
-    // early form is the result however long the machine takes to answer the held read.
     jest.useFakeTimers();
     try {
       press(shortRow(asked.id));
@@ -1042,7 +990,6 @@ test("a pressed decision question's mark names its block's readiness read, timed
       ]) {
         element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
       }
-      // A paint comes in a frame after the one that put the early form in the page.
       await tick(1);
       const paintedAt = performance.now();
       act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
@@ -1063,8 +1010,6 @@ test("a pressed decision question's mark names its block's readiness read, timed
   }
 });
 
-// A readiness read already out at the press is not the press's to time, but the decision's result
-// still waits on it: an open still waiting at its bound names that read pending.
 test("a pressed decision question whose readiness read was already out names it pending at its bound", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const asked = issueAsk({
@@ -1136,7 +1081,6 @@ for (const timed of [true, false]) {
           "the row after it selected"
         );
         await decision.answer();
-        // Past the settle, after which a column still showing the row would read its document.
         await tick(DOCUMENT_SETTLE_MS * 2);
         expect(decision.issueReads()).toBe(0);
         expect(decision.reads.readiness).not.toHaveBeenCalled();
@@ -1151,25 +1095,21 @@ for (const timed of [true, false]) {
   });
 }
 
-/** A decision block's footer in a document: it reads its ask's thread (`useAskThreadRead`). */
 function DecisionFooter({ id }: { id: string }): ReactNode {
   useAskThreadRead({ ask: { id, issue_key: "CORE-7" }, getAskThread });
   return null;
 }
 
-/** A document's link to a comment: it reads the comment (`useReferenceQuery`). */
 function CommentLink({ id }: { id: string }): ReactNode {
   useReferenceQuery(commentQuery(id));
   return null;
 }
 
-/** A document's link to an issue message: it reads the message (`useReferenceQuery`). */
 function MessageLink({ id }: { id: string }): ReactNode {
   useReferenceQuery(messageQuery("CORE-1", id));
   return null;
 }
 
-/** Hands the row what lets the document's first wave go (`useFirstWaveMounted`). */
 function FirstWave({ wave }: { wave: { letGo?: () => void } }): ReactNode {
   const letGo = useFirstWaveMounted();
   useEffect(() => {
@@ -1178,12 +1118,6 @@ function FirstWave({ wave }: { wave: { letGo?: () => void } }): ReactNode {
   return null;
 }
 
-/** The reads of a document drawn beside the list, gathered and held while its first wave mounts
- *  (`ReadTogether`): `reader` reads there, beside a link to a comment no row opens. `letGo` lets
- *  the first wave go, as the document does once those reads have mounted; each read of several
- *  records the page then sends is recorded (`sent`), and none answers. `gone` waits, once the
- *  page has unmounted, for the turn its reads send what they still hold (`ReadsTogether.close`),
- *  so that request reaches this row's stub rather than the next row's or the network. */
 function documentReads(reader: ReactNode) {
   const batched = spyOn(api, "getReferenceReads").mockImplementation(() => new Promise(() => {}));
   restores.push(() => batched.mockRestore());
@@ -1229,7 +1163,6 @@ const gatheredCases = [
       })
     ),
     words: "Which release path?",
-    // The column opens a decision in its document, not as an ask's card.
     drawn: () => screen.findByRole("status", { name: "Opening the document" }),
     reader: <DecisionFooter id={root} />,
     route: DISPATCH_TIMING_GET_ROUTES.ask,
@@ -1248,17 +1181,12 @@ const gatheredCases = [
   },
 ];
 
-// A document in the reading column reads its records through the page's reads, which hold them
-// while its first wave mounts: a decision block's footer reads its ask's thread there, and a link
-// reads the comment or the message it names. A press on that record's row sends the row's own read
-// at the press, timed for the open, rather than wait on the page's reads, which then go without it.
 for (const gathered of gatheredCases) {
   test(`a pressed ${gathered.kind} whose own read waits in a document's held reads sends that read itself, timed, and the document's reads go without it`, async () => {
     restores.push(movableReadingPaneWidth(1440).restore);
     serve(gathered.row);
     const visit = timedVisit();
     const read = threadRead(gathered);
-    // A decision's column reads its block's readiness and, past the settle, its document: held.
     const held = [
       spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {})),
       spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
@@ -1310,9 +1238,6 @@ for (const gathered of gatheredCases) {
   });
 }
 
-// A decision block's footer reads its ask's thread in the page's held reads, under the key Done's
-// card of that ask reads: a press on Done's row of the ask sends its own read, timed, as a Reply
-// row's press does.
 test("a pressed Done row whose ask's read waits in a document's held reads sends that read itself, timed, and the document's reads go without it", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   serveDone(doneAnswers);
@@ -1352,8 +1277,6 @@ test("a pressed Done row whose ask's read waits in a document's held reads sends
 
 const approvalId = "pressed-approval";
 
-/** An approval request of the spec at version 4 and of its Verification document at version 2,
- *  listed after two questions. */
 const approvalRows: readonly InboxRow[] = [
   inboxIssue("ask-first", "CORE-1", "First question?"),
   inboxIssue(approvalId, "CORE-3", "Approve spec.md (version 4) and verification.md (version 2)?", {
@@ -1375,7 +1298,6 @@ const approvalRows: readonly InboxRow[] = [
 
 type RequestDocumentId = "artifact-1" | "artifact-v";
 
-/** A document of the request, awaiting review at `version`. */
 function awaitingDocument(id: RequestDocumentId, name: string, version: number): Artifact {
   const slug = name.replace(".", "-");
   return {
@@ -1408,8 +1330,6 @@ const requestDocuments: Record<RequestDocumentId, Artifact> = {
   "artifact-v": awaitingDocument("artifact-v", "verification.md", 2),
 };
 
-/** Holds each document read until the row answers or refuses it, recording whether the request
- *  was the selection when sent. Every version read is recorded and never answered. */
 function serveApproval(rows: readonly InboxRow[] = approvalRows) {
   const held = new Map<
     string,
@@ -1474,7 +1394,6 @@ test("a pressed approval request reads its documents before the selection commit
   const { unmount, queryClient } = renderInbox("/?item=ask-first");
   try {
     await waitFor(() => expect(rowIds()).toContain(approvalId));
-    // A request merely listed, or under the pointer, is not opened.
     await userEvent.setup().hover(shortRow(approvalId));
     expect(reads.artifacts).toEqual([]);
     jest.useFakeTimers();
@@ -1495,7 +1414,6 @@ test("a pressed approval request reads its documents before the selection commit
       expect(within(pane).getByRole("button", { name: "Approve" })).toBeVisible();
       expect(within(pane).getByRole("button", { name: "Awaiting approval" })).toBeVisible();
       expect(within(pane).getByRole("button", { name: "Request changes" })).toBeVisible();
-      // The clock has not moved: the column has not settled, so it has read no version.
       expect(reads.versions).toEqual([]);
       await tick(DOCUMENT_SETTLE_MS);
       expect(reads.versions).toEqual(["artifact-1@4"]);
@@ -1547,7 +1465,6 @@ test("a pressed approval request's open completes only once each document's read
     await reads.answer("artifact-1");
     await within(pane).findByRole("button", { name: "Request changes" });
     await paintQuestion();
-    // The Verification document's state is still unknown.
     expect(visit.mark).not.toHaveBeenCalled();
 
     await reads.answer("artifact-v");
@@ -1602,8 +1519,6 @@ test("an approval's final fact read keeps the question's exact selection and foc
       const targets = () => [...question.querySelectorAll<HTMLElement>("[elementtiming]")];
       await onRealTurns(() => targets().length > 0, "the question's initial paint target");
       const before = targets();
-      // A paint comes a frame after the press and after its holders were put in, so the held
-      // clock moves on before the question paints.
       await tick(1);
       const earlierPaints = before.map((target) => elementPaint(target, performance.now()));
       act(() => {
@@ -1619,8 +1534,6 @@ test("an approval's final fact read keeps the question's exact selection and foc
           true,
         "the final approval fact"
       );
-      // The question is not drawn again for the controls: its holders keep their elements and
-      // paints, and the label Approve draws when the facts complete is a new element of its own.
       const approveLabel = () =>
         screen
           .getByRole("button", { name: "Approve" })
@@ -1629,7 +1542,6 @@ test("an approval's final fact read keeps the question's exact selection and foc
       expect(targets()).toEqual(before);
       act(() => visit.paint(earlierPaints));
       expect(visit.mark).not.toHaveBeenCalled();
-      // A native render time must follow the commit, even on the held performance clock.
       await tick(1);
       screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
         new DOMRect(0, 0, 400, 600);
@@ -1698,7 +1610,6 @@ test("an approval request reached by j reads its documents at the key, and one p
   }
 });
 
-/** An approval request `id` of issue `key` for the document `lead` and the documents `others`. */
 function requestOf(
   id: string,
   key: string,
@@ -1773,7 +1684,6 @@ test("a run of arrow steps through approval requests reads each selected request
         reads.artifacts.map(({ id }) => id),
         "every document read of the run: the way back joins the read still out, and the hovered and the merely listed request are read by none"
       ).toEqual(["a-lead", "a-other", "b-lead", "c-lead"]);
-      // No step has stood still for the column to settle, so no request read a version.
       expect(reads.versions).toEqual([]);
     } finally {
       realClock();
@@ -1895,8 +1805,6 @@ for (const failure of ["lead", "nonlead"] as const) {
           }
           let result: HTMLElement;
           if (afterBound) {
-            // The press and its watch ended at the bound: the result completes as a live update,
-            // and the open sends no second mark for it.
             result =
               within(pane).queryByTestId(`ask-${approvalId}`) ??
               within(pane).getByTestId("pane-approval-question");
@@ -1933,16 +1841,12 @@ for (const failure of ["lead", "nonlead"] as const) {
   });
 }
 
-/** A j or a k the reader pressed: a trusted key, which starts a timed open (`beginNamedPress`). */
 function readerStep(key: "j" | "k"): void {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
   Object.defineProperty(event, "isTrusted", { value: true });
   document.body.dispatchEvent(event);
 }
 
-/** Holds each task the page posts (`scheduler.postTask`) until the row runs it: beside the list a
- *  key switches the pane in such a task (`PaneSelection.paneId`). `land` runs the newest, which
- *  lands the pane of the row the keys selected last, and drops the rest. */
 function holdPostedTasks(): { land: () => void } {
   const saved = Object.getOwnPropertyDescriptor(window, "scheduler");
   const posted: (() => void)[] = [];
@@ -1972,9 +1876,6 @@ function holdPostedTasks(): { land: () => void } {
   };
 }
 
-/** Reports the paint of the reading column's result of `threadId` through `paint`, as the
- *  browser's element timing reports it, once the column has drawn the result's tagged holders,
- *  each in view. */
 async function paintResult(
   threadId: string,
   paint: (entries: readonly Partial<ElementPaint>[]) => void
@@ -1998,13 +1899,6 @@ async function paintResult(
   paint(targets.map((target) => elementPaint(target, performance.now())));
 }
 
-// A burst of j beside the list moves the highlight at each key and switches the pane only for the
-// row it settles on. Each key starts the open of the row it selects; the row the burst steps past
-// never draws its pane, so its open ends when the next key supersedes it, with no mark and no
-// missed paint, and the settled row's open ends at the paint of its own pane.
-//
-// Control: the open keyed on the pane (useInboxOpenTiming given paneSelection.paneId as the
-// selection) drops the settled row's open before its pane draws, and the row fails on its mark.
 test("a column j burst ends one open, at the settled row's paint, and none for the row it stepped past", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   serve(cases[0].row);
@@ -2047,14 +1941,6 @@ test("a column j burst ends one open, at the settled row's paint, and none for t
   }
 });
 
-// Beside the list, a j while the column has picked no row (its asks drawn, its thread read still
-// out) selects the first row, and the pane of that row draws only when the key's posted task lands
-// it (`PaneSelection.paneId`), so the key's commit holds no pane at all. The open stays the
-// selected row's until its pane draws, and ends at that pane's paint.
-//
-// Control: the open dropped wherever no pane is drawn (useInboxOpenTiming's
-// `paneRef.current === null` alone, without `drawnId === selectedId`) ends it in the key's commit,
-// and the row finds no mark.
 test("a column j that picks the first row while no pane is drawn ends its open at that row's paint", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const asks = [
@@ -2098,8 +1984,6 @@ test("a column j that picks the first row while no pane is drawn ends its open a
   }
 });
 
-/** A thread's read held until the row answers it: the thread it reads, the press it was sent for,
- *  and the signal that aborts its request. */
 interface HeldRead {
   readonly answer: () => void;
   readonly id: string;
@@ -2107,7 +1991,6 @@ interface HeldRead {
   readonly signal: AbortSignal | undefined;
 }
 
-/** A read of thread `id`, held in `held` until the row answers it with `answer`. */
 function holdRead<T>(
   held: HeldRead[],
   id: string,
@@ -2120,11 +2003,8 @@ function holdRead<T>(
   return read.promise;
 }
 
-/** What the column draws of thread `id` once its read answers. */
 const wordsOf = (id: string) => `The words of ${id}.`;
 
-/** Each kind of row whose own read the key that selects it sends: its row of thread `id`, that
- *  row's ID in the list, and the spy holding each read of its thread (`holdRead`). */
 const steppedKinds = [
   {
     hold: (held: HeldRead[]) =>
@@ -2166,8 +2046,6 @@ const steppedKinds = [
     row: (id: string): MyReplyRow => replyRow(id, { ask_type: "question", kind: "ask" }),
   },
   {
-    // A read by the conversation's root, which the thread makes only where the list's answer
-    // leaves that root out, answers at once.
     hold: (held: HeldRead[]) =>
       spyOn(api, "listAgentMessages").mockImplementation((session, press, root, signal) => {
         const answer = [
@@ -2198,17 +2076,6 @@ const steppedKinds = [
   },
 ];
 
-// A j burst beside the list sends each row's own read at the key that selects it, and draws the
-// pane only of the row it settles on. Nothing observes the read of a row the burst steps past, so
-// the key that leaves that row cancels its read, which aborts its request (`cancelLeftRowRead`);
-// the read of the row the burst starts from goes on, since its pane, still drawn, observes it.
-// The settled row's read answers, and its open ends at its paint. A k back to a stepped-past row
-// finds its read cancelled, sends it again, timed for the return, and that open ends at its own
-// paint.
-//
-// Control: startOpen cancelling no read of the row it leaves leaves both stepped-past requests
-// unaborted, and the row fails on their signals. cancelLeftRowRead cancelling a read a view
-// observes aborts the start row's read under its drawn pane, and the row fails on that signal.
 for (const stepped of steppedKinds) {
   test(`a column j burst over ${stepped.kind}s aborts the reads of the rows it steps past, and a k back to one reads it again and ends at its paint`, async () => {
     restores.push(movableReadingPaneWidth(1440).restore);
@@ -2271,13 +2138,6 @@ for (const stepped of steppedKinds) {
   });
 }
 
-// A decision question comes with its facts in its row, so the key that selects it sends its
-// document's issue read and its block's readiness read, the open's own (`startInboxRowRead`). A
-// j past it before its pane draws aborts both, and a k back sends both again, the readiness read
-// timed for the return.
-//
-// Control: startOpen cancelling no read of the row it leaves leaves both requests unaborted, and
-// the row fails on their signals.
 test("a column j past a decision question aborts its issue and readiness reads, and a k back sends both again, timed for the return", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const asks = [
@@ -2339,13 +2199,6 @@ test("a column j past a decision question aborts its issue and readiness reads, 
   }
 });
 
-// A decision block's Reply row reads its ask at the key that selects it, and an answer that comes
-// while the row is still selected sends its document's issue and readiness reads
-// (`startInboxRowRead`). A j past the row before its pane draws aborts both, found from the ask's
-// cached answer.
-//
-// Control: startOpen cancelling no read of the row it leaves leaves both requests unaborted, and
-// the row fails on their signals.
 test("a column j past a decision's Reply row whose ask answered while it was selected aborts the issue and readiness reads that answer sent", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const decision = serveDecision(() =>
@@ -2392,13 +2245,6 @@ test("a column j past a decision's Reply row whose ask answered while it was sel
   }
 });
 
-// A view of a row's thread can send that thread's read with no signal, an ask card's own thread
-// read (`askThreadQuery`) among them, and leave it out with no view observing it. A press on that
-// row joins that read rather than send its own, and the key that leaves the row cancels only a
-// read a press sent (`cancelLeftRowRead`), so this one answers into the cache.
-//
-// Control: cancelLeftRowRead cancelling any read out under the row's key, whoever sent it, puts
-// the query back as it stood before that read, and the answer that then comes is dropped.
 test("a column j past a row whose read another view sent with no signal leaves that read to answer into the cache", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const ids = ["thread-1", "thread-2", "thread-3"];
@@ -2441,14 +2287,6 @@ test("a column j past a row whose read another view sent with no signal leaves t
   }
 });
 
-// Two decision questions of one document share their issue's read, and the press on each sends
-// it. A j from the one to the other leaves that read running for the row it lands on
-// (`cancelLeftRowRead`), so the issue is read once, and the landing open ends at the paint of its
-// early form; the readiness read of the block it leaves, which the landing row does not read, is
-// aborted.
-//
-// Control: cancelLeftRowRead skipping no read of the landing row reverts the shared issue read
-// and the landing press sends it again, and the row fails on two reads of the issue.
 test("a column j from one decision question to another of the same issue keeps their shared issue read running, reads the issue once, and ends the landing open at its paint", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const decision = (id: string, block: string) =>
@@ -2494,9 +2332,6 @@ test("a column j from one decision question to another of the same issue keeps t
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    // The column builds the document instead of the early form where the decision's reads stay
-    // out past the open's target, and beside one drawn once the selection settles: on the fake
-    // clock neither timer comes.
     jest.useFakeTimers();
     try {
       for (const id of ["ask-b", "ask-c"]) {

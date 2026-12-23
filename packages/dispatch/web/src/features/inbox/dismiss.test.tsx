@@ -160,7 +160,6 @@ test.each([
   const thread = replyRow("c1");
   const client = seeded(restore ? [] : [thread]);
 
-  // Keep the control mounted to test its hold separately from the list's optimistic removal.
   function RowControl(): ReactNode {
     const dismiss = useInboxDismiss();
     return (
@@ -207,7 +206,6 @@ test.each([
     const rows = [replyRow("c1"), replyRow("c9")];
     const client = seeded(restore ? [] : rows);
     if (restore) {
-      // Done lists its threads newest dismissal first, so c1 is dismissed after c9.
       client.setQueryData(dismissedThreadsQuery().queryKey, {
         pageParams: [undefined],
         pages: [
@@ -792,10 +790,8 @@ test.each([
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
     if (row === null) throw new Error("no row reply:c1");
     const list = screen.getByTestId("inbox-list");
-    // The bar's last control, the nearest the walk back from the row's place reaches.
     const newMessage = screen.getByRole("button", { name: "New message" });
     if (scrollerOutOfSight) {
-      // The empty list starts below the viewport after its last row leaves.
       list.getBoundingClientRect = () =>
         row.isConnected ? new DOMRect() : new DOMRect(0, window.innerHeight + 1, 200, 40);
     }
@@ -907,8 +903,6 @@ test("Dismiss selected threads hands the focus on at its press", async () => {
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
     expect(button).not.toBeInTheDocument();
-    // The press empties the list: the selection bar's landing hands the focus to the list's empty
-    // message once the list draws it (`returnFocus`).
     const empty = await screen.findByRole("region", { name: "Inbox empty state" });
     await waitFor(() => expect(empty).toHaveFocus());
   } finally {

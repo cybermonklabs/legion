@@ -290,7 +290,6 @@ function offsetOf(live: LiveFollowHarness, id: string): number {
   return turn.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top;
 }
 
-// If this test fails because it is brittle, delete it.
 test.each([100, 0])(
   "a rendered shrink releases the old range and follows the new end %i",
   (end) => {
@@ -320,7 +319,6 @@ test.each([100, 0])(
   }
 );
 
-// If this test fails because it is brittle, delete it.
 test("the live viewport keeps its position while a Send becomes stored", () => {
   const live = startHarness([...SIX]);
   const held = [...SIX, "send:k1"];
@@ -352,7 +350,6 @@ test("the live viewport keeps its position while a Send becomes stored", () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reader inside a long pending Send keeps their line in place when a row arrives above it", () => {
   const live = startHarness([...SIX, "send:k1"]);
   const sendSelector = '[data-message-id="send:k1"]';
@@ -380,7 +377,6 @@ test("a reader inside a long pending Send keeps their line in place when a row a
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reader inside a long pending Send keeps their line when the row above it is drawn a commit later", async () => {
   jest.useFakeTimers();
   const live = startHarness([...SIX, "send:k1"]);
@@ -408,7 +404,6 @@ test("a reader inside a long pending Send keeps their line when the row above it
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reader inside a long pending Send keeps their line when a row above it changes its text", async () => {
   const live = startHarness([...SIX, "send:k1"]);
 
@@ -438,7 +433,6 @@ test("a reader inside a long pending Send keeps their line when a row above it c
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a resize that arrives before the reader's own scroll leaves that scroll theirs", () => {
   const live = startHarness([...SIX, "send:k1"]);
 
@@ -461,7 +455,6 @@ test("a resize that arrives before the reader's own scroll leaves that scroll th
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the scroll event of the hook's own hold, arriving after a row above grew, leaves the reader's line theirs", () => {
   const live = startHarness([...SIX, "send:k1"]);
 
@@ -488,7 +481,6 @@ test("the scroll event of the hook's own hold, arriving after a row above grew, 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test.each(["scroll first", "resize first"] as const)(
   "a reader returning to an old keyboard placement short of the live end stops following: %s",
   (order) => {
@@ -519,7 +511,6 @@ test.each(["scroll first", "resize first"] as const)(
   }
 );
 
-// If this test fails because it is brittle, delete it.
 test("a scroll past the old live end stays put when it stops above the new end", () => {
   const live = startHarness([...SIX]);
 
@@ -744,7 +735,6 @@ test.each([
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a viewport-only resize to zero scroll range resumes following", () => {
   const live = startHarness([...SIX]);
 
@@ -770,7 +760,6 @@ test("a viewport-only resize to zero scroll range resumes following", () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a rebuild that restores the reader at the live end resumes following", () => {
   const live = startHarness([...SIX]);
 
@@ -787,7 +776,6 @@ test("a rebuild that restores the reader at the live end resumes following", () 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a rebuild that dropped the remembered turn goes to the live end", () => {
   const live = startHarness([...SIX]);
 
@@ -805,7 +793,6 @@ test("a rebuild that dropped the remembered turn goes to the live end", () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reader's scroll back after a shrink they did not cause still stops following", () => {
   const live = startHarness([...SIX]);
 
@@ -824,7 +811,6 @@ test("a reader's scroll back after a shrink they did not cause still stops follo
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a replaced viewport element still answers the reader's scroll", () => {
   const live = startHarness([...SIX]);
 
@@ -854,7 +840,6 @@ test("a replaced viewport element still answers the reader's scroll", () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a rebuild whose turns reach the DOM a commit later still finds the reader's turn gone", async () => {
   jest.useFakeTimers();
   const live = startHarness([...SIX]);
@@ -878,7 +863,6 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a waking Send anchor waits for its stored row even after the live replay", async () => {
   jest.useFakeTimers();
   const place = { dispatchTurn: "dispatch:m1", id: "send:k1", top: -10 };
@@ -906,7 +890,6 @@ test("a waking Send anchor waits for its stored row even after the live replay",
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a Send anchor prefers its still-mounted turn to the stored fallback", () => {
   const live = startHarness(["a", "dispatch:m1", "send:k1", "d", "e", "f"], {
     dispatchTurn: "dispatch:m1",
@@ -921,7 +904,6 @@ test("a Send anchor prefers its still-mounted turn to the stored fallback", () =
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("an answered Dispatch read with neither Send anchor restores the live end", () => {
   const live = startHarness(
     [...SIX],
@@ -938,7 +920,6 @@ test("an answered Dispatch read with neither Send anchor restores the live end",
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a rebuild that finishes behind the front view does not clear its saved place", async () => {
   jest.useFakeTimers();
   const live = startHarness([...SIX]);
@@ -963,7 +944,6 @@ test("a rebuild that finishes behind the front view does not clear its saved pla
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a following view reserves no range behind the front view and takes the real end on return", () => {
   const live = startHarness([...SIX]);
 

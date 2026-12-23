@@ -1,27 +1,16 @@
 import { setTimeout as pause } from "node:timers/promises";
 import type { Page } from "@playwright/test";
 
-/** How long both pages must have had no API read in flight before a pair's content is read. */
 const SETTLE_QUIET_MS = 1_200;
-/** The least time after the release before a pair's content is read: past the app's one-second
- *  floor between two fetches of one query, so a read held by that floor has run. */
 export const SETTLE_AFTER_RELEASE_MS = 3_000;
-/** How long after the release a pair's pages may take to settle before it has no usable answer. */
 export const SETTLE_BOUND_MS = 15_000;
-/** The agent registry poll's reads, which the retention row's pages start every second
- *  (`pollAgentListEvery`), so they never leave `SETTLE_QUIET_MS` free: one in flight keeps a page
- *  from settling, but its end does not restart the quiet time. */
 const REGISTRY_POLL_PATHS: readonly string[] = ["/api/v1/agents", "/api/v1/agents/states"];
 
-/** One page's API reads: how many are in flight, and when the last read outside
- *  `REGISTRY_POLL_PATHS` ended. */
 export interface PageReads {
   inFlight: number;
   quietSince: number;
 }
 
-/** Whether every page has settled at `now`: no API read in flight, none outside
- *  `REGISTRY_POLL_PATHS` for `SETTLE_QUIET_MS`, and `now` no earlier than `notBefore`. */
 export function readsSettled(pages: readonly PageReads[], now: number, notBefore: number): boolean {
   return (
     now >= notBefore &&
@@ -29,15 +18,11 @@ export function readsSettled(pages: readonly PageReads[], now: number, notBefore
   );
 }
 
-/** A registry poll answer a page applied: when its request started and when it landed (the
- *  fetch promise's callback), on the page's clock. */
 export interface RegistryAnswer {
   startedAt: number;
   landedAt: number;
 }
 
-/** The last registry poll answer among a page's `fetches` whose request started at or after
- *  `releasedAt` and that landed by `readAt`, or null where none did. */
 export function freshRegistryAnswer(
   fetches: PairBrowserObservation["fetches"],
   releasedAt: number,
@@ -56,9 +41,6 @@ export function freshRegistryAnswer(
   return found;
 }
 
-/** What one paired page itself observed, on its own clock: the reader's row presses, each live
- *  event the page's socket handed to the app, short app timers, and the app's API reads from the
- *  call to the fetch promise's callback (not the browser's responseStart). */
 export interface PairBrowserObservation {
   inputs: { at: number; kind: string; row: string | null }[];
   events: { at: number; id: string; type: string }[];
@@ -88,14 +70,11 @@ export interface PairReceiptReading {
   receipt: PairReceipt | null;
 }
 
-/** A paired page's read of who its reader is (`/auth/whoami`): whether its last answer named
- *  them, and how many reads of it are still out. A page draws an ask's turn line from it. */
 export interface PairIdentity {
   inFlight: number;
   known: boolean;
 }
 
-/** Installs the observer before the page's first navigation. */
 export async function observePairPage(page: Page): Promise<void> {
   await page.addInitScript((polls: readonly string[]) => {
     const observed: PairBrowserObservation = { inputs: [], events: [], timers: [], fetches: [] };
@@ -127,8 +106,6 @@ export async function observePairPage(page: Page): Promise<void> {
         },
         true
       );
-    // The test's socket route replaces the constructor, so this wraps whatever constructor the
-    // page holds when the app opens its socket.
     const Socket = window.WebSocket;
     window.WebSocket = new Proxy(Socket, {
       construct(target, args, newTarget) {
@@ -258,9 +235,6 @@ export async function readPairObservation(page: Page): Promise<PairBrowserObserv
   });
 }
 
-/** The time at which both `pages` had settled (`readsSettled`) at or after `notBefore` and no
- *  later than `deadline`, or null where they had not; a wait that starts past `deadline` is
- *  null however quiet the pages are. */
 export async function waitForSettledReads(
   pages: readonly Pick<Page, "evaluate">[],
   notBefore: number,
@@ -269,7 +243,6 @@ export async function waitForSettledReads(
   for (;;) {
     const now = Date.now();
     if (now > deadline) return null;
-    // Each poll reads both pages' counters afresh; one answer decides only this turn of the loop.
     const reads = await Promise.all(
       pages.map((page) =>
         page.evaluate(() => {
@@ -280,24 +253,18 @@ export async function waitForSettledReads(
       )
     );
     if (readsSettled(reads, now, notBefore)) return now;
-    // Polls a tenth of a second apart, well under the quiet time the rule asks for.
     await pause(100);
   }
 }
 
-/** Runs `read`, whose one page evaluate returns content with the page's reads then in flight,
- *  again while any read is in flight and the time is no later than `deadline`; the last value,
- *  with whether no read was in flight when it was read. */
 export async function readQuietly<T>(
   read: () => Promise<{ value: T; inFlight: number }>,
   deadline: number
 ): Promise<{ value: T; quiet: boolean }> {
   for (;;) {
-    // Each read is fresh content with its own count; one answer decides only this turn.
     const { value, inFlight } = await read();
     if (inFlight === 0) return { value, quiet: true };
     if (Date.now() > deadline) return { value, quiet: false };
-    // Reads again a tenth of a second later, while the page's read is still answering.
     await pause(100);
   }
 }
@@ -320,7 +287,6 @@ export async function readRegistryReceipt(
   const observation = await readPairObservation(page);
   return { observation, receipt: registryReceipt(observation, session, title, releasedAt) };
 }
-/** When the page's socket handed the app the last of `ids`, every one after the release. */
 export function eventReceipt(
   observed: PairBrowserObservation,
   ids: readonly string[],
@@ -336,8 +302,6 @@ export function eventReceipt(
   return { at, kind: "websocket-message", ids: [...ids] };
 }
 
-/** When the page's app first had a registry answer naming `title` for `session`, after the
- *  release: the fetch promise's callback, the page's own receipt of that answer. */
 export function registryReceipt(
   observed: PairBrowserObservation,
   session: string,

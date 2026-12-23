@@ -104,7 +104,6 @@ test("the question is drawn whole, with its picture", async () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("each option keeps its description, its role and the option mark", async () => {
   const single = draw(
     <Body
@@ -157,7 +156,6 @@ test("Other's label is drawn from its words, with nothing parsed", async () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the answer box stands in place under the options with the split button's action, and Save answer beside Cancel while an answer changes", async () => {
   const user = userEvent.setup();
   const open = draw(<Body ask={openAsk()} />);
@@ -680,7 +678,6 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a settled ask draws its record, with its badge, inside the element its test id names", async () => {
   const declined = draw(
     <Body
@@ -714,7 +711,6 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
   const card = draw(<Body ask={approvalAsk()} kindWords />);
   try {
@@ -780,7 +776,6 @@ test("inside NoTooltips no time carries a title", async () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the urgency word stands beside the kind where the caller sets it, and nowhere else", async () => {
   const set = draw(<Body ask={openAsk({ urgency: "high" })} kindWords />);
   try {

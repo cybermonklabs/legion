@@ -270,7 +270,6 @@ function readingColumn(): HTMLElement {
   return column;
 }
 
-// If this test fails because it is brittle, delete it.
 test("a thread opened at its first unread message is the page's own move", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -4323,7 +4322,6 @@ test("opening earlier Inbox replies updates the button before drawing the replie
   expect(disclosure).toHaveFocus();
 });
 
-// If this test fails because it is brittle, delete it.
 test("ThreadBody keeps its place for an order given after it opened", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);

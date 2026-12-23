@@ -514,7 +514,6 @@ test("an early thread is marked read by its newest reply's dwell on screen, neve
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the mark comes into view after the section is placed", async () => {
   const active: string[][] = [];
   const restoreLayout = layOutColumn();

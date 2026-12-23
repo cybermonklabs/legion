@@ -99,19 +99,13 @@ import { type Browser, expect, type Page, test } from "./test";
 import { signIn } from "./users";
 
 test.describe.configure({ retries: 0 });
-// The Inbox open's controls fail these rows on purpose, and a run of record keeps no credential,
-// while a failed row's trace records the session cookie its requests carry.
 test.use({ trace: "off" });
-// Each row seeds, opens and reopens real threads, and waits on real Mermaid, highlighter and
-// snippet answers; an open that never marks waits out its own bound before the row reads it.
 test.setTimeout(240_000);
 
-/** The selector of thread turn `id`: its byline and its body. */
 function turnOf(id: string): string {
   return `[data-inbox-thread-turn="${id}"]`;
 }
 
-/** `count` paragraphs of words, each a block of its own, which push what follows below the fold. */
 function filler(count: number, label: string): string {
   return Array.from(
     { length: count },
@@ -120,8 +114,6 @@ function filler(count: number, label: string): string {
   ).join("\n\n");
 }
 
-/** A spec of short notes, with each of `quotes` in a paragraph of its own for a thread to anchor
- *  to, the second well below the first. */
 function specWith(quotes: readonly string[]): string {
   return [
     "# Completion runbook",
@@ -135,9 +127,6 @@ function specWith(quotes: readonly string[]): string {
   ].join("\n");
 }
 
-/** The cells of `wideTable(rows, columns, label)`, each row's words, its header row first. Each
- *  number is padded to its table's widest, so every cell of a kind has one length: no cell's text
- *  begins another's, and a cell cut short matches none. */
 function tableRows(rows: number, columns: number, label = "c"): string[][] {
   const row = (index: number) => String(index + 1).padStart(String(rows).length, "0");
   const column = (index: number) => String(index + 1).padStart(String(columns).length, "0");
@@ -149,9 +138,6 @@ function tableRows(rows: number, columns: number, label = "c"): string[][] {
   ];
 }
 
-/** A GFM table of `rows` rows of `columns` short cells: many nodes in few lines, so a body that
- *  holds it is drawn in slices and still stands in view. A table is one block of its body, so one
- *  longer than the server's block cap fails here, before its seed write is refused. */
 function wideTable(rows: number, columns: number, label = "c"): string {
   const [header, ...body] = tableRows(rows, columns, label);
   const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
@@ -164,25 +150,18 @@ function wideTable(rows: number, columns: number, label = "c"): string {
   return table;
 }
 
-/** The lines of a Mermaid diagram's source, which its code block holds before it draws. */
 const MERMAID_SOURCE = ["graph TD", "  Start[Start] --> Finish[Finish]"];
 
 const MERMAID = ["```mermaid", ...MERMAID_SOURCE, "```"].join("\n");
 
-/** A reply over the parse worker's threshold that formats into one short paragraph: the footer an
- *  agent appends is a comment, which draws nothing. */
 const LONG_REPLY = `Words above the long reply's footer.\n\n<!-- legion: ${"the footer an agent appends, which formats as nothing, ".repeat(72)}-->`;
 
-/** A page of alice's Inbox with the record on it, every read mark held so a thread keeps its
- *  unread replies across opens, and RUM configured, without which the app times no press. */
 async function readyPage(page: Page): Promise<void> {
   await holdReadMarks(page);
   await enableOpenMarks(page);
   await instrument(page);
 }
 
-/** The latest time the element `selector` matches, or an element around it, was put into the
- *  page. */
 function insertedAt(page: Page, selector: string): Promise<number> {
   return page.evaluate((selector) => {
     const state = window.__completion;
@@ -193,8 +172,6 @@ function insertedAt(page: Page, selector: string): Promise<number> {
   }, selector);
 }
 
-/** Waits until an element `selector` matches has an Element Timing entry painted in view after its
- *  latest insertion and after `after`, and answers when that paint was. */
 async function paintedAfterInsertion(
   page: Page,
   selector: string,
@@ -236,21 +213,16 @@ async function paintedAfterInsertion(
   return (await handle.jsonValue()) as number;
 }
 
-/** Marks every reply of thread `root` read for alice, so its open places nothing: the column stays
- *  at the thread's top, and what lies below the fold stays there. */
 async function readAll(root: string): Promise<void> {
   await sql(
     `update user_threads set read_through = now() where login = 'alice' and thread_id = ${sqlLiteral(root)}::uuid`
   );
 }
 
-/** The generation an identifier prefix names. */
 function generationOf(decision: Decision | null | undefined): number {
   return Number(decision?.prefix?.split(":")[1] ?? Number.NaN);
 }
 
-/** Holds that the open's own in-view entries all painted with a non-empty intersection: none of
- *  the elements in view at completion was painted out of view before the page placed it. */
 function expectNoneOutOfView(evidence: OpenEvidence, what: string): void {
   const decision = evidence.mark?.decision;
   const shown = new Set(decision?.shown.map((element) => element.element) ?? []);
@@ -267,8 +239,6 @@ function expectNoneOutOfView(evidence: OpenEvidence, what: string): void {
   );
 }
 
-/** Holds a paragraph of `OpenTarget.firstWords` to what it showed when it went into the page: a
- *  reference's name, the same words it shows once everything has settled. */
 function expectNameAtFirstPaint(evidence: OpenEvidence, what: string): void {
   expect(evidence.words.length, `cannot decide: ${what}: the paragraph never went in once`).toBe(1);
   const [paragraph] = evidence.words;
@@ -282,7 +252,6 @@ function expectNameAtFirstPaint(evidence: OpenEvidence, what: string): void {
   );
 }
 
-/** The decision asks the Inbox lists for the blocks `blocks` of a document, in order. */
 async function decisionAsks(blocks: readonly string[]): Promise<string[]> {
   let asks: string[] = [];
   await expect
@@ -311,8 +280,6 @@ test("a long body drawn in slices ends at the latest valid entry of its holders 
     [{ body: "A short reply under the long body." }]
   );
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
-  // The reply stays unread, so the open places it in view while the body's slices still attach:
-  // what the placement or a later slice brings into view must be painted after it is in view.
   await awaitListed([long.root, other.root]);
   await readyPage(page);
   await openInbox(page);
@@ -347,7 +314,6 @@ test("a slice that attaches inside the view after the in-view holders first pain
     { body: "A reply below the table." },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
-  // The reply stays unread, so the open places it while the table's rows still attach.
   await awaitListed([sliced.root, other.root]);
   await page.setViewportSize({ height: 1400, width: 1280 });
   await readyPage(page);
@@ -365,9 +331,6 @@ test("a slice that attaches inside the view after the in-view holders first pain
   expect(opened.insertedAfterMark, "holders of the table put in after its mark").toBe(0);
 });
 
-/** Holds the end of a body drawn in slices, all in view, to its last slice: some holder in view
- *  first painted before the last slice went in, and the end is no earlier than the paint of the
- *  last slice's holders in view. */
 function expectLastSliceCounted(judged: Judgement): void {
   const root = judged.shown.filter((element) => element.kinds.includes("root"));
   const lastSlice = Math.max(
@@ -541,9 +504,6 @@ test("a reselection in one document (A, then B, then A) with an open ask and a D
   expectTagsWrittenAtBuild(reopened, "the reopen of decision A");
 });
 
-/** Starts sampling, at every frame until `stopTurnFrames`, the height of each turn of `turns` and
- *  whether each of its drawn parts is drawn: a loaded picture, a drawn diagram, a snippet's lines,
- *  coloured code and the words of its links. */
 async function watchTurnFrames(page: Page, turns: readonly string[]): Promise<void> {
   await page.evaluate((turns) => {
     const frames: TurnFrame[] = [];
@@ -559,8 +519,6 @@ async function watchTurnFrames(page: Page, turns: readonly string[]): Promise<vo
         frames.push({
           at,
           code: element?.querySelector("pre > code .proof-code-token") != null,
-          // The drawn SVG stands in the preview's own shadow root (`showMermaidSvg`), which a
-          // document query does not reach.
           diagram:
             element?.querySelector(".dispatch-mermaid-preview")?.shadowRoot?.querySelector("svg") !=
             null,
@@ -591,7 +549,6 @@ interface TurnFrame {
   readonly links: string;
   readonly picture: boolean;
   readonly snippet: boolean;
-  /** The selector of the turn the frame read. */
   readonly turn: string;
 }
 
@@ -602,8 +559,6 @@ function stopTurnFrames(page: Page): Promise<TurnFrame[]> {
   });
 }
 
-/** Holds every frame of turn `turn` from the press to completion to the turn as it stood before
- *  the press: no shorter, and with each part it drew still drawn. */
 function expectNoFrameLost(
   frames: readonly TurnFrame[],
   turn: string,
@@ -638,8 +593,6 @@ function expectNoFrameLost(
   ).toEqual([]);
 }
 
-/** Waits until turn `turn` shows each of its parts drawn: its picture loaded, which a scroll to it
- *  lets load, its diagram, its snippet's lines, its coloured code and its reference's name. */
 async function expectPartsDrawn(page: Page, turn: string): Promise<void> {
   const shown = inboxPane(page).locator(turn);
   await shown.locator("img").first().scrollIntoViewIfNeeded();
@@ -675,8 +628,6 @@ test("a reselected body that holds a loaded picture, a drawn diagram, an expande
     `Words before dispatch://${issue}/comment/${b.root} and words after.`,
   ];
   const opening = "Thread A's unread reply draws the same parts.";
-  // An open places A's first unread reply at the column's top, so the root's parts stand above
-  // the view and the reply's inside it.
   const a = await seedThread(
     issue,
     [
@@ -698,17 +649,12 @@ test("a reselected body that holds a loaded picture, a drawn diagram, an expande
   expectElementEnd(await openRow(page, targetA), "the first open of A");
   await expectPartsDrawn(page, reply);
   await expectPartsDrawn(page, root);
-  // Each turn as it stands while A is selected, before B is pressed, is what every frame of the
-  // reopen is held to.
   await watchTurnFrames(page, [root, reply]);
   await openRow(page, threadTarget(b.root));
   const reopened = await openRow(page, targetA);
   const frames = await stopTurnFrames(page);
   const judged = expectElementEnd(reopened, "the reopen of A");
   expectCounted(judged, "reply", "the reopen of A");
-  // The reply as the page draws it: a byline that names the session, the diagram's source and
-  // the disclosure that holds it once drawn, the snippet's header and lines, and the reference
-  // by the cited comment's name.
   expectWholeHolders(
     judged,
     "reply",
@@ -777,8 +723,6 @@ test("a reselected body with a picture below the fold that never loaded still sw
   }
 });
 
-/** Opens the page on thread `standing`'s row and waits until its thread stands under its block in
- *  the document the column drew and placed for it. */
 async function openOnPlaced(page: Page, standing: string): Promise<void> {
   const row = replyRowId(standing);
   if (isPhone(page)) {
@@ -793,9 +737,6 @@ async function openOnPlaced(page: Page, standing: string): Promise<void> {
   ).toBeAttached({ timeout: 60_000 });
 }
 
-/** Presses `target`'s row from the item the column shows: beside the list, on its row; on a phone,
- *  where Back to the Inbox list would take the column and its document away, by the reading
- *  view's step to its one neighbour. */
 async function stepTo(page: Page, target: OpenTarget): Promise<OpenEvidence> {
   if (!isPhone(page)) return openRow(page, target);
   const strip = readingView(page).locator("[data-inbox-reading-bar]");
@@ -1106,9 +1047,6 @@ test("a picture from another website at the top of a body, answered after the bo
   expectCounted(judged, "root", "the open of the external picture");
 });
 
-/** Where the body `body` and the element `moved` below it stand now: the body's height, the
- *  element's top under the top of the column's view, the height of that view, whether the record
- *  reads the element in view, and the record's number for it. */
 function standing(page: Page, body: string, moved: string) {
   return page.evaluate(
     ({ body, moved }) => {
@@ -1134,7 +1072,6 @@ function standing(page: Page, body: string, moved: string) {
   );
 }
 
-/** One element an open's mark credits (`moved_into_view`), its times in ms from the press. */
 interface CreditedMove {
   readonly id: string;
   readonly entered_ms: number;
@@ -1142,15 +1079,6 @@ interface CreditedMove {
   readonly render_ms: number;
 }
 
-/**
- * Holds the open to a native end that credits `moved`, an element Chromium painted only out of
- * view and the page's own layout then moved into view: no entry of it was painted in view, the end
- * rule over the record credits it from the frame its entering record falls in, its own end is that
- * frame's presentation, and the mark names it in `moved_into_view` (`expectElementEnd` checks that
- * credit against the record read without the rule). With the record's frames and entering records
- * withheld from the rule, the same open is a missing observation that names `moved` painted out of
- * view.
- */
 function expectCreditedMove(
   evidence: OpenEvidence,
   judged: Judgement,
@@ -1195,7 +1123,6 @@ function expectCreditedMove(
   ).toHaveProperty("missing");
 }
 
-/** The computed visibility of the element `selector` matches in the Inbox's pane. */
 function visibilityIn(page: Page, selector: string): Promise<string> {
   return inboxPane(page)
     .locator(selector)
@@ -1203,8 +1130,6 @@ function visibilityIn(page: Page, selector: string): Promise<string> {
     .evaluate((element) => getComputedStyle(element).visibility);
 }
 
-/** Waits until the element `selector` matches was first painted, after its latest insertion,
- *  with an empty intersection: out of view, so Chromium makes no later entry for it as it stands. */
 async function expectPaintedOutOfView(page: Page, selector: string, what: string): Promise<void> {
   await expect
     .poll(async () => (await firstPaints(page, selector)).outOfView, {
@@ -1384,26 +1309,16 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
   expectCreditedMove(opened, judged, before.element, "the open of the diagram's thread");
 });
 
-/** Marks thread `root` read for alice through its reply `reply`, so its open starts at the reply
- *  after it. */
 async function readUpTo(root: string, reply: string): Promise<void> {
   await sql(
     `update user_threads set read_through = (select created_at from comments where id = ${sqlLiteral(reply)}::uuid) where login = 'alice' and thread_id = ${sqlLiteral(root)}::uuid`
   );
 }
 
-/** The most a box's top may stand from its line in a frame and still be on it: a scroll offset
- *  the browser rounds to the device's pixels. */
 const LINE_TOLERANCE_PX = 0.5;
 
-/** The frames holding the picture drawn that a watch of the opening's line reads before it stops,
- *  so a move the load starts a frame or more late is read too. */
 const FRAMES_AFTER_PICTURE = 5;
 
-/** One frame of an open under a picture still loading (`watchOpeningLine`): the tops of the turn
- *  the thread opened at and of the watched reply under the top of the column's view, whether the
- *  record reads that reply in view, each element of the column that stood out of its view when
- *  the watch began and stands in it now, and whether the picture is drawn. */
 interface LineFrame {
   readonly at: number;
   readonly turn: number;
@@ -1413,12 +1328,6 @@ interface LineFrame {
   readonly drawn: boolean;
 }
 
-/**
- * Starts reading, at every frame, where turn `turn`, reply `reply` and picture `picture` stand in
- * the column (`LineFrame`), against every element of the column with an Element Timing tag that the
- * record reads out of view as it starts. Answers the frame read as it starts, and the stop, which
- * waits until `FRAMES_AFTER_PICTURE` frames have held the picture drawn and answers every frame.
- */
 async function watchOpeningLine(
   page: Page,
   turn: string,
@@ -1459,9 +1368,6 @@ async function watchOpeningLine(
         frames.push(readAt(performance.now()));
         if (!stopped) requestAnimationFrame(sample);
       };
-      // The opening hold answers a growth it first sees in a size callback, which runs after this
-      // frame's animation callbacks and before its paint: a size callback made after the hold's
-      // reads the frame again, so each frame holds the place the frame painted.
       const sizes = new ResizeObserver(() => {
         const last = frames.length - 1;
         if (last >= 0) frames[last] = readAt(frames[last].at);
@@ -1493,9 +1399,6 @@ async function watchOpeningLine(
   };
 }
 
-/** Where picture `picture` stands in the column now: whether it has loaded, its height, whether
- *  its box lies in the column's view by the opening hold's own test (`drawsBefore`), and whether
- *  an element with an Element Timing tag before it, and not around it, is in view. */
 function pictureStanding(page: Page, picture: string) {
   return page.evaluate((picture) => {
     const state = window.__completion;
@@ -1522,9 +1425,6 @@ function pictureStanding(page: Page, picture: string) {
   }, picture);
 }
 
-/** Holds every frame of `frames` to the reader's place: no element of the column that stood out
- *  of its view when the watch began stands in it, and the turn the thread opened at stands on the
- *  line it stood on then. */
 function expectPlaceKept(frames: readonly LineFrame[], what: string): void {
   const [first] = frames;
   expect(first, `cannot decide: ${what}: no frame was read`).toBeDefined();
@@ -1540,9 +1440,6 @@ function expectPlaceKept(frames: readonly LineFrame[], what: string): void {
   ).toEqual([]);
 }
 
-/** Holds the open to an end at the paint of what was in view at completion, crediting nothing: an
- *  element end the end rule over the record bears out, no missed paint, no element the mark names
- *  as moved into view, and none the end rule credits. */
 function expectNoCredit(evidence: OpenEvidence, what: string): void {
   const judged = expectElementEnd(evidence, what);
   expect(judged.renderSource, `${what}: what timed the mark`).toBe("element");
@@ -1718,9 +1615,6 @@ test("a picture that loads in view above a turn the column cannot scroll to its 
   expectNoCredit(opened, "the open under the picture in view");
 });
 
-/** Records, from the page's first script on, each read mark the page sends for thread `root`
- *  (`PUT /api/v1/me/threads/{root}/read`): when it called `fetch` for it. Answers the reader of
- *  those times. */
 async function watchReadMarks(page: Page, root: string): Promise<() => Promise<number[]>> {
   await page.addInitScript((path) => {
     const sent: number[] = [];
@@ -1738,9 +1632,6 @@ async function watchReadMarks(page: Page, root: string): Promise<() => Promise<n
   return () => page.evaluate(() => [...(Reflect.get(window, "__readMarks") as number[])]);
 }
 
-/** How much earlier than its paint's `renderTime` a read mark's dwell can start: Chromium
- *  presents a frame after the intersection record whose callback starts the dwell (fact 7), and
- *  the dwell's observer reports a frame or two after the paint it reads. */
 const DWELL_LEAD_MS = (2 * 1000) / 60;
 
 // SLOW(>=2s): a thread whose read long reply stays raw while the parse worker's chunk is held, above its unread newest reply, through that reply's read dwell.
@@ -1816,24 +1707,17 @@ test("a newest reply under a body still parsing is marked read only once it was 
   ).toBeGreaterThanOrEqual(DWELL_MS - DWELL_LEAD_MS);
 });
 
-/** One frame of a thread, read in a frame callback before that frame paints: how many of its
- *  blocks are still to settle, and each watched part's computed visibility, null while it is not
- *  drawn. */
 interface ShownFrame {
   readonly at: number;
   readonly unsettled: number;
   readonly parts: Readonly<Record<string, string | null>>;
 }
 
-/** What `watchShown` saw from its start to its stop: every frame, and each write that left an
- *  element of the thread with an inline `visibility: hidden`. */
 interface ShownWatch {
   readonly frames: readonly ShownFrame[];
   readonly hides: readonly { readonly at: number; readonly element: string }[];
 }
 
-/** Starts reading thread `thread` and each of `parts` at every frame (`ShownFrame`), and every
- *  write of a style in the column, until the stop it answers, which answers what it saw. */
 async function watchShown(
   page: Page,
   thread: string,
@@ -1898,7 +1782,6 @@ test("a reply under a diagram still drawing, and the words after each diagram, s
     ["```mermaid", "graph TD", `  ${name}1[${name} starts] --> ${name}2[${name} ends]`, "```"].join(
       "\n"
     );
-  // Two replies, all read: the thread folds a read reply older than its two newest.
   const thread = await seedThread(issue, "The root above two diagrams.", [
     { body: `Words before diagram A.\n\n${diagram("A")}\n\nWords after diagram A.`, by: "other" },
     { body: "Bob's reply, which an edit gives a diagram.", by: "bob" },
@@ -2003,8 +1886,6 @@ test("a body shown as plain text by the fallback ends on its fallback element's 
   await awaitListed([thread.root, other.root]);
   const reply = thread.replies[0];
   await readyPage(page);
-  // A tree of a node no schema knows, as a reading by a newer server would carry, so the painter
-  // writes the reply's text as literal words (`useRenderedMarkdown`'s `showSource`).
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -2062,8 +1943,6 @@ test("an option row whose text completes after its first paint ends on its rebui
   await leaveRow(page, target.row);
   const from = await aim(page, target);
   await selectRow(page, target.row);
-  // With the engine held, an option's label has nothing formatted to show: its box is drawn with
-  // the label still parsing, or with no words at all, and so first painted with none of its own.
   const firstBoxes = await page.waitForFunction(
     ({ option, scope }) => {
       const boxes = [...document.querySelectorAll(`${scope} ${option}`)];
@@ -2114,8 +1993,6 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   await awaitListed([cited.root, citing.root]);
   await readyPage(page);
   const engine = await holdMarkdownEngine(page);
-  // Registered before the page loads: the column can select the cited thread by itself and read
-  // it then.
   const citedRead = page.waitForResponse(
     (response) => new URL(response.url()).pathname === `/api/v1/comments/${cited.root}`
   );
@@ -2193,7 +2070,6 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   expectNameAtFirstPaint(opened, "the last slice's paragraph");
 });
 
-/** Whether turn `turn`'s code block scrolls sideways at all. */
 function codeOverflows(page: Page, turn: string): Promise<boolean | null> {
   return page.evaluate((turn) => {
     const code = document.querySelector(`${turn} pre`);
@@ -2201,10 +2077,6 @@ function codeOverflows(page: Page, turn: string): Promise<boolean | null> {
   }, turn);
 }
 
-/** Holds the cells, and the elements inside them, that stood wholly outside their table's
- *  scrollport at the mark, read in the mark's own call because the table's later layout can move
- *  a cell across that edge, out of the open's count: none of them is among the elements in view
- *  at the mark, and none has an entry painted in view. */
 function expectCellsNotCounted(evidence: OpenEvidence, what: string): void {
   const outside = evidence.mark?.decision?.sidewaysOut ?? [];
   expect(
@@ -2257,8 +2129,6 @@ test("table cells outside their table's sideways scroller at scroll 0, and their
   );
   const judged = expectElementEnd(opened, "the open of A");
   expectCellsNotCounted(opened, "cells right of the scroller at scroll 0");
-  // The code block wraps inside the document's editor, which a placed thread stands in; in the
-  // early stage, before placement, it scrolls sideways, so it is read once placed.
   const placed = `[data-dispatch-thread-anchor] ${turnOf(a.root)}`;
   await expect(inboxPane(page).locator(placed)).toBeVisible();
   expect(
@@ -2295,8 +2165,6 @@ test("a code block in a thread with no document, scrolled sideways while the ope
   const from = await aim(page, target);
   await selectRow(page, target.row);
   const pane = inboxPane(page);
-  // The reply's byline stands naming, in view, so the open waits while the reader scrolls the
-  // code block sideways.
   await expect(
     pane.locator(`${reply} [data-agent-name][data-inbox-open-naming]`),
     "cannot decide: the byline never stood unsettled"
@@ -2325,9 +2193,6 @@ test("a code block in a thread with no document, scrolled sideways while the ope
   ).toEqual([true]);
 });
 
-/** One frame of a decision reply's body across a reopen: whether the body element the reader had
- *  before B was pressed stands there, whether the reply's body holds no block or is gone, and its
- *  table's sideways offset and how far that table can scroll, null with no table. */
 interface ReplyFrame {
   readonly at: number;
   readonly kept: boolean;
@@ -2335,19 +2200,14 @@ interface ReplyFrame {
   readonly table: { readonly scrollLeft: number; readonly reach: number } | null;
 }
 
-/** The reply `reply`'s Markdown body. */
 function replyBody(reply: string): string {
   return `[data-inbox-ask-reply="${reply}"] .dispatch-markdown`;
 }
 
-/** The option inputs of decision `ask`'s card. */
 function optionInputs(ask: string): string {
   return `:is([data-inbox-decision-footer="${ask}"], [data-ask-card="${ask}"]) :is(input[type="radio"], input[type="checkbox"])`;
 }
 
-/** Records decision `ask`'s card, its option inputs and their rows, and the body of its reply
- *  `reply` with that body's text holders, then samples the reply's body (`ReplyFrame`) at every
- *  frame until the read it answers. */
 async function watchDecisionReply(
   page: Page,
   ask: string,
@@ -2399,9 +2259,6 @@ async function watchDecisionReply(
     });
 }
 
-/** What `watchDecisionReply` recorded that still stands: the card, the option inputs in their
- *  order, their rows and the reply's body element; and the reply's body's text holders now, each
- *  with whether the reader had it before B was pressed and the identifier it carries. */
 function keptAfterReopen(page: Page, ask: string, reply: string) {
   return page.evaluate(
     ({ body, inputs }) => {
@@ -2434,15 +2291,6 @@ function keptAfterReopen(page: Page, ask: string, reply: string) {
   );
 }
 
-/** Opens decision A, then B, then A again, both blocks of one document, A's ask carrying a reply
- *  whose body holds `table` of more than `fewestNodes` nodes, which the reader scrolls sideways
- *  before B is pressed. A decision's footer stays mounted across a change of selection, so the
- *  reopen takes item 5's swap: the card and its option rows keep their elements, the reply's body
- *  element stays and holds blocks in every frame, and its text holders are new elements tagged
- *  for the new selection. The table holds the reader's offset in every frame of the reopen in
- *  which it can scroll that far, and in the last, and its cells outside its scrollport at the
- *  reopen's mark are not in view and not counted (`expectCellsNotCounted`). Answers the reopen's
- *  judgement. */
 async function reopenDecisionTable(
   page: Page,
   table: string,
@@ -2569,8 +2417,6 @@ test("a table of more than one batch of nodes in a reply on a decision's ask, sc
   expectCounted(judged, "table", "the reopen of decision A");
 });
 
-/** Opens A, then B, then A again, both anchored in one spec, A's root holding only a diagram, with
- *  `between` run once the first open has drawn the diagram; answers the two opens of A. */
 async function openDiagramTwice(
   page: Page,
   between: (turn: string) => Promise<void>
@@ -2582,8 +2428,6 @@ async function openDiagramTwice(
   await awaitListed([a.root, b.root]);
   await readyPage(page);
   await openInbox(page);
-  // The root's body, not the drawn diagram: a first open whose drawing lands after completion
-  // ends on the source `pre` the painter tags, and the byline stands outside the body.
   const target = threadTarget(a.root, {
     kinds: { diagram: `${turnOf(a.root)} [data-inbox-open-body]` },
   });
@@ -2685,9 +2529,6 @@ test("a scroll by the reader before completion gives a missing observation carry
     `${turnOf(thread.replies[0])} [data-agent-name][data-inbox-open-naming]`
   );
   await expect(naming, "cannot decide: the byline never stood unsettled").toHaveCount(1);
-  // Every paragraph of the long reply's body, those below the fold too, has its entry before the
-  // wheel, so what the wheel brings into view was painted out of view. The byline's own `p` is
-  // no timed element, so the body is named.
   await page.waitForFunction(
     (selector) => {
       const state = window.__completion;
@@ -2708,8 +2549,6 @@ test("a scroll by the reader before completion gives a missing observation carry
     `${turnOf(thread.replies[1])} [data-inbox-open-body] p`,
     { timeout: 15_000 }
   );
-  // The wheel moves the column by less than the held byline stands below the column's top, so
-  // the byline keeps the open waiting, in view, across the scroll.
   const room = await naming.evaluate((byline) => {
     const column = document.querySelector("[data-inbox-pane-scroller]");
     if (column === null) throw new Error("the column is not drawn");
@@ -2741,15 +2580,9 @@ test("a scroll by the reader before completion gives a missing observation carry
   expectReaderScroll(opened);
 });
 
-/** Holds an open the reader scrolled before completion to a missing observation that says so: a
- *  frame estimate whose missed-paint record carries the reader's scroll at the time of the wheel
- *  and a lower bound within the open, and whose elements in view lack a valid entry because each
- *  was painted out of view before the reader brought it in. */
 function expectReaderScroll(evidence: OpenEvidence): void {
   const judged = judge(evidence);
   expect(judged.renderSource, "the open's mark is a frame estimate").toBe("frame_bound");
-  // The mark's context is the app's own (`TimingMarkContexts`), which carries `missed_paint` in
-  // this shape on a frame estimate where Element Timing is supported.
   const missed = judged.missedPaint as InboxOpenMissedPaint | null;
   const wheel = evidence.inputs.find((input) => input.type === "wheel");
   const pressToMark = Number(evidence.mark?.context.press_to_mark_ms ?? Number.NaN);
@@ -2786,9 +2619,6 @@ function expectReaderScroll(evidence: OpenEvidence): void {
   ]);
 }
 
-/** Where the element `selector` matches stands against the reading column's view: its top and
- *  bottom in px under the view's top, the view's height, and how far the column can still scroll
- *  down. */
 function placeInColumn(page: Page, selector: string) {
   return page.evaluate((selector) => {
     const column = document.querySelector("[data-inbox-pane-scroller]");
@@ -2807,8 +2637,6 @@ function placeInColumn(page: Page, selector: string) {
   }, selector);
 }
 
-/** Of the elements `selector` matches, how many there are, how many have no entry painted after
- *  their latest insertion, and how many first painted so with an empty intersection. */
 function firstPaints(page: Page, selector: string) {
   return page.evaluate((selector) => {
     const state = window.__completion;
@@ -2831,8 +2659,6 @@ function firstPaints(page: Page, selector: string) {
   }, selector);
 }
 
-/** Whether a byline inside `scope` whose session the registry has not settled stands in view,
- *  which holds an open of `scope` from completing. */
 function namingInView(page: Page, scope: string): Promise<boolean> {
   return page.evaluate(
     (scope) =>
@@ -2868,15 +2694,11 @@ test("Escape from a question's More actions menu, its split button wheeled out o
   );
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await awaitListed([other.root]);
-  // Newest first stands the answer form, and the split button in it, above the ask's thread,
-  // whose replies give the column room to scroll the split button out above its view.
   await page.addInitScript(
     (key) => localStorage.setItem(key, "newest"),
     userPreferenceStorageKey("alice", "inbox.thread-order")
   );
   await readyPage(page);
-  // Every byline of the session stays unsettled, so the newer reply's, in view from the press
-  // through Escape, holds the open until the registry answers.
   const registry = await holdRegistry(page, OTHER_SESSION.session_id);
   await openInbox(page);
   const target = askTarget(ask.id);
@@ -2915,10 +2737,6 @@ test("Escape from a question's More actions menu, its split button wheeled out o
     drawn.reply.top,
     "cannot decide: the ask's thread does not stand under its answer form, so it is not newest first"
   ).toBeGreaterThan(drawn.split.bottom);
-  // Every timed holder of the older reply's body has its entry before the wheel, so those painted
-  // below the fold, which stand in view once the chevron is back, have no valid entry: the open is
-  // a missing observation, whose record names the reader's latest scroll that brought them into
-  // view.
   const olderHolders = `${card} [data-inbox-ask-reply="${older.id}"] .dispatch-markdown [elementtiming]`;
   await expect
     .poll(() => firstPaints(page, olderHolders), {
@@ -2942,8 +2760,6 @@ test("Escape from a question's More actions menu, its split button wheeled out o
     shown.room,
     `cannot decide: the column cannot scroll the split button ${delta} px up, out of its view`
   ).toBeGreaterThanOrEqual(delta);
-  // The wheel turns in the column's bottom right corner, off its scrollbar and away from the menu,
-  // which hangs under the split button.
   const wheelAt = await page.evaluate(() => {
     const column = document.querySelector("[data-inbox-pane-scroller]");
     if (column === null) throw new Error("the column is not drawn");
@@ -3015,8 +2831,6 @@ test("Escape from a question's More actions menu, its split button wheeled out o
     judged.renderSource,
     "cannot decide: the open ended at an element's paint, so its mark holds no missed-paint record that could name the scroll that brought the chevron back"
   ).toBe("frame_bound");
-  // The mark's context is the app's own, which carries `missed_paint` in this shape on a frame
-  // estimate where Element Timing is supported.
   const missed = judged.missedPaint as InboxOpenMissedPaint | null;
   const press = judged.press ?? Number.NaN;
   const wheelMs = (wheel?.at ?? Number.NaN) - press;
@@ -3035,11 +2849,8 @@ test("Escape from a question's More actions menu, its split button wheeled out o
   ).toBeLessThan(escapeMs);
 });
 
-/** How long a row holds a decision's readiness read from its press: past the open's target and
- *  the early form's grace, so a clock started again at its answer would read the hold short. */
 const READINESS_HOLD_MS = 500;
 
-/** The early form of a decision, drawn from its readiness before its document is read. */
 const EARLY_DECISION = '[data-inbox-pane-early] section[aria-label="Decision"]';
 
 // SLOW(>=2s): a decision whose readiness read is held 500 ms from its press, and whose document read is held until its mark.
@@ -3065,8 +2876,6 @@ test("a decision whose readiness read is held past the open's target is timed fr
   await awaitListed([other.root]);
   await readyPage(page);
   const readiness = await holdGets(page, isReadinessRead);
-  // With its document unread the open can complete only on the form its readiness draws, never on
-  // the block its document places while that read is held.
   const documentRead = await holdGets(
     page,
     (url) => url.pathname === `/api/v1/artifacts/${created.artifact.id}`
@@ -3124,8 +2933,6 @@ test("a decision whose readiness read is held past the open's target is timed fr
   }
 });
 
-/** An issue thread whose own read (`GET /api/v1/comments/{id}`) a row answers, another thread the
- *  page opens at, and a third a later press opens, all listed. */
 async function seedOwnRead(): Promise<{
   next: SeededThread;
   other: SeededThread;
@@ -3143,7 +2950,6 @@ async function seedOwnRead(): Promise<{
   return { next, other, thread };
 }
 
-/** Whether `url` is thread `root`'s own read. */
 function ownReadOf(root: string): (url: URL) => boolean {
   return (url) => url.pathname === `/api/v1/comments/${root}`;
 }
@@ -3329,8 +3135,6 @@ test("a decision's Reply row pressed while a document in the column holds its as
   await awaitListed([answered, other.root]);
   await readyPage(page);
   const askPath = `/api/v1/asks/${answered}`;
-  // Only a read of several records that carries the answered decision's ask is held, so the rest
-  // of the page's gathered reads go on.
   const gathered = await holdGets(
     page,
     (url) =>
@@ -3364,11 +3168,6 @@ test("a decision's Reply row pressed while a document in the column holds its as
   }
 });
 
-/** The seed guard (c)'s script reads: an issue thread G whose root holds a ten-column table that
- *  overflows the column at 1280 px, a body drawn in slices, a code block, a Mermaid diagram and a
- *  snippet's link, answered by a session the registry names late, whose reply holds a diagram
- *  above a diagram the renderer refuses, and by bob, and a plain thread H, every write at a fixed
- *  time so each run draws the same dates. */
 interface GuardSeed {
   readonly g: string;
   readonly h: string;
@@ -3391,8 +3190,6 @@ async function seedGuard(): Promise<GuardSeed> {
       MERMAID,
       link,
     ].join("\n\n"),
-    // Two replies: the writes' fixed times stand before alice's read mark, so both are read, and
-    // the thread folds a read reply older than its two newest.
     [
       {
         body: [
@@ -3401,7 +3198,6 @@ async function seedGuard(): Promise<GuardSeed> {
             "\n"
           ),
           "Words after the reviewer's diagram.",
-          // A source of no diagram type Mermaid knows, which its renderer refuses.
           ["```mermaid", "no-such-diagram-type", "  A --> B", "```"].join("\n"),
           "Words after the refused diagram.",
         ].join("\n\n"),
@@ -3418,9 +3214,6 @@ async function seedGuard(): Promise<GuardSeed> {
   return { bob: g.replies[1], bobWords, g: g.root, h: h.root, reviewer: g.replies[0] };
 }
 
-/** One run of guard (c)'s script in a context of its own: armed, with RUM configured so the press
- *  is timed; unarmed, with none, so no press is timed at all, while the Inbox scope and its
- *  selection generations stand as in the armed run. Answers its checkpoints and what it timed. */
 async function guardRun(
   browser: Browser,
   seed: GuardSeed,
@@ -3448,8 +3241,6 @@ async function guardRun(
       await nextFrames(page);
       checkpoints.push(await checkpoint(page, name));
     };
-    // The address selects H, so every run makes the same changes of selection, and so mints the
-    // same generations, whichever row the column would pick by itself.
     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(replyRowId(seed.h))}`);
     await expect(pane.locator(`[data-inbox-thread="${seed.h}"]`)).toBeVisible({ timeout: 60_000 });
     await selectRow(page, replyRowId(seed.g));
@@ -3464,8 +3255,6 @@ async function guardRun(
       "cannot decide: the reviewer's byline never stood unsettled, holding the open"
     ).toHaveCount(1);
     await take("the sliced body complete");
-    // The diagrams draw, and the renderer refuses one, while the reviewer's byline still holds
-    // the open.
     await page.evaluate(() => window.__releaseMermaid?.());
     await expect(g.locator(`${turnOf(seed.reviewer)} [role="status"]`)).toContainText(
       "Unable to render Mermaid diagram"
@@ -3494,9 +3283,6 @@ async function guardRun(
     socket.withdrawSnippets();
     await expect(g.locator("figure[data-github-snippet]")).toHaveCount(0);
     await take("the snippet withdrawn");
-    // The ten-column table overflows the column at 1280 px and fits it at 2400 px: the scroller's
-    // watcher names it, then gives its name back. An Inbox body wraps a code block's long line,
-    // so no code block scrolls sideways there.
     const narrow = g.locator(`${turnOf(seed.g)} [data-inbox-open-body] table`).first();
     await expect(
       narrow,

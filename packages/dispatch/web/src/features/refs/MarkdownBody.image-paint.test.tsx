@@ -15,10 +15,8 @@ import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 
-/** The identifier prefix of a result selected under no Inbox list (generation "0"). */
 const PREFIX = inboxOpenPrefix("0", "thread-1");
 
-/** The page a picture's same-origin bytes route resolves against, until the returned restore. */
 function onDispatchPage(): () => void {
   const page = window as unknown as HappyDOMWindow;
   const originalURL = location.href;
@@ -112,7 +110,6 @@ for (const preservePaintedNodes of [false, true]) {
       expect(watch.retagged()).toEqual([]);
       watch.stop();
       expect(body.querySelectorAll("img").length).toBe(1);
-      // A preserving paint keeps the picture's placeholder, and with it the picture.
       expect(body.querySelector("img") === image).toBe(preservePaintedNodes);
       expect(body.querySelector("img")?.getAttribute("elementtiming")).toBe(identifier as string);
     } finally {

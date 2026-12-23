@@ -1,30 +1,7 @@
 #!/usr/bin/env bash
-# One Job of the thread comparison's launch (inbox-open-press.md, "The two-build rule"), run by
-# inbox-thread-parity-launch.sh at the repository root of a build Job's checkout:
-#
-#   DISPATCH_E2E_THREAD_BASE=<40-hex commit> \
-#     packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job <j> --jobs <n> \
-#     --rounds <r> [--pairs <p>] [--out <dir>]
-#
-# DISPATCH_E2E_THREAD_BASE names build B's commit, the frozen base the run's refs name.
-# It builds that base, and this checkout's web app three times, each stamped with the
-# checkout's commit as a production build is: as it is (the candidate), with the full-frame delay
-# control's hook turned on, and with the seeded positive control's hook turned on
-# (web/vite.config.ts, web/src/lib/e2e-delay.ts). It records each bundle's digest, each hook's
-# commit, sources and settings, and the hook's marker strings each bundle holds in builds.json,
-# stores it as job-<j>/builds.json in the launch's store (`rt-store`, legion-remote-test.sh
-# --store-key), and stops if the candidate's bundle holds a marker. <p> overrides every
-# pairing's pair count for a smoke launch. It then runs the blocks
-# `inbox-thread-parity-judge.ts --plan` gives Job <j>, each with A's web dist set to its arm's
-# build. Before each block it stores the block's started.json, and after it the block's
-# pairs.json, both under job-<j>/<block>/. After the last block, in a Job that
-# timing-job-launch.sh launched, it writes the Job's placement (timing-placement.sh) into
-# builds.json, stores builds.json again and copies it to <dir>/builds.json, the record that the
-# launch names (--record builds.json).
-# It exits 64, before it builds anything, when an argument or DISPATCH_E2E_THREAD_BASE is missing
-# or malformed; 3 when a build, its record or a block's started.json fails, at once, so the
-# blocks it did not start are the judge's to name; and 1, after every block, when a block's rows
-# or its pairs.json store failed or the placement was not written, stored and copied.
+
+
+
 set -uo pipefail
 
 job="" jobs="" rounds="" pairs="" out=/work/out
@@ -53,11 +30,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 3
 judge=e2e/acceptance/inbox-thread-parity-judge.ts
 config=packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
 ref=$(git rev-parse HEAD) || exit 3
-# The frozen base's and this tree's web bundles are built here, and have run out of node's
-# default heap in a build Job; a larger heap changes no output.
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=6144"
-# A build Job's /work is root's, and the command writes only in the test user's directories
-# (legion-remote-test.md, "Root and the test user"): its temporary directory holds the builds.
 work=${TMPDIR:-/work/tmp}/thread-parity
 mkdir -p "$work" || exit 3
 
@@ -88,12 +61,10 @@ for build in candidate delay positive; do
     exit 3
 done
 
-# A bundle's digest: the sha256 of its files' `sha256sum` lines, sorted by path.
 digest() {
   (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1
 }
 markers=$(bun "$judge" --markers) || exit 3
-# The hook's marker strings a bundle holds, as a JSON list.
 found() {
   local marker
   for marker in $markers; do
@@ -147,14 +118,9 @@ while read -r arm pairing first round runs rows offset; do
     delay-control) dist="$work/dist-delay" ;;
     positive-control) dist="$work/dist-positive" ;;
   esac
-  # The rows' titles hold no space or `|`, which `bun run` would hand on to its shell unquoted:
-  # `equal-delivery` names the selected-conversation row and every reply-pair row of the file.
   grep=equal-delivery
   [[ $rows == all ]] || grep=frozen.oracle
   rm -rf web/dist && cp -a "$dist" web/dist || exit 3
-  # The block's start is on record before it runs, so a block whose pairs.json is lost below is
-  # told apart from one that never ran. Playwright empties the block's own output directory when
-  # the run starts, so the marker is written beside it.
   mark="$out/job-$job/started-$name"
   mkdir -p "$mark" &&
     bun "$judge" --started "$mark" --job "$job" --block "$arm $pairing $first $round $runs $rows $offset" ||

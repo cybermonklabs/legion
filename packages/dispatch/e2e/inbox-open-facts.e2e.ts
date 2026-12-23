@@ -60,19 +60,12 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 test.describe.configure({ retries: 0 });
-// The rows other than the fifth fact's read no server, so the page's context stays signed out;
-// the fifth fact's open signed-in contexts of their own.
 test.use({ signedIn: false });
 
-/** The longest a row waits for an entry it expects. Chromium reports a paint within a few frames,
- *  so the bound only ends a row whose entry never comes. */
 const ENTRY_WAIT_MS = 5_000;
 
-/** The origin each row's page is answered from, by a route, so no request leaves the browser. */
 const FACT_ORIGIN = "http://inbox-open-facts.test";
 
-/** The fields of a `PerformanceElementTiming` entry, which TypeScript's DOM library does not
- *  declare. `paintTime` and `presentationTime` exist only in a Chromium that has them. */
 interface ElementTimingEntry extends PerformanceEntry {
   readonly element: Element | null;
   readonly identifier: string;
@@ -82,7 +75,6 @@ interface ElementTimingEntry extends PerformanceEntry {
   readonly renderTime: number;
 }
 
-/** A rectangle in the window's coordinates. */
 interface Box {
   readonly bottom: number;
   readonly height: number;
@@ -92,11 +84,9 @@ interface Box {
   readonly width: number;
 }
 
-/** One element entry as the page received it. */
 interface Paint {
   readonly connected: boolean | null;
   readonly deliveredAt: number;
-  /** The entry's element as `describe` names it, or null where the entry holds none. */
   readonly element: string | null;
   readonly identifier: string;
   readonly intersectionRect: Box;
@@ -106,7 +96,6 @@ interface Paint {
   readonly startTime: number;
 }
 
-/** One `childList` record of the stage's MutationObserver, under the step that made it. */
 interface Insertion {
   readonly added: string[];
   readonly removed: string[];
@@ -114,29 +103,20 @@ interface Insertion {
   readonly target: string;
 }
 
-/** What `installProbe` puts on each row's page. */
 interface FactProbe {
   readonly supported: boolean;
-  /** The step the next mutation records are filed under. */
   step: string;
   box(target: Element | Range): Box;
   byId(id: string): HTMLElement;
-  /** The box a scroller or a clipping box shows its content in: its padding box. */
   clip(element: Element): Box;
   empty(paint: Paint): boolean;
-  /** `inboxOpenInView`, built in the page from its source text. */
   inView(element: Element): boolean;
   inserted(element: Element, step: string): boolean;
   insertions(): Insertion[];
   make(tag: string, identifier: string | null, text: string, className?: string): HTMLElement;
   paintedAs(identifier: string, element: Element): boolean;
   paints(identifier: string): Paint[];
-  /** Puts a tagged sentinel in view in the current task, waits for its entry, waits two frames and
-   *  does the same again; false where either entry did not come within the entry wait. Every entry
-   *  of the frame the current task's changes paint in, and of the two frames after it, has then
-   *  been delivered, so an entry still missing is one Chromium did not make. */
   settle(name: string): Promise<boolean>;
-  /** Files the observer's pending records under the current step. */
   take(): void;
 }
 
@@ -147,9 +127,7 @@ declare global {
   }
 }
 
-/** Runs in the page, so it refers to nothing outside its own body. */
 function installProbe({ inViewSource, waitMs }: { inViewSource: string; waitMs: number }): void {
-  // A copy, because a DOMRect's fields are getters, which the answer of `page.evaluate` drops.
   const toBox = (rect: DOMRectReadOnly): Box => ({
     bottom: rect.bottom,
     height: rect.height,
@@ -161,7 +139,6 @@ function installProbe({ inViewSource, waitMs }: { inViewSource: string; waitMs: 
   const describe = (node: Node): string => {
     if (!(node instanceof Element)) return node.nodeName.toLowerCase();
     const id = node.id === "" ? "" : `#${node.id}`;
-    // This runs in the page: the DOM's own read of a node already recorded, not a Playwright probe.
     const timing = node.getAttribute("elementtiming");
     return `${node.tagName.toLowerCase()}${id}${timing === null ? "" : `[elementtiming=${timing}]`}`;
   };
@@ -190,15 +167,12 @@ function installProbe({ inViewSource, waitMs }: { inViewSource: string; waitMs: 
   const stage = document.getElementById("stage");
   if (stage === null) throw new Error("the fact's page has no #stage");
   const log: { readonly record: MutationRecord; readonly step: string }[] = [];
-  // Observing from before the first insertion, as the application's watcher observes from the
-  // press, so every insertion of a tagged element has a record.
   const watcher = new MutationObserver((records) => {
     for (const record of records) log.push({ record, step: probe.step });
   });
   watcher.observe(stage, { childList: true, subtree: true });
   const paints = (identifier: string): Paint[] =>
     painted.filter((paint) => paint.identifier === identifier);
-  // Polls once a frame pair, until `holds` or the entry wait has passed.
   const until = async (holds: () => boolean): Promise<boolean> => {
     const start = performance.now();
     while (!holds()) {
@@ -221,10 +195,8 @@ function installProbe({ inViewSource, waitMs }: { inViewSource: string; waitMs: 
     element.textContent = text;
     return element;
   };
-  // Outside the observed stage, so a sentinel makes no record of the fact's own.
   const sentinel = async (identifier: string): Promise<boolean> => {
     const element = make("div", identifier, identifier);
-    // Above fact 5's stage, which covers the app's page.
     element.style.cssText =
       "position: fixed; right: 8px; bottom: 8px; z-index: 2147483647; font-size: 12px; background: #fff;";
     document.body.append(element);
@@ -290,10 +262,6 @@ function installProbe({ inViewSource, waitMs }: { inViewSource: string; waitMs: 
   window.__inboxOpenFacts = probe;
 }
 
-/** Opens a row's page, its style and its body inside the `#stage` the probe observes, and puts
- *  the probe on it before any tagged element exists. The page is a navigation of its own, as the
- *  app's document is, rather than `page.setContent`, which writes into the page's first blank
- *  document. */
 async function openFact(page: Page, fact: string, style: string, body: string): Promise<void> {
   const html = [
     "<!doctype html>",
@@ -313,8 +281,6 @@ async function openFact(page: Page, fact: string, style: string, body: string): 
   });
 }
 
-/** Writes what a row saw, with the Chromium version, to the row's output, attaches it and prints
- *  it, before the row asserts anything; answers the version for the row's messages. */
 async function report(
   testInfo: TestInfo,
   browser: Browser,
@@ -329,8 +295,6 @@ async function report(
   return chromium;
 }
 
-/** The two fails every row starts with: Chromium has no Element Timing, or a sentinel's entry did
- *  not come, so no entry the row waits for can be told from one Chromium did not make. */
 function expectDecidable(
   chromium: string,
   fact: string,
@@ -366,8 +330,6 @@ test("fact 1: an element removed and inserted again, and one moved with moveBefo
     if (facts === undefined) throw new Error("the fact probe is not on the page");
     const from = facts.byId("from");
     const to = facts.byId("to");
-    // Each move is made twice: on the tagged element itself, and on an untagged host holding a
-    // tagged body, as `moveThreadHost` (early-thread.tsx) moves a thread's host with its bodies.
     const hosted = (identifier: string, text: string): [HTMLElement, HTMLElement] => {
       const host = document.createElement("div");
       const body = facts.make("p", identifier, text);
@@ -518,8 +480,6 @@ test("fact 2: an element painted below its scroller's fold gets an entry with an
       after,
       before,
       below: belowPaints,
-      // Wholly below the scroller's view and wholly inside the window, so only the scroller's
-      // clip can empty its intersection.
       belowFoldInsideWindow:
         before.top >= view.bottom &&
         before.top >= 0 &&
@@ -594,8 +554,6 @@ test("fact 3: a text holder attached whole gets one entry that covers all its li
   browser,
   page,
 }, testInfo) => {
-  // No line-height of its own: at `normal` a line box is close to its text's own height, so an
-  // entry that covers every line of a holder comes within 2 px of the holder's box.
   await openFact(
     page,
     "fact-3",
@@ -729,16 +687,12 @@ test("fact 3: a text holder attached whole gets one entry that covers all its li
     .toBeGreaterThan(2);
 });
 
-/** How far the table's own scroller is scrolled before the table's first paint. */
 const FACT_4_SCROLL_LEFT = 600;
 
 test("fact 4: a table cell outside its table's sideways scroller gets an entry with an empty intersection or none, and the in-view rule calls it not in view", async ({
   browser,
   page,
 }, testInfo) => {
-  // The scroller shows window x 800 to 1120. Scrolled by 600, the second cell (table x 200 to 400)
-  // stands at window x 400 to 600, outside it and inside the window; the fourth (table x 600 to
-  // 800) stands at window x 800 to 1000, inside it.
   await openFact(
     page,
     "fact-4",
@@ -847,14 +801,6 @@ test("fact 4: a table cell outside its table's sideways scroller gets an entry w
     .toBe(true);
 });
 
-/** Main's byline, as `main`'s `SessionName.tsx` (a running session's mark, and its link inside a
- *  sentence), `AskHeader.tsx` (the block header's asked line, its type and colour, with
- *  `TruncatedText.tsx`'s host and `RowMarks.tsx`'s `Dot`), `ReplyQuote.tsx` (the quote's row and
- *  host) and `ThreadBody.tsx` (a turn head's line) draw it outside `NoTooltips`: each class string
- *  is copied from that source, with the theme's values written in. They are copied rather than
- *  imported because the candidate draws with the constants of `byline-classes.ts` and the
- *  theme: a main form built from those would follow any change to them, and the comparison would
- *  stay equal. */
 const MAIN_BYLINE = {
   agent: "min-w-0 [overflow-wrap:anywhere]",
   askedHost: "truncate min-w-0",
@@ -871,10 +817,6 @@ const MAIN_BYLINE = {
   turnLine: "mb-1 flex flex-wrap items-center gap-x-2 text-xs text-ink-muted-strong",
 } as const;
 
-/** The candidate's byline. Its own classes come from `byline-classes.ts` and the theme, the
- *  modules the candidate's `SessionName.tsx`, `AskHeader.tsx`, `ReplyQuote.tsx` and the turn
- *  heads draw it from, so a change there reaches this fact. Each line's own layout is as its host
- *  writes it, which those modules do not export. */
 const CANDIDATE_BYLINE = {
   agent: AGENT_SPAN_CLASS,
   askedHost: `truncate min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}`,
@@ -886,8 +828,6 @@ const CANDIDATE_BYLINE = {
   link: `${LINK_CLASS} ${INLINE_LINK_CLASS} ${BYLINE_LINK_GROUP}`,
   mark: `${MARK_CLASS} ${liveDotBg}`,
   nameBox: NAME_BOX_CLASS,
-  /** The link of a control case's no-underline form: a session's link without what a link inside
-   *  a sentence adds. */
   plainLink: LINK_CLASS,
   quoteHost: `min-w-0 truncate ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED}`,
   quoteLine: `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${secondaryButtonBorder} ${textMutedOnCanvas} gap-1`,
@@ -901,27 +841,17 @@ const CANDIDATE_BYLINE = {
 
 type BylineForm = "base" | "candidate" | "control";
 
-/** One byline line fact 5 draws, as main draws it (`base`), as the candidate draws it
- *  (`candidate`), and for the block header's line also as the candidate whose name draws no
- *  underline of its own (`control`). */
 interface BylineCase {
-  /** The words after the name: the reply quote's attribution, inside the session's root, and its
-   *  own words after the root. */
   readonly after: readonly string[];
   readonly attribution: string;
-  /** What main's drawing does at this width: cut inside the name, cut inside the words after it,
-   *  hold the whole line, or wrap the name across lines. */
   readonly cut: "name" | "tail" | "whole" | "wraps";
   readonly forms: readonly BylineForm[];
   readonly key: string;
   readonly line: "asked" | "quote" | "turn";
   readonly name: string;
-  /** The line's width, in px. */
   readonly width: number;
 }
 
-/** A name with no descender, so its underline runs unbroken (an underline skips a descender's
- *  ink), and long enough that a narrow line cuts it and a turn head wraps it. */
 const LONG_NAME = "reviewer session whose title is much more than the header has room to show";
 
 const BYLINE_CASES: readonly BylineCase[] = [
@@ -955,7 +885,6 @@ const BYLINE_CASES: readonly BylineCase[] = [
     name: LONG_NAME,
     width: 220,
   },
-  // `EditedMark` draws its words as text of their own after the quote's.
   {
     after: ["'s passage", " · edited"],
     attribution: " (for owner)",
@@ -982,9 +911,6 @@ const CUT_KEYS = BYLINE_CASES.filter(({ cut }) => cut === "name" || cut === "tai
 );
 const QUOTE_KEYS = BYLINE_CASES.filter(({ line }) => line === "quote").map(({ key }) => key);
 
-/** Each control an owner's inner text box stands in, and the box it draws there: a link's box
- *  holds its words in their own colour and underline (`SessionName.tsx`), a button's holds them
- *  plain (`ApprovalRequestReview.tsx`, `MentionComposer.tsx`). */
 const CONTROL_CASES = [
   { box: NAME_BOX_CLASS, control: "a", name: "link-inline-block" },
   { box: "block", control: "a", name: "link-block" },
@@ -993,9 +919,6 @@ const CONTROL_CASES = [
 ] as const;
 const CONTROL_WORDS = "Approve the plan and its two documents";
 
-/** The element screenshots fact 5 takes with the pointer off every row: each byline line in each
- *  of its forms, and each control's holder in its base and candidate form, and for a link in its
- *  no-underline form. A button draws no underline, so it has no such form. */
 const SHOT_IDS = [
   ...BYLINE_CASES.flatMap(({ forms, key }) => forms.map((form) => `line-${form}-${key}`)),
   ...CONTROL_CASES.flatMap(({ control, name }) =>
@@ -1005,20 +928,10 @@ const SHOT_IDS = [
   ),
 ];
 
-/** How two shots are read. A pixel differs where one of its channels differs by more than
- *  `CHANNEL_TOLERANCE` of 255, and two shots draw the same where they have one size and no more
- *  than `DIFFERING_PIXELS` pixels differ. One Chromium draws the same words at the same place
- *  identically; layout places a box to 1/64 px, which moves an edge's coverage by about 4 of 255,
- *  so the tolerance leaves room for that, and the slack for a few such edge pixels. A missing
- *  underline differs in a pixel for each column of the name, and an 8 px state mark moved by 1 px
- *  in about 16. */
 const CHANNEL_TOLERANCE = 32;
 const DIFFERING_PIXELS = 8;
-/** A pixel is ink where one of its channels differs from its shot's background by this much. */
 const INK_CONTRAST = 64;
 
-/** Opens the app's page, lays an empty stage over it so the app's style sheet draws the rows'
- *  classes in the app's own document, and puts the probe on it. */
 async function openAppStage(page: Page): Promise<void> {
   await page.goto("/");
   await page.evaluate(() => {
@@ -1037,10 +950,6 @@ async function openAppStage(page: Page): Promise<void> {
   });
 }
 
-/** Runs in the page, so it refers to nothing outside its own body: draws each byline case in each
- *  of its forms on the stage, one row under the other, waits for their paint, and measures them,
- *  each position also relative to the row's own host. Main's form takes its classes from `main`
- *  alone, the candidate's and the control's from `candidate`. */
 async function drawBylines({
   candidate,
   cases,
@@ -1077,9 +986,6 @@ async function drawBylines({
     const link = facts.make("a", null, "", own.link);
     link.setAttribute("href", "#fact5-session");
     const text = document.createTextNode(name);
-    // Main draws the name as the link's own words. The candidate draws it in a box of its own
-    // that Chromium times apart: on a line a host cuts, the name box; in a turn head, whose line
-    // wraps, an inline span with a paint layer of its own.
     let nameHolder: HTMLElement | null = null;
     if (cut) {
       nameHolder = facts.make(
@@ -1102,8 +1008,6 @@ async function drawBylines({
       link.append(text);
     }
     agent.append(mark, link);
-    // On the candidate's cut row each run of words after the name is a tail, which the host gives
-    // up before the name.
     const tails: HTMLElement[] = [];
     const follow = (parent: HTMLElement, words: readonly string[]): void => {
       if (words.length === 0) return;
@@ -1155,9 +1059,6 @@ async function drawBylines({
   await document.fonts.ready;
   const settled = await facts.settle("fact5-bylines");
 
-  // How a name's own box lays out, as its style computes it. The insets come from the Typed OM's
-  // computed value: `getComputedStyle` resolves an inset of a positioned box to its used value, so
-  // an `auto` inset can read as a length there.
   const layoutOf = (element: HTMLElement) => {
     const style = getComputedStyle(element);
     const computed = element.computedStyleMap();
@@ -1214,7 +1115,6 @@ async function drawBylines({
     const first = facts.box(letters(text, 0, 1));
     const markBox = facts.box(mark);
     const nameRects = [...whole.getClientRects()].map((rect) => inHost(rect));
-    // How much of each tail shows inside the host, which clips everything past its edge.
     const tailWidths = tails.map((tail) => {
       const box = facts.box(tail);
       return Math.max(0, Math.min(box.right, hostClip.right) - Math.max(box.left, hostClip.left));
@@ -1243,7 +1143,6 @@ async function drawBylines({
       nameStartsInHost: first.left < hostClip.right - 1,
       tailWidths,
       visibleTails: tailWidths.filter((width) => width >= 1).length,
-      // The nearer of the edges that clip the words: the host's, and a name box's own.
       wordsClipRight: Math.min(hostClip.right, boxClip?.right ?? Number.POSITIVE_INFINITY),
     };
   };
@@ -1269,9 +1168,6 @@ async function drawBylines({
   };
 }
 
-/** Runs in the page, so it refers to nothing outside its own body: the classes on the stage that
- *  no style rule names, which draw nothing, so a drawing would not be the app's; and the style
- *  sheets it could not read. */
 function unruledClasses(): { missingClasses: string[]; unreadableSheets: string[] } {
   const stage = document.getElementById("stage");
   if (stage === null) throw new Error("the app's page has no stage");
@@ -1301,7 +1197,6 @@ function unruledClasses(): { missingClasses: string[]; unreadableSheets: string[
 }
 
 // SLOW(>=2s): it signs in and loads the app's page for the app's own style sheet, and takes and
-// reads twenty-six element screenshots.
 test("fact 5: a keyed inner text box in a link or a button gets an entry of its own and draws as the base form does, and the candidate's byline lines draw as main's, in the app's own CSS", async ({
   browser,
 }, testInfo) => {
@@ -1337,7 +1232,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
           return control;
         };
         facts.step = "controls";
-        // The base form is the words drawn in the control itself, as main draws them.
         for (const [index, { box, control: tag, name: label }] of cases.entries()) {
           const baseControl = controlOf(tag, label, main.link);
           baseControl.append(words);
@@ -1365,8 +1259,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
         facts.take();
         const built = await facts.settle("fact5-controls");
 
-        // A changed key makes React delete the old box and place a new one in the control it
-        // keeps. The new box holds the same words, so it still draws as the base form does.
         const controls = [];
         for (const { box, control: tag, name: label } of cases) {
           const control = facts.byId(`fact5-${label}-candidate`).firstElementChild;
@@ -1408,7 +1300,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
     );
     const ruled = await page.evaluate(unruledClasses);
 
-    // Off every row, so no shot draws a hover.
     await page.mouse.move(1272, 712);
     const shots: Record<string, string> = {};
     const shoot = async (id: string, element: string): Promise<void> => {
@@ -1419,8 +1310,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
       shots[id] = shot.toString("base64");
     };
     for (const id of SHOT_IDS) await shoot(id, id);
-    // Each reply quote's line again with the pointer on its name, near the name's start, which
-    // every form draws inside its host.
     for (const key of QUOTE_KEYS) {
       for (const form of ["base", "candidate"] as const) {
         await page.locator(`#fact5-line-${form}-${key} a`).hover({ position: { x: 4, y: 4 } });
@@ -1510,8 +1399,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
             sizes: { a: [first.width, first.height], b: [second.width, second.height] },
           };
         };
-        // The stretches of a byline's shot, by main's boxes: the words before the state mark, the
-        // mark, the name and what follows it inside the host, and what follows the host.
         const regionsOf = (key: string): Region[] => {
           const base = geometry(`base-${key}`);
           const left = base.line.left;
@@ -1523,8 +1410,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
           ];
         };
 
-        // Where a line's ink ends inside its host, by its shot. The background is the median of
-        // the shot's top row, which stands above the words.
         const lineInk = (form: BylineForm, key: string) => {
           const drawnLine = geometry(`${form}-${key}`);
           const shot = image(`line-${form}-${key}`);
@@ -1555,11 +1440,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
           return { background, drawnLine, ink, inkRight, shot };
         };
 
-        // On a cut line, where the ink ends is the ellipsis' right edge. The underline is the row
-        // of ink under the name; the ellipsis' colour is its strongest pixel above that row, in
-        // the three quarters of its width that no glyph or underline before it reaches. Text is
-        // drawn with subpixel antialiasing, so that pixel carries colour fringes: it tells two
-        // drawings apart, not the ink's own value.
         const readCut = (form: BylineForm, key: string) => {
           const { background, drawnLine, ink, inkRight, shot } = lineInk(form, key);
           if (inkRight === null) {
@@ -1616,7 +1496,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
             background,
             ellipsisColour,
             ellipsisUnderlineInk,
-            // The ellipsis' right edge, from its host's left edge.
             inkRight: inkRight + drawnLine.line.left - drawnLine.host.left,
             underlineCoverage: coverage,
             underlineRow,
@@ -1671,8 +1550,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
                             Math.abs(value - (candidate.ellipsisColour?.[channel] ?? value))
                           )
                         ),
-                  // The candidate's ellipsis edge against main's, each from its host's left edge,
-                  // and each against its host's width.
                   gap:
                     base.inkRight === null || candidate.inkRight === null
                       ? null
@@ -1688,15 +1565,12 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
               ] as const;
             })
           ),
-          // Where each form of the wide line's ink ends inside its host, in the window's x.
           wholeInk: Object.fromEntries(
             (["base", "candidate", "control"] as const).map((form) => {
               const { drawnLine, inkRight } = lineInk(form, "asked-wide");
               return [form, inkRight === null ? null : inkRight + drawnLine.line.left] as const;
             })
           ),
-          // A wrapping name's line pieces and the words after it, against main's, each from its
-          // host's top left.
           wraps: Object.fromEntries(
             bylineCases
               .filter(({ cut }) => cut === "wraps")
@@ -1804,9 +1678,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
         `main's ${key} line draws the same with the pointer on its name, so fact 5 cannot compare a hover`
       ).toBe(false);
     }
-    // Chromium gives a clipping box its words' width rounded down to a whole pixel (a host of
-    // 624 px for 624.42 px of words), so a name that fits ends less than 1 px past the edge that
-    // clips it. Its ink then runs to the host's last pixel, where a cut's ellipsis ends short of it.
     for (const form of ["base", "candidate", "control"] as const) {
       const wide = built.bylines[`${form}-asked-wide`];
       expect(
@@ -1819,7 +1690,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
       ).toBeGreaterThanOrEqual(wide.host.right - 1);
     }
 
-    // Each row stands 40 px under the one before, so a position is compared from its own host.
     for (const { forms, key } of BYLINE_CASES) {
       const base = built.bylines[`base-${key}`];
       const candidate = built.bylines[`candidate-${key}`];
@@ -1947,9 +1817,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
         `the turn head's words after the name start at ${JSON.stringify(built.bylines["candidate-turn"].after)} from the candidate's host, at ${JSON.stringify(built.bylines["base-turn"].after)} from main's`
       )
       .toBeLessThanOrEqual(0.5);
-    // The wrapping name may be positioned, for an entry of its own, and nothing more: an inset
-    // would move its words, and a stacking order or a layer hint draws nothing these comparisons
-    // can see where nothing overlaps it, so its computed style is read instead.
     expect
       .soft(
         built.bylines["candidate-turn"].nameLayout,
@@ -2009,8 +1876,6 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
 test("fact 5 under a coarse pointer: the candidate's byline lines keep main's height and baseline where the app pads an inline link", async ({
   browser,
 }, testInfo) => {
-  // Under 1280 px with a touch screen, `styles.css` gives `.dispatch-inline-link` 6 px of block
-  // padding, which costs main's inline link no layout.
   const context = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 720, width: 1024 },
@@ -2068,22 +1933,18 @@ test("fact 5 under a coarse pointer: the candidate's byline lines keep main's he
   }
 });
 
-/** How far each list item reaches into its scroller's view from the view's bottom edge, in px:
- *  by its border box's top, or by its text's top. */
 const FOLD_CASES = [
   { by: "border", key: "border-1", reach: 1 },
   { by: "border", key: "border-3", reach: 3 },
   { by: "text", key: "text-1", reach: 1 },
 ] as const;
 
-/** How close a placed edge must stand to where it was placed: layout places a box to 1/64 px. */
 const PLACED_WITHIN_PX = 0.1;
 
 test("fact 6: a list item whose border box reaches 1 px into its scroller's view, with none of its text, gets an empty intersection, one whose text reaches in gets a non-empty one, and the in-view rule calls them out of view and in view", async ({
   browser,
   page,
 }, testInfo) => {
-  // Each case has a scroller of its own, side by side, with the text on 20 px lines.
   await openFact(
     page,
     "fact-6",
@@ -2108,7 +1969,6 @@ test("fact 6: a list item whose border box reaches 1 px into its scroller's view
         const list = facts.make("ul", null, "");
         const item = facts.make("li", `fact6-${key}`, words);
         list.append(item);
-        // Words below the item keep the scroller taller than its view, at the top.
         const below = facts.make("div", null, "");
         below.style.height = "200px";
         scroller.append(above, list, below);
@@ -2120,15 +1980,12 @@ test("fact 6: a list item whose border box reaches 1 px into its scroller's view
         range.selectNodeContents(item);
         return range;
       };
-      // Each item is placed in the task that attaches it, before its first paint, with the top of
-      // its border box or of its text `reach` px above its view's bottom edge.
       for (const { above, by, item, reach, scroller } of drawn) {
         const textOffset = by === "text" ? facts.box(textOf(item)).top - facts.box(item).top : 0;
         above.style.height = `${facts.clip(scroller).height - reach - textOffset}px`;
       }
       facts.take();
       const painted = await facts.settle("fact6-paint");
-      // Nothing moves after the items' paint, so the rule reads them as their entries saw them.
       return {
         cases: Object.fromEntries(
           drawn.map(({ item, key, scroller }) => {
@@ -2220,9 +2077,6 @@ test("fact 6: a list item whose border box reaches 1 px into its scroller's view
     .toBe(true);
 });
 
-/** The four ways the wrapping-name row draws an inline name (never an inline-block) inside a turn
- *  head whose line wraps, as `ThreadBody.tsx` and `AskThread.tsx` draw a byline: with a paint layer
- *  of its own in three ways, and with none. */
 const LAYER_CASES = [
   { name: "relative", style: "position: relative;" },
   { name: "relative-isolated", style: "position: relative; isolation: isolate;" },
@@ -2234,7 +2088,6 @@ test("a positioned inline name in a turn head whose line wraps gets an entry of 
   browser,
   page,
 }, testInfo) => {
-  // A head is as wide as a narrow turn's, so the name does not fit what is left of the line.
   await openFact(
     page,
     "wrapping-names",
@@ -2253,8 +2106,6 @@ test("a positioned inline name in a turn head whose line wraps gets an entry of 
       const facts = window.__inboxOpenFacts;
       if (facts === undefined) throw new Error("the fact probe is not on the page");
       facts.step = "build";
-      // Each head's run of words is a flex item, so a block that the words of a name with no
-      // layer of its own are credited to; it is tagged as well, to show what it is credited.
       const drawn = cases.map(({ name: label, style }, index) => {
         const head = facts.make("p", null, "", "head");
         head.style.top = `${16 + index * 72}px`;
@@ -2315,8 +2166,6 @@ test("a positioned inline name in a turn head whose line wraps gets an entry of 
     Object.keys(observed.cases).sort(),
     "the wrapping-name row did not record all four inline names"
   ).toEqual(LAYER_CASES.map(({ name }) => name).sort());
-  // A byline's wrapping name and a resolved ask's reason are positioned inline boxes
-  // (`WRAPPING_NAME_CLASS`) whose words the open times by their own entries.
   const positioned = observed.cases.relative;
   const block = positioned.blockEntries[0]?.intersectionRect ?? null;
   const covers = (outer: typeof block, inner: (typeof positioned.clientRects)[number]) =>
@@ -2339,33 +2188,21 @@ test("a positioned inline name in a turn head whose line wraps gets an entry of 
   ).toBe(false);
 });
 
-/** One frame a seventh-fact row commands, with the page's clock when the page last stood idle
- *  before it. Chromium renders a frame only when one is commanded, so every piece of that frame's
- *  rendering work (its scroll events, intersection records and paint) lies at or after `at` and
- *  before the next frame's `at`. `png` is the frame's picture where the row asked for it and the
- *  frame drew something new. */
 interface CommandedFrame {
   readonly at: number;
   readonly index: number;
   readonly png: Buffer | null;
 }
 
-/** A page whose frames run only when its row commands them. */
 interface ControlledFactPage {
   readonly frames: CommandedFrame[];
   readonly page: Page;
   close(): Promise<void>;
   frame(capture?: boolean): Promise<CommandedFrame>;
-  /** Commands a frame without reading the page's clock, for a page still navigating, which has
-   *  no clock to read; such a frame is not in `frames`. */
   pump(): Promise<void>;
-  /** Sends a wheel turn over the window point `(x, y)` and does not wait for its answer, which
-   *  can wait on a frame the row has not commanded yet. */
   wheel(x: number, y: number, deltaY: number): void;
 }
 
-/** A target of its own in `browser`, created with begin-frame control, as the thread comparison
- *  creates its pages (`inbox-thread-parity-snapshot.ts`, `controlledPaintPair`). */
 async function controlledFactPage(browser: Browser): Promise<ControlledFactPage> {
   const root = await browser.newBrowserCDPSession();
   const context = await browser.newContext({ viewport: { height: 720, width: 1280 } });
@@ -2434,10 +2271,8 @@ async function controlledFactPage(browser: Browser): Promise<ControlledFactPage>
   };
 }
 
-/** One Element Timing entry as the seventh fact's page received it. */
 interface MovePaint {
   readonly deliveredAt: number;
-  /** The entry's element by its id, else its tag name. */
   readonly element: string | null;
   readonly empty: boolean;
   readonly identifier: string;
@@ -2445,19 +2280,15 @@ interface MovePaint {
   readonly renderTime: number;
 }
 
-/** One record of the moved element's intersection with its column. */
 interface MoveCrossing {
   readonly deliveredAt: number;
   readonly intersecting: boolean;
   readonly time: number;
 }
 
-/** What `installMoveProbe` records, as the application's watcher records it: read-only. */
 interface MoveFacts {
   readonly crossings: MoveCrossing[];
   readonly entries: MovePaint[];
-  /** When each frame's animation frame callbacks ran, by the page's clock: the frames the
-   *  application's watcher samples, each run before that frame's layout and paint. */
   readonly frameSamples: number[];
   readonly loads: number[];
   readonly scrolls: number[];
@@ -2465,10 +2296,6 @@ interface MoveFacts {
   readonly wheels: number[];
 }
 
-/** Runs in the page, so it refers to nothing outside its own body. Puts the column at
- *  `scrollTop` and observes, from before the first frame, every Element Timing entry, the moved
- *  element's crossings of its column's edge, the column's scroll and wheel events and each
- *  picture's load. */
 function installMoveProbe({ scrollTop }: { scrollTop: number }): void {
   const column = document.getElementById("column");
   const moved = document.getElementById("moved");
@@ -2525,7 +2352,6 @@ function installMoveProbe({ scrollTop }: { scrollTop: number }): void {
   window.__moveFacts = facts;
 }
 
-/** The moved element's fill, which the frame's picture is searched for. */
 const MOVED_FILL = [0, 160, 0] as const;
 
 const MOVE_STYLE = [
@@ -2538,12 +2364,10 @@ const MOVE_STYLE = [
 
 const MOVED_REPLY = '<p id="moved" elementtiming="fact7-moved">The reply below</p>';
 
-/** `count` lines of code, 20 px each in the row's style. */
 function codeLines(count: number): string {
   return Array.from({ length: count }, (_, line) => `line ${line + 1} of the source`).join("\n");
 }
 
-/** A PNG of one colour, for a picture the page loads only when the row answers it. */
 function solidPng(width: number, height: number, [red, green, blue]: readonly number[]): Buffer {
   const chunk = (kind: string, data: Buffer): Buffer => {
     const head = Buffer.alloc(8);
@@ -2567,40 +2391,27 @@ function solidPng(width: number, height: number, [red, green, blue]: readonly nu
   ]);
 }
 
-/** One case of the seventh fact. */
 interface MoveCase {
-  /** The column's content, which holds `#moved`. */
   readonly body: string;
-  /** The ids of the elements the move puts into the page. */
   readonly inserted: readonly string[];
-  /** Runs the move: its page work runs in one task, right before the row commands the next
-   *  frame. `release` answers the case's held picture. */
   readonly move: (fact: ControlledFactPage, release: () => void) => Promise<void>;
   readonly name: string;
-  /** The ids of the elements whose first paint the row waits for before the move. */
   readonly painted: readonly string[];
   readonly scrollTop?: number;
   readonly style?: string;
 }
 
-/** What one case of the seventh fact saw. Frames are the commanded frames' indexes. */
 interface MoveObservation {
   readonly crossings: readonly (MoveCrossing & {
     readonly frame: number | null;
     readonly sampledFrame: number | null;
   })[];
-  /** The frame of the first record of `#moved` entering its column's view after the move, and
-   *  that record's time. */
   readonly enteredFrame: number | null;
   readonly enteredAt: number | null;
-  /** Every entry delivered after the move, with the frame its paint phase (`paintTime`), else
-   *  its presentation (`renderTime`), falls in, both by the commanded frames and by the frames
-   *  the page's animation frame callbacks sampled. */
   readonly entriesAfter: readonly (MovePaint & {
     readonly frame: number | null;
     readonly sampledFrame: number | null;
   })[];
-  /** The sampled frame the entering record falls in. */
   readonly enteredSampledFrame: number | null;
   readonly frameSamples: readonly number[];
   readonly frames: readonly {
@@ -2613,35 +2424,25 @@ interface MoveObservation {
   readonly movedAt: number;
   readonly movedBefore: readonly MovePaint[];
   readonly painted: boolean;
-  /** Frames commanded while the page navigated, before the probe was on it: a page that
-   *  navigated with no frame painted nothing before the probe. */
   readonly pumpedBeforeProbe: number;
   readonly scrollFrames: readonly (number | null)[];
-  /** The share of `#moved`'s box drawn in its fill in the picture of the frame it entered view
-   *  in; null where that frame has no picture. */
   readonly shownWhenEntered: number | null;
   readonly supported: boolean;
   readonly wheelFrames: readonly (number | null)[];
 }
 
-/** The frame `time` falls in: the last commanded frame whose `at` is at or before it. */
 function frameOf(frames: readonly CommandedFrame[], time: number): number | null {
   let found: number | null = null;
   for (const frame of frames) if (frame.at <= time) found = frame.index;
   return found;
 }
 
-/** The index of the last sampled frame whose callbacks ran at or before `time`, as a watcher
- *  sampling each frame would place it. */
 function sampledFrameOf(samples: readonly number[], time: number): number | null {
   let found: number | null = null;
   for (const [index, sample] of samples.entries()) if (sample <= time) found = index;
   return found;
 }
 
-/** The entries, of `elements` or of any element, that a watcher pairs with `#moved`'s entering
- *  record: painted (`paintTime`) in the frame it sampled last before that record, at or before the
- *  record, which Chromium takes after the frame's paint. */
 function pairedEntries(
   observed: MoveObservation,
   elements?: readonly string[]
@@ -2657,7 +2458,6 @@ function pairedEntries(
   );
 }
 
-/** The share of `box`, in the window's pixels, that `image` draws in `MOVED_FILL`. */
 function filledShare(
   image: PaintImage,
   box: { bottom: number; left: number; right: number; top: number }
@@ -2684,7 +2484,6 @@ function filledShare(
   return area === 0 ? 0 : filled / area;
 }
 
-/** Runs `moveCase` in a page of its own whose frames the row commands. */
 async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveObservation> {
   const fact = await controlledFactPage(browser);
   try {
@@ -2695,7 +2494,6 @@ async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveOb
       await held.promise;
       await route.fulfill({ body: picture, contentType: "image/png" });
     });
-    // Never answered: a picture still loading when its row ends.
     await page.route(`${FACT_ORIGIN}/fact7-held.png`, () => undefined);
     const html = [
       "<!doctype html>",
@@ -2708,8 +2506,6 @@ async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveOb
     await page.route(`${FACT_ORIGIN}/${moveCase.name}`, (route) =>
       route.fulfill({ body: html, contentType: "text/html; charset=utf-8" })
     );
-    // The document parses with no frame, so nothing paints before the probe is on the page,
-    // unless Chromium holds the navigation for a frame, which the observation counts.
     const navigated = page
       .goto(`${FACT_ORIGIN}/${moveCase.name}`, { waitUntil: "domcontentloaded" })
       .then(() => true);
@@ -2732,7 +2528,6 @@ async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveOb
     let painted = false;
     for (let frame = 0; frame < 120 && !painted; frame += 1) {
       await fact.frame();
-      // Frames run only when commanded here, so this read holds the frame just made.
       const { entries } = await readMoveFacts();
       painted = moveCase.painted.every((id) => entries.some((entry) => entry.element === id));
     }
@@ -2793,7 +2588,6 @@ async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveOb
   }
 }
 
-/** Replaces `#raw`, in one task of the page, with the element `replacement` builds. */
 function replaceRaw(fact: ControlledFactPage, replacement: "formatted" | "picture"): Promise<void> {
   return fact.page.evaluate((replacement) => {
     const raw = document.getElementById("raw");
@@ -2818,7 +2612,6 @@ function replaceRaw(fact: ControlledFactPage, replacement: "formatted" | "pictur
 
 const MOVE_CREDITED_CASES: readonly MoveCase[] = [
   {
-    // Row 12's case: a body's raw text, painted, replaced by its shorter formatted body.
     body: `<pre id="raw" elementtiming="fact7-raw">${codeLines(30)}</pre>${MOVED_REPLY}`,
     inserted: ["formatted"],
     move: (fact) => replaceRaw(fact, "formatted"),
@@ -2826,9 +2619,6 @@ const MOVE_CREDITED_CASES: readonly MoveCase[] = [
     painted: ["raw", "moved"],
   },
   {
-    // Row 13's case: a Mermaid block's code, painted, replaced by its shorter drawing as
-    // `drawBlock` (`mermaid-diagrams.ts`) builds it, the code moved into the closed disclosure
-    // whose summary takes the code's tag.
     body: `<pre id="raw" elementtiming="fact7-code">${codeLines(40)}</pre>${MOVED_REPLY}`,
     inserted: ["summary"],
     move: (fact) =>
@@ -2869,10 +2659,6 @@ const MOVE_CONTROL_CASES: readonly MoveCase[] = [
     painted: ["raw", "moved"],
   },
   {
-    // A picture's reference words, one line, replaced by its picture before its load: the
-    // picture lays out 0 × 0 and makes no entry until it loads.
-    // The reply stands 10 px below the column's view, not on its edge, which an intersection
-    // observer counts as intersecting.
     body: `<div style="height: 290px"></div><pre id="raw" elementtiming="fact7-words">The picture's caption</pre>${MOVED_REPLY}`,
     inserted: ["picture"],
     move: (fact) => replaceRaw(fact, "picture"),
@@ -2890,8 +2676,6 @@ const MOVE_CONTROL_CASES: readonly MoveCase[] = [
   },
 ];
 
-/** The two fails every case starts with, after the row's own `expectDecidable`'s: the page did
- *  not paint what the case needs before the move, or the move did not bring `#moved` into view. */
 function expectMovedIntoView(chromium: string, observed: MoveObservation, name: string): void {
   expect(
     observed.supported,

@@ -7,13 +7,8 @@ import "encoding/json"
 // ask as the text routes serve it, the content version of that tree, and what the document socket
 // would admit the page to.
 type BlockReadiness struct {
-	Node BlockNode `json:"node"`
-	// Ask is the block's entry of the text routes' asks member (TextAsk), nil for a block that
-	// is no ask.
-	Ask *TextAsk `json:"ask"`
-	// Document is "sha256:" and the lowercase hex SHA-256 of the JSON of the whole tree the node
-	// was read from, server-owned attributes included, so two answers of one tree carry one value
-	// and an answer read after settlement marked a block carries another.
+	Node      BlockNode      `json:"node"`
+	Ask       *TextAsk       `json:"ask"`
 	Document  string         `json:"document"`
 	Admission BlockAdmission `json:"admission"`
 }

@@ -118,11 +118,6 @@ interface ReadTimingWindow extends Window {
   };
 }
 
-/** Records, on both pages from now until `read`, each API GET's browser network phases
- *  (Playwright's `request.timing()` and the page's own Resource Timing entry, matched by URL and
- *  start), its proxy attribution and process pin, and how many of the page's fetches were open
- *  when the app called it: whether a late read waited before `requestStart` (the browser's six
- *  connections per origin over HTTP/1.1) or after it (proxy or server). No verdict reads it. */
 async function installReadTiming(pages: readonly [Page, Page]): Promise<{
   read: (releasedAt: number | null) => Promise<unknown[]>;
 }> {
@@ -252,11 +247,7 @@ async function installReadTiming(pages: readonly [Page, Page]): Promise<{
   };
 }
 
-/** Whether the reply pairs record their Chromium traces and read timing. No verdict reads them. */
 const TRACING = process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1";
-/** Whether the reply pairs record their scroll and React commit censuses and keep the builds'
- *  source maps: with the trace, or with the census alone, which adds no trace's load to a run
- *  that reproduces an untraced one. No verdict reads them. */
 const RECORDING = TRACING || process.env.DISPATCH_E2E_THREAD_PAINT_CENSUS === "1";
 
 interface ScrollCensusWindow extends Window {
@@ -273,11 +264,6 @@ interface ScrollCensusWindow extends Window {
   };
 }
 
-/** Records, on both pages from now until `read`, how the Inbox pane's scroller moves: its
- *  position and top turn at each witness read (one per commanded frame, once `followWitness`
- *  wraps the witness), every scroll event inside the pane with the turn then at its top, and every
- *  `scrollIntoView`, `scrollTo`, `scroll`, `scrollBy` or `scrollTop` write on an element inside the
- *  pane with its caller's stack. `read` adds each side's last witness state when asked. */
 async function installScrollCensus(pages: readonly [Page, Page]): Promise<{
   followWitness: () => Promise<void>;
   read: (witness: boolean) => Promise<unknown[]>;
@@ -338,7 +324,6 @@ async function installScrollCensus(pages: readonly [Page, Page]): Promise<{
           });
         };
         document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-        // The first three lines are the error, this stack reader and the wrapper.
         const stack = () =>
           (new Error().stack ?? "")
             .split("\n")
@@ -451,11 +436,6 @@ interface ReactCommitWindow extends Window {
   };
 }
 
-/** Installs, before the page's first navigation, a React DevTools hook (`__REACT_DEVTOOLS_
- *  GLOBAL_HOOK__`, which production React calls at each commit) that, once started, records each
- *  commit's components that rendered: their type (by index into a table of minified names and the
- *  start of each function's source, which the build's source maps name), key, id-like props and
- *  whether they mounted. A subtree React left untouched is skipped, as React DevTools skips it. */
 async function installReactCommitCensus(page: Page): Promise<void> {
   await page.addInitScript(() => {
     interface Fiber {
@@ -469,7 +449,6 @@ async function installReactCommitCensus(page: Page): Promise<void> {
       memoizedProps: unknown;
     }
     type Read = ReturnType<NonNullable<ReactCommitWindow["__reactCommits"]>["read"]>;
-    // Function, class, forwardRef, memo and simple memo components.
     const COMPONENTS = new Set([0, 1, 11, 14, 15]);
     const PERFORMED_WORK = 1;
     const LIMIT = 3_000;
@@ -573,10 +552,6 @@ function onReactCommits<A extends "start" | "read">(page: Page, action: A) {
   }, action);
 }
 
-/** Copies each build's entry and chunk scripts (`assets/*.js`) with their hidden source maps
- *  (`build.sourcemap` "hidden", which the build's `hiddenSourceMaps` moves to `source-maps/` beside
- *  `assets/`) into the test's output, so a trace's script positions and the React commit census's
- *  function sources can be named offline. */
 async function keepSourceMaps(info: TestInfo): Promise<void> {
   for (const build of ["a", "b"] as const) {
     const into = info.outputPath("source-maps", build);
@@ -592,8 +567,6 @@ async function keepSourceMaps(info: TestInfo): Promise<void> {
   }
 }
 
-/** The paths of the page's read-mark writes: a thread's mark, Mark all read, a document's last
- *  read version and an agent session's state. A GET of any of them is a read, not a mark. */
 const READ_MARK_WRITES = [
   "^/api/v1/me/threads/[^/]+/read$",
   "^/api/v1/me/inbox/read$",
@@ -609,10 +582,6 @@ function isReadMarkWrite(method: string, url: string): boolean {
   );
 }
 
-/** The live event each reply change appends. A message reply appends message.answered, never
- *  message.created: an issue reply through createMessage with in_reply_to (api/messages.go) and an
- *  agent's reply through POST /api/v1/messages/{id}/reply (api/message_delivery.go), in both
- *  builds. */
 const REPLY_EVENTS: Record<"comment" | "message", Record<ReplyUpdate, string>> = {
   comment: { add: "comment.created", edit: "comment.edited", delete: "comment.deleted" },
   message: { add: "message.answered", edit: "message.edited", delete: "message.deleted" },
@@ -628,7 +597,6 @@ interface ReplyFixture {
   aliases: Record<string, string>;
   pair: ControlledPaintPair;
   events: readonly [EventHold, EventHold];
-  /** Each page's main-frame navigations since the thread was open. */
   navigations: () => { selected: number; control: number };
 }
 
@@ -649,7 +617,6 @@ interface ReplyWitnessWindow extends Window {
       observation: ConversationObservation;
       rect: { x: number; y: number; width: number; height: number } | null;
       change: { shown: boolean; inView: boolean };
-      /** The page's turns as the comparison reads them, at the frame this read is made in. */
       content: Turn[];
     };
     stop: () => void;
@@ -657,8 +624,6 @@ interface ReplyWitnessWindow extends Window {
   __threadParity?: { read: () => Surface };
 }
 
-/** The GET reads that refresh `thread` in either build: the base's owner-wide comment or message
- *  list, the candidate's focused read, an ask's read and the agent conversation list. */
 function isThreadRead(thread: ParityThread): (url: URL) => boolean {
   const paths = new Set<string>();
   if (thread.storage === "ask") paths.add(`/api/v1/asks/${thread.id}`);
@@ -675,12 +640,6 @@ function isThreadRead(thread: ParityThread): (url: URL) => boolean {
   return (url) => paths.has(url.pathname);
 }
 
-/** Leaves every read mark the page writes unanswered, so the reader's marks stay as seeded on
- *  both pages through every pair and neither page draws a refused mark's notice. The page's own
- *  `fetch` holds each mark until its signal aborts, which is how a held request ends too; every
- *  other call goes to the browser untouched. A `page.route` would instead pause every request of
- *  the page in Playwright until the browser's UI thread, which also encodes each frame capture,
- *  hands it over, so a slow capture on one side would delay that side's reads. */
 async function leaveReadMarksUnanswered(page: Page): Promise<void> {
   await page.addInitScript((patterns) => {
     const writes = patterns.map((pattern) => new RegExp(pattern));
@@ -750,12 +709,8 @@ async function writeChange(
   return (await createComment(thread.issue, input, writer)).id;
 }
 
-/** The entries the parity snapshot's read gives a question's own card and a decision's block, not
- *  a reply: retirement draws them otherwise by design. */
 const DECISION_ENTRIES: Record<string, true> = { question: true, block: true };
 
-/** What the parity snapshot's watch of the opened thread (`openPairedParityThreads`) reads of it
- *  now: its turns, ids named as the seed named them, and its folds. */
 function readThreadSurface(page: Page): Promise<Surface> {
   return page.evaluate(() => {
     const watch = Reflect.get(window, "__threadParity") as { read: () => Surface } | undefined;
@@ -764,8 +719,6 @@ function readThreadSurface(page: Page): Promise<Surface> {
   });
 }
 
-/** The page's turns once two reads agree, with the page's API reads in flight at the read that
- *  gave them, counted in the same evaluate. */
 async function settledTurns(
   page: Page,
   selector: string
@@ -793,8 +746,6 @@ async function settledTurns(
             waiting = "the pane is still loading";
           else if (host.__threadParity === undefined) waiting = "the thread is not watched";
           else {
-            // An ask's turn line names whom it waits on from the reader's identity, so a page
-            // still reading it draws another line than the same page once it has the answer.
             const identity = Reflect.get(window, "__pairIdentity") as PairIdentity | undefined;
             if (identity === undefined || !identity.known || identity.inFlight > 0)
               waiting = "the reader's identity is not known on the page";
@@ -978,12 +929,6 @@ async function prepareReplyWitness(
   );
 }
 
-/** Measures one reply update on both pages. A step that fails after both pages' drawn turns were
- *  read does not end the measurement: the pair records the error as `crashedAfterRead` and keeps
- *  its content result, and `failure` holds the error for the caller to raise once the pair is
- *  recorded. In a retired question's pair against the base's live control, `thread` holds where
- *  the retired page's folds, replies and New marks differ from the live control's at either
- *  stage. */
 async function measureReplyUpdate(
   info: TestInfo,
   opened: ReplyFixture,
@@ -1005,8 +950,6 @@ async function measureReplyUpdate(
   const label = `Paired ${opened.kind} reply ${opened.fixture}`;
   const text = `${label} ${update === "add" ? "added" : "edited"}.`;
   const previous = update === "edit" ? `${label} added.` : null;
-  // The content before the change is judged as the content after it is, once the reads settle;
-  // with no release before it, this wait's bound runs from its own start.
   const beforeFrom = Date.now();
   const settledBefore = await pair.stages.run(
     `${stage}/before-settle`,
@@ -1438,12 +1381,6 @@ async function seedWithWriter(browser: Browser, stages: PaintStages): Promise<Pa
   }
 }
 
-/** Opens `kind`'s thread as alice on the pair's two pages, each of its build and in its seat's
- *  browser, pages opened together so neither side's first reads start later, and runs `run` on
- *  the pair, closing it afterwards. A candidate page opens the thread itself and a base page the
- *  base's control for it, which is the same thread but for a retired decision. A read mark that
- *  left a page and a failed cleanup are the row's own checks: `onRow` gets them before the row
- *  fails, so its records keep them. */
 async function withReplyFixture<T>(
   native: readonly [Browser, Browser],
   stages: PaintStages,
@@ -1514,7 +1451,6 @@ async function withReplyFixture<T>(
         if (isReadMarkWrite(request.method(), request.url()))
           sentMarks[side].push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
-      // The negative control: without the hold, a page's read mark goes out and this row fails.
       if (process.env.DISPATCH_E2E_THREAD_SEND_READ_MARKS !== "1")
         await stages.run(`${name}/${side}/read-marks`, () => leaveReadMarksUnanswered(page));
     }
@@ -1534,8 +1470,6 @@ async function withReplyFixture<T>(
       () => openPairedParityThreads(activePair, seed, threads),
       30_000
     );
-    // A document-hosted reply list stays where placement put it until a reader acts, so the
-    // witness's scroll alone cannot bring an added reply into view; the fold click is that act.
     if (kind === "decision" || kind === "decision-reply" || kind === "retired-decision")
       await Promise.all(
         pages.map((page, side) =>
@@ -1544,8 +1478,6 @@ async function withReplyFixture<T>(
           })
         )
       );
-    // From the open on, every main-frame navigation, a history push included, is one a change
-    // made: a reload, or a navigation away and back.
     const navigated = [0, 0];
     for (const [side, page] of pages.entries())
       page.on("framenavigated", (frame) => {
@@ -1565,8 +1497,6 @@ async function withReplyFixture<T>(
         navigations: () => ({ selected: navigated[0], control: navigated[1] }),
       }),
     };
-    // A read after the pairs were measured is the row's check, so a failure there reaches each
-    // recorded pair instead of leaving them measured.
     for (const [side, page] of pages.entries())
       try {
         stages.observe(
@@ -1604,9 +1534,6 @@ async function withReplyFixture<T>(
   return outcome.value;
 }
 
-/** The pairs of `kind` in `seats`' pairing: each reply update, measured in order on one fixture
- *  and written to `parity.json` as `reply-pair/<kind>/<update>`, including any recorded before a
- *  failure. */
 export async function recordReplyPairs(
   browser: Browser,
   info: TestInfo,
@@ -1636,7 +1563,6 @@ export async function recordReplyPairs(
               key: `reply-pair/${kind}/${update}`,
               replyPair: measured.replyPair,
               evidence: measured.evidence,
-              // What the retired page drew of its thread unlike the live control is content.
               ...(measured.thread.length === 0
                 ? {}
                 : { row: { content: measured.thread, oracle: [], checks: [] } }),
@@ -1660,9 +1586,6 @@ export async function recordReplyPairs(
   return records;
 }
 
-/** The identical-build calibration of `kind`'s reply pairs: `fixtureCount` independent fixtures
- *  on the frozen base against itself, quiescent at each release. Every declared pair is kept,
- *  an incomplete one with its error. */
 export async function calibrateReplyPairs(
   browser: Browser,
   info: TestInfo,

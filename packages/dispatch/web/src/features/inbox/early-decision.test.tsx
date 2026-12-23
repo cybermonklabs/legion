@@ -11,7 +11,6 @@ import { RetiredContext } from "./early-decision";
 const DOCUMENT = "artifact-1";
 const MARKDOWN = ":::ask{#ship_it}\nShip it?\n\n- Yes\n- No\n:::\n";
 
-/** The decision's question as its card reads it from the block's document. */
 function CardQuestion(): ReactNode {
   return <p>{useBlockQuestion({ block_artifact: { id: DOCUMENT }, block_id: "ship_it" })}</p>;
 }

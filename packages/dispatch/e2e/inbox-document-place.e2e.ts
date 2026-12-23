@@ -73,19 +73,7 @@ import { settledValue } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The Inbox open's controls fail these rows on purpose, and a run of record keeps no credential,
-// while a failed row's trace records the session cookie its requests carry.
 test.use({ trace: "off" });
-
-/**
- * The Inbox's reading column over a comment thread anchored in a document:
- * the thread draws its own content at the press, before and whatever its document's reads do,
- * and once the document is read and the editor draws the thread's block, the thread moves under
- * that block with no further press, keeping what the reader holds in it and where they read it.
- *
- * Each row holds the document's own read (`GET /api/v1/artifacts/{id}`) while the reader works
- * in the thread, then lets it go.
- */
 
 const SECTION_HEADING = "Replay window";
 const ANCHOR_QUOTE = "replays the ledger";
@@ -110,7 +98,6 @@ const documentContent = [
   "",
 ].join("\n");
 
-/** A reply long enough that a few of them run past the column. */
 function longReply(n: number): string {
   return Array.from(
     { length: 6 },
@@ -118,8 +105,6 @@ function longReply(n: number): string {
   ).join("\n\n");
 }
 
-/** An issue whose spec holds `documentContent`, and a thread of alice's anchored to
- *  `ANCHOR_QUOTE` in it with the session's `replies`, the first `read` of them read. */
 async function seedSpecThread(replies: readonly string[], read = 0) {
   await createProject({ key: "PLACE", name: "Placement" });
   const issue = await createIssue({
@@ -145,7 +130,6 @@ async function seedSpecThread(replies: readonly string[], read = 0) {
   return { answers, artifactId, blockId, issueKey: issue.key, root };
 }
 
-/** Holds every `GET` to `pattern` until the returned call, as a slow server would. */
 async function holdGets(page: Page, pattern: string): Promise<() => void> {
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   await page.route(pattern, async (route) => {
@@ -156,8 +140,6 @@ async function holdGets(page: Page, pattern: string): Promise<() => void> {
   return release;
 }
 
-/** Holds the document's own read until the returned call, so the column draws the thread before
- *  its document is read. */
 function holdDocument(page: Page, artifactId: string): Promise<() => void> {
   return holdGets(page, `**/api/v1/artifacts/${artifactId}`);
 }
@@ -225,7 +207,6 @@ function responseEvidence(snapshot: ComputedResponse) {
   };
 }
 
-/** Each document the page opens a live room for, in order. */
 function watchRooms(page: Page): () => string[] {
   const rooms: string[] = [];
   page.on("websocket", (socket) => {
@@ -235,7 +216,6 @@ function watchRooms(page: Page): () => string[] {
   return () => [...rooms];
 }
 
-/** Opens the Inbox with read marks held and selects the thread's row with the pointer. */
 async function openThread(page: Page, threadId: string): Promise<Locator> {
   await holdReadMarks(page);
   await page.goto("/");
@@ -247,7 +227,6 @@ async function selectThread(page: Page, threadId: string): Promise<void> {
   await selectInboxRow(page, replyRowId(threadId));
 }
 
-/** Selects the Inbox row `rowId` with the pointer, on the row's own time. */
 async function selectInboxRow(page: Page, rowId: string): Promise<void> {
   const row = page.locator(`[data-inbox-row="${rowId}"]`);
   await expect(row).toBeVisible();
@@ -256,19 +235,16 @@ async function selectInboxRow(page: Page, rowId: string): Promise<void> {
   await expect(row).toHaveAttribute("data-inbox-selected", "true");
 }
 
-/** The thread standing alone in the column, before its document places it. */
 function earlyThread(pane: Locator, threadId: string): Locator {
   return pane.locator(`[data-inbox-pane-early] [data-inbox-thread="${threadId}"]`);
 }
 
-/** The thread placed under its block in the document. */
 function placedThread(pane: Locator, blockId: string, threadId: string): Locator {
   return pane.locator(
     `[data-dispatch-thread-anchor="${blockId}"] [data-inbox-thread="${threadId}"]`
   );
 }
 
-/** Where turn `id` stands under the top of the column's scroller, in pixels. */
 function turnOffset(page: Page, id: string): Promise<number> {
   return paneScroller(page).evaluate((scroller, turnId) => {
     const turn = scroller.querySelector(`[data-inbox-thread-turn="${turnId}"]`);
@@ -277,7 +253,6 @@ function turnOffset(page: Page, id: string): Promise<number> {
   }, id);
 }
 
-/** Every value the column's scroll position takes from now, read at each frame. */
 async function recordScroll(page: Page): Promise<() => Promise<number[]>> {
   const seen = await paneScroller(page).evaluateHandle((scroller) => {
     const values: number[] = [];
@@ -291,7 +266,6 @@ async function recordScroll(page: Page): Promise<() => Promise<number[]>> {
   return () => seen.jsonValue();
 }
 
-/** The reply box's caret and whether it holds the focus. */
 function caretOf(field: Locator) {
   return field.evaluate((box) => {
     if (!(box instanceof HTMLTextAreaElement)) throw new Error("the reply box is no textarea");
@@ -526,9 +500,7 @@ test("the early thread opens at its first unread reply, and placement after the 
     const heading = pane.getByRole("heading", { name: SECTION_HEADING });
     const headingTop = await heading.evaluate((node) => node.getBoundingClientRect().top);
     const columnTop = await paneScroller(page).evaluate((node) => node.getBoundingClientRect().top);
-    // The section's heading is not scrolled to the column's top over the thread.
     expect(Math.round(headingTop - columnTop)).toBeLessThan(0);
-    // One scroll holds the reader's turn as the thread moves; nothing scrolls after it.
     const seen = await scrolls();
     expect(seen.length).toBeLessThanOrEqual(2);
   } finally {
@@ -569,8 +541,6 @@ test("a document that cannot be read leaves the thread alone with its quote, and
 });
 
 // SLOW(>=2s): five project documents, each with a thread, walked with the clock held.
-// The column selects the first row by itself as the list lands, so that row's selection has
-// stood still and its document is built before the walk; the walk is `j` over the other four.
 test("holding j from a placed thread over the threads of four more documents draws each and opens one room, for the row the selection stops on", async ({
   browser,
 }) => {
@@ -596,8 +566,6 @@ test("holding j from a placed thread over the threads of four more documents dra
   try {
     const page = await alice.newPage();
     const rooms = watchRooms(page);
-    // Each document whose own read the page sends: the column reads a document only once the
-    // selection has stood still on it.
     const documentReads: string[] = [];
     page.on("request", (request: Request) => {
       const read = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(new URL(request.url()).pathname);
@@ -623,8 +591,6 @@ test("holding j from a placed thread over the threads of four more documents dra
     await expect(
       pane.locator(`[data-dispatch-thread-anchor] [data-inbox-thread="${first}"]`)
     ).toBeVisible();
-    // Rooms of the walked documents only: the first document's socket may reconnect across the
-    // clock's jump.
     const walked = () => rooms().filter((room) => room !== byThread.get(first));
     await page.clock.pauseAt(Date.now() + 60_000);
     for (const threadId of order.slice(1)) {
@@ -633,9 +599,6 @@ test("holding j from a placed thread over the threads of four more documents dra
         "data-inbox-selected",
         "true"
       );
-      // The clock stands paused so the settle timer cannot start a build, but TanStack hands a
-      // read's answer over on a zero timer; each read moves the clock 1 ms so that timer fires,
-      // a few ms in all against the 200 ms the selection must stand still.
       await expect
         .poll(async () => {
           await page.clock.runFor(1);
@@ -694,14 +657,9 @@ test("a thread then another thread of another block of the same document keep it
   }
 });
 
-// ---------------------------------------------------------------------------
-// Decision blocks: the early form, drawn from the block's readiness before its document.
-// ---------------------------------------------------------------------------
-
 const DECISION_QUESTION = "Which service moves first?";
 const READINESS = "**/api/v2/artifacts/*/blocks/*/readiness*";
 
-/** Decision block `blockId` asking `question`, with the blank line after it. */
 function decisionLines(blockId: string, question: string): string[] {
   return [
     `:::ask{#${blockId} urgency="med" multiple="false" state="open"}`,
@@ -714,8 +672,6 @@ function decisionLines(blockId: string, question: string): string[] {
   ];
 }
 
-/** The ask the server opened for decision block `blockId`, once alice's Inbox lists it, and the
- *  document the block stands in. */
 async function indexedDecision(blockId: string): Promise<{ artifactId: string; askId: string }> {
   let askId: string | undefined;
   let artifactId: string | undefined;
@@ -736,7 +692,6 @@ async function indexedDecision(blockId: string): Promise<{ artifactId: string; a
   return { artifactId, askId };
 }
 
-/** The session, with the title and tmux target its header copies, as the author of a write. */
 function authoredBySession() {
   return {
     ...asSession(),
@@ -747,10 +702,6 @@ function authoredBySession() {
   };
 }
 
-/** An issue whose spec holds the decision block `blockId` under a heading, and the row alice's
- *  Inbox opens it from. An open decision is a question row of its own. An `answered` one has left
- *  her questions, and the session's comment under her answer makes it a Reply row, as the press
- *  seed's answered decisions are. */
 async function seedDecision(blockId: string, answered = false, authored = false) {
   const project = answered ? "ANSWERED" : "DECIDE";
   await createProject({ key: project, name: answered ? "Answered decisions" : "Decisions" });
@@ -785,9 +736,6 @@ async function seedDecision(blockId: string, answered = false, authored = false)
   };
 }
 
-/** An issue whose spec holds two decisions in one section, as the press seed's does: the first
- *  under its heading, the second 30 paragraphs further down, and the section's text going on
- *  after it, so a column can stand the second anywhere in its height. */
 async function seedFarDecision() {
   await createProject({ key: "DECIDE", name: "Decisions" });
   const issue = await createIssue({
@@ -815,25 +763,20 @@ async function seedFarDecision() {
   return { artifactId: far.artifactId, far: far.askId, issueKey: issue.key, near: near.askId };
 }
 
-/** The decision's early form in the column, before its document places it. */
 function earlyDecision(pane: Locator): Locator {
   return pane.locator('[data-inbox-pane-early] section[aria-label="Decision"]');
 }
 
-/** The decision's footer placed in its block of the document. */
 function placedDecision(pane: Locator, blockId: string, askId: string): Locator {
   return pane.locator(
     `[data-dispatch-ask-block="${blockId}"] [data-inbox-decision-footer="${askId}"]`
   );
 }
 
-/** The selected decision's footer, wherever a block holds it: in the live editor's block, or in
- *  the block of a retired document's current text. */
 function anyPlacedDecision(pane: Locator): Locator {
   return pane.locator("[data-dispatch-ask-footer] [data-inbox-decision-footer]");
 }
 
-/** Whether `element` stands wholly inside the column's visible box. */
 function inColumn(element: Locator): Promise<boolean> {
   return element.evaluate((node) => {
     const column = node.closest("[data-inbox-pane-scroller]");
@@ -844,8 +787,6 @@ function inColumn(element: Locator): Promise<boolean> {
   });
 }
 
-/** Whether `element`'s top stands inside the column's visible box: where the base's section
- *  placement leaves a card right under its heading, cut or not by the column's foot. */
 function topInColumn(element: Locator): Promise<boolean> {
   return element.evaluate((node) => {
     const column = node.closest("[data-inbox-pane-scroller]");
@@ -856,7 +797,6 @@ function topInColumn(element: Locator): Promise<boolean> {
   });
 }
 
-/** Whether the page has drawn a decision's early form at any time since it loaded. */
 async function watchEarlyDecision(page: Page): Promise<() => Promise<boolean>> {
   await page.addInitScript(() => {
     const seen = { early: false };
@@ -874,7 +814,6 @@ async function watchEarlyDecision(page: Page): Promise<() => Promise<boolean>> {
 }
 
 // SLOW(>=2s): an open and an answered decision seeded, each opened from its own row with its
-// readiness and document held.
 test("a decision draws nothing of its own until its readiness answers, then its question and the placed card's controls before its document, and is placed under its block with no further press", async ({
   browser,
 }) => {
@@ -992,8 +931,6 @@ test("a decision's answer still out when the document places it stays out, and i
   }
 });
 
-// The early form needs the block's readiness and its owner's closed state; whichever answers
-// first, nothing of it draws until the other has.
 // SLOW(>=2s): a decision seeded, its readiness and its issue's read let go in each order.
 test("a decision's early form waits for its readiness and its issue's closed state, in either order", async ({
   browser,
@@ -1030,8 +967,6 @@ test("a decision's early form waits for its readiness and its issue's closed sta
   }
 });
 
-/** Presses `j` or `k` until row `to` is selected, from row `from`, as the gate's keyboard
- *  sequence moves. */
 async function keyTo(page: Page, from: string, to: string): Promise<void> {
   const order = await settledValue("the Inbox's rows in list order", () =>
     page
@@ -1073,9 +1008,6 @@ test("a decision far below its section's heading has its card in the column on o
     await expect.poll(() => inColumn(farCard)).toBe(true);
     await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
 
-    // Back and forth by keyboard the document stands built. The near decision, right under its
-    // heading, is placed as the base places it, its card's top in the column; the far one is
-    // brought into the column, as the base would leave it below.
     await keyTo(page, seeded.far, seeded.near);
     const nearCard = pane.locator('[data-dispatch-ask-block="near-order"] [data-ask-card]');
     await expect(nearCard).toBeVisible();
@@ -1088,9 +1020,6 @@ test("a decision far below its section's heading has its card in the column on o
   }
 });
 
-/** Where the elements `selector` names start in the open row's reading view, against the band
- *  over its column's top - the strip's foot on a phone, the column's own top where nothing lies
- *  over it - and the column's foot, and whether the strip has slid away. */
 function belowTheStrip(page: Page, selector: string) {
   return readingView(page).evaluate((view, wanted) => {
     const scroller = view.querySelector('[data-testid="inbox-pane-scroller"]');
@@ -1107,9 +1036,6 @@ function belowTheStrip(page: Page, selector: string) {
   }, selector);
 }
 
-/** Slides the strip away with a scroll of the reader's and brings it back with another, and reads
- *  that the column stands where each scroll left it two frames after the strip moved: the strip
- *  slides over the column and writes no scroll. */
 async function expectStripMovesNoScroll(page: Page): Promise<void> {
   const scroller = paneScroller(page);
   const strip = readingView(page).locator("[data-inbox-reading-bar]");
@@ -1131,14 +1057,7 @@ async function expectStripMovesNoScroll(page: Page): Promise<void> {
   }
 }
 
-// Below 1280 px the row is read in place of the list. On a phone the strip lies over the column's
-// top and stays in place through the placement's own scroll, and the column keeps its band clear:
-// the comment's mark, which the placement brings to the column's visible top, and the far
-// decision's question, whose card the placement brings up to the column's foot, stand at or below
-// the strip's foot, never under it; at 1024 px nothing lies over the column. On a phone the strip
-// then goes and comes back with the reader's scrolls, moving no scroll.
 // SLOW(>=2s): a spec thread and two decisions seeded, each opened and left until the placement's
-// own limit has passed.
 test("below 1280 px the placed comment's mark and the placed decision's question stand under the strip's foot, with the strip in place @phone", async ({
   browser,
 }) => {
@@ -1151,8 +1070,6 @@ test("below 1280 px the placed comment's mark and the placed decision's question
     const page = await alice.newPage();
     if (!isPhone(page)) await page.setViewportSize({ height: 768, width: 1024 });
     await holdReadMarks(page);
-    // The placement's bound is run out on the page's clock (`runOutPlacement`), installed before
-    // the first load.
     await page.clock.install();
     const pane = inboxPane(page);
     for (const [row, placed, target] of [
@@ -1184,8 +1101,6 @@ test("below 1280 px the placed comment's mark and the placed decision's question
   }
 });
 
-/** Answers the readiness read with the error a projection of the block gives, as the text read
- *  answers a tree outside the page's schema: the column has no early form to draw from. */
 async function failReadiness(page: Page): Promise<void> {
   await page.route(READINESS, (route) =>
     route.fulfill({
@@ -1195,8 +1110,6 @@ async function failReadiness(page: Page): Promise<void> {
   );
 }
 
-// A failed readiness read ends the early form: the column takes the base's path, its skeleton
-// and then the document, whose block draws its own card.
 // SLOW(>=2s): a decision seeded, opened from each of its rows with its readiness read refused.
 test("a decision whose readiness read fails draws no early form and opens as the base opens it", async ({
   browser,
@@ -1236,8 +1149,6 @@ test("a decision whose readiness read fails draws no early form and opens as the
   }
 });
 
-/** The controls the decision block `blockId` offers once placed, by role and name, read from the
- *  page's accessibility tree with what the reader typed left out. */
 async function placedControls(
   browser: Browser,
   rowId: string,
@@ -1267,11 +1178,7 @@ async function placedControls(
   }
 }
 
-// The early form's footer is the one the placed block keeps, so once placed the block offers
-// what the base's own card offers it: the same controls for an open decision and for one whose
-// issue is closed, where nothing can be answered.
 // SLOW(>=2s): a decision seeded and placed four times, by its early footer and by the base's card,
-// before and after its issue is closed.
 test("a decision placed through its early form offers the controls the base's placed card offers, open and closed", async ({
   browser,
 }) => {
@@ -1338,8 +1245,6 @@ async function decisionCensus(page: Page, scope: Locator) {
   return { controls, menu };
 }
 
-/** Raises the page's creatable schema above its own, in its document sockets and its readiness
- *  reads, so the fleet admits the page read-only; the readiness read must answer `expected`. */
 async function readOnlyDecision(
   page: Page,
   expected: Record<string, string> = { state: "read_only" }
@@ -2001,13 +1906,10 @@ for (const action of ["decline", "hand-on"] as const) {
   });
 }
 
-/** A pre-mortem whose retained questions hold decision block `blockId`, the shape the
- *  conversion that retires a document reads. */
 function retiredContent(blockId: string, far = false): string {
   return retainedContent(decisionLines(blockId, DECISION_QUESTION), far);
 }
 
-/** A pre-mortem whose retained questions hold the lines `blocks`. */
 function retainedContent(blocks: readonly string[], far = false): string {
   return [
     "# Retained questions",
@@ -2046,19 +1948,13 @@ interface RetainedDecision extends DecisionFixture {
 }
 
 interface RetainedOptions {
-  /** Answered by alice with the session's comment under it, so it is a Reply row. */
   answered?: boolean;
-  /** Asked by the session, which makes the issue and writes the document whose block asks it, so
-   *  its header names the session. */
   authored?: boolean;
-  /** The document's text, in place of `retiredContent`'s. */
   content?: string;
   far?: boolean;
   project?: string;
 }
 
-/** An issue's document holding decision block `blockId`, not yet retired. An `answered` decision
- *  leaves her questions and is a Reply row, as `seedDecision`'s is. */
 async function seedRetainedDecision(
   blockId: string,
   {
@@ -2094,8 +1990,6 @@ async function seedRetainedDecision(
   };
 }
 
-/** Retires `seeded`'s document by its pre-mortem conversion from alice's `page`, the one route
- *  that retires a document. */
 async function retireDocument(
   page: Page,
   seeded: { readonly issueKey: string; readonly slug: string }
@@ -2118,7 +2012,6 @@ async function retireDocument(
   ).toBeLessThan(300);
 }
 
-/** An issue's document holding decision block `blockId`, retired from alice's `page`. */
 async function seedRetiredDecision(
   page: Page,
   blockId: string,
@@ -2129,7 +2022,6 @@ async function seedRetiredDecision(
   return seeded;
 }
 
-/** The retired document's current text, drawn with no room, around the selected decision. */
 function retiredContext(pane: Locator, blockId: string, askId: string): Locator {
   return pane.locator(
     `[data-inbox-retired-context] [data-block-id="${blockId}"] [data-inbox-decision-footer="${askId}"]`
@@ -2231,10 +2123,7 @@ test("a retired document whose current text cannot be read says so and keeps the
   }
 });
 
-/** The column's answer to a decision in a retired document whose facts could not be read: the
- *  question alone, with the retirement and the failure said, nothing to answer, and no room. */
 async function expectUnreadableDecision(pane: Locator, rooms: () => string[]): Promise<void> {
-  // A Reply row's own fall-back, the thread alone, stands inside this one.
   const fallback = pane
     .locator("[data-inbox-pane-fallback]")
     .filter({ hasText: "This question's facts could not be read." });
@@ -2256,7 +2145,6 @@ for (const { readiness, slug } of [
   { readiness: "answers without its block", slug: "noblock-order" },
 ] as const) {
   // SLOW(>=2s): a decision seeded and its document retired, then its readiness read refused or
-  // answered without its block.
   test(`a decision in a retired document whose readiness ${readiness} shows its question with nothing to answer and opens no room`, async ({
     browser,
   }) => {
@@ -2290,8 +2178,6 @@ for (const { readiness, slug } of [
   });
 }
 
-// The document's own read is held: a retired decision's block is placed as its current text
-// draws, with no settle and no live document read to wait for.
 // SLOW(>=2s): a far decision seeded in a long retained section and its document retired.
 test("a far decision in a retired document opens placed in its current text with its card in the column", async ({
   browser,
@@ -2313,23 +2199,10 @@ test("a far decision in a retired document opens placed in its current text with
   }
 });
 
-// ---------------------------------------------------------------------------
-// The open's mark over each fact a decision waits on, retired questions, readiness races and read
-// marks.
-// ---------------------------------------------------------------------------
-
-/** Longer than the early form's 200 ms read grace (`EARLY_READ_GRACE_MS` of PaneDocument.tsx, a
- *  module of the page this file does not load), after which the column builds the document
- *  without waiting for the early form's reads. */
 const PAST_EARLY_GRACE_MS = 400;
 
-/** Longer than the settle timer and that grace together (`DOCUMENT_SETTLE_MS` of column-limit.ts
- *  and `EARLY_READ_GRACE_MS` of PaneDocument.tsx), by which a document whose early form's reads
- *  are still out is built. */
 const PAST_SETTLE_AND_GRACE_MS = 1_000;
 
-/** What the column showed as the page sent an open's measured mark, the row then selected, and
- *  the moment of the mark (`at`, page clock) with its context. */
 interface OpenMark {
   readonly at: number;
   readonly buttons: string[];
@@ -2341,14 +2214,6 @@ interface OpenMark {
   readonly row: string | null;
 }
 
-/** Records each Inbox open's measured mark (`TIMING_MARK.inboxOpen` with its `duration_ms`) the
- *  page sends from now, with what the column shows, read inside the page's own `addAction` call;
- *  answers the read of those sent while a given row was selected, of opens pressed since the
- *  watch began (`markPressedSince`), or since `from`, a time on the page's clock taken before a
- *  later press. The selected row does not name a mark's open: an open pressed before, whose watch
- *  took its frame estimate, ends there when the next press stops that watch, so its mark can come
- *  after that press, under the pressed row. The page must have loaded with RUM configured
- *  (`enableOpenMarks`). */
 async function watchMarks(
   page: Page
 ): Promise<(row: string, from?: number) => Promise<OpenMark[]>> {
@@ -2399,19 +2264,12 @@ async function watchMarks(
     );
 }
 
-/** A question on an issue of its own, which alice's Inbox lands on: a press of the row already
- *  selected times no open, so the row a test opens is pressed from here. */
 async function seedLanding(): Promise<string> {
   await createProject({ key: "LAND", name: "Landing" });
   const issue = await createIssue({ project: "LAND", title: "Landing" });
   return (await createAsk(issue.key, { question: "Which window opens first?" })).id;
 }
 
-/** Lands alice's Inbox on `landing` with RUM configured and read marks held, then presses `row`
- *  with the open's measured marks watched (`watchMarks`). A row of these marks waits on the wall
- *  clock, never on `page.clock`: the page's clock replaces `performance.now()` and each event's
- *  `timeStamp`, which the open's mark reads against the paint times of Element Timing, and the
- *  page's clock moves none of those. */
 async function pressWithMarks(
   page: Page,
   landing: string,
@@ -2429,11 +2287,8 @@ async function pressWithMarks(
   return () => marksOf(row);
 }
 
-/** The one measured mark of the open, once it has come, read again after a further half second in
- *  which no second one may come. */
 async function onlyMark(marks: () => Promise<OpenMark[]>): Promise<OpenMark> {
   await expect.poll(async () => (await marks()).length, { message: "the open's mark" }).toBe(1);
-  // A second mark of the same open must not come in this half second.
   await pause(500);
   const sent = await marks();
   expect(sent, "a second mark of the same open").toHaveLength(1);
@@ -2490,10 +2345,7 @@ test("a project document's anchored thread draws its root and every reply and op
 });
 
 for (const answered of [false, true]) {
-  // A question row's ask comes in its row; a Reply row reads its ask, and sends its readiness and
-  // owner reads only once that read answers.
   // SLOW(>=2s): a decision seeded and opened once for each of its facts held last, past the
-  // early form's read grace.
   test(`a decision's ${answered ? "Reply" : "question"} row draws no early form, radio or Change answer and sends no open mark while any of its facts is held, each held last past 200 ms, then sends one mark holding its question and controls`, async ({
     browser,
   }) => {
@@ -2517,7 +2369,6 @@ for (const answered of [false, true]) {
           answered && last === askRead ? [] : first.map((fact) => page.waitForResponse(fact));
         for (const fact of first) releases.get(fact)?.();
         await Promise.all(answers);
-        // Past the early form's read grace, a form drawn without the held fact would show here.
         await pause(PAST_EARLY_GRACE_MS);
         await expect(earlyDecision(pane), `${last} held last`).toHaveCount(0);
         await expect(pane.getByRole("radio")).toHaveCount(0);
@@ -2544,8 +2395,6 @@ for (const answered of [false, true]) {
   });
 }
 
-/** The column's body offers nothing to answer or ask with: no radio, no text box, and no Answer,
- *  Ask back or More actions. */
 async function expectNothingToActOn(pane: Locator): Promise<void> {
   const body = pane.locator("[data-inbox-pane-content]");
   await expect(body.getByRole("radio")).toHaveCount(0);
@@ -2556,7 +2405,6 @@ async function expectNothingToActOn(pane: Locator): Promise<void> {
 }
 
 // SLOW(>=2s): a decision of each row seeded and its document retired, its readiness refused, each
-// press watched past its fall-back's draw.
 test("a decision in a retired document whose readiness read fails sends no measured mark for its press", async ({
   browser,
 }) => {
@@ -2566,14 +2414,12 @@ test("a decision in a retired document whose readiness read fails sends no measu
     const question = await seedRetiredDecision(setup, "unmarked-order");
     const reply = await seedRetiredDecision(setup, "unmarked-reply", { answered: true });
     const landing = await seedLanding();
-    // A Reply row's column holds the press's open, which the fall-back's thread would complete.
     for (const seeded of [question, reply]) {
       const page = await alice.newPage();
       const rooms = watchRooms(page);
       await failReadiness(page);
       const marks = await pressWithMarks(page, landing, seeded.row);
       await expectUnreadableDecision(inboxPane(page), rooms);
-      // A mark of the fall-back's draw would come within frames of that draw.
       await pause(1_000);
       expect(
         await marks(),
@@ -2609,7 +2455,6 @@ test("a decision in a retired document sends one measured mark, whose column hol
 });
 
 // SLOW(>=2s): a decision seeded for each refusal and its document retired, its readiness held past
-// the settle and the grace while its room is tried, then let go and watched 3 s more.
 test("a retired decision whose readiness is held while its refused room is tried shows nothing to act on and sends no mark, then completes with one mark and tries the room no more", async ({
   browser,
 }) => {
@@ -2617,9 +2462,6 @@ test("a retired decision whose readiness is held while its refused room is tried
   try {
     const setup = await alice.newPage();
     const landing = await seedLanding();
-    // The server refuses a retired document's socket. A refusal of the live text read that admits
-    // the room fails the document itself, which takes the base's fall-back but for a decision
-    // whose readiness is still out.
     for (const refused of ["socket", "admission"] as const) {
       const seeded = await seedRetiredDecision(
         setup,
@@ -2652,15 +2494,12 @@ test("a retired decision whose readiness is held while its refused room is tried
           })
           .toBeGreaterThan(0);
       } else {
-        // The document fails only once the read and its two retries are refused (`queryRetry`).
         await expect
           .poll(() => refusals, {
             message: "SETUP: the live text read and its two retries are refused",
           })
           .toBeGreaterThanOrEqual(3);
       }
-      // Past the settle timer and the read grace, and past the failure of a refused admission, a
-      // fallback built over the held readiness would show.
       await pause(PAST_SETTLE_AND_GRACE_MS);
       await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
       await expectNothingToActOn(pane);
@@ -2672,8 +2511,6 @@ test("a retired decision whose readiness is held while its refused room is tried
       expect(mark.notice).toBe(true);
       expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
       const tried = rooms().length;
-      // Longer than the first reconnect's 2 s spread, in which a page still holding the room
-      // would try it again.
       await pause(3_000);
       expect(rooms(), "a room tried after the question completed").toHaveLength(tried);
       await expect(pane.locator(".ProseMirror")).toHaveCount(0);
@@ -2685,7 +2522,6 @@ test("a retired decision whose readiness is held while its refused room is tried
 });
 
 // SLOW(>=2s): a retired decision of each row seeded, each opened once for each of its facts held
-// last, one of them past the early form's read grace.
 test("a decision in a retired document offers nothing to act on and sends no mark while any of its facts is held, from either row and in each order, then completes with one mark", async ({
   browser,
 }) => {
@@ -2716,7 +2552,6 @@ test("a decision in a retired document offers nothing to act on and sends no mar
       const answers = held === askRead ? [] : first.map((fact) => page.waitForResponse(fact));
       for (const fact of first) releases.get(fact)?.();
       await Promise.all(answers);
-      // Past the early form's read grace, a form or mark sent with the fact held would show.
       if (past) await pause(PAST_EARLY_GRACE_MS);
       await expectNothingToActOn(pane);
       expect(await marks(), `a mark sent with ${last} held`).toEqual([]);
@@ -2733,8 +2568,6 @@ test("a decision in a retired document offers nothing to act on and sends no mar
   }
 });
 
-/** Answers whether the readiness read of `seeded`'s block has failed in `page`, as a read the page
- *  gives up when it moves on does: its answer then never reaches the page. */
 function watchCancelledReadiness(page: Page, seeded: { readonly blockId: string }): () => boolean {
   let cancelled = false;
   page.on("requestfailed", (request: Request) => {
@@ -2746,7 +2579,6 @@ function watchCancelledReadiness(page: Page, seeded: { readonly blockId: string 
 }
 
 // SLOW(>=2s): a retired and a live decision seeded, the retired one's readiness computed and held
-// across the move to the live one.
 test("a retired decision's readiness answer let go after the reader moved to a live decision draws nothing there: the live one keeps its live footer, shows no notice, and its one mark is its own", async ({
   browser,
 }) => {
@@ -2755,8 +2587,6 @@ test("a retired decision's readiness answer let go after the reader moved to a l
     const page = await alice.newPage();
     const retiredOne = await seedRetiredDecision(page, "stale-retired");
     const live = await seedDecision("stale-live");
-    // The Inbox lands on a row of no document, so no readiness answer is held before the retired
-    // one's read: the live one's own answer, read first, would serve a read the two shared.
     const landing = await seedLanding();
     const held = await holdComputedGets(
       page,
@@ -2800,7 +2630,6 @@ test("a retired decision's readiness answer let go after the reader moved to a l
 });
 
 // SLOW(>=2s): a retired and a live decision seeded, both readiness reads refused, the retired
-// document's present read held across the move to the live one.
 test("a retired decision's present read let go after the reader moved to a live decision, both readiness reads refused, draws nothing there: the live one takes the base's path and shows no notice", async ({
   browser,
 }) => {
@@ -2811,7 +2640,6 @@ test("a retired decision's present read let go after the reader moved to a live 
     const live = await seedDecision("header-live");
     const landing = await seedLanding();
     await failReadiness(page);
-    // The read a failed readiness read asks whether the retired document is retired.
     const releaseRetired = await holdGets(page, `**/api/v1/artifacts/${retiredOne.artifactId}`);
     const asked = page.waitForRequest(`**/api/v1/artifacts/${retiredOne.artifactId}`);
     await holdReadMarks(page);
@@ -2827,8 +2655,6 @@ test("a retired decision's present read let go after the reader moved to a live 
     await expect(liveCard).toBeVisible();
 
     releaseRetired();
-    // The retired document's answer, taken for the live one's, would draw once it has come, on the
-    // timers and in the frames after it.
     await (await retiredRead.response())?.finished();
     await page.clock.runFor(500);
     await nextFrames(page);
@@ -2839,8 +2665,6 @@ test("a retired decision's present read let go after the reader moved to a live 
   }
 });
 
-/** Whether the page has drawn decision `askId`'s early form live and writable - its radios with no
- *  retired notice - since it loaded or since the last `reset`. */
 async function watchLiveDecision(page: Page, askId: string) {
   await page.addInitScript((id) => {
     const seen = { live: false };
@@ -2872,7 +2696,6 @@ async function watchLiveDecision(page: Page, askId: string) {
 }
 
 // SLOW(>=2s): a decision seeded and drawn live and writable, its document retired while it is
-// selected, then selected again with each readiness read after the retirement held.
 test("a decision whose writable readiness was computed before its document was retired is not drawn live and writable once selected again", async ({
   browser,
 }) => {
@@ -2900,15 +2723,11 @@ test("a decision whose writable readiness was computed before its document was r
       earlyDecision(pane).getByRole("radio", { exact: true, name: "Ledger first" })
     ).toBeVisible();
     await retireDocument(page, seeded);
-    // The retirement's event marks the writable answer stale and reads the readiness again; that
-    // read, and each after it, stays held.
     await computedSnapshot(held, 1);
     await selectInboxRow(page, landing);
 
     await live.reset();
     await selectInboxRow(page, seeded.row);
-    // The read again stays held a while, in which an answer the page kept would be drawn: on the
-    // page's timers of that while and in the frames after them.
     await page.clock.runFor(500);
     await nextFrames(page);
     held.releaseRefreshes();
@@ -2922,8 +2741,6 @@ test("a decision whose writable readiness was computed before its document was r
   }
 });
 
-/** A restricted presentation of the selected question: nothing to answer, no menu, no Ask back,
- *  and no reply, fold or reply composer of its own. */
 async function expectRestricted(pane: Locator): Promise<void> {
   const body = pane.locator("[data-inbox-pane-content]");
   await expect(body.getByRole("radio")).toHaveCount(0);
@@ -2938,7 +2755,6 @@ async function expectRestricted(pane: Locator): Promise<void> {
 }
 
 // SLOW(>=2s): a decision seeded and its document retired, opened with the page's creatable schema
-// raised above its own.
 test("a decision in a retired document that a raised schema admits read-only draws its notice, its question and its record, with nothing to answer and no room", async ({
   browser,
 }) => {
@@ -2946,8 +2762,6 @@ test("a decision in a retired document that a raised schema admits read-only dra
   try {
     const page = await alice.newPage();
     const seeded = await seedRetainedDecision("raised-order");
-    // Retired from a page of its own: a page loaded before the routes below reads the readiness
-    // again on the retirement's event, with its own schema, which the watch would take.
     const retiring = await alice.newPage();
     await retireDocument(retiring, seeded);
     await retiring.close();
@@ -2976,7 +2790,6 @@ test("a decision in a retired document that a raised schema admits read-only dra
 });
 
 // SLOW(>=2s): a decision seeded, resolved with the session's comment under it, its document
-// retired and its issue closed.
 test("a resolved decision in a retired document of a closed issue draws its resolution record, with no reply, fold or composer", async ({
   browser,
 }) => {
@@ -3045,8 +2858,6 @@ test("an answered decision in a retired document of a closed issue draws its att
   }
 });
 
-/** The reason the server stored for decision `askId` once its settlement found the block
- *  malformed (its `invalid`), or null where it stored none. */
 async function storedInvalid(askId: string): Promise<string | null> {
   const reason = await sql(`select coalesce((select case when asserted then to_id end
     from graph_tuples where from_kind = 'ask' and from_id = ${sqlLiteral(askId)}
@@ -3054,15 +2865,12 @@ async function storedInvalid(askId: string): Promise<string | null> {
   return reason === "" ? null : reason;
 }
 
-/** The decision block `blockId`'s editable content in a document page's editor. */
 function blockContent(page: Page, blockId: string): Locator {
   return documentEditor(page).locator(
     `[data-dispatch-ask-block="${blockId}"] > [data-proof-block-content]`
   );
 }
 
-/** Opens `seeded`'s document page in a page of `context`'s, its room connected and its editor
- *  showing `words`. */
 async function openDocumentPage(
   context: BrowserContext,
   seeded: RetainedDecision,
@@ -3078,10 +2886,6 @@ async function openDocumentPage(
   return { page, transport };
 }
 
-/** Has two editors of `context` each add an option list under the question of `seeded`'s block,
- *  which holds none, while their edits cross, as two collaborators' can: the merged block holds
- *  two lists, which no write path takes (`INVALID_ASK_BLOCK`). Each page's clock is installed
- *  before it loads, since its severed transport's reconnect waits a delay the page draws. */
 async function crossOptionLists(context: BrowserContext, seeded: RetainedDecision): Promise<void> {
   const opened = [];
   for (const option of ["Option A", "Option B"]) {
@@ -3112,10 +2916,7 @@ async function crossOptionLists(context: BrowserContext, seeded: RetainedDecisio
 }
 
 for (const malformed of ["empty question", "empty option", "second option list"] as const) {
-  // Each block is made malformed in a browser before its document is retired: every server write
-  // refuses such a block (`INVALID_ASK_BLOCK`), and settlement stores the reason it gives.
   // SLOW(>=2s): a decision seeded, its block made malformed in the document page, its document
-  // retired.
   test(`a decision in a retired document whose block holds an ${malformed} draws the server's malformed reason, with no reply, fold or composer`, async ({
     browser,
   }) => {
@@ -3181,7 +2982,6 @@ for (const malformed of ["empty question", "empty option", "second option list"]
 }
 
 // SLOW(>=2s): a spec decision seeded, and a document uploaded by the session holding its own
-// decision beside a copy of the spec's, settled, opened live, then retired and opened again.
 test("a copied decision block opens no Inbox row, shows where it was copied from and nothing to answer, and once its document is retired draws nothing in its footer", async ({
   browser,
 }) => {
@@ -3243,7 +3043,6 @@ test("a copied decision block opens no Inbox row, shows where it was copied from
 });
 
 // SLOW(>=2s): a decision seeded and its document retired, its readiness answered with no
-// disposition apart from retirement.
 test("a decision in a retired document whose readiness gives no disposition shows its question with nothing to answer, and sends no mark", async ({
   browser,
 }) => {
@@ -3266,7 +3065,6 @@ test("a decision in a retired document whose readiness gives no disposition show
     });
     const marks = await pressWithMarks(page, landing, seeded.row);
     await expectUnreadableDecision(inboxPane(page), rooms);
-    // A mark of the fall-back's draw would come within frames of that draw.
     await pause(1_000);
     expect(await marks()).toEqual([]);
   } finally {
@@ -3274,8 +3072,6 @@ test("a decision in a retired document whose readiness gives no disposition show
   }
 });
 
-/** Opens retired decision `seeded` with its current text held, so its early form stands, and
- *  records each write the page sends to its document and each write naming a document version. */
 async function openRetiredEarly(page: Page, seeded: DecisionFixture) {
   const rooms = watchRooms(page);
   const sourceWrites: string[] = [];
@@ -3301,16 +3097,12 @@ async function openRetiredEarly(page: Page, seeded: DecisionFixture) {
   return { early, pane, release, rooms, sourceWrites };
 }
 
-/** The question's controls and menu offer nothing that writes its document's source from it - no
- *  Rewrite and no Apply - and no approval. */
 async function expectNoSourceAction(page: Page, scope: Locator): Promise<void> {
   const census = await decisionCensus(page, scope);
   expect(census.menu.map((item) => item.id)).not.toContain("rewrite");
   expect(census.controls.filter((control) => /Rewrite|Apply|Approve/.test(control))).toEqual([]);
 }
 
-/** Nothing the page sent wrote `seeded`'s document or named one of its versions, its text is
- *  `markdown` still, and the page opened no room. */
 async function expectSourceUntouched(
   seeded: DecisionFixture,
   markdown: string,
@@ -3322,7 +3114,6 @@ async function expectSourceUntouched(
 }
 
 // SLOW(>=2s): a decision seeded and its document retired, answered from its early form with its
-// text held, then opened again from its Reply row.
 test("a decision in a retired document is answered from its early form with its text held: the answer is stored, the next question is selected, and its placed record shows the answer", async ({
   browser,
 }) => {
@@ -3371,7 +3162,6 @@ test("a decision in a retired document is answered from its early form with its 
 });
 
 // SLOW(>=2s): a decision seeded, its document retired, then answered with the session's comment
-// under it; its answer changed from the early form with its text held.
 test("a decision answered after its document was retired shows the stored answer and state, and Change answer saves from its early form into its placed record", async ({
   browser,
 }) => {
@@ -3393,8 +3183,6 @@ test("a decision answered after its document was retired shows the stored answer
     const opened = await openRetiredEarly(page, fixture);
     const { early, pane } = opened;
     await expect(early.locator("[data-ask-record]")).toContainText("Ledger first");
-    // The block's header holds the state the ask stores, not the open state the retired block's
-    // own attributes still record.
     await expect(early.locator("[data-ask-header]:has([data-dispatch-ask-pill])")).toHaveAttribute(
       "data-ask-state",
       "answered"
@@ -3445,7 +3233,6 @@ test("a decision answered after its document was retired shows the stored answer
 
 for (const send of ["primary", "menu"] as const) {
   // SLOW(>=2s): a decision seeded and its document retired, asked back through its early form's
-  // ${send} with its text held.
   test(`a decision in a retired document asks back through its early form's ${send} with its text held: the reply is stored on the decision and kept in its placed card`, async ({
     browser,
   }) => {
@@ -3480,7 +3267,6 @@ for (const send of ["primary", "menu"] as const) {
 }
 
 // SLOW(>=2s): an answered decision seeded and its document retired, replied to from its early
-// form with its text held.
 test("an answered decision in a retired document takes a settled reply from its early form with its text held, stored on the decision and kept in its placed card", async ({
   browser,
 }) => {
@@ -3510,7 +3296,6 @@ test("an answered decision in a retired document takes a settled reply from its 
 });
 
 // SLOW(>=2s): Define calls the real server and model boundary while a retired decision's text is
-// held.
 test("a decision in a retired document defines a word of its options from its early form with its text held, and offers no Rewrite", async ({
   browser,
 }) => {
@@ -3552,7 +3337,6 @@ test("a decision in a retired document defines a word of its options from its ea
 });
 
 // SLOW(>=2s): a session-authored decision seeded and its document retired, its header's copies and
-// recipient removals written while its text is held.
 test("a decision in a retired document copies its asker's handles and removes only the chosen recipients from its early header with its text held", async ({
   browser,
 }) => {
@@ -3638,7 +3422,6 @@ test("a decision in a retired document copies its asker's handles and removes on
 
 for (const action of ["decline", "hand-on"] as const) {
   // SLOW(>=2s): a terminal action on a retired decision writes its outcome and advances the row
-  // while its text is held.
   test(`a decision in a retired document commits ${action} from its early form with its text held, and the next question is selected`, async ({
     browser,
   }) => {
@@ -3698,8 +3481,6 @@ for (const action of ["decline", "hand-on"] as const) {
   });
 }
 
-/** Answers the `Dispatch-Document-Retired` header of each answer to the document's own read the
- *  page receives. */
 function watchRetiredHeaders(page: Page, artifactId: string): () => (string | undefined)[] {
   const headers: (string | undefined)[] = [];
   page.on("response", (response) => {
@@ -3713,15 +3494,12 @@ function watchRetiredHeaders(page: Page, artifactId: string): () => (string | un
   return () => [...headers];
 }
 
-/** The column says nothing of a retired document: no notice, no unreadable facts, no context. */
 async function expectNotRetired(pane: Locator): Promise<void> {
   await expect(pane).not.toContainText("This document is retired.");
   await expect(pane).not.toContainText("This question's facts could not be read.");
   await expect(pane.locator("[data-inbox-retired-context]")).toHaveCount(0);
 }
 
-/** Closes each document socket the page opens as a server that failed would: abnormally, before
- *  it syncs anything; answers how many it has closed. */
 async function failDocumentSockets(page: Page): Promise<() => number> {
   let closed = 0;
   await page.routeWebSocket(/\/ws\/doc\//u, async (socket) => {
@@ -3796,18 +3574,13 @@ for (const failure of [
         await expect
           .poll(closed, { message: "SETUP: the page tries the document's room" })
           .toBeGreaterThan(0);
-        // Past the settle timer and the read grace, a refused room taken as retirement would replace
-        // the form: on the page's timers of that span and in the frames after them.
         await page.clock.runFor(PAST_SETTLE_AND_GRACE_MS);
         await nextFrames(page);
-        // Retirement is looked for before the form, so a close taken for it fails on the retired
-        // notice it draws, not on the form that notice replaces.
         await expectNotRetired(pane);
         await expect(
           earlyDecision(pane).getByRole("radio", { exact: true, name: "Ledger first" })
         ).toBeVisible();
       } else if (failure === "document and header reads answer 500") {
-        // The base's path for a document it cannot open: the question's own card, in no block.
         await expect(
           pane
             .locator(`[data-ask-card="${seeded.askId}"]`)
@@ -3824,16 +3597,11 @@ for (const failure of [
         await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
       }
       if (failure === "readiness read aborts") {
-        // The readiness read fails for good once it and its two retries have aborted
-        // (`queryRetry`); only then does the column ask the document's present read whether it is
-        // retired.
         await expect
           .poll(() => readinessReads, {
             message: "SETUP: the readiness read and its retries abort",
           })
           .toBeGreaterThanOrEqual(3);
-        // That read comes on the page's timers, and a failure taken for retirement would draw from
-        // its answer: each document read the page sent has answered, and the frames after it ran.
         await page.clock.runFor(500);
         await requestRoundTrip(page);
         await expect
@@ -3868,8 +3636,6 @@ test("an anchored thread whose document socket closes abnormally is not taken fo
     await expect
       .poll(closed, { message: "SETUP: the page tries the document's room" })
       .toBeGreaterThan(0);
-    // Past the settle timer and the read grace, a refused room taken as retirement would replace
-    // the thread: on the page's timers of that span and in the frames after them.
     await page.clock.runFor(PAST_SETTLE_AND_GRACE_MS);
     await nextFrames(page);
     await expect(earlyThread(pane, seeded.root.id)).toContainText("One hour, then it gives up.");
@@ -3881,7 +3647,6 @@ test("an anchored thread whose document socket closes abnormally is not taken fo
 });
 
 // SLOW(>=2s): a decision seeded, its document edited live in another page that keeps typing until
-// the document is retired, then opened.
 test("a retired document's context shows the current text a live edit left unsettled, labels no older version current, and shows the question's current state", async ({
   browser,
 }) => {
@@ -3897,9 +3662,6 @@ test("a retired document's context shows the current text a live edit left unset
       "The current question and its eligible actions remain available."
     );
     await editor.keyboard.insertText(` ${words}`);
-    // The room settles a settle delay after its last keystroke, and at once when its last page
-    // leaves, so the writer keeps typing with its page open until the retirement has committed:
-    // from then on no settlement writes a version of the document.
     let typing = true;
     const keystrokes = (async () => {
       while (typing) await editor.keyboard.type(".");
@@ -3943,8 +3705,6 @@ test("a retired document's context shows the current text a live edit left unset
   }
 });
 
-/** Answers the retired document's current text read (`/text*`) with its tree changed by
- *  `change`, which takes the tree's top-level nodes and the block entries beside them. */
 async function changeCurrentText(
   page: Page,
   artifactId: string,
@@ -3960,7 +3720,6 @@ async function changeCurrentText(
 }
 
 // SLOW(>=2s): a decision seeded and its document retired, its current text answered without its
-// decision block.
 test("a retired document's current text that holds no such question says so, keeping the early question, its options and its answer box, with no room", async ({
   browser,
 }) => {
@@ -3998,7 +3757,6 @@ test("a retired document's current text that holds no such question says so, kee
 });
 
 // SLOW(>=2s): a decision seeded and its document retired, its current text answered with a node
-// this build's schema does not hold.
 test("a retired document's current text that cannot be drawn says so and keeps the completed question", async ({
   browser,
 }) => {
@@ -4027,11 +3785,8 @@ test("a retired document's current text that cannot be drawn says so and keeps t
   }
 });
 
-/** The decision's question as another client edits it in its document. */
 const EDITED_QUESTION = "Which service moves second?";
 
-/** Resolves once the page's live socket delivers an event of `type`. Install it before the page
- *  loads: the page opens its live socket as it starts. */
 function watchLiveEvent(page: Page, type: string): Promise<void> {
   const seen = Promise.withResolvers<void>();
   page.on("websocket", (socket) => {
@@ -4044,14 +3799,10 @@ function watchLiveEvent(page: Page, type: string): Promise<void> {
 }
 
 // SLOW(>=2s): two decisions of two documents seeded, the first pressed with its readiness held and
-// left by keyboard for the second, the row next to it.
 test("a decision left by keyboard while its readiness is held draws nothing, its read is cancelled, and the next decision opens its own room and sends the one mark, holding its own question and controls", async ({
   browser,
 }) => {
   const first = await seedDecision("race-first");
-  // A question row too, so the pane that holds the first's readiness read stays drawn and moves to
-  // the next block's read, which is what cancels the first's. Its question is its own, so whatever
-  // of the first it drew would show.
   const next = await seedRetainedDecision("race-next", {
     content: retainedContent(decisionLines("race-next", EDITED_QUESTION)),
     project: "RACENEXT",
@@ -4098,7 +3849,6 @@ test("a decision left by keyboard while its readiness is held draws nothing, its
 
 for (const change of ["edits", "answers"] as const) {
   // SLOW(>=2s): a decision seeded, its readiness computed and held while another client ${change}
-  // it, then the answer read after held a while longer.
   test(`a decision's readiness answer composed before another client ${change} its block draws nothing and sends no mark; the answer read after draws the newer facts and sends the one mark`, async ({
     browser,
   }) => {
@@ -4137,7 +3887,6 @@ for (const change of ["edits", "answers"] as const) {
       await reported;
       held.release();
       await computedSnapshot(held, 1);
-      // The read after the change stays held a while, in which the stale answer would be drawn.
       await pause(500);
       const pane = inboxPane(page);
       await expect(earlyDecision(pane)).toHaveCount(0);
@@ -4165,7 +3914,6 @@ for (const change of ["edits", "answers"] as const) {
 }
 
 // SLOW(>=2s): a decision seeded, a draft written in its early form, its block edited by another
-// client, then its document let go.
 test("a decision whose block is edited after its early form drew follows the newer question in its early and placed forms, keeping the reader's draft, focus and caret", async ({
   browser,
 }) => {
@@ -4205,7 +3953,6 @@ test("a decision whose block is edited after its early form drew follows the new
 });
 
 // SLOW(>=2s): a decision seeded and opened with its readiness held until its document placed it
-// and the reader drafted an answer in the placed card.
 test("a decision whose readiness answers after its document placed it keeps its placed card and draws no early form", async ({
   browser,
 }) => {
@@ -4231,8 +3978,6 @@ test("a decision whose readiness answers after its document placed it keeps its 
     const answered = page.waitForResponse(READINESS);
     releaseReadiness();
     await (await answered).finished();
-    // A form the late answer drew, or a card it put in place of the placed one, would stand on the
-    // page's timers after it and in the frames after them.
     await page.clock.runFor(500);
     await nextFrames(page);
     await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
@@ -4245,8 +3990,6 @@ test("a decision whose readiness answers after its document placed it keeps its 
   }
 });
 
-/** Where the far decision's question stands under the top of the column's scroller, in pixels:
- *  the early form's question, or the placed block's own. */
 function farQuestionOffset(page: Page): Promise<number> {
   return paneScroller(page).evaluate((scroller) => {
     const question = [
@@ -4263,7 +4006,6 @@ function farQuestionOffset(page: Page): Promise<number> {
 
 for (const answered of [false, true]) {
   // SLOW(>=2s): two decisions of one section seeded, the far one opened from its
-  // ${answered ? "Reply" : "question"} row with its document held while the reader acts.
   test(`a far decision's ${answered ? "Reply" : "question"} row keeps its question where it stood, the reader's draft and caret, after they wheel, type and select before placement, with no scroll of the placement's own`, async ({
     browser,
   }) => {
@@ -4279,9 +4021,6 @@ for (const answered of [false, true]) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      // Chrome reveals a focused box's caret, and a column cut short at the early form's foot
-      // defers that reveal until the document draws below it, which is the reader's scroll, not
-      // the placement's. A window that holds the whole early form lets the reveal land first.
       await page.setViewportSize({ height: 1000, width: 1280 });
       const release = await holdDocument(page, seeded.artifactId);
       await holdReadMarks(page);
@@ -4296,8 +4035,6 @@ for (const answered of [false, true]) {
       await paneScroller(page).hover();
       await page.mouse.wheel(0, 40);
       if (answered) await early.getByRole("button", { exact: true, name: "Write a reply" }).click();
-      // The far decision's own footer, which placement moves into its block: once placed, the
-      // near decision's card draws an answer box of its own.
       const footer = pane.locator(`[data-inbox-decision-footer="${seeded.far}"]`);
       const field = answered
         ? footer.getByRole("textbox", { exact: true, name: "Reply" })
@@ -4328,8 +4065,6 @@ for (const answered of [false, true]) {
   });
 }
 
-// The clock stands paused, so the settle timer cannot fire, but TanStack hands a read's answer over
-// on a zero timer: each step moves the clock 1 ms so that timer fires.
 // SLOW(>=2s): a decision seeded and pressed from its question row with the page's clock paused.
 test("a decision's readiness is read and its early form drawn before the paused settle timer could fire, and before its document is read", async ({
   browser,
@@ -4375,10 +4110,6 @@ test("a decision's readiness is read and its early form drawn before the paused 
   }
 });
 
-/** Deletes decision block `blockId` from the document `page`'s editor holds, as a person does: a
- *  selection from the end of the text before the block to the end of its last option, then
- *  Backspace. An agent's write may not remove an open decision's block (`INVALID_ASK_BLOCK`); a
- *  person's edit in the editor may. */
 async function deleteDecisionBlock(page: Page, blockId: string): Promise<void> {
   const editor = documentEditor(page);
   await editor.focus();
@@ -4414,11 +4145,7 @@ async function deleteDecisionBlock(page: Page, blockId: string): Promise<void> {
   await page.keyboard.press("Backspace");
 }
 
-// Ruling Q2's case: the drawn document lacks the block the readiness served, the case the base
-// draws as the document with no card. The block is deleted after its early form drew, with the
-// Inbox's own refresh held so the row stays where the reader has it.
 // SLOW(>=2s): a decision seeded and drawn early, its block deleted in the spec's editor, then its
-// document let go.
 test("a decision whose drawn document lacks the block its readiness served shows the document with no card, as the base does, and its early form does not stay", async ({
   browser,
 }) => {
@@ -4454,8 +4181,6 @@ test("a decision whose drawn document lacks the block its readiness served shows
   }
 });
 
-/** A thread of unread session replies alice's Inbox lists, as one kind of item: where it is placed,
- *  the read held until the test lets it go, and its newest reply. */
 interface ReadTarget {
   readonly hold: string;
   readonly newest: { readonly created_at: string; readonly id: string };
@@ -4463,10 +4188,6 @@ interface ReadTarget {
   readonly thread: string;
 }
 
-/** Seeds `kind` with three unread replies of the session's, long enough with `long` that the
- *  newest stands below the column's foot once placed, and short enough without it that every
- *  reply stands in view. A decision opened from its Reply row is `answered`: an open one waits on
- *  her and has no Reply row, and alice's answer, with the session's replies under it, makes one. */
 async function seedReadTarget(
   page: Page,
   kind: "spec-comment" | "decision" | "retired-decision",
@@ -4522,7 +4243,6 @@ for (const [kind, row] of [
 ] as const) {
   for (const placement of ["keeps the newest reply in view", "moves it below the fold"] as const) {
     // SLOW(>=2s): ${kind} seeded with unread replies and opened from its ${row} row with its pane
-    // hidden, shown, hidden and shown again around the base's 1,000 ms dwell.
     test(`${kind} from its ${row} row is marked read only once its newest reply stands visible a whole dwell, through a placement mid-dwell that ${placement}`, async ({
       browser,
     }) => {
@@ -4531,13 +4251,8 @@ for (const [kind, row] of [
         const page = await alice.newPage();
         const below = placement === "moves it below the fold";
         const target = await seedReadTarget(page, kind, below, row === "Reply");
-        // An open decision waits on its reader, so the server lists it in her Waiting on you and
-        // never in her unread replies (`myRepliesOwner` in `api/replies.go`), the one set a read
-        // mark watches (`useMarkThreadRead`): the base sends it no mark at all.
         const marksNothing = row === "question";
         if (!below && kind !== "spec-comment") {
-          // A decision's card under its section heading holds its question, its options and its
-          // thread, which a 720 px window cuts at its foot: a taller one shows the whole card.
           await page.setViewportSize({ height: 1000, width: 1280 });
         }
         const landing = await seedLanding();
@@ -4550,8 +4265,6 @@ for (const [kind, row] of [
             document.head.append(style);
           });
         });
-        // From the page's first script on, whether the newest reply stands three quarters in the
-        // column, by frames, early stage included: the dwell counts from the first such frame.
         await page.addInitScript((selector) => {
           const exposure: { longest: number; shown: boolean; since: number | null } = {
             longest: 0,
@@ -4585,9 +4298,6 @@ for (const [kind, row] of [
           page.evaluate((): { longest: number; shown: boolean } =>
             Reflect.get(window, "__newestExposure")
           );
-        // The dwell is a page timer (`DWELL_MS`), so the page's own clock spends it, installed
-        // before the first load. That clock runs at the wall clock's pace between the jumps this
-        // row makes, so the page's time is the wall clock's plus every jump spent so far.
         let spent = 0;
         const pageTime = () => Date.now() + spent;
         const spend = async (ms: number) => {
@@ -4627,31 +4337,22 @@ for (const [kind, row] of [
         await selectInboxRow(page, row === "question" ? target.thread : replyRowId(target.thread));
         const pane = inboxPane(page);
         await expect(pane.locator(newest)).toBeAttached();
-        // A mount alone sends no mark: one dwell and 150 ms more would have sent it.
         await spend(DWELL_MS + 150);
         expect(marks, "a mark of the hidden, mounted stage").toEqual([]);
-        // Each time the reply is shown, the observer reports it at the browser's next rendering,
-        // which the page's two frames at the wall clock's pace leave room for, so its dwell has
-        // begun before the jump.
         await expose(true);
         await nextFrames(page);
-        // Shown for a third of the dwell only, which must send no mark.
         await spend(Math.floor(DWELL_MS / 3));
         await expose(false);
         expect(marks, "a mark of a third of the dwell").toEqual([]);
-        // Hidden again for a whole dwell and more, in which hidden content must send no mark.
         await spend(DWELL_MS + 150);
         expect(marks, "a mark of hidden content").toEqual([]);
 
         const shownAt = pageTime();
         await expose(true);
         if (!below && kind === "spec-comment") {
-          // The reader wheels before the placement lands, so what keeps the newest reply where
-          // they read it is the placement's hold on their turn, not its section's scroll.
           await paneScroller(page).hover();
           await page.mouse.wheel(0, 40);
         }
-        // Half a dwell shown before the placement lands, which the mark's dwell must not count short.
         await nextFrames(page);
         await spend(Math.floor(DWELL_MS / 2));
         release();
@@ -4661,22 +4362,18 @@ for (const [kind, row] of [
           !below
         );
         if (marksNothing) {
-          // Two dwells shown, in which no mark may come.
           await spend(2 * DWELL_MS);
           await pane.locator(newest).scrollIntoViewIfNeeded();
           await nextFrames(page);
-          // A dwell and 150 ms with the newest reply scrolled to, in which no mark may come either.
           await spend(DWELL_MS + 150);
           expect(marks, "a mark of a decision that waits on its reader").toEqual([]);
         } else if (!below) {
           await expect.poll(() => marks.length, { timeout: 10_000 }).toBe(1);
           expect(marks[0].at - shownAt).toBeGreaterThanOrEqual(DWELL_MS);
           expect(marks[0].readThrough).toBe(target.newest.created_at);
-          // Two dwells more, in which the same reading must send no second mark.
           await spend(2 * DWELL_MS);
           expect(marks, "a second mark of the same reading").toHaveLength(1);
         } else {
-          // Two dwells, in which a reply below the fold must send no mark.
           await spend(2 * DWELL_MS);
           expect(marks, "a mark of a reply below the fold").toEqual([]);
           expect((await exposure()).longest).toBeLessThan(DWELL_MS);

@@ -191,7 +191,6 @@ export function collectNamedPresses(
     const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
     const issueMatches = mark.name !== TIMING_MARK.issueComment || row?.issue === mark.issue;
     const validInbox = repairedInbox && validInboxTiming(mark);
-    // A repaired Inbox open keeps an end made before the bound that its page decided after it.
     const measuredDraw = repairedInbox
       ? validInbox
       : elapsed !== undefined &&
@@ -404,7 +403,6 @@ export function ensurePressServerParts(input: Inputs, collect: Collect, hasPart:
     inboxParts.some(
       ([route, part]) => INBOX_R1_ROUTES.includes(route) && hasPart("inbox-open", part)
     );
-  // Outside the R1 record (format 7) the report is format 6, which names no R1 read.
   const format6Parts = inboxParts
     .filter(([route]) => !INBOX_R1_ROUTES.includes(route))
     .map(([, part]) => part);

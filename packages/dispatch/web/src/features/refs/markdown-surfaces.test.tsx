@@ -688,7 +688,6 @@ describe("a Dispatch picture on every surface", () => {
     testWindow.happyDOM.setURL(pageBefore);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("every kind of transcript turn shows it at the column's width", async () => {
     const messages: KeyedMessage[] = [
       {
@@ -742,7 +741,6 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a streaming assistant turn shows it at the column's width", async () => {
     const partial: KeyedMessage[] = [
       {
@@ -797,7 +795,6 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("the reference hover card shows it in a comment's body as a thumbnail beside its caption", async () => {
     const getComment = spyOn(api, "getComment").mockResolvedValue({
       comment: { ...comment, body: PICTURE },
@@ -838,7 +835,6 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("the unfurl card shows it in the target's text as a thumbnail beside its caption", async () => {
     await warmMarkdownRenderer();
     const prose = "After the deploy every column on the board was drawn twice.";
@@ -864,7 +860,6 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a reply quote shows it in the quoted parent as a thumbnail beside its caption", async () => {
     const view = render(
       <Providers>
@@ -884,7 +879,6 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("the margin's collapsed thread preview shows it as a thumbnail linked to the picture's page", async () => {
     const thread: Thread = {
       anchor: null,
@@ -927,7 +921,6 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a search hit's snippet shows it as a thumbnail beside its caption, the matched word still highlighted", async () => {
     const marked = storedSnippet("surfaces-picture-marked");
     const user = userEvent.setup();
@@ -967,7 +960,6 @@ describe("a Dispatch picture on every surface", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("the broadcasts list shows it in a broadcast's first line as a thumbnail beside its caption", async () => {
     const sent: BroadcastSummary = {
       author: { id: "alice", kind: "user" },

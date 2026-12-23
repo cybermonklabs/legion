@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Count work rather than elapsed time: contention can slow the same plan without increasing
-// the rows it visits. The owner-wide control proves that these counts detect history growth.
-//
-// Check tree-bearing answers separately: the process-wide display cache can change which SQL
-// they send, so its warmth must not decide which reads the growth comparison matches.
-
 const (
 	threadScaleIssueThreads    = 250
 	threadScaleDocumentThreads = 12
@@ -29,16 +23,10 @@ const (
 	threadScaleReader          = "alice"
 )
 
-// Allow index-depth changes and an index-to-bitmap switch around an unchanged small thread.
-// Scanning unrelated history adds hundreds of rows, well above this allowance.
 const threadScaleSlack = 32
 
 const threadScaleControlGrowth = 4
 
-// threadScaleTables are the tables a thread's comments or messages are selected and hydrated
-// from. A read whose plan reads one of them, or no table at all, is held to threadScaleSlack; a
-// read of other tables alone is the request's metadata or its caller's authorization, which may
-// read more as an owner grows, and is reported by the tables it read.
 var threadScaleTables = []string{"comments", "comment_mentions", "comment_deliveries", "messages", "message_deliveries"}
 
 type threadScaleShape struct {
@@ -162,7 +150,6 @@ func threadScaleInput(body, replyTo string) map[string]any {
 	return input
 }
 
-// Only SQL can reproduce reply_to chains written before replies climbed to the root.
 func seedThreadScaleTree(t *testing.T, shape *threadScaleShape, post func(body, replyTo, login string) model.Comment) threadScaleTree {
 	t.Helper()
 	root := post("The thread the Inbox opens.", "", "alice")

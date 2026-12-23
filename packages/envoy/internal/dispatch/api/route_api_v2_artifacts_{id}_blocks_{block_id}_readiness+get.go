@@ -46,10 +46,6 @@ var _ = declareRow(func(s *server) routeRow {
 	}
 })
 
-// blockReadinessRead is what GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness answers:
-// model.BlockReadiness' fields in its own order, its ask the entry the text routes answer
-// (displaymodel.TextAskWithTrees), whose answer and chosen labels carry their trees as theirs do
-// (shapeTextAsks).
 type blockReadinessRead struct {
 	Node      model.BlockNode                `json:"node"`
 	Ask       *displaymodel.TextAskWithTrees `json:"ask"`
@@ -57,17 +53,11 @@ type blockReadinessRead struct {
 	Admission model.BlockAdmission           `json:"admission"`
 }
 
-// blockReadinessV2Query is the schema a page presents on its document socket, as raw text the
-// document service reads as the socket reads them, so a value the socket admits read-only is
-// answered read_only rather than refused here.
 type blockReadinessV2Query struct {
 	SchemaVersion   string  `query:"schema_version"`
 	SchemaCreatable *string `query:"schema_creatable"`
 }
 
-// getArtifactBlockReadinessV2 answers GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness
-// (docs.Service.BlockReadiness) to the callers GET /api/v2/artifacts/{id}/blocks/{block_id}
-// answers, by the same checks.
 func (s *server) getArtifactBlockReadinessV2(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {

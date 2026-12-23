@@ -116,7 +116,6 @@ test("the state label's words are one function of the state, and of a resolved a
   expect(askStateLabel("closed", undefined)).toBe("Closed");
 });
 
-// If this test fails because it is brittle, delete it.
 test("the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long", () => {
   const at = new Date(ask.created_at);
   const now = at.getTime() + 23 * 60 * 60_000;
@@ -147,7 +146,6 @@ test("the card says when it was asked in one time, short under 32rem of body and
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the answered record draws the urgency mark, the asker's name and the copy control", () => {
   const view = renderCard(
     <AskCompletionCard artifactSlug={undefined} ask={answeredAsk} edits={[]} />
@@ -170,7 +168,6 @@ test("the answered record draws the urgency mark, the asker's name and the copy 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the resolved record draws the urgency mark and the copy control beside its state", () => {
   const view = renderCard(
     <AskCompletionCard artifactSlug={undefined} ask={resolvedAsk} edits={[]} />
@@ -231,7 +228,6 @@ function askNode(attrs: Record<string, unknown>): ProseMirrorNode {
   ]);
 }
 
-// If this test fails because it is brittle, delete it.
 test("a decision block with no ask row shows one header with the fields its attributes hold", () => {
   const section = document.createElement("section");
   const head = document.createElement("div");

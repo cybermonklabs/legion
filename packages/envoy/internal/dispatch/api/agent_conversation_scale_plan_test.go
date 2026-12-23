@@ -66,12 +66,6 @@ func TestAgentConversationReadScalePlan(t *testing.T) {
 	})
 }
 
-// seedAgentScaleShape writes the two conversations whose reads are held: the reader's direct
-// message to s1, answered by the session, followed up by the reader, whose own reply marks the
-// session's replies read (createStoredMessage), and answered again under the first answer, so its
-// unread reply is below the first depth; it is moved a day back so the window lists it for that
-// unread reply alone. And a role question the session was delivered, with the session's answer,
-// which belongs to s1's conversations by that delivery.
 func seedAgentScaleShape(t *testing.T) (*threadScaleShape, []agentScaleSelected) {
 	t.Helper()
 	trace := &dismissedScaleTrace{}
@@ -142,9 +136,6 @@ func (selected agentScaleSelected) read() threadScaleRead {
 		}}
 }
 
-// Every conversation the growth writes holds the session's replies to the reader, none read, so
-// the window lists each of them beside the selected direct conversation, which is unread too,
-// and the delivered role question, the conversation that moved last.
 func agentScaleWindow(conversations int) func(*testing.T, string, *httptest.ResponseRecorder, threadScaleSize) {
 	return func(t *testing.T, name string, response *httptest.ResponseRecorder, size threadScaleSize) {
 		t.Helper()
@@ -169,9 +160,6 @@ func growAgentScaleSession(t *testing.T, shape *threadScaleShape, from, to int) 
 	}
 }
 
-// agentScaleHistory writes the session's other conversations $1 to $2 as a session's history
-// holds them: the reader's direct message, delivered to s1, the session's answer and its
-// follow-up under it, and the reader's reply to the answer, delivered to s1 too.
 const agentScaleHistory = `
 	with roots as (
 		insert into messages (author, body, target, created_at)
@@ -208,9 +196,6 @@ const agentScaleHistory = `
 	select (select count(*) from roots) + (select count(*) from answered) + (select count(*) from followed)
 	     + (select count(*) from answered_back) + (select count(*) from root_deliveries) + (select count(*) from reply_deliveries)`
 
-// measureAgentScaleRead counts one read (measureThreadScaleRead) and logs each statement it
-// sent, with its plan where it selects or hydrates a conversation, and the totals of those
-// statements apart from the totals of its metadata and authorization reads.
 func measureAgentScaleRead(t *testing.T, shape *threadScaleShape, purpose string, read threadScaleRead, size threadScaleSize) []threadScaleCounted {
 	t.Helper()
 	counted := measureThreadScaleRead(t, shape, read, size)
@@ -251,9 +236,6 @@ func checkAgentScaleTrees(t *testing.T, handler http.Handler, read threadScaleRe
 	}
 }
 
-// checkAgentScaleOracle holds each selected read to the window's own row for its conversation:
-// the window's reader state is the list's, which the root read must answer unchanged. Both
-// reads run untraced, so the oracle's statements are in no count.
 func checkAgentScaleOracle(t *testing.T, handler http.Handler, selected []agentScaleSelected, size threadScaleSize) {
 	t.Helper()
 	listed := decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, threadScaleReader))
