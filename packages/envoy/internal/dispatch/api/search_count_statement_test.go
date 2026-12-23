@@ -309,7 +309,9 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	page := presentPageStatement(parameters, false)
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		response, err := runner.runKeywordSearch(ctx, parameters, searchStatementBound)
+		// Past every route, so the context carries the viewer the search's transaction reads
+		// (snapshotViewerOf), as the parameters name it.
+		response, err := runner.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), parameters, searchStatementBound)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}

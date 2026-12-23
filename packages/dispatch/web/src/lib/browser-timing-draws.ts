@@ -21,8 +21,6 @@ export const DRAW_ATTRIBUTES = [
   "elementtiming",
   "hidden",
 ];
-// The live view's targets sit in its front view (`data-front`). No other screen's target reads it,
-// so there a change of it only queues a sample like any other change of the page.
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
 
 export function visible(element: Element, allowPendingMarkdown = false): boolean {
@@ -56,7 +54,6 @@ export function elementDraw(entry: ElementPaint): Draw {
   return { at: entry.renderTime, context: { render_source: RENDER_SOURCE.element } };
 }
 
-// The second sample estimates when the draw appeared. The interval is not a paint bound.
 export function boundedDraw(lower: number, at: number): Draw {
   return { at, context: { render_bound_ms: at - lower, render_source: RENDER_SOURCE.frameBound } };
 }
@@ -90,8 +87,6 @@ function twoFrameBound(since: number) {
   };
 }
 
-/** The time left, on the performance clock, until a step that started at `started` reaches
- *  `PRESS_LIMIT_MS`: none once it has. */
 export function untilBound(started: number): number {
   return Math.max(0, started + PRESS_LIMIT_MS - performance.now());
 }
@@ -119,7 +114,6 @@ export class BrowserDraws {
     return this.#drawings.has(drawn);
   }
 
-  /** A mutation or scroll queues a sample, not a timer that polls an unchanged page. */
   watchFrames(
     root: Node,
     drawn: (entry: ElementPaint) => void,
@@ -173,8 +167,6 @@ export class BrowserDraws {
     };
   }
 
-  /** The watch ends when the step that waits for the draw reaches `PRESS_LIMIT_MS` from its start,
-   *  `started` (`since` unless given). */
   waitForDraw(
     isCurrent: () => boolean,
     since: number,
@@ -225,14 +217,6 @@ export class BrowserDraws {
     return finish;
   }
 
-  /** A first-screen entry records a past paint, not what is visible at delivery. The mark keeps
-   *  the paint of the visit's first eligible element, also when that element is removed and drawn
-   *  again before Chromium reports it: a mark of the redraw would overstate the first screen.
-   *  `allowPendingMarkdown` counts a Markdown body's raw text, shown while its formatting is owed,
-   *  as drawn.
-   *  The watch ends `PRESS_LIMIT_MS` after `since`. If no draw was sent by then and the visit is
-   *  still current and shown, it gives `overBound`. A frame bound saved before then still waits
-   *  for its element paint and is sent as the measured draw. */
   waitForFirstScreen(
     isCurrent: (visibility?: DrawVisibility) => boolean,
     since: number,
@@ -279,7 +263,6 @@ export class BrowserDraws {
         reportFrameBound();
         return;
       }
-      // Chromium withholds detached nodes. Only the visit's first eligible match can stand in.
       if (element !== null) {
         if (!element.isConnected || !root.contains(element) || !element.matches(selector)) return;
       } else if (
@@ -315,7 +298,6 @@ export class BrowserDraws {
       clearTimeout(timeout);
       timeout = setTimeout(reportFrameBound, FIRST_SCREEN_ELEMENT_WAIT_MS);
     };
-    // A target added after our frame callback may paint before the next one.
     const onMutation = () => {
       if (first !== undefined || !isCurrent()) return;
       const at = performance.now();

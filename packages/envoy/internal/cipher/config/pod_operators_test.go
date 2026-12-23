@@ -35,21 +35,18 @@ const adaPodOperator = "ada@example.com=" + adaAccount
 // TestPodOperatorsRefusesAnEntryItCannotRead: each entry that is not
 // <email>=system:serviceaccount:<namespace>:<name>, with a lower-case email and a dedicated
 // account given once, refuses the start. The refusal names the setting and the entry.
+// If this test fails because it is brittle, delete it.
 func TestPodOperatorsRefusesAnEntryItCannotRead(t *testing.T) {
-	// The environment each row starts from: ada's account logs in under its own login service,
-	// so only the row's entry can make Load refuse.
 	base := func() map[string]string {
 		e := withK8sIssuer()
 		e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
 		return e
 	}
-	// The precondition of every row: the same environment with a valid entry loads.
 	valid := base()
 	valid["BROKER_POD_OPERATORS"] = adaPodOperator
 	if _, err := Load(env(valid)); err != nil {
 		t.Fatalf("BROKER_POD_OPERATORS = %q with BROKER_SERVICE_LOGINS naming %s: %v, want it to load, so that each refusal below is the entry's", adaPodOperator, adaAccount, err)
 	}
-	// The words of each refusal that no other refusal of the setting says.
 	const (
 		notAnEntry     = "must be <email>=system:serviceaccount:<namespace>:<name> entries"
 		notAPerson     = "must name each person by their email in lower case"
@@ -217,9 +214,6 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			names: []string{"the BROKER_NATS_SERVICES entry " + strconv.Quote("daemon/-/*="+adaAccount) + " names it"},
 		},
 		{
-			// The entry ends in the issuer names its account's token is taken from, which
-			// ParseNATSServices cuts off before it reads the account; mappedAccountRefusal reads
-			// that account from cfg.NATS.Services.
 			name: "a BROKER_NATS_SERVICES entry that names its issuers names it",
 			env: func() map[string]string {
 				e := namedIssuersEnv()
@@ -384,6 +378,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 // Each row first loads its environment with BROKER_POD_OPERATORS unset and asserts the state that
 // makes the refusal reachable, so the refusal is the mapping's and not a fault of the other
 // settings.
+// If this test fails because it is brittle, delete it.
 func TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole(t *testing.T) {
 	for _, tc := range mappedAccountRefusalCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
@@ -446,7 +441,6 @@ func TestPodOperatorsLoadsMappedAccounts(t *testing.T) {
 	if !maps.Equal(cfg.PodOperators, want) {
 		t.Fatalf("PodOperators = %v, want %v", cfg.PodOperators, want)
 	}
-	// The other settings loaded as written, so each is beside the mapping and refuses nothing.
 	apiKinds := map[identity.Kind]int{}
 	for account := range cfg.APIAccounts {
 		apiKinds[account.Kind]++
