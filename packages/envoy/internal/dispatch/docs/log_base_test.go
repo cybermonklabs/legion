@@ -105,7 +105,8 @@ func (idle logBaseIdle) String() string {
 // room's own drain hands over no base (RoomLogHoldsBaseForTest, head only: a base run fails naming
 // the method, since the base's replica takes the base at its first drain, which an idle room never
 // runs), and the room's first edit afterwards is position 1 with the class the replay gives it
-// (bootstrapRow, checked in both trees).
+// (bootstrapRow, checked in both trees). The room loaded from the preload is handed the document
+// the admission decoded (requireHandedLoad, head only), so its load decodes nothing.
 func TestALoadedRoomKeepsNoLogBase(t *testing.T) {
 	t.Parallel()
 	for _, preload := range []bool{false, true} {
@@ -197,4 +198,9 @@ func loadedRoomKeepsNoLogBase(t *testing.T, preload bool, idle logBaseIdle) {
 			t.Errorf("the room's own drain handed over a base after %s with no edit, want none: the load drops it", idle)
 		}
 	})
+	if preload {
+		t.Run("head only: the load was handed the document the socket's admission decoded", func(t *testing.T) {
+			requireHandedLoad(t, room)
+		})
+	}
 }

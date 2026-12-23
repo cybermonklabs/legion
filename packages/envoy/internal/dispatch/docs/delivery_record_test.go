@@ -45,6 +45,15 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 		if room != artifactID {
 			return load(ctx, room, doc)
 		}
+		// A load ygo was handed the admission's document for holds no state on its record for the
+		// hook to decode, and the history's size it read (readRoom).
+		handed := false
+		if value, ok := service.roomLoads.Load(room); ok {
+			pending := value.(*roomLoad)
+			pending.mu.Lock()
+			handed = pending.state == nil && pending.size > 0
+			pending.mu.Unlock()
+		}
 		bootstrap := doc.OpenUpdateLog()
 		err := load(ctx, room, doc)
 		_, made := bootstrap.Drain()
@@ -60,6 +69,7 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 			instance:  cursor,
 			state:     crdt.EncodeStateAsUpdateV1(doc, nil),
 			bootstrap: cloneLoggedUpdates(made),
+			handed:    handed,
 			stream:    doc.OpenUpdateLog(),
 			// The room's own deliver and log, which allClassified reads without waiting for a
 			// drain; a room with no rendering state has no drain to wait for.
