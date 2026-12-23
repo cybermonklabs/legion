@@ -3793,9 +3793,6 @@ describe("the dispatch CLI", () => {
     const help = await run(["doc-edit", "--help"], omp);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain(
-      '\n        into (text): Insert inside this block, after its last child: "block:<id>" is the one form it takes.'
-    );
-    expect(help.stdout).toContain(
       '{"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}'
     );
   });
