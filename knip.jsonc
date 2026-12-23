@@ -68,9 +68,7 @@
       "entry": [
         "web/src/__tests__/hold-lazy-loads.ts",
         "web/src/__tests__/hold-read-answers.ts",
-        "web/scripts/census/groups/*.ts",
         "scripts/expert-path/expert-path-timing.ts",
-        "web/scripts/today-chunks.ts",
         "web/scripts/page-weight.vite.config.ts"
       ]
     },
@@ -163,15 +161,10 @@
       ]
     },
     "packages/cipher-client": {
-      "entry": [
-        "scripts/connection-proof-fixture.ts",
-        "scripts/print-trade.ts"
-      ]
+      "entry": ["scripts/connection-proof-fixture.ts", "scripts/print-trade.ts"]
     },
     "packages/contracts": {
-      "entry": [
-        "src/dispatch-api-owned.ts"
-      ]
+      "entry": ["src/dispatch-api-owned.ts"]
     },
     "packages/design": {
       "entry": [
@@ -182,9 +175,7 @@
       ]
     },
     "packages/proof-editor": {
-      "entry": [
-        "tests/upstream-boundary.ts"
-      ]
+      "entry": ["tests/upstream-boundary.ts"]
     },
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
