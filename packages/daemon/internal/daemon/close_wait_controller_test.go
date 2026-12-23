@@ -56,6 +56,7 @@ func (p closeWaitPods) ReleaseIssue(ctx context.Context, issue, pod string, auth
 
 func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, tt := range []struct {
 		name       string
 		production claim.Role
@@ -67,11 +68,11 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		{name: "production_check_ended", production: claim.RoleTester},
 		{name: "production_check_open", production: claim.RoleTester, open: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+		run(tt.name, func(t *testing.T) {
 			mergedIssueWaitsForCheck(t, tt.production, tt.unowned, tt.open)
 		})
 	}
+	wait()
 }
 
 // mergedIssueWaitsForCheck runs v-check-wait. With production set, open keeps M's production check
@@ -106,7 +107,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			}
 			o.runtime = fakeRuntime(pods, rig.built).runtime
 			o.podLoadSettle = tasksRigLoadSettle
-			o.controllerTicks, o.idleTick, o.outboxSweep = ticks, 250*time.Millisecond, doneByChecksOutboxSweep
+			o.controllerTicks, o.idleTick, o.outboxSweep = ticks, 250*time.Millisecond, 100*time.Millisecond
 		},
 	})
 	ctx := testwait.Context(t)

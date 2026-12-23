@@ -53,6 +53,8 @@ import (
 //	-run '^TestRigDaemon$/^the_stacked_merge_before_merging$'
 func TestRigDaemon(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	t.Cleanup(func() { t.Logf("all daemon rig cases completed in %s", time.Since(started)) })
 
 	// The route: in its retro, the implementer sends one report_defect through the daemon's HTTP
 	// API with its claim's grant. The daemon records the defect, the issue stays in retro, and no

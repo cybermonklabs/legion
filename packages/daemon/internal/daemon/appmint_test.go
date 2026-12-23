@@ -168,21 +168,23 @@ func bootsOn(t *testing.T, cfg config.Config, tokens appauth.Source, calls *appC
 
 // bootsOrExitsOn is bootsOrExitsLogging with the daemon reading GitHub's REST API at githubAPI, and
 // its start making its App calls on calls (nil for the production bounds).
-func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, githubAPI string, within time.Duration, log *slog.Logger, calls *appCallBounds) error {
+func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, githubAPI string, within time.Duration, log *slog.Logger, calls *appCallBounds, tune ...func(*overrides)) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() {
-		done <- run(ctx, cfg, log, bootEnviron(cfg, overrides{
-			listen:         heldListen,
-			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
-			clock:          stillClock{},
-			workflowTokens: tokens,
-			githubAPI:      githubAPI,
-			appCalls:       calls,
-			owedRest:       testOwedPassRest,
-		}))
-	}()
+	o := overrides{
+		listen:         heldListen,
+		runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
+		clock:          stillClock{},
+		workflowTokens: tokens,
+		githubAPI:      githubAPI,
+		appCalls:       calls,
+		owedRest:       testOwedPassRest,
+	}
+	for _, apply := range tune {
+		apply(&o)
+	}
+	go func() { done <- run(ctx, cfg, log, bootEnviron(cfg, o)) }()
 	stopped := false
 	t.Cleanup(func() {
 		cancel()
