@@ -15,19 +15,12 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
-// placeholderKey is the key the Responses service is built with; agentloop's transport puts the
-// token it reads for the attempt in its place on every request.
 const placeholderKey = "read-per-call"
 
 type SDK struct{}
 
 // Model turns the vendor client's own retries off, so the only retry is the transport's.
 func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
-	// openai-go's own client reads a base URL, a key, an organization, a project and
-	// whatever headers OPENAI_CUSTOM_HEADERS names from the environment, and puts
-	// them on every call it makes. Its Responses service reads none of them: it is
-	// built from these options alone, so nothing the run sends comes from the
-	// environment and no header has to be taken off again.
 	service := responses.NewResponseService(
 		openaiopt.WithHTTPClient(client), openaiopt.WithMaxRetries(0),
 		openaiopt.WithBaseURL(baseURL), openaiopt.WithAPIKey(placeholderKey))

@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The presence vectors, packages/contracts/fixtures/envoy-native/presence.json, which
-// src/envoy-native-records.test.ts runs too.
-
 package native_test
 
 import (
@@ -15,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// recordVector is a valid record vector: its key, the bytes Go's encoder writes and the record a
-// decoder reads from them, kept as JSON so that each test reads it apart from the codec.
 type recordVector struct {
 	Name   string          `json:"name"`
 	SID    string          `json:"sid"`
@@ -26,7 +21,6 @@ type recordVector struct {
 	Record json.RawMessage `json:"record"`
 }
 
-// refusedVector is a value every decoder of its record refuses, for its reason where it names one.
 type refusedVector struct {
 	Kind   string      `json:"kind"`
 	Name   string      `json:"name"`
@@ -39,15 +33,11 @@ func (v refusedVector) body() []byte {
 	return spliced(v.Value, v.Splice)
 }
 
-// byteSplice is raw bytes a refused vector puts in place of the first At of its text: bytes that
-// are not UTF-8, which a fixture's JSON string cannot hold. src/envoy-native-vectors.test-support.ts
-// reads it alike.
 type byteSplice struct {
 	At    string `json:"at"`
 	Bytes []byte `json:"bytes"`
 }
 
-// spliced is text with s's bytes in place of its first s.At, and text itself where s is nil.
 func spliced(text string, s *byteSplice) []byte {
 	if s == nil {
 		return []byte(text)
@@ -55,13 +45,10 @@ func spliced(text string, s *byteSplice) []byte {
 	return bytes.Replace([]byte(text), []byte(s.At), s.Bytes, 1)
 }
 
-// refusedFor reports whether err refuses a vector whose reason is reason: any refusal where the
-// vector names none, else one whose text ends with it.
 func refusedFor(err error, reason string) bool {
 	return err != nil && strings.HasSuffix(err.Error(), reason)
 }
 
-// fields is a vector's record as plain JSON values, to compare with what a decoder read.
 func fields(t *testing.T, raw json.RawMessage) map[string]any {
 	t.Helper()
 	var m map[string]any
@@ -71,7 +58,6 @@ func fields(t *testing.T, raw json.RawMessage) map[string]any {
 	return m
 }
 
-// texts is a list as plain JSON values.
 func texts(list []string) []any {
 	out := make([]any, len(list))
 	for i, s := range list {
@@ -80,7 +66,6 @@ func texts(list []string) []any {
 	return out
 }
 
-// presenceFields is what DecodePresence read, as plain JSON values in the record's names.
 func presenceFields(p native.Presence) map[string]any {
 	m := map[string]any{
 		"protocol":           float64(native.PresenceProtocol),

@@ -24,6 +24,8 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	t.Parallel()
 	for _, job := range bootRepairTakeovers {
 		t.Run(job.name, func(t *testing.T) {
+			// Each repair owns its database and processes; the slot pool bounds concurrency.
+			t.Parallel()
 			dispatchSlots.reserve(t, 2)
 			dsn := storetest.Empty(t)
 			env := migrateEnv(t, dsn)

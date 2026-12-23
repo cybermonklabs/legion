@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/positions"
 )
 
-// positionVector is a valid position vector of packages/contracts/fixtures/envoy-native/
-// position.json, which listenerwire/native's tests and the TypeScript decoders run too: its
-// session, its context for a native position, its key, the exact bytes Go's encoder writes and the
-// record a decoder reads.
 type positionVector struct {
 	Name   string          `json:"name"`
 	SID    string          `json:"sid"`
@@ -32,7 +28,6 @@ type positionVector struct {
 	Record json.RawMessage `json:"record"`
 }
 
-// record is the vector's record as plain JSON values.
 func (v positionVector) record(t *testing.T) map[string]any {
 	t.Helper()
 	var record map[string]any
@@ -40,12 +35,10 @@ func (v positionVector) record(t *testing.T) map[string]any {
 	return record
 }
 
-// legacyRecordOf is p as a legacy vector's record holds it.
 func legacyRecordOf(p native.LegacyPosition) map[string]any {
 	return map[string]any{"protocol": float64(native.PositionProtocol), "source_stream_id": p.SourceStreamID, "source_seq": float64(p.SourceSeq)}
 }
 
-// nativeRecordOf is p as a native vector's record holds it.
 func nativeRecordOf(p native.NativePosition) map[string]any {
 	record := map[string]any{
 		"protocol":            float64(native.PositionProtocol),
@@ -67,7 +60,6 @@ func nativeRecordOf(p native.NativePosition) map[string]any {
 	return record
 }
 
-// keptBut reports whether later holds every field of earlier but its outcome and the fields named.
 func keptBut(earlier, later native.NativePosition, fields ...string) bool {
 	before, after := nativeRecordOf(earlier), nativeRecordOf(later)
 	for _, field := range append(fields, "outcome") {
@@ -77,26 +69,18 @@ func keptBut(earlier, later native.NativePosition, fields ...string) bool {
 	return reflect.DeepEqual(before, after)
 }
 
-// refusedPositionVector is a value of position.json both decoders refuse: a legacy or a native
-// position.
 type refusedPositionVector struct {
 	Kind  string `json:"kind"`
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
 
-// sharedVectors are the vectors of position.json: the legacy positions, the native ones and the
-// values both decoders refuse.
 type sharedVectors struct {
 	Legacy  []positionVector        `json:"legacy"`
 	Native  []positionVector        `json:"native"`
 	Refused []refusedPositionVector `json:"refused"`
 }
 
-// unsourcedHalf is the native position a refused vector's value names when that value differs
-// from a position the codec takes only in its source, one half of the no-source pair alone (an
-// empty source_stream_id with a source_seq above 0, or a stream identity with source_seq 0), read
-// with encoding/json rather than the codec, which refuses it; false for any other vector.
 func unsourcedHalf(t *testing.T, v refusedPositionVector) (native.NativePosition, bool) {
 	t.Helper()
 	var wire struct {
@@ -134,8 +118,6 @@ func unsourcedHalf(t *testing.T, v refusedPositionVector) (native.NativePosition
 		require.NoError(t, err, v.Name)
 		position.AccountedAt = at
 	}
-	// The same position naming no source, or naming a source in full, is one the codec takes, so
-	// the source is all that refuses it.
 	for _, source := range []struct {
 		id  string
 		seq uint64
@@ -148,8 +130,6 @@ func unsourcedHalf(t *testing.T, v refusedPositionVector) (native.NativePosition
 	return position, true
 }
 
-// positionVectors are the shared position vectors, at least the two legacy ones and the four
-// native ones the tests rely on.
 func positionVectors(t *testing.T) sharedVectors {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envoy-native", "position.json"))
@@ -192,16 +172,12 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 	ctx := testnats.Context(t)
 	legacyJS, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	// last is key's last message, read by a stream message get, which the stream's leader alone
-	// answers, so it holds every write the stream took where nats.go's KeyValue reads by a direct
-	// get, which a copy behind the leader may answer.
 	last := func(t *testing.T, key string) *natsgo.RawStreamMsg {
 		t.Helper()
 		message, err := legacyJS.GetLastMsg("KV_"+native.PositionsBucket, "$KV."+native.PositionsBucket+"."+key, natsgo.Context(ctx))
 		require.NoError(t, err, "the bucket holds no message under %s", key)
 		return message
 	}
-	// stored is key's value, which must be its last message, stored at revision.
 	stored := func(t *testing.T, key string, revision uint64) string {
 		t.Helper()
 		message := last(t, key)
@@ -210,7 +186,6 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		return string(message.Data)
 	}
 
-	// revisions is the revision each key holds after this test's writes, 0 before its first.
 	revisions := map[string]uint64{}
 	for _, v := range vectors.Legacy {
 		t.Run(v.Name, func(t *testing.T) {
@@ -227,7 +202,6 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		})
 	}
 	contexts := map[string]map[string]bool{}
-	// written is the native position each key holds after this test's writes.
 	written := map[string]native.NativePosition{}
 	firstRegistrations, laterRegistrations := 0, 0
 	pastExcluded, watermarkOnly := 0, 0
@@ -238,15 +212,12 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 			earlier, followed := written[v.Key]
 			switch {
 			case position.Outcome == native.OutcomeRegistered && position.SourceStreamID == "":
-				// A context's first registration writes its position first, naming no source yet.
 				require.Zero(t, revisions[v.Key], "a write before the registration-time position under %s", v.Key)
 				firstRegistrations++
 			case position.Outcome == native.OutcomeRegistered:
-				// A later registration writes over the position of the copies the context handled.
 				require.NotZero(t, revisions[v.Key], "no earlier position under %s before the later registration's", v.Key)
 				laterRegistrations++
 			case position.Outcome == native.OutcomeAccounted:
-				// An accounted write handles nothing, so it writes over a position the context holds.
 				require.True(t, followed, "no earlier position under %s before the accounted one", v.Key)
 			}
 			revision, err := positions.UpdateNative(ctx, conn, position, revisions[v.Key])
@@ -261,11 +232,8 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 			if read.Outcome == native.OutcomeAccounted {
 				switch {
 				case keptBut(earlier, read, "read_seq") && read.ReadSeq > earlier.ReadSeq && read.ReadSeq > read.MailboxSeq:
-					// Before activation it advances read_seq alone, past a copy the merged view
-					// excludes and so past mailbox_seq, which stays.
 					pastExcluded++
 				case keptBut(earlier, read, "accounted_seq", "accounted_at") && read.AccountedSeq > earlier.AccountedSeq:
-					// It moves only the watermark.
 					watermarkOnly++
 				default:
 					t.Errorf("the accounted position under %s neither advances read_seq alone past mailbox_seq nor moves the watermark alone from %v",
@@ -297,8 +265,6 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 				continue
 			}
 			halves++
-			// No connection: a write that sent anything would fail as an *Outage, never the
-			// *Refused of a position the codec refuses.
 			_, err := positions.UpdateNative(ctx, nil, position, 0)
 			var refused *positions.Refused
 			require.ErrorAs(t, err, &refused, v.Name)

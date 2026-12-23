@@ -16,14 +16,8 @@ var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bu
 // a write the stream acknowledged, so the answer proves the copy neither caught up nor behind.
 var ErrNotFromLeader = errors.New("kvwatch: a copy other than the stream's leader answered the stream read")
 
-// defaultStaleBound is how long a copy that stopped following its bucket is still served. It is
-// under half the 5-minute live window of a session record (session.LiveWindow), so a copy within
-// it still reads a session that registers on time as live. Within it, the reconnect hook and the
-// listener's 30 s self-health rebuild normally complete a read.
 const defaultStaleBound = 2 * time.Minute
 
-// boundFor is the stale bound of a stream whose MaxAge is maxAge: staleBound, or half the MaxAge
-// when that is shorter, so a copy is never served once most of its records would have expired.
 func (w *Watcher) boundFor(maxAge time.Duration) time.Duration {
 	if maxAge > 0 {
 		return min(w.staleBound, maxAge/2)
@@ -42,9 +36,6 @@ func (w *Watcher) Servable() error {
 	return w.servable()
 }
 
-// servable is Servable's reading, under mu. WaitComplete takes it together with the terminal error
-// and the stop, in one reading, so a copy whose bucket Check found recreated is never answered
-// servable while the view behind it refuses every read.
 func (w *Watcher) servable() error {
 	if w.completedOnce && (w.following || w.now().Sub(w.staleSince) <= w.bound) {
 		return nil
@@ -78,11 +69,6 @@ func (w *Watcher) WaitFollowing(ctx context.Context) error {
 	return w.waitFor(ctx, func() bool { return w.following })
 }
 
-// waitFor is WaitComplete's and WaitFollowing's wait: it blocks until ready, read under mu, holds,
-// and then returns nil. Each reading takes ready together with the current watcher's terminal error
-// (Err), the stop and the channel wakeComplete closes, under mu, so no wake-up between the reading
-// and the wait is lost. The error is read first, then ready, then the stop, after which the watcher
-// arms nothing; ctx's error is returned when ctx ends first.
 func (w *Watcher) waitFor(ctx context.Context, ready func() bool) error {
 	for {
 		w.mu.RLock()
@@ -104,10 +90,6 @@ func (w *Watcher) waitFor(ctx context.Context, ready func() bool) error {
 	}
 }
 
-// wakeComplete wakes every waiter of WaitComplete and WaitFollowing (waitFor), which then reads the
-// state the caller changed. The caller holds mu for writing, so a waiter that took the channel
-// before this reading of the state is woken, and one that takes it after reads the new state with
-// the channel that replaces the closed one.
 func (w *Watcher) wakeComplete() {
 	close(w.completeChanged)
 	w.completeChanged = make(chan struct{})
@@ -212,8 +194,6 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	}
 }
 
-// wakeApplied wakes every WaitCaughtUp waiter, under mu. appliedChanged is created only when a
-// waiter blocks, so steady-state Apply calls allocate nothing.
 func (w *Watcher) wakeApplied() {
 	if w.appliedChanged != nil {
 		close(w.appliedChanged)
@@ -221,8 +201,6 @@ func (w *Watcher) wakeApplied() {
 	}
 }
 
-// advanceApplied raises applied to seq for a record of the current epoch and wakes every
-// WaitCaughtUp waiter, under mu.
 func (w *Watcher) advanceApplied(epoch, seq uint64) {
 	if epoch == w.epoch && seq > w.applied {
 		w.applied = seq
@@ -260,8 +238,6 @@ func (w *Watcher) Disconnected() {
 	}
 	w.disconnects++
 	w.stopFollowing()
-	// The reconnect hook's Rewatch reads the bucket once the connection is back, and a scheduled
-	// read fired during the outage would only fail, and be armed again, until it is.
 	w.clearScheduledArm()
 }
 
@@ -288,17 +264,12 @@ func (w *Watcher) NeedsRead() bool {
 	return w.err == nil && w.watcher == nil && w.rereadTimer != nil && connectionClosed(w.kv, nil)
 }
 
-// stopFollowing records that the copy no longer follows its bucket, under mu: the read under way,
-// if any, can no longer restore following, and the stale episode begins unless one already has, so
-// one episode runs from the first stop to the next completed read across any number of failed
-// reads.
 func (w *Watcher) stopFollowing() {
 	w.following = false
 	w.reading = false
 	w.markStale()
 }
 
-// markStale begins the stale episode unless one is under way, under mu.
 func (w *Watcher) markStale() {
 	if w.staleSince.IsZero() {
 		w.staleSince = w.now()

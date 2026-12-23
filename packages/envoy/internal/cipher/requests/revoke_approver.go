@@ -178,10 +178,6 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	if session != judged.holder || record.CanonicalLogin(deref(approver)) != judged.approver {
 		return errGrantMovedSinceJudged
 	}
-	// The operator mayRevoke reads is the person rule's (operatorOf): a person's pod that
-	// BROKER_POD_OPERATORS no longer maps, or whose role namespace's roster group no longer admits
-	// its person, acts for no person, so its former person is not its operator here either, and
-	// ends its grant only as its approver or as anyone may, withholding nothing from the pod.
 	allowed, asOperator := mayRevoke(login, approver, m.operatorOf(holder), m.Groups, standing.approves)
 	switch {
 	case !allowed && standing.restricted:
@@ -215,8 +211,6 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 		kind = "grant.withheld"
 	}
 	if ended && standing.unchecked && !asOperator {
-		// The grant's named approver ended it with their member kind unread, since Dispatch did
-		// not answer (revokeApproves): the row says so, as the log line does.
 		detail["member_kind_unchecked"] = true
 	}
 	if err := audit(ctx, tx, kind, session, requestID, &grantID, actor, detail); err != nil {
@@ -225,14 +219,6 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	// One line per audit row this transaction wrote, not one per transaction: withhold can end
-	// several other grants of the session, each with a grant.revoked row of its own. Those rows
-	// were written before the revoke's own, so every withheld line goes out before it, the order
-	// the review reads them in as well (store.ReadGrantLog orders by audit id). Among themselves
-	// they are in no order the table holds: withhold's aggregate answers them by grant_id, a
-	// UUID order, and the statement's audited CTE inserts them with no ordering at all. Each
-	// names the request whose grant it ended, which is not the revoked grant's, and the
-	// enrollment that grant hung off.
 	for _, e := range withheld.ended {
 		m.logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
 	}

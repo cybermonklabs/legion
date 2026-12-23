@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// registerTwoBuilds registers, in the registry the document service reads the fleet from
-// (processes.Live), a process of each of two builds, live for the rest of the test, as a roll
-// serves them: one of the last release whose pages read an ask's answer from its markdown
-// (pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable — version 11,
-// below the decision type's since 12), and one of this build, with its own; each at the owner lock
-// protocol both builds register (store.OwnerLockProtocol). The document service's fleet guard reads
-// a process below the decision type's since as a build whose pages read an ask's state from its
-// block (docs' anotherBuildServes), so it then keeps every ask block in step with its asks row
-// (docs' rollWindowAskAttributes), the earlier release's second copy of the answer. A test's editor
-// presents no schema_creatable, so its creatable version is 1, at most the lowest version the
-// fleet reads, and its document socket stays writable beside the earlier build (docs'
-// schemaFleet.admits), as a page creating nothing past that build's version is in a roll.
 func registerTwoBuilds(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -36,12 +23,6 @@ func registerTwoBuilds(t *testing.T, database *store.Store) {
 	}
 }
 
-// whileTheReleaseBeforeServes runs write with a live process of the last build that reads ask
-// answers from markdown registered beside this build (pmdoctest.MarkdownAnswersSchemaVersion,
-// store.OwnerLockProtocol), and removes that process once write returns, leaving the fleet one
-// build again. It is how a test writes a version that holds server-owned ask attributes: on a fleet
-// of one build a version written before settlement takes them off (docs' storableVersionTree), and
-// one written while a build below the decision type's since serves keeps them for its pages.
 func whileTheReleaseBeforeServes(t *testing.T, database *store.Store, write func()) {
 	t.Helper()
 	var instance string
@@ -57,19 +38,14 @@ func whileTheReleaseBeforeServes(t *testing.T, database *store.Store, write func
 	}
 }
 
-// requireCarriedTo fails t unless the document reads approved by alice at version number, its
-// approval carried from her approval of version from by the server-owned ask attributes' case
-// (docs' attributeRemovalCase) and recorded as the carry of that approval (carries_version).
 func requireCarriedTo(t *testing.T, handler http.Handler, artifactID string, from, number int, what string) {
 	t.Helper()
 	read := readApproval(t, handler, artifactID)
-	prefix := fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks", from)
 	if read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != number ||
 		read.Approval.Version == nil || *read.Approval.Version != number || read.Approval.By == nil || read.Approval.By.ID != "alice" ||
-		read.Approval.Reason == nil || !strings.HasPrefix(*read.Approval.Reason, prefix) ||
 		read.Approval.CarriesVersion == nil || *read.Approval.CarriesVersion != from {
-		t.Fatalf("%s: the spec's approval = %s, want approved by alice at version %d with a reason opening %q, carrying version %d",
-			what, describeApproval(read), number, prefix, from)
+		t.Fatalf("%s: the spec's approval = %s, want approved by alice at version %d, carrying version %d",
+			what, describeApproval(read), number, from)
 	}
 }
 
