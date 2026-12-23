@@ -76,9 +76,9 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 		return goingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at)
-		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6)
-	`, run.ID, stored, project, words, run.At, run.EndsAt); err != nil {
+		insert into going_requests (id, author, project, words, created_at, ends_at, card_person)
+		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6, $7)
+	`, run.ID, stored, project, words, run.At, run.EndsAt, shortCardPerson(run.Author)); err != nil {
 		return goingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

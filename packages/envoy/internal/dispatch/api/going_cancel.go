@@ -15,8 +15,8 @@ import (
 )
 
 type serverGoingState struct {
-	goingCancels sync.Map // request ID to context.CancelCauseFunc
-	shortCards   shortCardQueue
+	shortCardSlotsOnce sync.Once
+	shortCardSlots     chan struct{}
 }
 
 // goingCancellation is what the cancel route answers: the run and when it was cancelled, the
@@ -58,7 +58,7 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 			input.Reason, goingCancelStopped, goingCancelSuperseded))
 		return
 	}
-	request, ok := s.readCallersGoingRequest(w, r)
+	request, _, ok := s.readCallersGoingRequest(w, r)
 	if !ok {
 		return
 	}
@@ -72,9 +72,6 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if cancel, running := s.goingCancels.Load(request.ID); running {
-		cancel.(context.CancelCauseFunc)(going.Stop{Code: ending})
 	}
 	WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
 }

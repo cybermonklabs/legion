@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,81 +36,6 @@ const goingStreamPoll = 200 * time.Millisecond
 const goingStreamGrace = 5 * time.Second
 
 const shortCardSlots = 32
-
-type shortCardOwner struct {
-	kind, id, owner, service string
-	hasOwner, hasService     bool
-}
-
-func shortCardOwnerOf(actor model.Actor) shortCardOwner {
-	key := shortCardOwner{kind: actor.Kind, id: actor.ID}
-	if actor.Kind == "user" {
-		key.id = model.CanonicalLogin(actor.ID)
-	}
-	if actor.Owner != nil {
-		key.owner, key.hasOwner = model.CanonicalLogin(*actor.Owner), true
-	}
-	if actor.Service != nil {
-		key.service, key.hasService = *actor.Service, true
-	}
-	return key
-}
-
-type shortCardTurn struct {
-	cancel context.CancelCauseFunc
-	asked  time.Time
-}
-
-type shortCardOwnerQueue struct {
-	slot   chan struct{}
-	latest *shortCardTurn
-	refs   int
-}
-
-type shortCardQueue struct {
-	mu     sync.Mutex
-	owners map[shortCardOwner]*shortCardOwnerQueue
-	slots  chan struct{}
-}
-
-// Register before starting the detached worker. A later question may immediately cancel a turn
-// not yet in the model. A per-owner slot stays held until the old provider call actually returns.
-func (q *shortCardQueue) register(owner shortCardOwner, turn *shortCardTurn) (chan struct{}, chan struct{}, func()) {
-	q.mu.Lock()
-	if q.owners == nil {
-		q.owners = make(map[shortCardOwner]*shortCardOwnerQueue)
-		q.slots = make(chan struct{}, shortCardSlots)
-	}
-	person := q.owners[owner]
-	if person == nil {
-		person = &shortCardOwnerQueue{slot: make(chan struct{}, 1)}
-		q.owners[owner] = person
-	}
-	person.refs++
-	if previous := person.latest; previous != nil {
-		superseded := going.Stop{Code: going.AnswerSuperseded}
-		if turn.asked.Before(previous.asked) {
-			turn.cancel(superseded)
-		} else {
-			previous.cancel(superseded)
-			person.latest = turn
-		}
-	} else {
-		person.latest = turn
-	}
-	q.mu.Unlock()
-	return person.slot, q.slots, func() {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		if person.latest == turn {
-			person.latest = nil
-		}
-		person.refs--
-		if person.refs == 0 {
-			delete(q.owners, owner)
-		}
-	}
-}
 
 func takeShortCardSlot(ctx context.Context, slot chan struct{}) bool {
 	select {
@@ -224,17 +148,14 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	card, cancel := context.WithCancelCause(answering)
-	ownerSlot, serverSlot, leave := s.shortCards.register(shortCardOwnerOf(caller), &shortCardTurn{cancel: cancel, asked: request.CreatedAt})
+	s.shortCardSlotsOnce.Do(func() { s.shortCardSlots = make(chan struct{}, shortCardSlots) })
 	stopShutdown := context.AfterFunc(s.lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	s.goingCancels.Store(request.ID, cancel)
 	s.detached.Go(func() {
-		defer leave()
 		defer stopShutdown()
-		defer s.goingCancels.Delete(request.ID)
 		defer cancel(nil)
-		s.startGoingRun(answering, card, ownerSlot, serverSlot, origin, request, caller, page)
+		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
 	answer := request
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
@@ -242,7 +163,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-func (s *server) startGoingRun(ctx, card context.Context, ownerSlot, serverSlot chan struct{}, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
+func (s *server) startGoingRun(ctx, card context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
@@ -259,17 +180,24 @@ func (s *server) startGoingRun(ctx, card context.Context, ownerSlot, serverSlot 
 			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
 		}
 	}
-	if !takeShortCardSlot(answering, ownerSlot) {
+	hold := s.holdShortCard(answering, cancel, request)
+	if hold == nil {
 		finish(contracts.GoingErrorServerBusy)
 		return
 	}
-	defer func() { <-ownerSlot }()
-	if !takeShortCardSlot(answering, serverSlot) {
+	defer releaseShortCard(hold)
+	stopWatching := s.watchShortCard(answering, cancel, hold, request.ID)
+	defer stopWatching()
+	if !takeShortCardSlot(answering, s.shortCardSlots) {
 		finish(contracts.GoingErrorServerBusy)
 		return
 	}
-	defer func() { <-serverSlot }()
-	if _, err := readGoingTerminalEvent(storing, s.deps.Store.Pool, request.ID); err == nil {
+	defer func() { <-s.shortCardSlots }()
+	if reason, err := s.shortCardStop(answering, request.ID); err != nil || reason != "" {
+		if reason != "" {
+			cancel(going.Stop{Code: reason})
+		}
+		finish(contracts.GoingErrorServerBusy)
 		return
 	}
 	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.deps.BuildCommit, Started: s.clock().Now()}
@@ -382,47 +310,40 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 	}
 }
 
-func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, bool) {
+func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return goingRequest{}, false
+		return goingRequest{}, model.Actor{}, false
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		writeGoingRequestNotFound(w, r)
-		return goingRequest{}, false
+		return goingRequest{}, model.Actor{}, false
 	}
 	request, err := s.readGoingRequest(r.Context(), id.String())
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeGoingRequestNotFound(w, r)
-		return goingRequest{}, false
+		return goingRequest{}, model.Actor{}, false
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return goingRequest{}, false
+		return goingRequest{}, model.Actor{}, false
 	}
 	if !goingRunIsTheCallers(request.Author, actor) {
 		writeGoingRequestNotFound(w, r)
-		return goingRequest{}, false
+		return goingRequest{}, model.Actor{}, false
 	}
-	return request, true
+	return request, actor, true
 }
 
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	request, ok := s.readCallersGoingRequest(w, r)
+	request, actor, ok := s.readCallersGoingRequest(w, r)
 	if !ok {
 		return
 	}
 	id := request.ID
-	author := request.Author
-	login := author.Kind + ":" + author.ID
-	switch {
-	case author.Kind == "user":
-		login = model.CanonicalLogin(author.ID)
-	case author.Owner != nil:
-		login = model.CanonicalLogin(*author.Owner)
-	}
+	login := shortCardPerson(request.Author)
 	release, refusal := s.goingReaders.admit(id, login)
 	if refusal != "" {
 		writeError(w, r, apicode.GoingRunReadersFull, refusal)
@@ -454,6 +375,13 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		frames, state, err := s.readGoingStream(ctx, id, after)
 		if err != nil || ctx.Err() != nil {
 			return
+		}
+		if !state.Withdrawn && len(frames) != 0 {
+			visible, err := s.canReplayShortCard(ctx, id, actor)
+			if err != nil {
+				return
+			}
+			state.Withdrawn = !visible
 		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)
