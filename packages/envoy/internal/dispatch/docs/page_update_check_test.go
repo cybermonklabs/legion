@@ -1087,7 +1087,7 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 		applier := testwait.Receive(t, "page a's deletion to reach the room's apply", applying)
 		testwait.Until(t, "page a's deletion to wait for the document lock page b's judgement holds", func() (string, bool) {
 			trace, live := goroutinetest.Trace(applier)
-			return trace, live && strings.Contains(trace, "[sync.RWMutex.Lock") && strings.Contains(trace, "crdt.ApplyUpdateV1Outcome(")
+			return trace, live && strings.Contains(trace, "[sync.Mutex.Lock") && strings.Contains(trace, "sync.(*RWMutex).Lock(") && strings.Contains(trace, "crdt.ApplyUpdateV1Outcome(")
 		})
 	waiting:
 		for {
