@@ -195,6 +195,9 @@ var errNoBrokerIdentity = errors.New("no broker identity for this process")
 // again, so its signer registers nothing. A fresh enrollment.pending with no key.pem beside it is
 // a launcher still enrolling this process, which is present: the chain stops there rather than
 // sign as a weaker identity while the launcher is slow (buildSigner has already waited for it).
+// A key dir with no key.pem whose launcher's enrollment did not finish (unfinishedEnrollment)
+// stops the chain too: the later sources end at the machine's own identity, which in a box would
+// act in place of the session the launcher meant to enroll.
 // dir holds key.pem, so no line names it or a file in it by its path: each names the setting
 // (keyDirName), with the system's reason where a file call failed.
 func keyDirSource(dir string) signerSource {
@@ -203,6 +206,13 @@ func keyDirSource(dir string) signerSource {
 		if !exists(keyPath) {
 			if freshMarker(clock.Real(), dir) {
 				return "", nil, fmt.Errorf("%s holds %s and no key.pem yet: the launcher that wrote it is still enrolling this process", keyDirName(), pendingMarker)
+			}
+			why, err := unfinishedEnrollment(dir)
+			if err != nil {
+				return "", nil, err
+			}
+			if why != "" {
+				return "", nil, fmt.Errorf("%s holds no key.pem, and its launcher's enrollment did not finish (%s): this process acts as no other identity until the launcher enrolls it", keyDirName(), why)
 			}
 			return "", nil, absent("no key.pem in %s (a launcher puts one there for a box or a pod)", keyDirName())
 		}
@@ -228,6 +238,40 @@ func keyDirSource(dir string) signerSource {
 		_, signer, err := build(context.Background())
 		return signer, err
 	}}
+}
+
+// unfinishedEnrollment says why dir, which holds no readable key.pem and no fresh marker, shows a
+// launcher's enrollment that did not finish: a stale enrollment.pending (too old for the client to
+// wait on; the launcher may still be retrying), the launcher's enrollment.error, an enrollment
+// with no key.pem, or a key.pem that cannot be read, such as a link to nothing. It looks at each
+// entry without following a link, so an entry of a launcher's name counts whatever it is, a link
+// to nothing among them. The reason names enrollment.error and not what it holds, which a
+// launcher may write the key dir's path into. A look that fails for another reason than that the
+// entry does not exist is the error, naming the key dir by its setting and the failure without its
+// path, so a key dir that cannot be looked in stops the chain too. It is "" for a key dir that
+// holds none of them, and for the default key dir, since a launcher always names the key dir it
+// enrolls in AGENT_SECRETS_KEY_DIR. It looks for the marker before enrollment.error, since a
+// launcher whose enrollment the broker refused writes enrollment.error before it removes the
+// marker: a look that misses the one finds the other.
+func unfinishedEnrollment(dir string) (string, error) {
+	if os.Getenv("AGENT_SECRETS_KEY_DIR") == "" {
+		return "", nil
+	}
+	for _, file := range []struct{ name, why string }{
+		{pendingMarker, "a stale " + pendingMarker},
+		{enrollmentErrorFile, enrollmentErrorFile},
+		{enrollmentFile, "an " + enrollmentFile + " with no key.pem"},
+		{keyFile, "a " + keyFile + " that cannot be read"},
+	} {
+		_, err := os.Lstat(filepath.Join(dir, file.name))
+		switch {
+		case err == nil:
+			return file.why, nil
+		case !errors.Is(err, os.ErrNotExist):
+			return "", fmt.Errorf("look for a launcher's files in %s: %w", keyDirName(), redact.File(err))
+		}
+	}
+	return "", nil
 }
 
 // readEnrollment is the enrollment id the enrollment file at path holds, which every refusal names

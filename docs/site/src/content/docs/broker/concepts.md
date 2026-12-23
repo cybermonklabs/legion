@@ -465,7 +465,7 @@ and a pod.
 
 | Source | What it is | Nothing for the caller (skipped) | Present but broken (stops the command) |
 | --- | --- | --- | --- |
-| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), or a launcher still enrolling: a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`. |
+| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
 | `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where the sign-in's record names no enrollment, it registers one first. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
 | `helper` | `agent-secrets-helper`, for a caller inside a session `agent-secrets register` registered. The command asks the helper first, so a process that only inherited the socket goes on. | No socket file where no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset and no helper unit installed), or the helper answers `NOT_A_SESSION`. | A stopped helper: no socket file where `AGENT_SECRETS_HELPER_SOCK` names one or the helper's unit is installed (a clean stop removes the socket). A socket that does not answer, `NO_CREDENTIAL` (the machine is not logged in), or any other refusal. |
 | `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
@@ -2185,11 +2185,18 @@ The launcher starts the box before it enrols the session's key, and marks that w
 While that marker is fresh and either file is missing, the box's client waits, for
 `AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does, and fails the
 call rather than trade too early, so its next call asks again.
-A trade made before the enrollment, by a client of an older release, one that started before the
-launcher wrote the marker, or one after the marker went stale, claims the unheld name for the
-machine's fleet, as any first claim of a name does, and the launcher, refused that name, enrols the
-box under its own name and no session name instead; so a launcher writes the marker before it
-starts the box.
+A trade made before the enrollment, by a client of an older release or one that started before the
+launcher wrote the marker, claims the unheld name for the machine's fleet, as any first claim of a
+name does, and the launcher, refused that name, enrols the box under its own name and no session
+name instead; so a launcher writes the marker before it starts the box.
+A client that finds the launcher's enrollment did not finish trades nothing: a stale marker, the
+launcher's `enrollment.error`, `key.pem` or `enrollment` without the other, an empty `enrollment`,
+or a fresh marker it saw while it waited, with no `key.pem` beside a non-empty `enrollment` now.
+It proves no key of its own in their place, and the TypeScript client refuses before any sign-in
+on the machine is read.
+The Go `agent-secrets` decides on what the key directory holds once its wait ends; only the
+TypeScript client also counts a fresh marker it saw while it waited, which matters only to a
+launcher that removes the marker without leaving `enrollment.error` first.
 
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.

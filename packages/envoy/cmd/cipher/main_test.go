@@ -1516,11 +1516,12 @@ func TestEnrollWaitSaysItWaitsBeforeItReadsItsDeadline(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 // TestEnrollWaitNeedsAFreshMarker pins that only the launcher's live marker makes a call wait: an
 // empty key dir (a machine session's, a pod's), a marker older than the launcher's own setup bound
-// (a launcher killed outright), and a failed enrollment the launcher has already reported
+// (too old to wait on), and a failed enrollment the launcher has already reported
 // (enrollment.error, marker removed) all fail at once, as they did before the wait existed. The
-// row fails as soon as a call says that it waits. Each call is given a day to wait in, so a call
-// that waited without saying so would not come back within the shared wait, which would fail
-// naming it.
+// empty key dir goes on to the chain's later sources; a stale marker is a launcher's enrollment that
+// did not finish, which stops the chain. The row fails as soon as a call says that it waits. Each
+// call is given a day to wait in, so a call that waited without saying so would not come back
+// within the shared wait, which would fail naming it.
 func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1540,7 +1541,7 @@ func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 		name, keyDir, want string
 	}{
 		{"empty key dir", t.TempDir(), "no broker identity for this process"},
-		{"stale marker", stale, "no broker identity for this process"},
+		{"stale marker", stale, "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (a stale enrollment.pending)"},
 		{"reported failure", failed, "postgres unreachable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1556,6 +1557,37 @@ func TestEnrollWaitNeedsAFreshMarker(t *testing.T) {
 				t.Fatalf("exit = %d, stderr = %q, want a failure naming %q", exit, stderr, tc.want)
 			}
 		})
+	}
+}
+
+// TestAnEnrollmentThatFailsDuringTheWaitRefusesWithNoLaterSource is a box's failed enrollment in
+// the order the box's wrappers and its client see it: the launcher's marker is fresh when the call
+// starts, so the call waits; then the broker refuses the enrollment, and the launcher writes
+// enrollment.error and removes the marker, with no key.pem left (agentbox's enroll_failed). The call
+// must refuse there, naming the launcher's error, and try no later source of the chain, whose last
+// is the machine's own identity: in a box that source is the machine's metadata identity, which
+// would trade under a key of the process's own. The row changes the key dir only once the call says
+// it waits, so the order holds however slow the machine is.
+func TestAnEnrollmentThatFailsDuringTheWaitRefusesWithNoLaterSource(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, _ := fakeBroker(t)
+	defer broker.Close()
+	keyDir := t.TempDir()
+	marker := writePendingMarker(t, keyDir, 0)
+
+	c := startExecForm(t, binary, broker.URL, keyDir, "AGENT_SECRETS_ENROLL_WAIT=24h")
+	c.says(t, launcherWaitLine("AGENT_SECRETS_KEY_DIR", "24h0m0s"), 1, "before the launcher's enrollment failed")
+	if err := writeFileAtomic(filepath.Join(keyDir, enrollmentErrorFile), []byte("broker 503 DATABASE: postgres unreachable\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	exit, stderr := c.end(t), c.stderr.String()
+	want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (enrollment.error)"
+	if exit == 0 || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, keyDir) || strings.Contains(stderr, "postgres unreachable") {
+		t.Fatalf("exit = %d, stderr = %q, want a failure naming %q, no later source, not the key dir's path and not the record's text, which a launcher may write the path into", exit, stderr, want)
 	}
 }
 

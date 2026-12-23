@@ -964,6 +964,57 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			t.Fatalf("%s is there (%v); a machine that minted nothing keeps no audience", pin, err)
 		}
 	}
+	// launcherFiles makes the rig's key directory holding each of files, "enrollment.error" with a
+	// broker's refusal as its text, and names it in AGENT_SECRETS_KEY_DIR where named is set, as a
+	// box's launcher does; otherwise it is the default key directory a host's commands read.
+	launcherFiles := func(t *testing.T, r *chainRig, named bool, files ...string) {
+		t.Helper()
+		if err := os.MkdirAll(r.keyDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range files {
+			if err := os.WriteFile(filepath.Join(r.keyDir(), name), []byte("broker 503\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if named {
+			r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
+		}
+	}
+	// launcherLinks makes the rig's key directory named in AGENT_SECRETS_KEY_DIR, holding each of
+	// names as a link to a path that does not exist: a launcher's entry that a look through the link
+	// finds nothing behind.
+	launcherLinks := func(t *testing.T, r *chainRig, names ...string) {
+		t.Helper()
+		launcherFiles(t, r, true)
+		for _, name := range names {
+			if err := os.Symlink(filepath.Join(r.keyDir(), "nothing-here"), filepath.Join(r.keyDir(), name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// unfinished is the check of a row whose key directory shows a launcher's enrollment that did
+	// not finish: exit 1 naming why, and no later source asked, the machine's among them.
+	unfinished := func(why string) func(*testing.T, *chainRig, *chainBroker, *gcptest.MetadataServer, int, string, string) {
+		return func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
+			t.Helper()
+			want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (" + why + ")"
+			if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, "broker 503") {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming %q, and no fall through to the next source", code, stdout, stderr, want)
+			}
+			if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+				t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; an unfinished enrollment stops before the machine source", n, exchanges)
+			}
+		}
+	}
+	// machineSigns is the check of a control row: the key directory is passed over, and the machine
+	// source signs with one exchange.
+	machineSigns := func(t *testing.T, _ *chainRig, broker *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
+		t.Helper()
+		if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) || len(machineExchanges(broker)) != 1 {
+			t.Fatalf("exit %d, stdout %q, stderr %q, %d machine exchanges; want the machine source to sign", code, stdout, stderr, len(machineExchanges(broker)))
+		}
+	}
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
@@ -1028,6 +1079,77 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a launcher still enrolling stops before the machine source", n, exchanges)
 						}
 					},
+				},
+				{
+					name: "a key directory whose launcher's enrollment the broker refused",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment.error")
+						return r.withMetadata()
+					},
+					check: unfinished("enrollment.error"),
+				},
+				{
+					name: "a key directory with an enrollment and no key.pem",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment")
+						return r.withMetadata()
+					},
+					check: unfinished("an enrollment with no key.pem"),
+				},
+				{
+					name: "a key directory whose enrollment.pending is a link to nothing",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherLinks(t, r, "enrollment.pending")
+						return r.withMetadata()
+					},
+					check: unfinished("a stale enrollment.pending"),
+				},
+				{
+					name: "a key directory whose key.pem is a link to nothing",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherLinks(t, r, "key.pem")
+						return r.withMetadata()
+					},
+					check: unfinished("a key.pem that cannot be read"),
+				},
+				{
+					name: "a key directory AGENT_SECRETS_KEY_DIR names that is a file",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						if err := os.MkdirAll(filepath.Dir(r.keyDir()), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(r.keyDir(), []byte("not a directory\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
+						return r.withMetadata()
+					},
+					check: func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
+						want := "look for a launcher's files in AGENT_SECRETS_KEY_DIR: "
+						if code != 1 || stdout != "" || !strings.Contains(stderr, want) || !strings.Contains(stderr, "not a directory") ||
+							strings.Contains(stderr, "stale") || strings.Contains(stderr, r.keyDir()) || strings.Contains(stderr, "no broker identity for this process") {
+							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 saying the key directory could not be looked in, not a stale marker, not its path, and no fall through", code, stdout, stderr)
+						}
+						if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a key directory that cannot be looked in stops before the machine source", n, exchanges)
+						}
+					},
+				},
+				{
+					name: "control: a key directory AGENT_SECRETS_KEY_DIR names, with no file of a launcher's",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true)
+						return r.withMetadata()
+					},
+					check: machineSigns,
+				},
+				{
+					name: "control: the default key directory holding enrollment.error",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, false, "enrollment.error")
+						return r.withMetadata()
+					},
+					check: machineSigns,
 				},
 				{
 					name: "a plain-http broker off loopback",

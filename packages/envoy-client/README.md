@@ -1541,7 +1541,8 @@ name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SEC
 names a directory and the identity is `kubernetes` or `metadata`, the DPoP key is the
 agent-secrets key in it, the `key.pem` there. A `key.pem` that cannot be read or holds no P-256
 key fails the call naming the variable. A directory with no `key.pem` proves a key this process
-makes, but in a pod, where the call fails the same way.
+makes, but in a pod, where the call fails the same way, and in an agent box whose launcher's
+enrollment did not finish (below).
 
 - In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
   `agent-secrets keygen` wrote and the broker holds the pod session's trade to.
@@ -1556,6 +1557,13 @@ makes, but in a pod, where the call fails the same way.
   `enrollment` is not there yet, the client waits for both, for `AGENT_SECRETS_ENROLL_WAIT` at most
   (a Go duration, 20 s by default, as the Go `agent-secrets` waits), and fails the call if they do
   not come, so the next call asks again rather than trade before the enrollment holds the name.
+  Once no fresh marker is there, a directory that holds `key.pem` beside a non-empty `enrollment`
+  is enrolled. One that shows a launcher's enrollment that did not finish fails the call and
+  trades nothing, before any sign-in on the machine is read. Such a directory holds a stale
+  marker, the launcher's `enrollment.error`, `key.pem` or `enrollment` without the other, or an
+  empty `enrollment`, or the client saw a fresh marker there while it waited. An entry of one of
+  those names counts whatever it is, a link to nothing among them. Only a directory with no entry
+  of a launcher's name proves a key of the process's own.
 
 Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
 host session names no key directory. Where a person ran `agent-secrets login`
