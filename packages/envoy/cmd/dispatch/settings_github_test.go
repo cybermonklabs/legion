@@ -159,6 +159,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 		}
+	},
+	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
 		// The former name is retired: it is warned about and supplies no verdict App.
 		logged := &logtest.Recorder{}
 		logtest.SetDefault(t, logged)

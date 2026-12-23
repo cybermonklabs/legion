@@ -41,6 +41,16 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	legacyAnswer := map[string]any{"total_count": 1, "check_runs": []any{legacyRun}}
 	s.github.set(path+"?filter=all&per_page=100", legacyAnswer)
 	s.github.set(path+"?filter=all&page=1&per_page=100", legacyAnswer)
+	// A canonical head row alone does not tell the window that a pull request is open.
+	// Feed the same facts a pull-request delivery gives it before starting the leased passes.
+	pull := bootReadsPulls[0]
+	payload := encodedBody(t, map[string]string{
+		"kind": "pr", "action": "opened", "repo": bootReadsRepo, "number": strconv.Itoa(pull.number),
+		"head_sha": pull.head, "head_repo": bootReadsRepo, "base_ref": "main", "state": "open", "draft": "false",
+	})
+	if wrote, err := delivery.RecordWindowEnvelope(t.Context(), s.database.Pool, []string{bootReadsRepo}, string(payload)); err != nil || !wrote {
+		t.Fatalf("record the window's open pull request: wrote=%t, err=%v", wrote, err)
+	}
 	process := s.start("staged CI")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	key := bootReadsPulls[0].issue
