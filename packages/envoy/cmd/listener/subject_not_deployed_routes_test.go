@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -476,39 +478,99 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504AndCostsOne(t *testing.T) {
 	t.Parallel()
 	const (
-		sender = "ses_not_deployed_role_sender"
-		holder = "ses_not_deployed_role_holder"
-		role   = "not-deployed-role"
-		what   = "a role send while the stream lacks its holder's agent subject"
+		sender       = "ses_not_deployed_role_sender"
+		windowSender = "ses_not_deployed_role_window_sender"
+		holder       = "ses_not_deployed_role_holder"
+		role         = "not-deployed-role"
+		what         = "a role send while the stream lacks its holder's agent subject"
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
-	rig.deps.clock = clock.Real()
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
-		return forward()
-	})
 	original := rig.narrow(t, agent)
 	baseline := rig.lastSeq(t)
-
-	started := time.Now()
-	answer := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
-	elapsed := time.Since(started)
-	answer.requireStatus(t, what, http.StatusGatewayTimeout)
-	if elapsed < publishDeliveryWindow {
-		t.Fatalf("%s: answered after %s, want the %s window to have ended first", what, elapsed, publishDeliveryWindow)
+	// endsWithTheRow gives request a context the row's cleanup cancels, so a send that a failed
+	// step leaves forwarding on its goroutine (startLimited) ends with the row.
+	endsWithTheRow := func(request *http.Request) *http.Request {
+		ctx, cancel := context.WithCancel(request.Context())
+		t.Cleanup(cancel)
+		return request.WithContext(ctx)
 	}
+
+	// Step 1: on a fake clock of the row's own (routes) the window ends only where the row moves it.
+	// A forward waits the client's request wait, to the shared give-up (forwardWindow), under a
+	// context the window's end does not cancel (startRoleForward), so the end cuts no forward's
+	// flush short and the answer is the 504 alone, with its one line, which names the sender as the
+	// send cost it one. The send's pause between forwards (publishRetryPause) stays on the real
+	// clock, so the send forwards again while this clock stands.
+	routes := clocktest.New(time.Unix(0, 0))
+	rig.deps.clock = routes
+	var answered atomic.Int64
+	rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+		wait, err := forward()
+		if err != nil {
+			answered.Add(1)
+			return nil, err
+		}
+		return func() (bus.StoredAck, error) {
+			ack, err := wait()
+			answered.Add(1)
+			return ack, err
+		}, nil
+	})
+	pending := rig.start(endsWithTheRow(rig.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil)))
+	awaitAnswered := func(condition string, want int64) {
+		t.Helper()
+		testwait.Until(t, condition, func() (int64, bool) {
+			pending.requireUnanswered(t, "its window ended")
+			n := answered.Load()
+			return n, n >= want
+		})
+	}
+	// An answered forward also shows that the route has read its arrival on routes, from which it
+	// arms the window, so the moves below end the window where they say.
+	awaitAnswered("the send's first forward to be answered", 1)
+	routes.Advance(publishDeliveryWindow - time.Nanosecond)
+	// A send that gives up before its window ends answers early. Waiting, with the send still
+	// unanswered, for as many answered forwards as the window holds at the send's pause between
+	// them fails a send that stops after any but the last of them, however slowly the machine
+	// makes them.
+	more := int64(publishDeliveryWindow / publishRetryPause)
+	awaitAnswered(fmt.Sprintf("%d more forwards to be answered a nanosecond before the window's end", more), answered.Load()+more)
+	routes.Advance(time.Nanosecond)
+	answer := pending.answer(t)
+	answer.requireStatus(t, what, http.StatusGatewayTimeout)
 	if answer.Reason != string(sendDeliveryFailed) || answer.Holder != holder {
 		t.Fatalf("%s: body %s, want reason %s naming holder %s", what, answer.raw, sendDeliveryFailed, holder)
-	}
-	if *forwards == 0 {
-		t.Fatalf("%s: the send made no forward, so its 504 says nothing of a forward the stream did not store", what)
 	}
 	answer.requireOutcome(t, what, outcomeDeliveryFailed)
 	if answer.line["status"] != float64(http.StatusGatewayTimeout) {
 		t.Fatalf("%s: the line's status is %v, want 504; line %v", what, answer.line["status"], answer.line)
 	}
 	answer.requireNamed(t, what, sender)
+
+	// Step 2: on the real clock, on which production arms the send's window, the send answers no
+	// sooner than that window (publishDeliveryWindow) after the request, at one of the window's two
+	// ends: the 504, or the 503 maybe_stored where a loaded machine holds the last forward's flush
+	// past the end. Load only makes the answer later, so this step reads no bound a slow machine can
+	// break. It runs the send's own end of its window (forwardWindow reaching nothing left), which
+	// step 1's fake never reaches, and it has a sender of its own, since step 1 spent the first
+	// sender's one message.
+	rig.deps.clock = clock.Real()
+	started := time.Now()
+	ended := rig.start(endsWithTheRow(rig.publishRequestFrom(t, windowSender, contracts.RoleTopicPrefix+role, nil))).answer(t)
+	if elapsed := time.Since(started); elapsed < publishDeliveryWindow {
+		t.Fatalf("%s, on the real clock: answered after %s, want the %s window to have ended first; status %d, body %s", what, elapsed, publishDeliveryWindow, ended.status, ended.raw)
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal([]byte(ended.raw), &refusal)
+	deliveryFailed := ended.status == http.StatusGatewayTimeout && ended.Reason == string(sendDeliveryFailed)
+	maybeStored := ended.status == http.StatusServiceUnavailable && refusal.Code == listenerwire.CodeMaybeStored
+	if !deliveryFailed && !maybeStored {
+		t.Fatalf("%s, on the real clock: status %d, body %s, want the 504 %s or the 503 %s", what, ended.status, ended.raw, sendDeliveryFailed, listenerwire.CodeMaybeStored)
+	}
 
 	if got := rig.storedOn(t, agent); got != 0 {
 		t.Fatalf("%s: the stream holds %d messages on %s, want none", what, got, agent)
