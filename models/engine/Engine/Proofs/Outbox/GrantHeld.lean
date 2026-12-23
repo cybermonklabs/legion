@@ -240,6 +240,13 @@ private theorem bootedGrantSlots (r : Runner Original) (boot : Boots r) (n : Nat
   | succ k ih =>
     exact ⟨slotCanonicalStep (slotChangeAt r k) ih.1, repliesHaveRouteStep (slotChangeAt r k) ih.2⟩
 
+theorem heldReservationHasCanonicalGrant (r : Runner Original) (boot : Boots r) (n : Nat)
+    (res : Admission.Reservation) (held : res ∈ (fleet (r.state n)).occupied) :
+    (fleet (r.state n)).grants res.id = some res :=
+  (bootedGrantSlots r boot n).1 res held
+
+#print axioms heldReservationHasCanonicalGrant
+
 theorem alreadyWorkingSlotHasNoGrantReply (r : Runner Original) (boot : Boots r) (n : Nat)
     (res : Admission.Reservation) (held : res ∈ (fleet (r.state n)).occupied) (working : res.route = .alreadyWorking) :
     (fleet (r.state n)).grantReplies res.id = none := by
