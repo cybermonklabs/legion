@@ -118,11 +118,10 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 // (tryObservationsLock), so a holder answers errObservationsBusy and the attempt is made again
 // holding the lock from before it begins (writeObservations).
 func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
-	if err := tryObservationsLock(ctx, tx); err != nil {
-		return false, err
-	}
+	batch := &pgx.Batch{}
+	QueueLockObservations(batch)
 	var tracked bool
-	if err := tx.QueryRow(ctx, `
+	batch.Queue(`
 		with generations as (
 			select issue_key, value, observed_at
 			from legion_current where project = $1 and field = $2
@@ -133,7 +132,10 @@ func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at tim
 			from generations where value <> 'null'::jsonb
 		)
 		select exists (select 1 from generations)
-	`, project, FieldGeneration, at).Scan(&tracked); err != nil {
+	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&tracked)
+	})
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
 	}
 	return tracked, nil
