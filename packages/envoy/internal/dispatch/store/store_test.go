@@ -294,6 +294,31 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
+	// The first migrate of an empty database, which starts from the baseline where the set holds one,
+	// records every version the set holds, the baseline's and those of the files it covers among
+	// them, and nothing the next run refuses.
+	assertRecordsEveryVersion(t, store)
+	read, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the unapplied migrations: %v", err)
+	}
+	unapplied, err := UnappliedRequiredMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations: %v", err)
+	}
+	if len(unapplied) != 0 {
+		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
+	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("check the recorded versions: %v", err)
+	}
+	if !check.OK() {
+		var report strings.Builder
+		check.Write(&report)
+		t.Errorf("after the first migrate the version check is not OK:\n%s", report.String())
+	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
@@ -640,6 +665,19 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	ctx := context.Background()
 	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The first-lock check runs no baseline: it applies each file of a set on an empty database in
+// version order, and a baseline, which builds again what the files it covers built, runs only on a
+// version table that records nothing. Over failingBaselineSet, whose baseline fails where it runs,
+// the check passes.
+func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, failingBaselineSet(t), "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
