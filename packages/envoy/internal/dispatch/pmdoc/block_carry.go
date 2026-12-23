@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"maps"
 	"slices"
 	"strings"
 
@@ -32,21 +31,61 @@ type CarryOptions struct {
 	Version bool
 }
 
-// carryNode records agreement inputs and the identities removed by each action. ask is a compact
-// wording tree: paragraph text and each option's first child, with shallow-cloned attributes.
-// It is not a retained subtree, and is never used for rendering.
+// carryNode records agreement inputs and the identities removed by each action, for one typed
+// node a unit holds. A check's node holds these alone; a decision's, an ask's and any node closing
+// with readings hold the rest in held, which no other node has, since every room's layout keeps
+// a node for each typed block of its document.
 type carryNode struct {
 	id, typ                         string
-	parent                          int
-	attrs                           Attrs
-	ask                             *Node
-	wording                         *AskWording
-	closesWithReadings, serverAttrs bool
+	parent                          int32
 	marks                           CheckMarks
-	dropIDs, readingIDs, defs       []string
-	// admittedReadings keeps only the direct trailing reading ids, as written. The typed-node
-	// index normalises those ids itself; readingIDs also includes typed descendants for carry.
-	admittedReadings []string
+	closesWithReadings, serverAttrs bool
+	held                            *carryHeld
+}
+
+// carryHeld is what a decision's or an ask's node holds beside a check's: its attributes, the
+// block values among them as pairs (carryAttr) that attributes builds into a map where they are
+// read, an ask's agreement facts (parts, which askFacts builds into nodes where they are read) and
+// its wording, and the ids a carry removes with the node (carryIDs), nil where it removes the
+// node's own id alone.
+type carryHeld struct {
+	attrs   Attrs
+	block   []carryAttr
+	parts   []carryAskPart
+	wording *AskWording
+	ids     *carryIDs
+}
+
+// carryAttr is one block value of a typed node.
+type carryAttr struct {
+	name  string
+	value any
+}
+
+// carryIDs is the ids a carry removes with a typed node, where it holds any beside its own: every
+// typed id an ask holds, itself included, nil where that is its own id alone (dropIDs); the typed
+// ids under the readings it closes with (readingIDs); those readings' own ids, as written, which
+// the typed-node index normalises itself (admittedReadings); and the footnote labels an ask
+// defines (defs).
+type carryIDs struct {
+	dropIDs, readingIDs, admittedReadings, defs []string
+}
+
+// noCarryIDs is the ids of a node holding none beside its own.
+var noCarryIDs carryIDs
+
+// carryAskPart is one content child of an ask as its agreement facts hold it (carryAskFacts): its
+// type, a paragraph's text and a bullet list's items.
+type carryAskPart struct {
+	typ, text string
+	options   []carryAskOption
+}
+
+// carryAskOption is one item of an ask's bullet list: its type and its first child's text, where
+// it holds a child (held).
+type carryAskOption struct {
+	typ, text string
+	held      bool
 }
 
 // carryWriting is one writing of a block, or of a record's leaf, read when a layout's records
@@ -61,26 +100,65 @@ type carryWriting struct {
 }
 
 // carryUnit is the sparse render-time record of one top-level block, shared across layouts for
-// kept blocks. Simple typed blocks have all their static variants (variants, one for each
-// carrySlot, whose text is empty where the slot writes the block's own bytes) ready before a
-// verdict; plain blocks with footnote-label escapes keep escapes; complex units and marker-opaque
-// lists keep a finite structural record. No live node is retained and no key-indexed cache grows.
+// kept blocks. Simple typed blocks have all their static variants (vary) ready before a verdict;
+// plain blocks with footnote-label escapes keep escapes; complex units and marker-opaque lists
+// keep a finite structural record. No live node is retained and no key-indexed cache grows. The
+// census holds a unit for each typed block and each list of every room's document, so what few
+// units hold is in more (carryUnitMore).
 type carryUnit struct {
-	nodes      []carryNode
-	simple     bool
-	root       bool
-	defs       []string
-	variants   [4]carryWriting
-	refs       []string
+	nodes                          []carryNode
+	flip                           []uint32
+	more                           *carryUnitMore
+	vary                           *carryVariants
+	simple, root, flipOpaque, rule bool
+}
+
+// carryUnitMore is what few units hold: the footnote labels the block defines (defs) and refers
+// to (refs), the escapes its own writing wrote against them, its structural record, and leading,
+// the alternate spelling when a content U+FEFF moves to or from byte zero, recorded with the
+// block, including any changed inline escapes, never on a carry key.
+type carryUnitMore struct {
+	defs, refs []string
 	escapes    []carryEscape
 	record     *carryRecord
-	flip       []uint32
-	flipOpaque bool
-	rule       bool
-	// leading is the alternate spelling when a content U+FEFF moves to or from byte zero.
-	// It is recorded with the block, including any changed inline escapes, never on a carry key.
-	leading *carryWriting
+	leading    *carryWriting
 }
+
+// noCarryMore is the more of a unit holding none of it.
+var noCarryMore carryUnitMore
+
+// extra is u's carryUnitMore, an empty one where it holds none.
+func (u *carryUnit) extra() *carryUnitMore {
+	if u.more == nil {
+		return &noCarryMore
+	}
+	return u.more
+}
+
+// carryVariants is a simple unit's static variant of each carry slot but the first (carrySlot),
+// slot s at index s-1: the writing of the block that the slot's carry makes, as the bytes of the
+// block's own writing it keeps at its start and its end around a middle of its own (carryCut),
+// where the writing escapes nothing, errs not and writes no blank empty code block, and as a
+// writing whole otherwise. whole holds those writings and the middles that are not empty, nil
+// where none is.
+type carryVariants struct {
+	cuts  [3]carryCut
+	whole *[3]carryWriting
+}
+
+// carryCut is how a slot's variant stands to the block's own writing: the own writing itself
+// (carryOwn), its first prefix and last suffix bytes around a middle (carryKept), or a writing
+// whole (carryWhole).
+type carryCut struct {
+	prefix, suffix uint32
+	how            uint8
+}
+
+const (
+	carryOwn uint8 = iota
+	carryKept
+	carryWhole
+)
 
 type blockCarryUnit struct {
 	block int32
@@ -131,68 +209,110 @@ func (r *renderer) beginCarryBlock() {
 	}
 }
 
+// carryAskFacts is an ask's agreement facts as a compact wording tree: paragraph text and each
+// option's first child, under node's own attributes. It is not a retained subtree, and is never
+// used for rendering.
 func carryAskFacts(node *Node) *Node {
-	fact := &Node{Type: node.Type, Attrs: node.Attrs}
-	// carryNodes already cloned the attributes; both immutable records share that clone.
-	content, readings := TypedContent(node)
-	for _, child := range content {
-		part := &Node{Type: child.Type}
+	_, readings := TypedContent(node)
+	return askFactsTree(node.Type, node.Attrs, carryAskParts(node), len(readings) > 0)
+}
+
+// carryAskParts is the content of ask node as its agreement facts hold it (carryAskPart).
+func carryAskParts(node *Node) []carryAskPart {
+	content, _ := TypedContent(node)
+	if len(content) == 0 {
+		return nil
+	}
+	parts := make([]carryAskPart, len(content))
+	for index, child := range content {
+		part := &parts[index]
+		part.typ = child.Type
 		switch child.Type {
 		case "paragraph":
-			part.Children = []*Node{{Type: "text", Text: TextContent(child)}}
+			part.text = TextContent(child)
 		case "bullet_list":
-			for _, item := range child.Children {
-				option := &Node{Type: item.Type}
+			if len(child.Children) > 0 {
+				part.options = make([]carryAskOption, len(child.Children))
+			}
+			for at, item := range child.Children {
+				option := &part.options[at]
+				option.typ = item.Type
 				if len(item.Children) > 0 {
-					option.Children = []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: TextContent(item.Children[0])}}}}
+					option.text, option.held = TextContent(item.Children[0]), true
 				}
-				part.Children = append(part.Children, option)
 			}
 		}
-		fact.Children = append(fact.Children, part)
 	}
-	if len(readings) > 0 {
+	return parts
+}
+
+// askFactsTree is the agreement facts of an ask of type typ, attributes attrs and content parts,
+// closing with a reading where readings says so, as nodes made for the caller (carryAskFacts).
+func askFactsTree(typ string, attrs Attrs, parts []carryAskPart, readings bool) *Node {
+	fact := &Node{Type: typ, Attrs: attrs}
+	fact.Children = askFactParts(parts)
+	if readings {
 		fact.Children = append(fact.Children, &Node{Type: "reading", Children: []*Node{{Type: "paragraph"}}})
 	}
 	return fact
 }
 
+// askFactParts is parts as the content nodes of an ask's agreement facts, nil for none.
+func askFactParts(parts []carryAskPart) []*Node {
+	var nodes []*Node
+	for _, held := range parts {
+		part := &Node{Type: held.typ}
+		switch held.typ {
+		case "paragraph":
+			part.Children = []*Node{{Type: "text", Text: held.text}}
+		case "bullet_list":
+			for _, item := range held.options {
+				option := &Node{Type: item.typ}
+				if item.held {
+					option.Children = []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: item.text}}}}
+				}
+				part.Children = append(part.Children, option)
+			}
+		}
+		nodes = append(nodes, part)
+	}
+	return nodes
+}
+
 // askWordingOf reads the source node, before rendering rewrites soft breaks or characters.
-// When that node is written unchanged, facts already holds its extracted text and is reused.
-func askWordingOf(node, facts *Node) *AskWording {
+// When that node is written unchanged, parts already holds its extracted text and is reused.
+func askWordingOf(node *Node, parts []carryAskPart) *AskWording {
 	view := AskOf(node)
 	urgency, _ := view.Urgency()
 	multiple, _ := view.Multiple()
 	if node.ID() == "" || urgency == "" {
 		return nil
 	}
-	extracted := func(node, fact *Node) string {
-		if fact != nil {
-			return fact.Children[0].Text
-		}
-		return TextContent(node)
-	}
 	var paragraphs []string
 	var options []AskWordingOption
 	content, _ := TypedContent(node)
 	for index, child := range content {
-		var fact *Node
-		if facts != nil {
-			fact = facts.Children[index]
-		}
 		switch child.Type {
 		case "paragraph":
-			paragraphs = append(paragraphs, strings.TrimSpace(LineFeeds(extracted(child, fact))))
+			text := ""
+			if parts != nil {
+				text = parts[index].text
+			} else {
+				text = TextContent(child)
+			}
+			paragraphs = append(paragraphs, strings.TrimSpace(LineFeeds(text)))
 		case "bullet_list":
 			for at, item := range child.Children {
 				if len(item.Children) == 0 {
 					return nil
 				}
-				var line *Node
-				if fact != nil {
-					line = fact.Children[at].Children[0]
+				line := ""
+				if parts != nil {
+					line = parts[index].options[at].text
+				} else {
+					line = TextContent(item.Children[0])
 				}
-				label, description, _ := strings.Cut(strings.TrimSpace(LineFeeds(extracted(item.Children[0], line))), ": ")
+				label, description, _ := strings.Cut(strings.TrimSpace(LineFeeds(line)), ": ")
 				label = strings.TrimSpace(label)
 				if label == "" {
 					return nil
@@ -213,28 +333,37 @@ func askWordingOf(node, facts *Node) *AskWording {
 func carryNodes(node, source *Node, parent int, into []carryNode) []carryNode {
 	if TypeWaitsOnPerson(node.Type) || node.Type == "decision" || node.Type == "check" {
 		_, readings := TypedContent(node)
-		fact := carryNode{id: node.ID(), typ: node.Type, parent: parent, attrs: node.Attrs,
-			closesWithReadings: len(readings) > 0}
+		fact := carryNode{id: node.ID(), typ: node.Type, parent: int32(parent), closesWithReadings: len(readings) > 0}
 		if node.Type == "check" {
 			fact.marks = CheckMarksOf(node)
 		}
-		fact.attrs.Block = maps.Clone(node.Attrs.Block)
-		if TypeWaitsOnPerson(node.Type) {
-			fact.ask = carryAskFacts(node)
-			fact.ask.Attrs = fact.attrs
-			var extracted *Node
-			if node == source {
-				extracted = fact.ask
-			}
-			fact.wording = askWordingOf(source, extracted)
-			fact.dropIDs, fact.defs = carryTypedIDs(node), carryDefinitions(node)
-			fact.serverAttrs = holdsServerAttributes(node)
-		}
+		var ids carryIDs
 		for _, reading := range readings {
-			fact.readingIDs = append(fact.readingIDs, carryTypedIDs(reading)...)
+			ids.readingIDs = append(ids.readingIDs, carryTypedIDs(reading)...)
 			if reading.Type == "reading" {
-				fact.admittedReadings = append(fact.admittedReadings, reading.ID())
+				ids.admittedReadings = append(ids.admittedReadings, reading.ID())
 			}
+		}
+		if TypeWaitsOnPerson(node.Type) || node.Type == "decision" || ids.readingIDs != nil || ids.admittedReadings != nil {
+			held := &carryHeld{attrs: node.Attrs, block: carryAttrsOf(node.Attrs.Block)}
+			held.attrs.Block = nil
+			if TypeWaitsOnPerson(node.Type) {
+				held.parts = carryAskParts(node)
+				var extracted []carryAskPart
+				if node == source {
+					extracted = held.parts
+				}
+				held.wording = askWordingOf(source, extracted)
+				if drops := carryTypedIDs(node); len(drops) != 1 || drops[0] != fact.id {
+					ids.dropIDs = drops
+				}
+				ids.defs = carryDefinitions(node)
+				fact.serverAttrs = holdsServerAttributes(node)
+			}
+			if ids.dropIDs != nil || ids.readingIDs != nil || ids.admittedReadings != nil || ids.defs != nil {
+				held.ids = &ids
+			}
+			fact.held = held
 		}
 		parent = len(into)
 		into = append(into, fact)
@@ -246,6 +375,63 @@ func carryNodes(node, source *Node, parent int, into []carryNode) []carryNode {
 		into = carryNodes(child, source.Children[index], parent, into)
 	}
 	return into
+}
+
+// carryAttrsOf is values as pairs (carryAttr), in name order: nil for no map, and an empty slice
+// for an empty one.
+func carryAttrsOf(values BlockValues) []carryAttr {
+	if values == nil {
+		return nil
+	}
+	pairs := make([]carryAttr, 0, len(values))
+	for name, value := range values {
+		pairs = append(pairs, carryAttr{name: name, value: value})
+	}
+	slices.SortFunc(pairs, func(a, b carryAttr) int { return strings.Compare(a.name, b.name) })
+	return pairs
+}
+
+// isAsk reports whether n is an ask's node, which holds its agreement facts (TypeWaitsOnPerson).
+func (n *carryNode) isAsk() bool {
+	return n.held != nil && TypeWaitsOnPerson(n.typ)
+}
+
+// removes is the ids a carry removes with n beside its own (carryIDs).
+func (n *carryNode) removes() *carryIDs {
+	if n.held == nil || n.held.ids == nil {
+		return &noCarryIDs
+	}
+	return n.held.ids
+}
+
+// dropIDs is every typed id the carry removes with n where it drops n, n's own included.
+func (n *carryNode) dropIDs(visit func(id string)) {
+	if ids := n.removes().dropIDs; ids != nil {
+		for _, id := range ids {
+			visit(id)
+		}
+		return
+	}
+	visit(n.id)
+}
+
+// attributes is the attributes of n, a node holding them (held), with its block values in a map
+// of their own.
+func (n *carryNode) attributes() Attrs {
+	attrs := n.held.attrs
+	if n.held.block != nil {
+		attrs.Block = make(BlockValues, len(n.held.block))
+		for _, pair := range n.held.block {
+			attrs.Block[pair.name] = pair.value
+		}
+	}
+	return attrs
+}
+
+// askFacts is the agreement facts of n, an ask's node (isAsk), as nodes made for the caller
+// (carryAskFacts).
+func (n *carryNode) askFacts() *Node {
+	return askFactsTree(n.typ, n.attributes(), n.held.parts, n.closesWithReadings)
 }
 
 // carryUnits is the carry unit of each top-level block the carry reads something of, in document
@@ -272,8 +458,8 @@ func (l *Layout) WalkAskWordings(visit func(id string, wording *AskWording)) boo
 	units, ok := l.carryUnits()
 	for _, block := range units {
 		for _, fact := range block.unit.nodes {
-			if fact.ask != nil {
-				visit(fact.id, fact.wording)
+			if fact.isAsk() {
+				visit(fact.id, fact.held.wording)
 			}
 		}
 	}
@@ -282,7 +468,7 @@ func (l *Layout) WalkAskWordings(visit func(id string, wording *AskWording)) boo
 
 // TypedFactsTree supplies the typed-node index's inputs in document preorder without reading
 // live blocks: decision attributes, ask wording for copied-answer matching, and each holder's
-// direct trailing readings. Attributes and wording are borrowed immutable records. This
+// direct trailing readings, built for the caller from the immutable records the units hold. This
 // synthetic tree is for fact extraction only, not rendering or schema validation. A layout holding
 // no carry units (carryUnits) answers nil and false.
 func (l *Layout) TypedFactsTree() (*Node, bool) {
@@ -295,7 +481,7 @@ func (l *Layout) TypedFactsTree() (*Node, bool) {
 		for _, fact := range block.unit.nodes {
 			if fact.typ == "decision" || TypeWaitsOnPerson(fact.typ) {
 				holders++
-				readings += len(fact.admittedReadings)
+				readings += len(fact.removes().admittedReadings)
 			}
 		}
 	}
@@ -309,16 +495,17 @@ func (l *Layout) TypedFactsTree() (*Node, bool) {
 			}
 			node := &nodes[at]
 			at++
-			node.Type, node.Attrs = fact.typ, fact.attrs
+			node.Type, node.Attrs = fact.typ, fact.attributes()
 			var content []*Node
-			if fact.ask != nil {
-				content, _ = TypedContent(fact.ask)
+			if fact.isAsk() {
+				content = askFactParts(fact.held.parts)
 			}
-			if len(content)+len(fact.admittedReadings) > 0 {
-				node.Children = make([]*Node, len(content)+len(fact.admittedReadings))
+			admitted := fact.removes().admittedReadings
+			if len(content)+len(admitted) > 0 {
+				node.Children = make([]*Node, len(content)+len(admitted))
 				copy(node.Children, content)
 			}
-			for index, id := range fact.admittedReadings {
+			for index, id := range admitted {
 				reading := &nodes[at]
 				at++
 				reading.Type, reading.Attrs.BlockID = "reading", Some(id)
@@ -364,7 +551,15 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *carry
 	var ownEscapes []carryEscape
 	var refs []string
 	if len(r.carryBlockEscapes) > 0 {
-		ownEscapes = make([]carryEscape, 0, len(r.carryBlockEscapes))
+		mine := 0
+		for _, escape := range r.carryBlockEscapes {
+			if escape.at >= r.carryStart {
+				mine++
+			}
+		}
+		if mine > 0 {
+			ownEscapes = make([]carryEscape, 0, mine)
+		}
 		for _, escape := range r.carryBlockEscapes {
 			if escape.at >= r.carryStart {
 				ownEscapes = append(ownEscapes, carryEscape{at: escape.at - r.carryStart, label: escape.label})
@@ -386,25 +581,24 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *carry
 	root := len(nodes) > 0 && nodes[0].id == block.ID() && nodes[0].typ == block.Type
 	unit := &carryUnit{
 		nodes:      nodes,
-		defs:       defs,
-		refs:       refs,
-		escapes:    ownEscapes,
 		rule:       block.Type == "hr",
 		root:       root,
 		simple:     root && len(nodes) == 1,
 		flip:       slices.Clone(r.carryFlips),
 		flipOpaque: r.carryOpaque,
 	}
+	var leadingWriting *carryWriting
 	if leading {
 		variant := renderCarryVariant(block, r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode, index != 0)
-		unit.leading = &variant
+		leadingWriting = &variant
 		for _, escape := range variant.escapes {
-			unit.refs = appendUniqueRef(unit.refs, escape.label)
+			refs = appendUniqueRef(refs, escape.label)
 		}
 	}
+	var record *carryRecord
 	switch {
 	case unit.simple:
-		for slot := 1; slot < len(unit.variants); slot++ {
+		for slot := 1; slot <= len(carryVariants{}.cuts); slot++ {
 			opts := CarryOptions{}
 			switch {
 			case TypeWaitsOnPerson(block.Type):
@@ -435,9 +629,9 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *carry
 				variant.text, variant.escapes = "", nil
 			}
 			for _, escape := range variant.escapes {
-				unit.refs = appendUniqueRef(unit.refs, escape.label)
+				refs = appendUniqueRef(refs, escape.label)
 			}
-			unit.variants[slot] = variant
+			unit.vary = unit.vary.with(slot, variant, own)
 		}
 	case len(unit.nodes) > 0 || unit.flipOpaque:
 		ctx := &renderer{
@@ -447,9 +641,67 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *carry
 			spanBudget:     maxSpanCells,
 		}
 		fact := 0
-		unit.record = buildCarryRecord(block, ctx, "", []carryHead{{line: ""}}, isList(block), r.otherListMarker, &fact, &unit.refs)
+		record = buildCarryRecord(block, ctx, "", []carryHead{{line: ""}}, isList(block), r.otherListMarker, &fact, &refs)
+	}
+	if defs != nil || refs != nil || ownEscapes != nil || record != nil || leadingWriting != nil {
+		unit.more = &carryUnitMore{defs: defs, refs: refs, escapes: ownEscapes, record: record, leading: leadingWriting}
 	}
 	return unit
+}
+
+// with is v with variant, the writing of carry slot slot of a block whose own writing is own, a
+// writing whose text is empty where it is the own writing itself: v itself where variant is, and
+// a new carryVariants otherwise, made where v is nil. A writing that escapes nothing, errs not and
+// writes no blank empty code block is kept as the bytes of own it keeps at its start and its end
+// around a middle, which whole holds where it is not empty.
+func (v *carryVariants) with(slot int, variant carryWriting, own string) *carryVariants {
+	plain := variant.err == nil && !variant.blank
+	if plain && variant.text == "" {
+		return v
+	}
+	if v == nil {
+		v = &carryVariants{}
+	}
+	at := slot - 1
+	if !plain || len(variant.escapes) > 0 {
+		v.cuts[at].how = carryWhole
+		v.wholes()[at] = variant
+		return v
+	}
+	prefix := 0
+	for prefix < len(own) && prefix < len(variant.text) && own[prefix] == variant.text[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(own)-prefix && suffix < len(variant.text)-prefix && own[len(own)-1-suffix] == variant.text[len(variant.text)-1-suffix] {
+		suffix++
+	}
+	v.cuts[at] = carryCut{prefix: uint32(prefix), suffix: uint32(suffix), how: carryKept}
+	if middle := variant.text[prefix : len(variant.text)-suffix]; middle != "" {
+		v.wholes()[at].text = strings.Clone(middle)
+	}
+	return v
+}
+
+// wholes is v's whole, made where v holds none.
+func (v *carryVariants) wholes() *[3]carryWriting {
+	if v.whole == nil {
+		v.whole = &[3]carryWriting{}
+	}
+	return v.whole
+}
+
+// variant is the static variant of carry slot slot of u (carryVariants): how it stands to the
+// block's own writing, and the writing it holds for it, zero for the own writing.
+func (u *carryUnit) variant(slot int) (carryCut, carryWriting) {
+	if slot == 0 || u.vary == nil {
+		return carryCut{}, carryWriting{}
+	}
+	cut := u.vary.cuts[slot-1]
+	if u.vary.whole == nil {
+		return cut, carryWriting{}
+	}
+	return cut, u.vary.whole[slot-1]
 }
 
 // renderCarryVariant writes a static carry variant at layout recording time: a changed simple
@@ -499,9 +751,10 @@ func writeCarryBlock(r *renderer, node *Node, prefix string) (writing carryWriti
 	return writing
 }
 
-// CarryAskNodes returns immutable agreement facts without reading a live block. A repeated id is
-// refused exactly as a whole-tree ask walk refuses it, including the empty id, and a layout holding
-// no carry units (carryUnits) answers nil and false too.
+// CarryAskNodes returns the agreement facts of every ask the units hold, as nodes made for the
+// caller from the immutable records the units hold, without reading a live block. A repeated id
+// is refused exactly as a whole-tree ask walk refuses it, including the empty id, and a layout
+// holding no carry units (carryUnits) answers nil and false too.
 func (l *Layout) CarryAskNodes() (map[string]*Node, bool) {
 	units, ok := l.carryUnits()
 	if !ok {
@@ -510,7 +763,7 @@ func (l *Layout) CarryAskNodes() (map[string]*Node, bool) {
 	var nodes map[string]*Node
 	for _, held := range units {
 		for _, node := range held.unit.nodes {
-			if node.ask == nil {
+			if !node.isAsk() {
 				continue
 			}
 			if _, repeated := nodes[node.id]; repeated {
@@ -519,7 +772,7 @@ func (l *Layout) CarryAskNodes() (map[string]*Node, bool) {
 			if nodes == nil {
 				nodes = make(map[string]*Node)
 			}
-			nodes[node.id] = node.ask
+			nodes[node.id] = node.askFacts()
 		}
 	}
 	return nodes, true

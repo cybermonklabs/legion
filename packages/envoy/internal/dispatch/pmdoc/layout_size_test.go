@@ -95,9 +95,9 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	// (AddedBytesForTest), beside the few bytes it keeps for the blocks that define a footnote
 	// label, charge span cells or hold text the renderer writes as it stands: what a room keeps of
 	// it.
-	// The units' entries, facts, ask fact trees, variants and record (8,803 B) and the asks'
-	// wordings (428 B).
-	const carryUnits = 8803 + 428
+	// The units' entries, nodes, the asks' and the decision's attributes and fact parts, variants
+	// and record (5,415 B) and the asks' wordings (428 B).
+	const carryUnits = 5415 + 428
 	unmeasured := 5*(int(unsafe.Sizeof(uint32(0)))+int(unsafe.Sizeof(blockFlags(0)))) + int(unsafe.Sizeof(Layout{})) + carryUnits
 	if size := layoutSize(layout); size < unmeasured || size > unmeasured+256 {
 		t.Errorf("the unmeasured layoutSize = %d, want %d and at most 256 bytes more: each block's end and flags, the layout's own fields and the %d bytes of the census's carry units", size, unmeasured, carryUnits)

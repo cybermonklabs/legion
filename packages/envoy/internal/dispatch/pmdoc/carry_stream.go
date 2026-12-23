@@ -162,7 +162,7 @@ func carryReferenceEscaped(labels footnoteLabelSet, label string) bool {
 }
 
 func (unit *carryUnit) labelDirty(before, after footnoteLabelSet) bool {
-	for _, label := range unit.refs {
+	for _, label := range unit.extra().refs {
 		if carryReferenceEscaped(before, label) != carryReferenceEscaped(after, label) {
 			return true
 		}
@@ -189,6 +189,19 @@ func (s *CarryStream) variant(text string) {
 		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
 	}
 	s.pieces = append(s.pieces, carryPiece{text: text})
+}
+
+// kept appends a recorded variant of a block that keeps the first cut.prefix and the last
+// cut.suffix bytes of the block's own writing, text[from:to], around middle: those bytes are
+// borrowed from the rendering as a base range is (base).
+func (s *CarryStream) kept(text string, from, to int, cut carryCut, middle string) {
+	s.base(text, from, from+int(cut.prefix))
+	if middle != "" {
+		s.pieces = append(s.pieces, carryPiece{text: middle})
+	}
+	if cut.suffix > 0 {
+		s.pieces = append(s.pieces, carryPiece{text: text[to-int(cut.suffix) : to]})
+	}
 }
 
 func (s *CarryStream) flipped(text string, from, to int, flips []uint32) {
@@ -254,7 +267,7 @@ const (
 )
 
 // carrySlot is which of the four variants of a typed node an action selects, for a simple unit's
-// static variants (carryUnit.variants) and a record's attributes (carryRecord.attrs): an ask's
+// static variants (carryUnit.vary) and a record's attributes (carryRecord.attrs): an ask's
 // readings and attributes bits, a decision's readings bit, or a check's gained marks. No node
 // takes a mark bit beside one of the other two, so the two never share a slot.
 func carrySlot(action uint8) int {
@@ -262,7 +275,7 @@ func carrySlot(action uint8) int {
 }
 
 func carryActions(node carryNode, opts CarryOptions) uint8 {
-	if node.ask != nil && opts.Mask&CarryAnswer != 0 && opts.ApproverAnswered[node.id] {
+	if node.isAsk() && opts.Mask&CarryAnswer != 0 && opts.ApproverAnswered[node.id] {
 		return actionDrop
 	}
 	var action uint8
@@ -294,14 +307,12 @@ func (unit *carryUnit) vector(opts CarryOptions, removed map[string]struct{}) (s
 		vector[index] = action
 		took = took || action != 0
 		if action&actionDrop != 0 {
-			for _, id := range node.dropIDs {
-				removed[id] = struct{}{}
-			}
+			node.dropIDs(func(id string) { removed[id] = struct{}{} })
 			if index == 0 && unit.root {
 				drop = true
 			}
 		} else if action&actionReadings != 0 {
-			for _, id := range node.readingIDs {
+			for _, id := range node.removes().readingIDs {
 				removed[id] = struct{}{}
 			}
 		}
@@ -341,24 +352,24 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		var drops []string
 		for _, held := range units {
 			for _, node := range held.unit.nodes {
-				if node.ask == nil || !opts.ApproverAnswered[node.id] {
+				if !node.isAsk() || !opts.ApproverAnswered[node.id] {
 					continue
 				}
 				ancestorDropped := false
 				for parent := node.parent; parent >= 0; parent = held.unit.nodes[parent].parent {
-					if held.unit.nodes[parent].ask != nil && opts.ApproverAnswered[held.unit.nodes[parent].id] {
+					if held.unit.nodes[parent].isAsk() && opts.ApproverAnswered[held.unit.nodes[parent].id] {
 						ancestorDropped = true
 						break
 					}
 				}
 				if !ancestorDropped {
-					drops = append(drops, node.defs...)
+					drops = append(drops, node.removes().defs...)
 				}
 			}
 		}
 		if len(drops) > 0 {
 			for _, held := range units {
-				labels = append(labels, held.unit.defs...)
+				labels = append(labels, held.unit.extra().defs...)
 			}
 			for _, drop := range drops {
 				if at := slices.Index(labels, drop); at >= 0 {
@@ -397,8 +408,8 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		other := markers.next(flags & blockMarkerClass)
 		flip := other != (flags&blockOtherListMarker != 0)
 		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes.set, escaped)
-		if unit != nil && unit.leading != nil && (index == 0) != (survivors == 1) {
-			variant := unit.leading
+		if unit != nil && unit.extra().leading != nil && (index == 0) != (survivors == 1) {
+			variant := unit.extra().leading
 			if variant.err != nil {
 				return CarryStream{}, variant.err
 			}
@@ -417,8 +428,8 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")
 		}
 		switch {
-		case unit.record != nil:
-			selected := selectCarryRecord(unit.record, key)
+		case unit.extra().record != nil:
+			selected := selectCarryRecord(unit.extra().record, key)
 			if len(stream.pieces) > 0 {
 				stream.pieces = append(stream.pieces, carryPiece{text: "\n\n"})
 			}
@@ -436,24 +447,24 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 			if len(key) > 0 {
 				slot = carrySlot(key[0])
 			}
-			variant := unit.variants[slot]
+			cut, variant := unit.variant(slot)
 			if variant.err != nil {
 				return CarryStream{}, variant.err
 			}
 			if variant.blank {
 				return CarryStream{}, &CarryWholeError{Cause: causeBlankEmptyCode}
 			}
-			if variant.text == "" {
-				if !dirty {
-					stream.base(text, l.start(index), int(l.ends[index]))
-				} else {
-					stream.patched(text[l.start(index):l.ends[index]], nil, unit.escapes, escaped)
-				}
-				continue
-			}
-			if !dirty {
+			switch {
+			case cut.how == carryOwn && !dirty:
+				stream.base(text, l.start(index), int(l.ends[index]))
+			case cut.how == carryOwn:
+				stream.patched(text[l.start(index):l.ends[index]], nil, unit.extra().escapes, escaped)
+			case cut.how == carryKept:
+				// A kept variant escapes nothing, so the labels the carry leaves change none of it.
+				stream.kept(text, l.start(index), int(l.ends[index]), cut, variant.text)
+			case !dirty:
 				stream.variant(variant.text)
-			} else {
+			default:
 				stream.patched(variant.text, nil, variant.escapes, escaped)
 			}
 		case !took && !unit.flipOpaque:
@@ -464,7 +475,7 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 				if flip {
 					flips = unit.flip
 				}
-				stream.patched(text[l.start(index):l.ends[index]], flips, unit.escapes, escaped)
+				stream.patched(text[l.start(index):l.ends[index]], flips, unit.extra().escapes, escaped)
 			}
 		default:
 			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")

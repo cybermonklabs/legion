@@ -32,7 +32,6 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 		units = append(units, records.carryUnits...)
 		parts["carry inputs"] += len(records.carryUnits) * int(unsafe.Sizeof(blockCarryUnit{}))
 	}
-	seen := map[*Node]bool{}
 	counted := map[*carryUnit]bool{}
 	for _, block := range units {
 		unit := block.unit
@@ -40,36 +39,59 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 			continue
 		}
 		counted[unit] = true
-		parts["carry inputs"] += int(unsafe.Sizeof(*unit)) + sliceBytesForTest(unit.nodes) +
-			stringSliceBytesForTest(unit.defs) + stringSliceBytesForTest(unit.refs) +
-			sliceBytesForTest(unit.flip) + carryEscapesBytesForTest(unit.escapes) +
-			carryRecordBytesForTest(unit.record)
-		if variant := unit.leading; variant != nil {
-			parts["carry inputs"] += int(unsafe.Sizeof(*variant)) + len(variant.text) +
-				carryEscapesBytesForTest(variant.escapes)
+		parts["carry inputs"] += int(unsafe.Sizeof(*unit)) + sliceBytesForTest(unit.nodes) + sliceBytesForTest(unit.flip)
+		if more := unit.more; more != nil {
+			parts["carry inputs"] += int(unsafe.Sizeof(*more)) + stringSliceBytesForTest(more.defs) +
+				stringSliceBytesForTest(more.refs) + carryEscapesBytesForTest(more.escapes) +
+				carryRecordBytesForTest(more.record)
+			if variant := more.leading; variant != nil {
+				parts["carry inputs"] += int(unsafe.Sizeof(*variant)) + len(variant.text) +
+					carryEscapesBytesForTest(variant.escapes)
+			}
+		}
+		if vary := unit.vary; vary != nil {
+			parts["carry inputs"] += int(unsafe.Sizeof(*vary))
+			if vary.whole != nil {
+				parts["carry inputs"] += int(unsafe.Sizeof(*vary.whole))
+				for _, variant := range vary.whole {
+					parts["carry inputs"] += len(variant.text) + carryEscapesBytesForTest(variant.escapes)
+				}
+			}
 		}
 		for _, node := range unit.nodes {
-			parts["carry inputs"] += len(node.id) + len(node.typ) +
-				stringSliceBytesForTest(node.dropIDs) + stringSliceBytesForTest(node.readingIDs) +
-				stringSliceBytesForTest(node.admittedReadings) + stringSliceBytesForTest(node.defs)
-			if node.ask != nil {
-				parts["ask wording digests"] += int(unsafe.Sizeof(node.wording))
-				parts["carry inputs"] -= int(unsafe.Sizeof(node.wording))
-				if wording := node.wording; wording != nil {
+			parts["carry inputs"] += len(node.id) + len(node.typ)
+			held := node.held
+			if held == nil {
+				continue
+			}
+			parts["carry inputs"] += int(unsafe.Sizeof(*held)) - int(unsafe.Sizeof(held.wording)) +
+				sliceBytesForTest(held.block) + sliceBytesForTest(held.parts)
+			for _, pair := range held.block {
+				parts["carry inputs"] += len(pair.name) + blockValueBytesForTest(pair.value)
+			}
+			for _, part := range held.parts {
+				parts["carry inputs"] += len(part.text) + sliceBytesForTest(part.options)
+				for _, option := range part.options {
+					parts["carry inputs"] += len(option.text)
+				}
+			}
+			if ids := held.ids; ids != nil {
+				parts["carry inputs"] += int(unsafe.Sizeof(*ids)) + stringSliceBytesForTest(ids.dropIDs) +
+					stringSliceBytesForTest(ids.readingIDs) + stringSliceBytesForTest(ids.admittedReadings) +
+					stringSliceBytesForTest(ids.defs)
+			}
+			if node.isAsk() {
+				parts["ask wording digests"] += int(unsafe.Sizeof(held.wording))
+				if wording := held.wording; wording != nil {
 					parts["ask wording digests"] += int(unsafe.Sizeof(*wording)) +
 						len(wording.Question) + len(wording.Urgency) + sliceBytesForTest(wording.Options)
 					for _, option := range wording.Options {
 						parts["ask wording digests"] += len(option.ID) + len(option.Label) + len(option.Description)
 					}
 				}
-				// The ask's wording facts share the fact's cloned attributes (carryAskFacts).
-				parts["carry inputs"] += nodeBytesForTest(node.ask, seen)
 			} else {
-				parts["carry inputs"] += blockValuesBytesForTest(node.attrs.Block)
+				parts["carry inputs"] += int(unsafe.Sizeof(held.wording))
 			}
-		}
-		for _, variant := range unit.variants {
-			parts["carry inputs"] += len(variant.text) + carryEscapesBytesForTest(variant.escapes)
 		}
 	}
 	records := l.recorded()
@@ -105,31 +127,15 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	return len(l.ends), parts
 }
 
-func nodeBytesForTest(node *Node, seen map[*Node]bool) int {
-	if node == nil || seen[node] {
-		return 0
+// blockValueBytesForTest is the bytes a typed node's block value holds beside its interface word.
+func blockValueBytesForTest(value any) int {
+	switch value := value.(type) {
+	case string:
+		return len(value)
+	case []string:
+		return stringSliceBytesForTest(value)
 	}
-	seen[node] = true
-	bytes := int(unsafe.Sizeof(*node)) + len(node.Text) + sliceBytesForTest(node.Marks) +
-		sliceBytesForTest(node.Children) + blockValuesBytesForTest(node.Attrs.Block)
-	for _, child := range node.Children {
-		bytes += nodeBytesForTest(child, seen)
-	}
-	return bytes
-}
-
-func blockValuesBytesForTest(values BlockValues) int {
-	bytes := 0
-	for name, value := range values {
-		bytes += len(name) + int(unsafe.Sizeof(value))
-		switch value := value.(type) {
-		case string:
-			bytes += len(value)
-		case []string:
-			bytes += stringSliceBytesForTest(value)
-		}
-	}
-	return bytes
+	return 0
 }
 
 func sliceBytesForTest[T any](values []T) int {
