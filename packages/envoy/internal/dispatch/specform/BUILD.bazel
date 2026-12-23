@@ -59,8 +59,9 @@ go_test(
         "-test.skip",
         anchored(COUNTED),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = ["testdata/level-one-components.md"],  # keep
     embed = [":specform"],
+    package_test_files = False,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -81,8 +82,9 @@ go_test_part(
         "-test.run",
         anchored(COUNTED),
     ],
-    data = glob(["testdata/**"]) + [":specform_counted_binary"],
+    data = [":specform_counted_binary"],
     env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
+    package_test_files = False,
 )
 
 # keep
