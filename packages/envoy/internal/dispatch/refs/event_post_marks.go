@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,38 +78,23 @@ type EventPostMarks struct {
 	quoteCleared bool
 }
 
-// ReadEventPostMarks reads the marks of each post of ids that is edited or deleted, in one
-// statement over the table of each kind that has an id to read (ItemKind.ItemTable), with whether
-// a comment's stored anchor quote is empty (EventPostMarks.quoteCleared). Each id is matched as
-// text, through the comments_id_text and messages_id_text indexes, so a payload id that is not a
-// uuid cannot fail the read, as it would under a cast of the parameter. Each row names the kind it
-// came from, which the id alone does not say.
+// ReadEventPostMarks reads the marks of each requested comment or message that is edited or
+// deleted. Each id is matched as text, through comments_id_text and messages_id_text, so a
+// payload id that is not a UUID cannot fail the read. Each row names its kind.
 func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][]string) (map[EventPost]EventPostMarks, error) {
 	marks := map[EventPost]EventPostMarks{}
-	// One select per kind that has an id to read, in a fixed order rather than a map's, each with
-	// the parameter its ids are passed as.
-	selects, arguments := []string{}, []any{}
-	for _, kind := range []ItemKind{ItemComment, ItemMessage} {
-		if len(ids[kind]) == 0 {
-			continue
-		}
-		items, _, err := kind.ItemTable()
-		if err != nil {
-			return nil, err
-		}
-		quoteCleared := "false"
-		if kind == ItemComment {
-			quoteCleared = "coalesce(anchor->>'quote' = '', false)"
-		}
-		arguments = append(arguments, ids[kind])
-		selects = append(selects, fmt.Sprintf(`
-		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from %s
-		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, len(arguments)))
-	}
-	if len(selects) == 0 {
+	comments, messages := ids[ItemComment], ids[ItemMessage]
+	if len(comments) == 0 && len(messages) == 0 {
 		return marks, nil
 	}
-	rows, err := q.Query(ctx, strings.Join(selects, "\n\t\tunion all"), arguments...)
+	rows, err := q.Query(ctx, `
+		select 'comment'::text, id::text, edited_at, deleted_at, deleted_by,
+			coalesce(anchor->>'quote' = '', false)
+		from comments where id::text = any($1::text[]) and (edited_at is not null or deleted_at is not null)
+		union all
+		select 'message'::text, id::text, edited_at, deleted_at, deleted_by, false
+		from messages where id::text = any($2::text[]) and (edited_at is not null or deleted_at is not null)`,
+		comments, messages)
 	if err != nil {
 		return nil, fmt.Errorf("read the corrected posts of an event page: %w", err)
 	}

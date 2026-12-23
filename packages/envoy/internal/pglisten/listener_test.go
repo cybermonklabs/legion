@@ -595,7 +595,7 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 			`select coalesce(state, ''), coalesce(query, '') from pg_stat_activity where pid = $1 and datname = current_database()`, int(pid)).Scan(&state, &query); err != nil {
 			t.Fatalf("read the listener's backend %d: %v", pid, err)
 		}
-		return fmt.Sprintf("backend %d %s, last statement %q", pid, state, query), state == "idle" && query == listener.statement()
+		return fmt.Sprintf("backend %d %s, last statement %q", pid, state, query), state == "idle" && query == `listen "dispatch_doc_changed"`
 	})
 	notifyChannel(t, database, "dispatch_doc_changed", "artifact-1")
 	if note := probe.waitNote(t, "a notification on the one channel"); note != (listenerNote{channel: "dispatch_doc_changed", payload: "artifact-1"}) {

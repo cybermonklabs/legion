@@ -53,8 +53,7 @@ type Listener struct {
 	// Dial opens the connection the listener hijacks for itself: a caller passes
 	// store.Pool.Listener, a test a proxy's dial.
 	Dial func(ctx context.Context) (*pgx.Conn, error)
-	// Channels are the channels one LISTEN statement names, spliced into it as written: they are
-	// the caller's own package constants, never a value read from the database or a request.
+	// Channels are the names the listener subscribes to. It quotes them as SQL identifiers.
 	Channels []string
 	// DialTimeout, ListenIdle and PingTimeout are DefaultDialTimeout, DefaultListenIdle and
 	// DefaultPingTimeout when zero; a test sets them lower.
@@ -127,7 +126,9 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	}
 	defer l.close(conn)
 	listenCtx, cancel := c.WithTimeout(ctx, l.pingWait())
-	_, err = conn.Exec(listenCtx, l.statement())
+	if len(l.Channels) != 0 {
+		_, err = conn.Exec(listenCtx, "listen "+listenTargets(l.Channels))
+	}
 	cancel()
 	if err != nil {
 		return false, fmt.Errorf("listen: %w", err)
@@ -177,13 +178,16 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	}
 }
 
-// statement listens on every channel in one round trip: with no arguments pgx sends it over the
-// simple protocol, which runs every statement in it.
-func (l *Listener) statement() string {
-	if len(l.Channels) == 0 {
-		return ""
+// listenTargets quotes each identifier before joining the LISTEN statements for one round trip.
+func listenTargets(channels []string) string {
+	var sql strings.Builder
+	for i, channel := range channels {
+		if i != 0 {
+			sql.WriteString("; listen ")
+		}
+		sql.WriteString(pgx.Identifier{channel}.Sanitize())
 	}
-	return "listen " + strings.Join(l.Channels, "; listen ")
+	return sql.String()
 }
 
 // close closes conn within the ping timeout on the listener's clock, so a half-open connection's
