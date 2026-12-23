@@ -1,0 +1,202 @@
+import Engine.NativeDrainControls
+import Engine.Proofs.R12a2.Effects
+
+namespace Engine.V7.Contracts.Proofs.R12a2
+
+open Engine.V6 TimedFleet RuleRunner
+
+private def staleRules : Rules := { admission := .ignoresGrantRevision }
+private def grantKey : EscalationKey := ⟨0, 0⟩
+private def beforeRow : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+private def parentRow : Issue := { row := ⟨.todo, false, ⟨1, 0⟩⟩ }
+private def afterRow : Issue := { beforeRow with row := beforeRow.row.edit .todo false }
+private def request : Admission.Reservation := ⟨3, grantKey, beforeRow.row.basis, .needsGrant⟩
+private def newVerdict : EligibilityVerdict :=
+  { issue := 0, eligibility := ⟨afterRow.row.basis, true⟩, source := .other, ordinal := 2 }
+private def createEvent : TimedFleet.Event := .base (.engine (.engine (.create 1)))
+private def reparentEvent : TimedFleet.Event := .base (.engine (.engine (.reparented 0)))
+private def answerEvent : TimedFleet.Event := .base (.admission (.reply 3))
+
+private def withDispatch (s : TimedFleet.State) (d : Dispatch) : TimedFleet.State :=
+  { s with fleet := { s.fleet with engine := { s.fleet.engine with
+    world := { s.fleet.engine.world with dispatch := d } } } }
+
+private def capture (s : RuleRunner.State) (event : TimedFleet.Event) (t : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := t, native := s.native.captureFleet s.fleet event t }
+
+private def reserved (merge : OpaqueMerge.State) := grantLaunchState merge 3
+private def created (merge : OpaqueMerge.State) :=
+  let s := reserved merge
+  capture s createEvent (withDispatch s.fleet ((world s).dispatch.createIssue 1 none parentRow.row))
+private def moved (merge : OpaqueMerge.State) :=
+  let s := created merge
+  let d := (world s).dispatch
+  capture s reparentEvent (withDispatch s.fleet { d with
+    parents := put d.parents 0 (some 1), issues := put d.issues 0 (some afterRow) })
+private def applied (merge : OpaqueMerge.State) :=
+  let s := moved merge
+  let f := { s.fleet.fleet with eligibility := put s.fleet.fleet.eligibility 0 (some newVerdict.eligibility) }
+  { s.fleet with fleet := f }
+private def fork (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := moved merge
+  let t := applied merge
+  { s with fleet := t, native := { s.native.captureFleet s.fleet newVerdict.event t with
+    blockers := fun i => if i = newVerdict.issue then newVerdict.nextBlockers s else s.native.blockers i
+    lastVerdict := put s.native.lastVerdict 0 (some 2) } }
+
+private theorem uncommitted {s : RuleRunner.State} {event : TimedFleet.Event} {t : TimedFleet.State}
+    (modes : ∀ i x, (world s).dispatch.issues i = some x →
+      ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless)
+    (queue : ∀ i a, NativeDrain.captureQueue s.native.drain s.fleet t event i a = none)
+    (receipt : ∀ i a, NativeDrain.captureCommit s.fleet t event i a = false) :
+    s.native.drain.permitsFleet s.fleet event t .original := by
+  refine ⟨modes, ?_, ?_⟩
+  · intro i a effect captured
+    rw [queue] at captured
+    cases captured
+  · intro i a captured
+    rw [receipt] at captured
+    cases captured
+
+private theorem liftUnattached {rules : Rules} {s : RuleRunner.State} {p event t}
+    (move : Audit.MoveWith rules.fleet s.fleet p event t)
+    (mode : s.modeIssue = none) (gap : s.gap = none) (allowed : rules.permitsFleetEvent s event)
+    (parent : rules.parent.keeps event) (schedule : rules.permitsNativeFleet s event t)
+    (drain : rules.permitsDrainFleet s event t) :
+    RuleRunner.Step rules s p (.fleet event) (capture s event t) :=
+  .fleet _ move (by intro i h; rw [mode] at h; cases h) gap allowed parent schedule drain
+
+private theorem createParent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (reserved merge) .dispatch (.fleet createEvent) (created merge) := by
+  have createdTimed : TimedFleet.Step (reserved merge).fleet .dispatch createEvent (created merge).fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 1 none parentRow.row rfl rfl) rfl)
+      trivial trivial) trivial trivial
+  apply liftUnattached (.native createdTimed) rfl rfl trivial (.inl rfl) ⟨trivial, trivial⟩
+  apply uncommitted
+  · intro i x found
+    by_cases atParent : i = 1
+    · subst i
+      cases found
+    · refine ⟨x, ?_, rfl, rfl⟩
+      change put (world (reserved merge)).dispatch.issues 1 (some parentRow) i = some x
+      simpa [put, atParent] using found
+  · rintro _ ⟨kind, _⟩
+    cases kind <;> rfl
+  · rintro _ ⟨kind, _⟩
+    cases kind <;> rfl
+
+private theorem reparent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (created merge) .dispatch (.fleet reparentEvent) (moved merge) := by
+  have move : TimedFleet.Step (created merge).fleet .dispatch reparentEvent (moved merge).fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.reparent _ 0 1 beforeRow parentRow 0 rfl rfl (by decide) rfl) rfl) trivial trivial) trivial trivial
+  apply liftUnattached (.native move) rfl rfl trivial (.inl rfl) ⟨trivial, trivial⟩
+  apply uncommitted
+  · intro i x found
+    by_cases atIssue : i = 0
+    · subst i
+      have same : beforeRow = x := Option.some.inj found
+      subst x
+      exact ⟨afterRow, rfl, rfl, rfl⟩
+    · refine ⟨x, ?_, rfl, rfl⟩
+      change put (world (created merge)).dispatch.issues 0 (some afterRow) i = some x
+      simpa [put, atIssue] using found
+  · rintro _ ⟨kind, _⟩
+    cases kind <;> rfl
+  · rintro _ ⟨kind, _⟩
+    cases kind <;> rfl
+
+private theorem publish (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (moved merge) .dispatch (.eligibility newVerdict) (fork merge) := by
+  let s := moved merge
+  let t := applied merge
+  have raw : newVerdict.authorized s := by
+    refine ⟨rfl, ?_, afterRow, rfl, rfl, trivial⟩
+    change true = true ↔ ∀ b ∈ ([] : List IssueId), _
+    simp
+  have move : TimedFleet.Step s.fleet .dispatch newVerdict.event t :=
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 afterRow true rfl) trivial trivial) trivial trivial
+  refine .eligibility _ _ raw (.native move) rfl (.inl ⟨id, rfl⟩) (by intro _ impossible; cases impossible) ?_
+  change s.native.drain.permitsFleet s.fleet newVerdict.event t .original
+  apply uncommitted (s := s) (event := newVerdict.event) (t := t)
+    (fun _ x found => ⟨x, found, rfl, rfl⟩)
+  · rintro _ ⟨kind, _⟩
+    cases kind <;> rfl
+  · rintro _ ⟨kind, _⟩
+    cases kind <;> rfl
+
+private def answerAs (s : TimedFleet.State) (res : Admission.Reservation) : TimedFleet.State :=
+  { s with fleet := { s.fleet with
+    engine := { s.fleet.engine with world := (s.fleet.admission.answer res).2 }
+    grantReplies := put s.fleet.grantReplies 3 (some (s.fleet.admission.answer res).1) } }
+
+private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
+    (fork merge).native.drain.permitsFleet (fork merge).fleet
+      answerEvent (answerAs (fork merge).fleet (if bad then { request with basis := afterRow.row.basis } else request))
+      .original := by
+  let s := fork merge
+  refine ⟨?_, ?_, ?_⟩
+  · intro i x found
+    cases bad
+    · exact ⟨x, found, rfl, rfl⟩
+    · by_cases atIssue : i = 0
+      · subst i
+        have same : afterRow = x := Option.some.inj found
+        subst x
+        exact ⟨{ afterRow with row := afterRow.row.edit .in_progress false }, rfl, rfl, rfl⟩
+      · refine ⟨x, ?_, rfl, rfl⟩
+        change put (world s).dispatch.issues 0
+          (some { afterRow with row := afterRow.row.edit .in_progress false }) i = some x
+        rw [put, ite_eq_right atIssue]
+        exact found
+  · rintro _ ⟨kind, _⟩ _ captured
+    cases kind <;> cases captured
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    have number : id = 3 := by
+      by_cases same : id = 3
+      · exact same
+      · simp [NativeDrain.captureCommit, answerEvent, Ne.symm same] at recorded
+    subst id
+    cases bad
+    · cases recorded
+    · have issue : i = 0 := by
+        change decide (0 = i) = true at recorded
+        simpa [eq_comm] using recorded
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect found
+      have same : (⟨3, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+      subst effect
+      exact ⟨afterRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+
+/-- A configured prefix reserves revision 1, reparents the issue, and publishes
+an eligible verdict at revision 2. Only the stale-revision mutant commits the
+request for revision 1, recording the mode-stamped grant receipt. -/
+theorem configuredStaleGrantFork (merge : OpaqueMerge.State) :
+    ∃ cut good bad : RuleRunner.State,
+      RuleRunner.Path Original (grantLaunchState merge 0) cut ∧
+      cut.native.limits = some {} ∧ cut.native.lastVerdict 0 = some 2 ∧
+      (fleet cut).grants 3 = some request ∧ (fleet cut).grantReplies 3 = none ∧
+      (world cut).dispatch.issues 0 = some afterRow ∧ request.basis ≠ afterRow.row.basis ∧
+      RuleRunner.Step Original cut .dispatch (.fleet answerEvent) good ∧
+      RuleRunner.Step staleRules cut .dispatch (.fleet answerEvent) bad ∧
+      (fleet good).grantReplies 3 = some (.refused .staleRevisionOrStatus) ∧
+      (fleet bad).grantReplies 3 = some (.committed ⟨0, 3⟩) := by
+  let cut := fork merge
+  have good : TimedFleet.Step cut.fleet .dispatch answerEvent (answerAs cut.fleet request) :=
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 request rfl rfl rfl) trivial trivial) trivial trivial
+  have bad : AdmissionControls.MoveWith staleRules.admission cut.fleet .dispatch answerEvent
+      (answerAs cut.fleet { request with basis := afterRow.row.basis }) :=
+    .ignoresGrantRevision _ 3 request afterRow rfl rfl rfl rfl rfl (by decide)
+  refine ⟨cut, _, _, ?_, rfl, rfl, rfl, rfl, rfl, by decide,
+    liftUnattached (.native good) rfl rfl trivial (.inl rfl) ⟨trivial, trivial⟩ (replyDrain merge false),
+    .admission _ bad (by intro _ impossible; cases impossible) rfl trivial (.inl rfl) ⟨trivial, trivial⟩
+      (replyDrain merge true), rfl, rfl⟩
+  exact .next (.next (.next (.next (.next (.next .initial
+    (grantLaunchStep merge 0 (by decide))) (grantLaunchStep merge 1 (by decide)))
+    (grantLaunchStep merge 2 (by decide))) (createParent merge)) (reparent merge)) (publish merge)
+
+#print axioms configuredStaleGrantFork
+
+end Engine.V7.Contracts.Proofs.R12a2
