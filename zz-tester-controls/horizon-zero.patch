@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/api/references.go	2026-12-23 19:10:21.714965228 +0000
++++ b/packages/envoy/internal/dispatch/api/references.go	2026-12-23 19:10:21.733965180 +0000
+@@ -945,7 +945,10 @@
+ func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+ 	bound, cancel := s.clock().WithTimeout(ctx, wait)
+ 	defer cancel()
+-	return s.horizon().AwaitWithin(ctx, bound)
++	if _, err := s.horizon().AwaitWithin(ctx, bound); err != nil {
++		return 0, err
++	}
++	return 0, nil
+ }
+ 
+ // blockReferenceNode is the block node ref names (query addresses it), with its whole current
