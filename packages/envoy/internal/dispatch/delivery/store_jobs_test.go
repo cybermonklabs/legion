@@ -25,7 +25,6 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 		t.Fatalf("UpsertRun: %v", err)
 	}
 	finished := started.Add(4 * time.Minute)
-	// The run as a pass's listing holds it once it has ended.
 	listed := []FetchedRun{{RunID: 800, CompletedAt: &finished}}
 	build := DeliveryRunJob{Repo: "acme/widgets", RunID: 800, Name: "build", StartedAt: &started}
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 800, nil, []DeliveryRunJob{build}, ListedWhileRunning()); err != nil {

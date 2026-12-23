@@ -21,8 +21,6 @@ func TestALegacyJobsWriteCannotLeaveANewerFinalProofOnStaleJobs(t *testing.T) {
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
 	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:25:00Z")
 
-	// This previous-release SQL writes build as completed at 02:05 while
-	// leaving the run's attempt and the new proof column alone.
 	storeLegacyFinishedBuildListing(t, ctx, pool, runID)
 	reconcile.runOnce(ctx)
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
