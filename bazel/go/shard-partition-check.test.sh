@@ -27,6 +27,7 @@ if [ -n "${TEST_SHARD_INDEX:-}" ]; then
     example) printf '%s\n' ExampleListing ;;
     fuzz) printf '%s\n' FuzzListing ;;
     unknown) [ "$TEST_SHARD_INDEX" != 0 ] || printf '%s\n' TestGhost ;;
+    bad-exit) [ "$TEST_SHARD_INDEX" != 0 ] || exit 12 ;;
   esac
 fi
 SH
@@ -46,5 +47,6 @@ run good 0
 for fault in drop double example fuzz ignore unknown empty; do
   run "$fault" 1
 done
-run error 7
+run error 1
+run bad-exit 1
 run good 2 1
