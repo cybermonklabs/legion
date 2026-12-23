@@ -53,9 +53,12 @@ func (h Head) System() string {
 }
 
 // Window is one context window of a session's log: the checkpoint that opened it (nil for the
-// first window) and the events after the seq it covers, in order.
+// first window), the seq of that checkpoint's event (0 for none), and the events after the seq it
+// covers, in order. A model reply whose request_seq is below OpenedAt answered a request an earlier
+// window built.
 type Window struct {
 	Checkpoint *event.Checkpoint
+	OpenedAt   int64
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
 	bodies      []body
@@ -118,7 +121,7 @@ func WindowOf(cp event.Event, events []event.Event) (Window, error) {
 	if err != nil {
 		return Window{}, err
 	}
-	w := Window{Checkpoint: &body}
+	w := Window{Checkpoint: &body, OpenedAt: cp.Seq}
 	for _, ev := range events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
 			w.Append(ev)

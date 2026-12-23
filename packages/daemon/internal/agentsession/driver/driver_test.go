@@ -1599,11 +1599,12 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 	}
 }
 
-// A turn whose replies cost $1 each reaches a $2.50 limit at its third reply although the driver
+// A turn whose replies cost $1 each reaches a $3.50 limit at its fourth reply although the driver
 // compacts before every model call: the turn's spend and the session's totals live in the driver's
 // sums and in each checkpoint, not in the window a checkpoint cuts. The newest checkpoint carries
-// the spend of every reply it covers, which a resume starts from. Control: a driver that sums the
-// window only ends the turn done after every reply, with $1 of usage.
+// the spend of every reply it covers (the two whose request the third reply answered), which a
+// resume starts from. Control: a driver that sums the window only ends the turn done after every
+// reply, with $1 of usage.
 func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -1616,13 +1617,13 @@ func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 		res.Step.Usage.CostUSD = 1
 		return res, nil
 	}
-	r.start("driver", func(c *Config) { c.CompactAt = 1; c.CostLimit = 2.5 })
+	r.start("driver", func(c *Config) { c.CompactAt = 1; c.CostLimit = 3.5 })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "go")
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
 	evs := r.events(sid)
-	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || b.Usage.CostUSD != 3 {
-		t.Fatalf("turn 1 ended %s with usage $%.2f, want cost_limit at $3; log %v", b.Code, b.Usage.CostUSD, kinds(evs))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || b.Usage.CostUSD != 4 {
+		t.Fatalf("turn 1 ended %s with usage $%.2f, want cost_limit at $4; log %v", b.Code, b.Usage.CostUSD, kinds(evs))
 	}
 	var newest event.Checkpoint
 	for _, ev := range evs {
@@ -1713,17 +1714,14 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 			snap.Head.OpenTurn, snap.Head.LeaseOwner, snap.Checkpoint != nil)
 	}
 	cp := decode[event.Checkpoint](t, *snap.Checkpoint)
-	if cp.Method != event.MethodSoft || cp.CoversToSeq < write.Seq || snap.Checkpoint.Epoch != snap.Head.Epoch ||
-		slices.ContainsFunc(snap.Tail, kind(event.KindModelReply)) || slices.ContainsFunc(snap.Tail, kind(event.KindToolResult)) {
-		t.Fatalf("checkpoint %s through %d at epoch %d, replay tail %v; want lease %d to have covered the reply and write at seq %d",
+	if cp.Method != event.MethodSoft || cp.CoversToSeq >= write.Seq || snap.Checkpoint.Epoch != snap.Head.Epoch ||
+		!slices.ContainsFunc(snap.Tail, kind(event.KindModelReply)) || !slices.ContainsFunc(snap.Tail, kind(event.KindToolResult)) {
+		t.Fatalf("checkpoint %s through %d at epoch %d, replay tail %v; want lease %d's checkpoint below the write's result at seq %d, which no request had shown, and the reply and the result in the tail",
 			cp.Method, cp.CoversToSeq, snap.Checkpoint.Epoch, kinds(snap.Tail), snap.Head.Epoch, write.Seq)
 	}
 
 	r.start("second", func(c *Config) { c.CostLimit = 2.25 })
 	if cancelAfterResume {
-		if cp.Turn == nil || cp.Turn.Model == "" {
-			t.Fatalf("checkpoint turn %+v has no model to restore", cp.Turn)
-		}
 		testwait.Receive(t, "the second driver's model request", resumed)
 		if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
 			event.CancelRequested{DeliveryID: "cancel-after-restart"}), sessionlog.AppendOpts{}); err != nil {
@@ -1731,10 +1729,12 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 		}
 		testwait.Receive(t, "the resumed model call's context to end", cancelled)
 		end := r.await(sid, "the resumed turn to end", turnEnded(1))
+		// The checkpoint covers no reply, so the turn's model comes from the first reply, in the
+		// tail the resume replayed.
 		wantUsage := event.Usage{Input: 16, Output: 10, CostUSD: 1.5, Metered: true}
-		if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled || b.Model != cp.Turn.Model || b.Usage != wantUsage || end.Epoch <= snap.Head.Epoch {
-			t.Fatalf("the resumed turn ended %s with model %q and usage %+v at epoch %d; want cancelled with checkpoint model %q and usage %+v after epoch %d",
-				b.Code, b.Model, b.Usage, end.Epoch, cp.Turn.Model, wantUsage, snap.Head.Epoch)
+		if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled || b.Model != "m1" || b.Usage != wantUsage || end.Epoch <= snap.Head.Epoch {
+			t.Fatalf("the resumed turn ended %s with model %q and usage %+v at epoch %d; want cancelled with the first reply's model m1 and usage %+v after epoch %d",
+				b.Code, b.Model, b.Usage, end.Epoch, wantUsage, snap.Head.Epoch)
 		}
 		if slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
 			return ev.Seq > snap.Checkpoint.Seq && ev.Kind == event.KindModelReply
@@ -1751,7 +1751,9 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 			b.Code, b.Usage, end.Epoch, wantUsage, snap.Head.Epoch)
 	}
 
-	// The next checkpoint recomputes the session's total spend from the restored sum and new reply.
+	// The next checkpoint recomputes the session's total spend from the restored sum and what it
+	// covers: the first reply and the summary, not the last reply, which no request a reply
+	// answered held.
 	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "compact-after-restart", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
@@ -1759,8 +1761,8 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 	next := r.await(sid, "the second driver's checkpoint", func(ev event.Event) bool {
 		return ev.Kind == event.KindCheckpoint && ev.Seq > end.Seq
 	})
-	if totals := decode[event.Checkpoint](t, next).Totals; totals.CostUSD != 2.5 || totals.Tokens != 41 {
-		t.Errorf("the next checkpoint has totals %+v, want $2.50 and 41 tokens", totals)
+	if totals := decode[event.Checkpoint](t, next).Totals; totals.CostUSD != 1.5 || totals.Tokens != 26 {
+		t.Errorf("the next checkpoint has totals %+v, want $1.50 and 26 tokens", totals)
 	}
 	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
 		event.CloseRequested{DeliveryID: "close-after-restart"}), sessionlog.AppendOpts{}); err != nil {
@@ -1824,7 +1826,8 @@ func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
 
 // A method that falls through is recorded on the checkpoint the next method writes: a soft
 // compaction whose summary model fails leaves `attempts` [soft, with its reason], and shake writes
-// the checkpoint. Control: a driver that drops the attempts writes a checkpoint with none.
+// the checkpoint. The model's window is small, so soft keeps no tail and asks for a summary.
+// Control: a driver that drops the attempts writes a checkpoint with none.
 func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -1835,7 +1838,7 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 		}
 		return say("answered"), nil
 	}
-	r.start("driver", nil)
+	r.start("driver", withContextWindow(8000, "m1"))
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
@@ -1868,36 +1871,55 @@ func withWindows(big, small int) func(*Config) {
 	}
 }
 
+// withContextWindow gives each named model of the fake provider a context window: one small
+// enough that a soft compaction keeps no tail of a short conversation and summarizes all of it.
+func withContextWindow(window int, models ...string) func(*Config) {
+	return func(c *Config) {
+		fake := c.Deployment.Providers["fake"]
+		fake.Models = map[string]agentdef.ModelEntry{}
+		for _, m := range models {
+			fake.Models[m] = agentdef.ModelEntry{ContextWindow: window}
+		}
+		c.Deployment.Providers["fake"] = fake
+	}
+}
+
 // A fallback route whose context window cannot hold the request is skipped, with no request sent
-// to it: big fails, small is too small for a 4000-character tool output, so the session compacts
-// and calls the step again, and small answers the compacted request. A request small can hold is
-// sent to it at once, with no compaction. Control: a driver that skips nothing sends small the
+// to it. Big reads a 4000-character tool output and calls once more, then fails; small is too
+// small for a request holding that output, so the session compacts it and calls the step again,
+// and small answers the compacted request. That request still shows the newest output, 300
+// characters no request had shown yet, whole: a compaction never hides an output the model has not
+// read (only the executor's cap on one output's size clips it). A request small can hold is sent
+// to it at once, with no compaction. Control: a driver that skips nothing sends small the
 // over-size request.
 func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 	t.Parallel()
 	r := sizedRig(t)
 	var mu sync.Mutex
-	var smallSaw []int
+	var smallSaw [][]int
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		results := req.results()
 		if req.model == "small" {
-			longest := 0
-			for _, res := range req.results() {
-				longest = max(longest, len(res.text))
+			var lengths []int
+			for _, res := range results {
+				lengths = append(lengths, len(res.text))
 			}
 			mu.Lock()
-			smallSaw = append(smallSaw, longest)
+			smallSaw = append(smallSaw, lengths)
 			mu.Unlock()
 			return say("small answered"), nil
 		}
-		if len(req.results()) > 0 {
+		large := req.lastUser() == "a large output"
+		if len(results) > 1 || (len(results) == 1 && !large) {
 			return failed("big is down"), nil
 		}
 		size := 300
-		if req.lastUser() == "a large output" {
+		if large && len(results) == 0 {
 			size = 4000
 		}
-		res := calls(toolCall{"c", "bash", fmt.Sprintf(`{"command":"head -c %d /dev/zero | tr '\\0' x"}`, size)})
-		res.Step.Usage = agentloop.Usage{Input: 50, Output: 20, Metered: true}
+		res := calls(toolCall{fmt.Sprintf("c%d", len(results)), "bash", fmt.Sprintf(`{"command":"head -c %d /dev/zero | tr '\\0' x"}`, size)})
+		// Each reply's request held the outputs before it: about 1000 tokens of the large one.
+		res.Step.Usage = agentloop.Usage{Input: 50 + 1000*len(results), Output: 20, Metered: true}
 		return res, nil
 	}
 	r.start("driver", withWindows(4000, 400))
@@ -1927,8 +1949,9 @@ func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 		mu.Lock()
 		saw := slices.Clone(smallSaw)
 		mu.Unlock()
-		if skipped != c.compacted || compacted != c.compacted || len(saw) != 1 || saw[0] >= 4000 {
-			t.Fatalf("%s: small skipped %v, compacted %v, small saw results of %v characters; want skipped and compacted %v, and one request to small with no 4000-character result",
+		if skipped != c.compacted || compacted != c.compacted || len(saw) != 1 || slices.ContainsFunc(saw[0], func(n int) bool { return n >= 4000 }) ||
+			!slices.Contains(saw[0], 300) {
+			t.Fatalf("%s: small skipped %v, compacted %v, small saw results of %v characters; want skipped and compacted %v, and one request to small with the newest 300-character result whole and no 4000-character one",
 				c.input, skipped, compacted, saw, c.compacted)
 		}
 	}
@@ -2263,8 +2286,10 @@ func TestAResumedDriverStopsATurnLeftOverItsCostLimit(t *testing.T) {
 				cp := decode[event.Checkpoint](t, r.await(sid, "a checkpoint with the first reply's spend", func(ev event.Event) bool {
 					return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
 				}))
-				if cp.Turn == nil || cp.Turn.Usage.CostUSD != 1 {
-					t.Fatalf("checkpoint's turn: %+v, want $1 of the $2 limit before the tail", cp.Turn)
+				// The first reply's request held only the turn's start, so the checkpoint covers
+				// no reply: its $1 is in the tail, where the resume adds it.
+				if cp.Turn == nil || cp.Turn.Turn != 1 || cp.Turn.Usage.CostUSD != 0 {
+					t.Fatalf("checkpoint's turn: %+v, want turn 1 at $0, with the first reply's $1 after the checkpoint", cp.Turn)
 				}
 			}
 			if err := r.log.Release(testwait.Context(t), sid, takeover); err != nil {
@@ -2400,20 +2425,15 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 		}
 		close(release)
 		end := r.await(sid, "the over-limit turn to end", turnEnded(1))
+		// The compaction runs beside the loop, so its checkpoint may commit after the turn's end.
+		checkpoint := r.await(sid, "a soft checkpoint answering the compact_requested", func(ev event.Event) bool {
+			return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
+		}).Seq
 		var cancels []int64
-		var checkpoint int64
 		for _, ev := range r.events(sid) {
-			switch ev.Kind {
-			case event.KindCancelApplied:
+			if ev.Kind == event.KindCancelApplied {
 				cancels = append(cancels, ev.Seq)
-			case event.KindCheckpoint:
-				if decode[event.Checkpoint](t, ev).Method == event.MethodSoft && checkpoint == 0 {
-					checkpoint = ev.Seq
-				}
 			}
-		}
-		if checkpoint == 0 {
-			t.Fatalf("no soft checkpoint answered the compact_requested; log %v", kinds(r.events(sid)))
 		}
 		if len(cancels) != 0 && checkpoint < cancels[0] {
 			t.Errorf("the soft checkpoint at seq %d committed before cancel_applied at seq %d", checkpoint, cancels[0])
@@ -2939,12 +2959,22 @@ func testRefusedLoopTakeover(t *testing.T, checkpoint bool) {
 	}
 	cp := decode[event.Checkpoint](t, *snap.Checkpoint)
 	if checkpoint {
-		if cp.Method != event.MethodShake || cp.CoversToSeq < before[1].Seq || cp.Turn == nil || cp.Turn.Refusal.Count != 2 {
-			t.Fatalf("checkpoint method %s covers through %d with turn %+v; want shake covering both refusals with a streak of two",
-				cp.Method, cp.CoversToSeq, cp.Turn)
+		// The second refusal came after the request the second reply answered, so the checkpoint
+		// covers the first refusal only and leaves the second, which the model had not read, to
+		// the tail.
+		if cp.Method != event.MethodShake || cp.CoversToSeq < before[0].Seq || cp.CoversToSeq >= before[1].Seq || cp.Turn == nil ||
+			cp.Turn.Refusal.Count != 1 {
+			t.Fatalf("checkpoint method %s covers through %d with turn %+v; want shake covering the first refusal at %d, with a streak of one, and not the second at %d",
+				cp.Method, cp.CoversToSeq, cp.Turn, before[0].Seq, before[1].Seq)
 		}
-		if slices.ContainsFunc(snap.Tail, kind(event.KindToolResult)) {
-			t.Fatal("a refusal is still in the replay tail; the checkpoint must supply both refusals")
+		var tail []int64
+		for _, ev := range snap.Tail {
+			if ev.Kind == event.KindToolResult {
+				tail = append(tail, ev.Seq)
+			}
+		}
+		if !slices.Equal(tail, []int64{before[1].Seq}) {
+			t.Fatalf("the replay tail holds the refusals at %v; want only the second, at %d", tail, before[1].Seq)
 		}
 	} else if cp.CoversToSeq >= before[0].Seq {
 		t.Fatalf("checkpoint covers through %d, want both refusals in the tail starting at %d", cp.CoversToSeq, before[0].Seq)
@@ -3180,9 +3210,11 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 // The notes tool writes a doc_revision fenced by the lease, and a soft compaction asked for by a
 // client carries the latest revision and a summary into the next window: a driver that resumes the
 // session from that checkpoint opens its next request with them, and with none of the covered
-// exchange, and goes on with turn 2 from the checkpoint's core state. The session has no
-// workspace, so it is offered only the driver's tools. Control: a driver that offers every tool of
-// the session's authority without a workspace fails the test.
+// exchange, and goes on with turn 2 from the checkpoint's core state. The checkpoint covers up to
+// the notes call's result, which the final reply's request held; that reply and turn 1's end follow
+// it. The model's window is small, so soft keeps no tail and summarizes the exchange. The session
+// has no workspace, so it is offered only the driver's tools. Control: a driver that offers every
+// tool of the session's authority without a workspace fails the test.
 func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -3200,7 +3232,7 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 		}
 		return say("continuing"), nil
 	}
-	_, stop := r.start("first", nil)
+	_, stop := r.start("first", withContextWindow(8000, "m1"))
 	sid := r.session(sessionlog.SessionSpec{Agent: "planner"})
 	r.send(sid, "d1", "plan")
 	ended := r.await(sid, "turn 1 to end", turnEnded(1))
@@ -3220,21 +3252,22 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 		t.Fatalf("the revision is %+v by %s at epoch %d, want the notes by the driver at %d", b, doc.Author, doc.Epoch, ended.Epoch)
 	}
 	cp := decode[event.Checkpoint](t, cpEvent)
+	read := r.await(sid, "the notes call's result", kind(event.KindToolResult))
 	var opening strings.Builder
 	for _, item := range cp.WindowItems {
 		for _, p := range item.Content {
 			opening.WriteString(p.Text + "\n")
 		}
 	}
-	if cp.CoversToSeq != ended.Seq || !strings.Contains(opening.String(), "SUMMARY: the planner saved its plan") ||
+	if cp.CoversToSeq != read.Seq || !strings.Contains(opening.String(), "SUMMARY: the planner saved its plan") ||
 		!strings.Contains(opening.String(), "the plan: A then B") {
-		t.Fatalf("the checkpoint covers seq %d with %q, want turn 1's end at %d, the summary and the notes", cp.CoversToSeq, opening.String(), ended.Seq)
+		t.Fatalf("the checkpoint covers seq %d with %q, want the notes call's result at %d, the summary and the notes", cp.CoversToSeq, opening.String(), read.Seq)
 	}
 	state, err := core.Init(cp.CoreStateVersion, cp.CoreState)
-	if err != nil || state.Turn != 1 || state.Phase != core.Idle {
-		t.Fatalf("the checkpoint's core state is %+v, %v; want turn 1, idle", state, err)
+	if err != nil || state.Turn != 1 || state.Phase != core.Running || state.Seq != read.Seq {
+		t.Fatalf("the checkpoint's core state is %+v, %v; want turn 1 running at the result's seq %d", state, err, read.Seq)
 	}
-	r.start("second", nil)
+	r.start("second", withContextWindow(8000, "m1"))
 	r.send(sid, "d2", "next")
 	r.await(sid, "turn 2 to end", turnEnded(2))
 	seen := r.model.seen()

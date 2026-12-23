@@ -646,16 +646,30 @@ func (s *session) catchUp() error {
 	return nil
 }
 
-// drain carries out the queued effects in order, stopping at the first that fails.
+// drain carries out the queued effects in order, stopping at the first that fails. A model call
+// or compaction waits in the queue while the other runs beside the loop.
 func (s *session) drain() error {
 	for len(s.queue) > 0 && !s.state.Lost {
 		eff := s.queue[0]
+		if s.model != nil && runsBeside(eff) {
+			return nil
+		}
 		s.queue = s.queue[1:]
 		if err := s.do(eff); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// runsBeside says whether eff starts a run beside the session's loop: a model call or a
+// compaction.
+func runsBeside(eff core.Effect) bool {
+	switch eff.(type) {
+	case core.CallModel, core.Compact:
+		return true
+	}
+	return false
 }
 
 // idle says whether the session has nothing to do until a new event: no turn, no call, no

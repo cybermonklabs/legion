@@ -30,12 +30,14 @@ func (m *modelRun) stop() {
 	m.cancel()
 }
 
-// modelResult is a model call's end: the seq of each attempt it recorded, in order.
+// modelResult is the end of a run beside the session's loop: a model call's, with the seq of each
+// attempt it recorded, in order, or a compaction's.
 type modelResult struct {
-	run  *modelRun
-	seqs []int64
-	out  modelcall.Outcome
-	err  error
+	run        *modelRun
+	seqs       []int64
+	out        modelcall.Outcome
+	err        error
+	compaction *compaction
 }
 
 // callModel starts the model call of a turn's step. Each attempt is written as a model_reply,
@@ -49,6 +51,11 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	if err := s.compactIfFull(); err != nil {
 		return err
+	}
+	if s.model != nil {
+		// The compaction runs beside the loop: the step is called once it has ended.
+		s.queue = slices.Insert(s.queue, 0, core.Effect(e))
+		return nil
 	}
 	if !s.stillCalling(e) {
 		// The compaction stopped the turn: it failed, or its spend reached the cost limit, whose
@@ -138,6 +145,9 @@ func (s *session) stillCalling(e core.CallModel) bool {
 // backstop instead: the session compacts and the step is called again, once; its attempts end
 // nothing. When the step was already called again, its turn ends with its last attempt's code.
 func (s *session) modelFinished(r modelResult) error {
+	if r.compaction != nil {
+		return s.compactFinished(r)
+	}
 	s.model = nil
 	if r.err != nil {
 		return r.err
@@ -223,7 +233,7 @@ func (s *session) compactIfFull() error {
 
 // compactAt is the request size, in estimated tokens, above which the session compacts: the
 // configured one, or by default windowShare of the context window of the model the first route
-// calls; 0 when neither is known.
+// calls, DefaultContextWindow when the model table does not give it; 0 with no route.
 func (s *session) compactAt() int {
 	if s.d.cfg.CompactAt != CompactAtWindow {
 		return s.d.cfg.CompactAt
@@ -231,67 +241,119 @@ func (s *session) compactAt() int {
 	if len(s.routes) == 0 {
 		return 0
 	}
-	return int(float64(s.routes[0].Entry.ContextWindow) * windowShare)
+	window := s.routes[0].Entry.ContextWindow
+	if window <= 0 {
+		window = DefaultContextWindow
+	}
+	return int(float64(window) * windowShare)
 }
 
-// compact tries each method in order until the next request fits the compaction threshold.
-// If no method fits, keep the smallest usable checkpoint; only a failure of every method
-// leaves the session without a checkpoint.
+// softTailTokens is the most a soft compaction keeps word for word of the newest conversation it
+// covers: Oh My Pi's keepRecentTokens, which the dev box runs.
+const softTailTokens = 20000
+
+// compaction is a compaction running beside the session's loop, and what its methods made, which
+// compactFinished writes as a checkpoint or a compaction_failed.
+type compaction struct {
+	e        core.Compact
+	order    []event.Method
+	head     event.WindowHead
+	best     candidate
+	have     bool
+	attempts []event.Attempt
+	spent    event.Usage
+	// timedOut is set when the compaction reached its time bound.
+	timedOut bool
+}
+
+// candidate is the window items one method made, the size they leave the next request at, what
+// they cost, and where the method's attempt would stand in the list of those that fell through.
+type candidate struct {
+	method  event.Method
+	items   []event.Item
+	usage   event.Usage
+	tokens  int
+	attempt int
+}
+
+// compact starts the compaction e asks for beside the session's loop, as a model call runs: it
+// tries each method in order until the next request fits the compaction size, and keeps the
+// smallest usable checkpoint when none does. It is bounded as one model attempt is (ModelTime), and
+// a cancel or close request the loop reads meanwhile stops it; compactFinished writes what it made.
 func (s *session) compact(e core.Compact) error {
-	order := s.def.CompactionOrder(event.Method(e.Method))
-	attempts := []event.Attempt{}
-	var spent event.Usage
-	type candidate struct {
-		method  event.Method
-		items   []event.Item
-		usage   event.Usage
-		tokens  int
-		attempt int
-	}
-	var best candidate
-	var haveCheckpoint bool
+	c := &compaction{e: e, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(), attempts: []event.Attempt{}}
 	at := s.compactAt()
 	if window := s.largestRouteWindow(); at <= 0 || (window > 0 && window < at) {
 		at = window
 	}
-	head := s.newWindowHead()
 	sizing := s.imageEstimate()
-	base := windowHeadTokens(&head)
+	base := windowHeadTokens(&c.head)
 	// Metering after CoversTo describes the old request, not the new checkpoint.
 	for _, ev := range s.window.Events {
 		if ev.Seq > e.CoversTo {
 			base += sizing.eventTokens(ev)
 		}
 	}
-	for _, method := range order {
-		items, usage, err := s.windowItems(method, e.CoversTo)
-		spent = addUsage(spent, usage)
-		if err != nil {
-			if s.isLost(err) {
-				return err
+	run := s.methods(at, sizing)
+	ctx, cancel := context.WithTimeout(s.ctx(), s.d.cfg.ModelTime)
+	model := &modelRun{cancel: cancel}
+	s.model = model
+	done, logger, sid := s.modelDone, s.d.cfg.Logger, s.id
+	go func() {
+		defer cancel()
+		for _, method := range c.order {
+			items, usage, err := run(ctx, method, e.CoversTo)
+			c.spent = addUsage(c.spent, usage)
+			if err != nil {
+				logger.Warn("driver: compaction method fell through", "session", sid, "method", method, "error", err)
+				c.attempts = append(c.attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
+				if ctx.Err() != nil {
+					break
+				}
+				continue
 			}
-			s.d.cfg.Logger.Warn("driver: compaction method fell through", "session", s.id, "method", method, "error", err)
-			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
-			continue
+			size := base + sizing.itemTokens(items)
+			current := candidate{method, items, usage, size, len(c.attempts)}
+			if at <= 0 || size <= at {
+				c.best, c.have = current, true
+				break
+			}
+			if !c.have || size < c.best.tokens {
+				c.best, c.have = current, true
+			}
+			c.attempts = append(c.attempts, event.Attempt{Method: method, Usage: usage,
+				Reason: fmt.Sprintf("left the request at about %d tokens, above the compaction size %d", size, at)})
 		}
-		size := base + sizing.itemTokens(items)
-		current := candidate{method, items, usage, size, len(attempts)}
-		if at <= 0 || size <= at {
-			best, haveCheckpoint = current, true
-			break
-		}
-		if !haveCheckpoint || size < best.tokens {
-			best, haveCheckpoint = current, true
-		}
-		attempts = append(attempts, event.Attempt{Method: method, Usage: usage,
-			Reason: fmt.Sprintf("left the request at about %d tokens, above the compaction size %d", size, at)})
+		c.timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		done <- modelResult{run: model, compaction: c}
+	}()
+	return nil
+}
+
+// compactFinished takes a compaction's end and writes what it made: the checkpoint of the method
+// that fit, or of the smallest usable one, else a compaction_failed, which names the cancel or close
+// request that stopped the compaction, or its time bound.
+func (s *session) compactFinished(r modelResult) error {
+	s.model = nil
+	if err := s.ctx().Err(); err != nil {
+		return err
 	}
-	if haveCheckpoint {
-		if best.attempt < len(attempts) {
-			attempts = slices.Delete(attempts, best.attempt, best.attempt+1)
+	c, e := r.compaction, r.compaction.e
+	reason := "no method of the order produced a checkpoint"
+	switch {
+	case r.run.cancelled.Load():
+		c.have = false
+		reason = "a cancel or close request stopped the compaction"
+	case c.timedOut && !c.have:
+		reason = fmt.Sprintf("the compaction ran past its bound of %s", s.d.cfg.ModelTime)
+	}
+	if c.have {
+		attempts := c.attempts
+		if c.best.attempt < len(attempts) {
+			attempts = slices.Delete(attempts, c.best.attempt, c.best.attempt+1)
 		}
 		state, f := s.at(e.CoversTo)
-		ev, err := reqctx.Checkpoint(best.method, e.CoversTo, best.items, core.EncodeState(state), head)
+		ev, err := reqctx.Checkpoint(c.best.method, e.CoversTo, c.best.items, core.EncodeState(state), c.head)
 		if err != nil {
 			return err
 		}
@@ -299,7 +361,7 @@ func (s *session) compact(e core.Compact) error {
 		if err != nil {
 			return err
 		}
-		cp.Attempts, cp.Usage, cp.Totals = attempts, best.usage, f.totals
+		cp.Attempts, cp.Usage, cp.Totals = attempts, c.best.usage, f.totals
 		if cp.Totals.ChangedFiles == nil {
 			cp.Totals.ChangedFiles = []string{}
 		}
@@ -311,11 +373,12 @@ func (s *session) compact(e core.Compact) error {
 		}
 		return s.writeEvent(ev)
 	}
+	order := c.order
 	if order == nil {
 		order = []event.Method{}
 	}
-	return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: order, Attempts: attempts, Usage: spent,
-		Reason: "no method of the order produced a checkpoint"})
+	return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: order, Attempts: c.attempts, Usage: c.spent,
+		Reason: reason})
 }
 
 func (s *session) largestRouteWindow() int {
@@ -326,61 +389,77 @@ func (s *session) largestRouteWindow() int {
 	return window
 }
 
-// windowItems runs one compaction method, and answers what its model calls spent.
-func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
-	switch method {
-	case event.MethodShake:
-		items, err := reqctx.Shake(s.window, coversTo, reqctx.ShakeOptions{MinBytes: s.d.cfg.ShakeMinBytes})
-		return items, event.Usage{}, err
-	case event.MethodSoft:
-		var spent event.Usage
-		window := s.largestRouteWindow()
-		output := s.d.cfg.OutputTokens
-		if window > 0 {
-			// The regular reply allowance can exceed a small route's whole context.
-			output = min(output, max(1, window/8))
-			if window <= output {
-				return nil, spent, errors.New("no model window can fit a soft compaction request")
-			}
-		}
-		input := max(0, window-output)
-		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, reqctx.SoftOptions{MaxInputTokens: input}, func(ctx context.Context, req modelcall.Request) (string, error) {
-			req.OutputTokens = output
-			summary, usage, err := s.summarize(ctx, req)
-			spent = addUsage(spent, usage)
-			return summary, err
-		})
-		return items, spent, err
+// methods answers what runs one compaction method over the window as it stands now, beside the
+// session's loop, and answers what its model calls spent: it reads nothing the loop changes. at is
+// the compaction size, which bounds the tail a soft compaction keeps word for word.
+func (s *session) methods(at int, sizing imageEstimate) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
+	window, minBytes := s.window, s.d.cfg.ShakeMinBytes
+	largest, output := s.largestRouteWindow(), s.d.cfg.OutputTokens
+	tail := softTailTokens
+	if at > 0 {
+		// As Oh My Pi caps keepRecentTokens: the compacted request stays at 80% of the compaction
+		// size at most, less a reply's allowance.
+		tail = min(tail, max(0, at*4/5-output))
 	}
-	return nil, event.Usage{}, fmt.Errorf("this release does not run the compaction method %q", method)
+	summarize := s.summarizer()
+	return func(ctx context.Context, method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
+		switch method {
+		case event.MethodShake:
+			items, err := reqctx.Shake(window, coversTo, reqctx.ShakeOptions{MinBytes: minBytes})
+			return items, event.Usage{}, err
+		case event.MethodSoft:
+			var spent event.Usage
+			output := output
+			if largest > 0 {
+				// The regular reply allowance can exceed a small route's whole context.
+				output = min(output, max(1, largest/8))
+				if largest <= output {
+					return nil, spent, errors.New("no model window can fit a soft compaction request")
+				}
+			}
+			opts := reqctx.SoftOptions{MaxInputTokens: max(0, largest-output), TailTokens: tail,
+				Tokens: func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }}
+			items, err := reqctx.Soft(ctx, window, coversTo, opts, func(ctx context.Context, req modelcall.Request) (string, error) {
+				req.OutputTokens = output
+				summary, usage, err := summarize(ctx, req)
+				spent = addUsage(spent, usage)
+				return summary, err
+			})
+			return items, spent, err
+		}
+		return nil, event.Usage{}, fmt.Errorf("this release does not run the compaction method %q", method)
+	}
 }
 
-// summarize asks the session's models for a soft compaction's summary, and answers what the
-// attempts spent.
-func (s *session) summarize(ctx context.Context, req modelcall.Request) (string, event.Usage, error) {
-	if s.setupErr != nil {
-		return "", event.Usage{}, s.setupErr
-	}
-	req.Time = s.d.cfg.ModelTime
-	size := modelcall.RequestTokens(req, s.apiKind()) + req.OutputTokens
-	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
-	var spent event.Usage
-	for _, a := range out.Attempts {
-		u := a.Result.Step.Usage
-		spent = addUsage(spent, event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
-			Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered})
-	}
-	if err != nil {
-		return "", spent, err
-	}
-	if out.Answer == nil {
-		return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
-	}
-	var b strings.Builder
-	for _, block := range out.Answer.Result.Step.Blocks {
-		if block.Kind == agentloop.TextBlock {
-			b.WriteString(block.Text)
+// summarizer answers what asks the session's models for a soft compaction's summary, and answers
+// what the attempts spent, with the routes and the client as they stand now.
+func (s *session) summarizer() func(context.Context, modelcall.Request) (string, event.Usage, error) {
+	setupErr, routes, client, kind, bound := s.setupErr, s.routes, s.client(), s.apiKind(), s.d.cfg.ModelTime
+	return func(ctx context.Context, req modelcall.Request) (string, event.Usage, error) {
+		if setupErr != nil {
+			return "", event.Usage{}, setupErr
 		}
+		req.Time = bound
+		size := modelcall.RequestTokens(req, kind) + req.OutputTokens
+		out, err := client.Call(ctx, routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+		var spent event.Usage
+		for _, a := range out.Attempts {
+			u := a.Result.Step.Usage
+			spent = addUsage(spent, event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
+				Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered})
+		}
+		if err != nil {
+			return "", spent, err
+		}
+		if out.Answer == nil {
+			return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
+		}
+		var b strings.Builder
+		for _, block := range out.Answer.Result.Step.Blocks {
+			if block.Kind == agentloop.TextBlock {
+				b.WriteString(block.Text)
+			}
+		}
+		return b.String(), spent, nil
 	}
-	return b.String(), spent, nil
 }

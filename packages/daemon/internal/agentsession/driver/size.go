@@ -10,11 +10,13 @@ import (
 )
 
 // requestTokens is the size, in input tokens, of the request the window builds next. The newest
-// metered model reply of the window says what its own request held, cache reads and writes
-// included, and an answered reply's output is sent back as history. Events the reply's request
-// did not carry are estimated from their text and images, not signatures, encrypted payloads
-// or anything else absent from the request. With no such reply, estimate the entire window.
-// Both the compaction trigger and the route selection use this estimate.
+// metered model reply of the window whose request the window built says what that request held,
+// cache reads and writes included, and an answered reply's output is sent back as history. A reply
+// that answered a request an earlier window built is no measure: a checkpoint has replaced part of
+// what that request held. Events the reply's request did not carry are estimated from their text
+// and images, not signatures, encrypted payloads or anything else absent from the request. With no
+// such reply, estimate the entire window. Both the compaction trigger and the route selection use
+// this estimate.
 func (s *session) requestTokens() int {
 	sizing := s.imageEstimate()
 	evs := s.window.Events
@@ -24,7 +26,7 @@ func (s *session) requestTokens() int {
 			continue
 		}
 		r, err := event.Decode[event.ModelReply](evs[i].Body)
-		if err != nil || !r.Usage.Metered {
+		if err != nil || !r.Usage.Metered || r.RequestSeq < s.window.OpenedAt {
 			continue
 		}
 		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i
