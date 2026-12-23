@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/v2_issues.go
++++ b/packages/envoy/internal/dispatch/api/v2_issues.go
+@@ -780,7 +780,7 @@
+ 	// project its reader may not see is left out before the scan rather than walked and passed over
+ 	// entry by entry; a read that names only such projects scans none (noProjectSeen).
+ 	noProjectSeen := false
+-	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
++	if false && filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
+ 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+ 		noProjectSeen = len(projects) == 0
+ 	}

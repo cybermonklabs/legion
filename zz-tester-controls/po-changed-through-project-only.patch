@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -1433,7 +1433,7 @@
+ 		entry := `select l.key, l.last_event_id
+ 			from issue_last_event l
+ 			where ` + after + ` and l.last_event_id <= ` + horizonParam + scope + `
+-			  and ` + access.ProjectClause("l.project_key", viewerParam) + `
++			  and (` + viewerParam + `::jsonb is null or true)
+ 			order by ` + order + `
+ 			limit 1`
+ 		if !issueRows {
