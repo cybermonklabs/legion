@@ -700,9 +700,10 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // queueVersionState records the state of version number of artifactID, whose text is markdown,
 // that QueueVersion queued (storeVersionState): the state this transaction's whole-text write left
 // and its rendering's layout, where markdown is that rendering - its live write's (ReplaceText),
-// read inside a speculation (writeVersionState), or its seed's (SeedText). A layout the write's
-// last operation recorded none of (a cold write's) is the render of its tree. Where markdown is
-// neither rendering, nothing is recorded, and a load ahead of the version finds no state.
+// whose last operation read it in its speculation (liveWrite.versionState), or its seed's
+// (SeedText). A layout the write's last operation recorded none of (a cold write's) is the render
+// of its tree. Where markdown is neither rendering, nothing is recorded, and a load ahead of the
+// version finds no state.
 func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, number int, markdown string) error {
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
 		if write.markdown != markdown {
@@ -716,11 +717,7 @@ func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, numbe
 			}
 			layout = own
 		}
-		state, err := l.service.writeVersionState(ctx, write)
-		if err != nil {
-			return err
-		}
-		return storeVersionState(ctx, l.writer, artifactID, number, markdown, layout, state)
+		return storeVersionState(ctx, l.writer, artifactID, number, markdown, layout, write.versionState)
 	}
 	seed, held := l.seeds[artifactID]
 	if !held || seed.rendered.markdown != markdown {

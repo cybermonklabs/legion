@@ -133,7 +133,10 @@ type liveOperation struct {
 	// spec is what this operation's speculation read of the document it ran on: the state
 	// vector once the change had run, its clock sum and the struct count the decode refusal
 	// weighs (speculation, refuseUndecodable).
-	spec     speculation
+	spec speculation
+	// state is the Yjs state the operation's change left, read in that speculation: the state its
+	// recorded rendering is the rendering of (liveWrite.versionState).
+	state    *versionState
 	updates  [][]byte
 	recorded bool
 	// touched is what this operation did to the document's own blocks, read from its batch or
@@ -217,14 +220,16 @@ func (op *liveOperation) abandon() {
 
 // change runs mutate inside this operation's one speculation (speculateOperation), which leaves
 // the document it ran on byte for byte as it found it and answers the update the change made:
-// the update the record appends, and the state vector and struct count the refusals read. A
-// panic in mutate is the operation's error (recoverMutation), and marks the operation panicked;
-// the speculation restores the document before the panic leaves it, so nothing of the change
-// stands anywhere. The speculation runs on the document openLiveOperation chose unless the room
-// committed past the read point since (speculateWrite), and the operation then runs on the one
-// chosen again.
+// the update the record appends, the state vector and struct count the refusals read, and the
+// Yjs state the change left (versionStateIn), which a version of the operation's rendering
+// records. A panic in mutate is the operation's error (recoverMutation), and marks the operation
+// panicked; the speculation restores the document before the panic leaves it, so nothing of the
+// change stands anywhere. The speculation runs on the document openLiveOperation chose unless the
+// room committed past the read point since (speculateWrite), and the operation then runs on the
+// one chosen again.
 func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn *crdt.Transaction) error) (err error) {
 	defer recoverMutation(op.logger, op.write.artifactID, &err, &op.panicked)
+	var state *versionState
 	doc, update, read, err := s.speculateWrite(ctx, op.write, op.doc, func(txn *crdt.Transaction) error {
 		if err := mutate(txn); err != nil {
 			return err
@@ -235,6 +240,7 @@ func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn
 		if hook := s.afterSpeculativeMutation.Load(); hook != nil && *hook != nil {
 			(*hook)()
 		}
+		state = versionStateIn(txn)
 		return nil
 	})
 	if err != nil {
@@ -242,6 +248,7 @@ func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn
 	}
 	op.doc = doc
 	op.spec = read
+	op.state = state
 	// The mark the operation opened with was copied before the write's first speculation, which
 	// is where the read point's pending-delete flag is read (speculateOperation): a first
 	// operation's copy holds that flag unset, and the room's commit note leads its proof with
@@ -289,6 +296,9 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		if update, version, err = s.rebuildUpload(ctx, op, rendered.tree); err != nil {
 			return err
 		}
+		// The stored history is now the seed of the rendered tree, which the write's private
+		// document holds alone, so that seed's state is the one the rendering is of.
+		op.state = versionStateOf(op.doc)
 	} else {
 		var err error
 		if update, err = mergeUpdates(op.updates); err != nil {
@@ -325,6 +335,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// the transaction's next operation moves the fork, and it records its own, and splices its
 	// blocks into the layout this one leaves (spliceInto).
 	op.write.tree, op.write.markdown, op.write.offsets, op.write.layout, op.write.token = rendered.tree, rendered.markdown, rendered.offsets, rendered.layout, rendered.token
+	op.write.versionState = op.state
 	op.write.noRenderingCause = ""
 	// The update joins the write's own before the version write runs, so every step of that
 	// write that reads the write's state - the anchor refresh, which streams the document with
@@ -3938,16 +3949,11 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if write.cold {
 		capture = capture.withoutInflight(actor)
 	}
-	// The state the version's text is the rendering of, which the version records (versionState).
-	state, err := s.writeVersionState(ctx, write)
-	if err != nil {
-		return renderedTree{}, authorCapture{}, err
-	}
 	if rendering, reused := s.reuseRendering(write, "capture"); reused {
 		// The rendering says which of its ask blocks the strip would change, from the attributes
 		// its offsets carry, so a version whose ask blocks a version may keep their attributes on
-		// costs it no read and no render (storableVersionRendering).
-		rendering.state = state
+		// costs it no read and no render (storableVersionRendering). The state it is the rendering
+		// of came with it (liveWrite.versionState).
 		stored, err := s.storableVersionRendering(ctx, tx, room, write, rendering)
 		if err != nil {
 			return renderedTree{}, authorCapture{}, err
@@ -3955,6 +3961,11 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 		return stored, capture, nil
 	}
 	valid, err := s.readForkTree(ctx, write)
+	if err != nil {
+		return renderedTree{}, authorCapture{}, err
+	}
+	// The state the version's text is the rendering of, which the version records (versionState).
+	state, err := s.writeVersionState(ctx, write)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}

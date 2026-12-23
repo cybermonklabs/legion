@@ -151,6 +151,11 @@ type liveWrite struct {
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
 	token    string
+	// versionState is the Yjs state tree is the rendering of (versionState), read inside the
+	// speculation of the operation that recorded tree, so a version written of this rendering
+	// records it with no read of the document of its own (captureWrite, Ledger.queueVersionState).
+	// It goes with tree.
+	versionState *versionState
 	// batch is what the agent edit running now already computed of the document its change left
 	// (batchResult), which the operation recording it takes rather than computing again. It is
 	// the operation's own: each operation starts with none (openLiveOperation) and takes it
@@ -986,7 +991,7 @@ func (w *liveWrite) rendering() (renderedTree, bool) {
 	if w.tree == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, token: w.token}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, token: w.token, state: w.versionState}, true
 }
 
 // spliceInto is the rendering an operation of this write splices its own blocks into: the one
@@ -1073,7 +1078,7 @@ func (w *liveWrite) takeBatchResult(tree *pmdoc.Node) batchResult {
 // connection retains the context of the queries it last served. Dropping the rendering prevents
 // that retained context from keeping a heavy document tree beside the room.
 func (w *liveWrite) releaseFork() {
-	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree = nil, "", nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree, w.versionState = nil, "", nil, nil, nil, nil
 }
 
 // abandoned records where liveOperation.abandon left an unrecorded change.
