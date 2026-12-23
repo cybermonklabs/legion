@@ -73,6 +73,7 @@ go_module_command(
     proxy = "@go_module_proxy_go_licenses//:proxy",
     visibility = ["//visibility:public"],
 )
+
 linux_tool(
     name = "actionlint",
     macos = True,
