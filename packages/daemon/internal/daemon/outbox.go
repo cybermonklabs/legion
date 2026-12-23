@@ -93,6 +93,7 @@ type outbox struct {
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	corePoint               func(ctx context.Context, issue string, point record.CorePoint) error
 	coreNow                 func() time.Time
+	coreClock               supervise.Clock
 	backstop                time.Duration
 	mergeReads              mergeReadPassCount
 	closeReads              closeReadStreaks

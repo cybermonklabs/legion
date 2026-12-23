@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -272,8 +271,8 @@ func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 	}
 }
 
-func (p plan) claimCallBound() time.Duration {
-	return cmp.Or(p.bootCall, bootCallBound())
+func (p plan) claimCallBound(ctx context.Context) time.Duration {
+	return cmp.Or(p.bootCall, bootCallBound(ctx))
 }
 
 const (
@@ -298,7 +297,7 @@ func suspendCall(token claim.Token) string { return "suspend " + string(token) }
 func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
 	clk := cmp.Or(p.bootClaimClock, clock.Real())
 	began := clk.Now()
-	deadline := began.Add(p.claimCallBound())
+	deadline := began.Add(p.claimCallBound(parent))
 	ctx, cancel := clk.WithDeadline(parent, deadline)
 	if p.bootCallBegan != nil {
 		if actual, ok := ctx.Deadline(); ok {
@@ -311,7 +310,7 @@ func (p plan) claimCall(parent context.Context, call string) (context.Context, c
 
 func (p plan) heldCatchUpsRestore(parent context.Context) (context.Context, context.CancelFunc) {
 	began := p.bootCallMade()
-	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, programbound.Of(&bootTimeout)))
+	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, bootTimeoutOf(parent)))
 	p.tellBootCall(ctx, heldCatchUpsRestoreCall, began)
 	return ctx, cancel
 }
@@ -372,7 +371,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
-	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound())
+	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()
 	if !reconciled {

@@ -55,6 +55,7 @@ var implementedRound = api.HandoffCompleteRequest{Summary: "implemented", Commit
 func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 	t.Parallel()
 	t.Run("a completion counts the calls of two models", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		clock := holdReadClock(r)
 		planner := twoModelsAnswer(r)
@@ -70,12 +71,14 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 		twoModelsCounted(r, planner, "passed", "agent")
 	})
 	t.Run("a stop by the tree's architect counts the calls of the agent it stops", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		planner := twoModelsAnswer(r)
 		stopTheTask(r)
 		twoModelsCounted(r, planner, "stopped", "TaskStopped")
 	})
 	t.Run("a second run counts from the read its start used", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
 		implementer.take()
@@ -87,6 +90,7 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
 	})
 	t.Run("a run counts across a restart of the daemon", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
 		implementer.take()
@@ -98,6 +102,7 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 			answers: answerList(answerOf(stepRecordsModel, 3)), model: stepRecordsModel})
 	})
 	t.Run("a run with no call names an empty list", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		planner := r.worker(claim.RolePlanner)
 		planner.takeQuietly()
@@ -116,6 +121,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), dispatch, 1)
 	}
 	t.Run("a launch that exited with no final totals", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		implementer := implementAgain(r)
 		implementer.take()
@@ -126,6 +132,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
 	t.Run("an agent with no connection when its step stops", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		clock := holdReadClock(r)
 		implementer := implementAgain(r)
@@ -141,6 +148,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.waitModels(r.key, 2, 2, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
 	t.Run("an agent that answers no read within the bound", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		clock := holdReadClock(r)
 		implementer := implementAgain(r)
@@ -156,6 +164,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
 	t.Run("a model whose name is outside the form", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		planner := r.worker(claim.RolePlanner)
 		planner.take()
@@ -167,6 +176,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
 	t.Run("more models than a record names", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		planner := r.worker(claim.RolePlanner)
 		planner.take()
@@ -178,6 +188,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, model: "stand-in/m-16"})
 	})
 	t.Run("a launch that exited after the fact's read", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		r.plan()
 		r.implement()
@@ -236,6 +247,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		}
 	})
 	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		child, number := r.seedChildInReviewing()
 		own := r.tokenOf(child, claim.RoleImplementer)
@@ -263,6 +275,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		}
 	})
 	t.Run("a merge whose merger is still starting", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		r.plan()
 		r.implement()
@@ -288,6 +301,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 	t.Parallel()
 	t.Run("the final totals of one launch and the reads of the next", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
 		implementer.take()
@@ -299,6 +313,7 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
 	})
 	t.Run("two launches on two set models", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
 		implementer.take()
@@ -314,6 +329,7 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 			answers: answerList(answerOf(stepRecordsModel, 1), answerOf(stepRecordsModelB, 1)), model: stepRecordsModelB})
 	})
 	t.Run("final totals kept after the next launch came up", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		planner, _ := r.plannerTakes()
 		kept := make(chan struct{})
@@ -335,6 +351,7 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		}
 	})
 	t.Run("final totals kept after the step's end", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		planner, _ := r.plannerTakes()
 		kept := make(chan struct{})
@@ -356,6 +373,7 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
 	})
 	t.Run("a harness that exits during a fact's read", func(t *testing.T) {
+		t.Parallel()
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
 		implementer.take()

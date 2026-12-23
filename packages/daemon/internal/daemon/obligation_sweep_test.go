@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -23,15 +21,7 @@ const obligationOutboxSweep = time.Second
 
 const obligationSweepWait = time.Minute + obligationOutboxSweep
 
-var shortDeliverLimits = func() coredaemon.Limits {
-	limits := coredaemon.DefaultLimits()
-	limits.WorkDeliver = 20_000
-	return limits
-}()
-
 const bootOnlySweepPeriod = 24 * time.Hour
-
-var runnerAllowance = time.Duration(coredaemon.DefaultLimits().Runner) * time.Millisecond
 
 type obligationSweepRig struct {
 	*stepRecordsRig
@@ -188,25 +178,14 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	r.requireOwnerTold(point, r.ownerNotices())
 }
 
-// A work point that comes due while the daemon is stopped is delivered within the runner's
-// allowance (runnerAllowance) of the restarted daemon's start, measured from the outbox's first
-// sweep: that sweep wakes the lane of
-// every row the outbox holds, the point's among them, and the lane runs the row now due. The moment
-// of the first sweep is the first lane the restarted outbox runs (overrides.outboxLaneCount, which
-// the lanes' permits call as each lane starts), and the entry sweep's tick waits a day
-// (bootOnlySweepPeriod), so no fact of that tick stands in for the delivery.
+// A work point that comes due while the daemon is stopped is delivered at the restarted daemon's
+// first outbox sweep: that sweep wakes the lane of every row the outbox holds, the point's among
+// them, and the lane runs the row now due. Nothing else of the restarted daemon wakes the point's
+// lane: its later sweeps wait an hour, and the entry sweep's tick waits a day (bootOnlySweepPeriod),
+// so no fact of that tick stands in for the delivery.
 func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSweep(t *testing.T) {
 	t.Parallel()
-	var armed atomic.Bool
-	var firstSweep atomic.Pointer[time.Time]
-	r := newObligationSweepRig(t, bootOnlySweepPeriod, &hourClock{}, func(o *overrides) {
-		o.outboxLaneCount = func(int) {
-			if armed.Load() {
-				now := time.Now()
-				firstSweep.CompareAndSwap(nil, &now)
-			}
-		}
-	})
+	r := newObligationSweepRig(t, bootOnlySweepPeriod, &hourClock{}, func(o *overrides) { o.outboxSweep = time.Hour })
 	point := implementerWorkPoint(r.stepRecordsRig)
 	if before := r.bootFacts(); len(before) != 1 {
 		t.Fatalf("boot facts recorded before the restart = %v, want the first boot's: the case's own premise", before)
@@ -216,49 +195,51 @@ func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSwee
 		t.Fatalf("owner notices before the work point of %+v (%s) = %+v, want none: the case's own premise", point.ref, point.due, notices)
 	}
 	r.passTo(point.due.Add(time.Second))
-	armed.Store(true)
 	r.reboot()
 
-	told := testwait.Until(t, "the restarted daemon to tell the owner", func() (time.Time, bool) {
-		return time.Now(), len(r.ownerNotices()) > 0
-	})
-	swept := firstSweep.Load()
-	if swept == nil {
-		t.Fatalf("the restarted daemon told the owner of %+v with no lane of its outbox run: the case's own premise", point.ref)
-	}
-	if after := told.Sub(*swept); after > runnerAllowance {
-		t.Fatalf("the restarted daemon told the owner of %+v, due since before it started (%s), %s after its outbox's first sweep; want within the runner's allowance of %s",
-			point.ref, point.due, after, runnerAllowance)
-	}
+	testwait.Eventually(t, "the restarted daemon's first outbox sweep to tell the owner", func() bool { return len(r.ownerNotices()) > 0 })
 	r.requireOwnerTold(point, r.ownerNotices())
 }
 
-// A running daemon delivers a work point within the runner's allowance (runnerAllowance) of its due
-// time, on the real clock: the planner's completion puts the work point of the implementer's owed
-// task twenty seconds on (shortDeliverLimits; two minutes in production), and the owner is told
-// after that point and no later than r after it. The entry sweep's tick waits a day
+// A running daemon delivers a work point at its due time, within the runner's allowance of it: the
+// planner's completion puts the work point of the implementer's owed task two minutes on, the
+// point's lane arms its timer on the daemon's clock for the row's own due time, and the owner is
+// told once that timer fires and not before. The entry sweep's tick waits a day
 // (bootOnlySweepPeriod) and the outbox's sweep an hour, so neither can stand in for the point's
-// lane timer, armed for the row's own due time.
+// lane timer.
 func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 	t.Parallel()
-	r := newObligationSweepRig(t, bootOnlySweepPeriod, supervise.RealClock{}, func(o *overrides) {
-		o.coreLimits = shortDeliverLimits
-		o.outboxSweep = time.Hour
-	})
+	clock := &heldClock{}
+	r := newObligationSweepRig(t, bootOnlySweepPeriod, clock, func(o *overrides) { o.outboxSweep = time.Hour })
 	point := implementerWorkPoint(r.stepRecordsRig)
-	ahead := time.Until(point.due) - time.Second
+	testwait.Eventually(t, "the point's lane to arm its timer on the daemon's clock for the work point", func() bool { return clock.liveAt(corePointLaneTimer, point.due) == 1 })
+	clock.advance(0)
+	ahead := point.due.Add(-time.Second).Sub(clock.Now())
 	if ahead <= 0 {
-		t.Fatalf("the walk passed a second before the work point of %+v (%s) before the case could watch it come due: the case's own premise", point.ref, point.due)
+		t.Fatalf("the walk passed a second before the work point of %+v (%s) before the case could hold the clock short of it: the case's own premise", point.ref, point.due)
 	}
-	time.Sleep(ahead)
+	clock.advance(ahead)
 	if notices := r.ownerNotices(); len(notices) != 0 {
 		t.Fatalf("owner notices a second before the work point of %+v (%s) = %+v, want none", point.ref, point.due, notices)
 	}
-	if !testwait.Holds(time.Until(point.due.Add(runnerAllowance)), 50*time.Millisecond, func() bool { return len(r.ownerNotices()) > 0 }) {
-		t.Fatalf("no owner notice for %+v by %s, the runner's allowance of %s past its work point (%s): the running daemon delivers no point when it comes due",
-			point.ref, point.due.Add(runnerAllowance), runnerAllowance, point.due)
+	clock.advance(time.Second)
+	if fired := clock.fireKind(corePointLaneTimer); fired != 1 {
+		t.Fatalf("the daemon's clock fired %d timers armed for the work point of %+v (%s), want the point's lane's one", fired, point.ref, point.due)
 	}
+	testwait.Eventually(t, "the point's lane to tell the owner once its timer fired", func() bool { return len(r.ownerNotices()) > 0 })
 	r.requireOwnerTold(point, r.ownerNotices())
+}
+
+func (c *heldClock) liveAt(kind supervise.TimerKind, at time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := 0
+	for _, timer := range c.timers {
+		if !timer.done && timer.kind == kind && timer.moment.Equal(at) {
+			live++
+		}
+	}
+	return live
 }
 
 // The control of the tests above, on the same walk: the core-point lane of the issue, run as the

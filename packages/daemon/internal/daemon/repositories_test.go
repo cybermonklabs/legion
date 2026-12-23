@@ -1104,8 +1104,8 @@ func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 // had taken its set, or committed, and no pass ever read it or told its architect.
 //
 // The call is held at recoveringMu by holding it here, as the pass's own lock is held while it
-// takes its set. The pause only lets the call reach that lock: with the entries read under it,
-// there is nothing the call does before it, so the answer does not depend on the pause.
+// takes its set, and the test goes on once a dump of the call's goroutine shows it waiting there:
+// with the entries read under it, there is nothing the call does before it.
 func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testing.T) {
 	t.Parallel()
 	const repo, tree, filed, inFlight = "zeta/tools", "LEGION-1", "LEGION-2", "LEGION-3"
@@ -1117,8 +1117,16 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 
 	w.recoveringMu.Lock()
 	answered := make(chan bool, 1)
-	go func() { answered <- w.awaitRecovery(repo, tree, inFlight, tree) }()
-	time.Sleep(100 * time.Millisecond)
+	calling := make(chan string, 1)
+	go func() {
+		calling <- goroutineHeader()
+		answered <- w.awaitRecovery(repo, tree, inFlight, tree)
+	}()
+	header := testwait.Receive(t, "the in-flight release wait's goroutine to start", calling)
+	testwait.Eventually(t, "the in-flight release wait waiting for recoveringMu", func() bool {
+		status, frames, found := goroutineDump(header)
+		return found && strings.HasPrefix(status, "sync.Mutex.Lock") && strings.Contains(frames, awaitRecoveryFrame)
+	})
 	w.repositories.fill(ghrepo.MustParse(repo))
 	delete(w.unread, repo)
 	w.recovering = map[string]bool{repo: true}
@@ -1137,6 +1145,8 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 			inFlight, held, stranded, taken)
 	}
 }
+
+var awaitRecoveryFrame = frameOf((*workflowRuntime).awaitRecovery)
 
 // An issue the workflow does not record, such as an operator's claim, works the repository Dispatch
 // resolves it to (resolved_repo: its own, its nearest ancestor's, or the project's default), read

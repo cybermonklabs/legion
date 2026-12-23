@@ -59,9 +59,27 @@ func init() {
 	programbound.Register(&bootTimeout)
 }
 
-func bootCallBound() time.Duration { return programbound.Of(&bootTimeout) - pg.CommitSettleBound }
+func bootCallBound(ctx context.Context) time.Duration {
+	return bootTimeoutOf(ctx) - pg.CommitSettleBound
+}
 
-func bootOrphanReconcileBound() time.Duration { return programbound.Of(&bootTimeout) }
+func bootOrphanReconcileBound(ctx context.Context) time.Duration { return bootTimeoutOf(ctx) }
+
+type bootTimeoutKey struct{}
+
+func withBootTimeout(ctx context.Context, budget time.Duration) context.Context {
+	if budget <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, bootTimeoutKey{}, budget)
+}
+
+func bootTimeoutOf(ctx context.Context) time.Duration {
+	if budget, ok := ctx.Value(bootTimeoutKey{}).(time.Duration); ok {
+		return budget
+	}
+	return programbound.Of(&bootTimeout)
+}
 
 var storeOpenRetry = bootprobe.Retry{Initial: fault.Backoff(0), Max: fault.BackoffMost, Attempts: 10}
 
@@ -131,13 +149,14 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 }
 
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), programbound.Of(&bootTimeout))
+	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), bootTimeoutOf(ctx))
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
 	if log == nil {
 		log = slog.Default()
 	}
+	ctx = withBootTimeout(ctx, o.bootTimeout)
 	logConsumerNames(log, cfg.ConsumerNames)
 	runID := uuid.NewString()
 	plan, err := prepare(cfg, log, o)
@@ -300,7 +319,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
 	claimApps := roleApps(planRole)
-	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits, quota)
+	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota)
 	if err != nil {
 		st.Close()
 		if ctx.Err() != nil {
@@ -472,11 +491,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
 		err := workflow.openUncountedRuns(opening)
 		cancelOpening()
 		if err == nil {
-			repairing, cancelRepairing := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
@@ -484,7 +503,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
+				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
@@ -505,7 +524,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.queueGatewayClassBoot(attempt, marks)
-				}, programbound.Of(&bootTimeout), func(error) bool { return true }))
+				}, bootTimeoutOf(probing), func(error) bool { return true }))
 		}
 		if err == nil && o.holdCatchUp != nil {
 			o.holdCatchUp(probing)
@@ -527,7 +546,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			repair, cancelRepair := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairCutoverMergers(repair)
 			cancelRepair()
 		}
@@ -588,13 +607,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err != nil {
 				return err
 			}
-			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
+			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			if err := workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout)); err != nil {
+			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			return workflow.recoverLateCounts(settling, programbound.Of(&bootTimeout))
+			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
 		}
 	}
 	go func() {

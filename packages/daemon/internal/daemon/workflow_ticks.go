@@ -62,13 +62,17 @@ func entrySweepPeriod(override time.Duration) time.Duration {
 }
 
 func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
-	ticker := time.NewTicker(entrySweepPeriod(w.entrySweep))
-	defer ticker.Stop()
+	ticks := w.entrySweepTicks
+	if ticks == nil {
+		ticker := time.NewTicker(entrySweepPeriod(w.entrySweep))
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case at := <-ticker.C:
+		case at := <-ticks:
 			w.applyEntrySweep(ctx, at)
 			if err := w.queueOwedDesignNews(ctx); err != nil {
 				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)

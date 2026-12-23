@@ -258,11 +258,7 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {
 	adapter := workflowcore.New(w.records, engine)
-	limits := w.coreLimits
-	if limits == (coredaemon.Limits{}) {
-		limits = coredaemon.DefaultLimits()
-	}
-	w.runner = workflowcore.RunnerUnder(w.pool, adapter, limits).WithClock(engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
 	return workflowcore.NewEvents(w.runner, adapter)
 }
 

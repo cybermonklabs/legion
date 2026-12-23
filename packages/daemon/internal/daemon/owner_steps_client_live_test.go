@@ -9,14 +9,9 @@
 // call is one run of scripts/e2e/owner-steps-client.ts, which prints what the client answered or
 // threw.
 //
-// A second client is the plugin of the release before, which the driver builds itself
-// (olderClient): the newest commit of main's first-parent line whose daemon API contract is below
-// this one's, taken with `git archive` and given its own `bun install`. Its tester registers at this
-// daemon's contract, the store records the claim at that tree's contract before a restart, and the
-// tester reads the answers of this daemon through that tree's client and schemas. Which commit that
-// is follows main's contract and this checkout's, so what its client must have and what the daemon
-// must serve it are read from the contract its own tree declares, never from a contract this file
-// names for it.
+// The second client uses a pinned archive. Its tester registers at this daemon's
+// contract. Before restart we set the claim to the older tree's own contract,
+// then read this daemon's answers with that tree's client and schemas.
 //
 // Each host's own `legion` tool and phase reminder finish a step with one call and declare a wait
 // on CI, over an issue of the host's own (hostChecks): Oh My Pi's (createLegionTool,
@@ -581,46 +576,23 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	})
 }
 
-const contractScript = "scripts/daemon-contract.sh"
-
 func (l *ownerStepsClientLive) olderClient() {
 	t := l.t
 	t.Helper()
-	commit, contract, ref := l.releaseBefore()
-	archive := filepath.Join(t.TempDir(), "release-before.tar")
-	l.run(l.root, "git", "archive", "-o", archive, commit)
-	tree := t.TempDir()
-	l.run(tree, "tar", "-xf", archive)
-	l.run(tree, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
-	l.oldTree, l.oldContract = tree, contract
-	l.note("the plugin of the release before: %s (%s), at contract %d, the newest commit below contract %d on the first-parent line of %s; its tree in %s with its own bun install",
-		commit, l.run(l.root, "git", "log", "-1", "--format=%cs %s", commit), contract, api.DaemonAPIVersion(), ref, tree)
-}
-
-func (l *ownerStepsClientLive) releaseBefore() (string, int, string) {
-	t := l.t
-	t.Helper()
-	const ref = "refs/remotes/origin/main"
-	if err := exec.Command("git", "-C", l.root, "rev-parse", "--verify", "--quiet", ref).Run(); err != nil {
-		t.Fatalf("this checkout holds no %s: scripts/e2e/owner-steps-client.sh fetches it before it builds this driver (%v)", ref, err)
+	if !api.ContractOrderStamped() {
+		t.Fatal("the older client requires the daemon's merge-order stamp")
 	}
-	for commit := range strings.FieldsSeq(l.run(l.root, "git", "rev-list", "--first-parent", ref)) {
-		if contract := l.contractAt(commit); contract < api.DaemonAPIVersion() {
-			return commit, contract, ref
-		}
+	tree := os.Getenv("LEGION_E2E_PREVIOUS_CLIENT")
+	if !filepath.IsAbs(tree) {
+		t.Fatal("LEGION_E2E_PREVIOUS_CLIENT must name the extracted plugin checkout")
 	}
-	t.Fatalf("no commit of %s's first-parent line declares a daemon API contract below %d", ref, api.DaemonAPIVersion())
-	return "", 0, ""
-}
-
-func (l *ownerStepsClientLive) contractAt(commit string) int {
-	l.t.Helper()
-	printed := l.run(l.root, "bash", contractScript, commit)
+	printed := l.run(tree, "bash", "scripts/daemon-contract.sh")
 	contract, err := strconv.Atoi(printed)
-	if err != nil {
-		l.t.Fatalf("%s %s printed %q, not one integer", contractScript, commit, printed)
+	if want := api.DaemonAPIVersion() - 1; err != nil || contract != want {
+		t.Fatalf("pinned client reported contract %q, want the immediately preceding contract %d; refresh owner_client_archive in MODULE.bazel and owner_order.txt", printed, want)
 	}
-	return contract
+	l.oldTree, l.oldContract = tree, contract
+	l.note("pinned plugin at contract %d, daemon at %d", contract, api.DaemonAPIVersion())
 }
 
 func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {

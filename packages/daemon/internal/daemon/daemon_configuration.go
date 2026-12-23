@@ -15,9 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -48,7 +47,6 @@ type overrides struct {
 	environ                 []string
 	orphanSweep             time.Duration
 	outboxSweep             time.Duration
-	coreLimits              coredaemon.Limits
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
@@ -63,8 +61,9 @@ type overrides struct {
 	catchUpRootTimeout      time.Duration
 	catchUpAttemptBound     time.Duration
 	admissionReconcileBound time.Duration
+	bootTimeout             time.Duration
 	bootCall                time.Duration
-	bootClaimClock          clock.Clock
+	bootClaimClock          legionclock.Clock
 	bootCallBegan           func(call string, began, deadline time.Time)
 	appCalls                *appCallBounds
 	entrySweep              time.Duration
@@ -81,6 +80,7 @@ type overrides struct {
 	storeTracer             pgx.QueryTracer
 	projectLockWait         *bootprobe.Retry
 	projectLockCheck        time.Duration
+	projectLockClock        legionclock.Clock
 	exitProcess             func(code int, holder string)
 	holdStep                func(step string)
 	workflowTokens          appauth.Source
@@ -196,7 +196,7 @@ type plan struct {
 	podStartClock           supervise.Clock
 	orphanSweep             time.Duration
 	bootCall                time.Duration
-	bootClaimClock          clock.Clock
+	bootClaimClock          legionclock.Clock
 	bootCallBegan           func(call string, began, deadline time.Time)
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming

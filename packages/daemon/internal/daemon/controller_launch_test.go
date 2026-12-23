@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -213,6 +214,23 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 	return spawns
 }
 
+func awaitSweeps(t *testing.T, rt *fake.Runtime, sweeps int) {
+	t.Helper()
+	swept := func() int {
+		n := 0
+		for _, call := range rt.CallsOf("ReconcileOrphans") {
+			if call.Grace == orphanGrace {
+				n++
+			}
+		}
+		return n
+	}
+	before := swept()
+	testwait.Eventually(t, fmt.Sprintf("the orphan sweep to run %d more times", sweeps), func() bool {
+		return swept() >= before+sweeps
+	})
+}
+
 // A daemon-launched controller can fail forever when its stored session is lost with a reaped
 // volume. An operator can clear that stopped claim's recorded session; the keeper's next retry then
 // starts a fresh controller instead of resuming the abandoned session. The refused resumes fill
@@ -372,7 +390,7 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	testwait.Eventually(t, "the restarted daemon to supervise its controller's claim", func() bool {
 		return d.claim(token).State == string(supervise.StateLaunching)
 	})
-	time.Sleep(5 * o.orphanSweep)
+	awaitSweeps(t, rt, 5)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the restart, want once", spawns)
 	}
@@ -411,7 +429,7 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	if !released {
 		t.Fatalf("the operator's daemon never released the controller's process; runtime calls %+v", rt.Calls())
 	}
-	time.Sleep(5 * o.orphanSweep)
+	awaitSweeps(t, rt, 5)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the switch, want once", spawns)
 	}
@@ -674,7 +692,7 @@ func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *test
 	if state := d.claim(token).State; state != string(supervise.StateRetired) {
 		t.Fatalf("the controller launch a crash cut short is %s once the operator's daemon booted, want retired", state)
 	}
-	time.Sleep(5 * o.orphanSweep)
+	awaitSweeps(t, rt, 5)
 	if spawns := controllerSpawns(rt, token); spawns != 0 {
 		t.Fatalf("the operator's daemon spawned the controller %d times, want none", spawns)
 	}

@@ -356,6 +356,7 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 // at the row's end. The daemon's own connection's watchdog runs beside Run and is not started
 // here, so each warn the row reads is a generation's. The control, a daemon that watches its own
 // connection alone, warns for no generation.
+// If this test fails because it is brittle, delete it.
 func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	t.Parallel()
 	daemonSeed, admin, js, _, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon())

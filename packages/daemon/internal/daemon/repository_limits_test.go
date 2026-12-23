@@ -560,9 +560,9 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 }
 
 // The refresher's first job reads the repositories the records name repositoryReads at a time:
-// here more records than that each name a repository of their own, and GitHub, holding each read of
-// a default branch a moment, never has more than repositoryReads in flight, and every repository is
-// recorded on.
+// here more records than that each name a repository of their own, and GitHub, holding every read
+// of a default branch until repositoryReads of them are in flight, never has more than
+// repositoryReads in flight, and every repository is recorded on.
 func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -583,16 +583,26 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
+	answer := make(chan struct{})
 	github := newLimitedGitHub(t, named, func(http.ResponseWriter, string, int) bool {
 		now := inFlight.Add(1)
 		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 		}
-		time.Sleep(50 * time.Millisecond)
+		<-answer
 		inFlight.Add(-1)
 		return false
 	})
+	var answering sync.Once
+	t.Cleanup(func() { answering.Do(func() { close(answer) }) })
 	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
-	w.prepareAtStart(ctx)
+	prepared := make(chan struct{})
+	go func() {
+		w.prepareAtStart(ctx)
+		close(prepared)
+	}()
+	testwait.Eventually(t, "GitHub holding repositoryReads reads of the first job at once", func() bool { return inFlight.Load() >= repositoryReads })
+	answering.Do(func() { close(answer) })
+	testwait.Receive(t, "the first job to return once GitHub answers", prepared)
 	for _, repo := range repos {
 		if !recordsOn(w, repo) {
 			t.Fatalf("%s is not recorded on after the first job, want every repository the records name", repo)

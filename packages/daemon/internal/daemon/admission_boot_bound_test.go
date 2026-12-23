@@ -59,12 +59,14 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 
 // Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
 // an individual Dispatch request has its own, shorter deadline.
-func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
+func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	t.Parallel()
-	cfg, pool := admissionReconcileSleeping(t, 32)
+	const budget = 4 * time.Second
+	cfg, pool := admissionReconcileSleeping(t, int((budget+time.Second)/time.Second))
 	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.bootTimeout = budget
 	startDaemon(t, cfg, o)
 
 	var status string

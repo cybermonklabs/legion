@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -34,6 +35,7 @@ type projectHold struct {
 	project  string
 	log      *slog.Logger
 	every    time.Duration
+	clock    legionclock.Clock
 	exit     func(code int, holder string)
 	holdStep func(step string)
 	cancel   context.CancelFunc
@@ -66,7 +68,7 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	log.Info("legion daemon took its project's hold", "project", project, "host", lock.Host(), "pid", lock.PID(), "serverPid", lock.ServerPID())
 	hold := &projectHold{
 		lock: lock, project: project, log: log,
-		every: cmp.Or(o.projectLockCheck, projectLockCheck), exit: o.exitProcess, holdStep: o.holdStep,
+		every: cmp.Or(o.projectLockCheck, projectLockCheck), clock: cmp.Or(o.projectLockClock, legionclock.Real()), exit: o.exitProcess, holdStep: o.holdStep,
 		done: make(chan struct{}),
 	}
 	if hold.exit == nil {
@@ -80,13 +82,13 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 
 func (h *projectHold) watch(ctx context.Context) {
 	defer close(h.done)
-	ticker := time.NewTicker(h.every)
+	ticker := h.clock.NewTicker(h.every)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticker.C():
 		}
 		if !h.check(context.WithoutCancel(ctx)) {
 			return

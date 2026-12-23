@@ -22,32 +22,10 @@ import {
 } from "./paste";
 import { type PasteCase, type PasteTarget, pasteCases } from "./paste-matrix-cases";
 
-/**
- * The clipboard matrix of paste-matrix-cases.ts, pasted in the editor Dispatch runs. Each case
- * seeds the editor with its `spec`, puts the caret or the cell selection where its `target` says,
- * and pastes its `clipboard`, or the clipboard the editor's own copy of its `copyCells` writes.
- * It then compares the markdown the editor writes with the case's `stored`, the markdown the
- * document service stores for that document, through the writer normaliser
- * (`withoutWriterStyle`); and each column's alignment as the editor holds it, where "none" and
- * `null` both read as aligned nowhere, with the alignment the document service reads off the
- * delimiter rows of `stored` (`columnAlignments` against `delimiterAlignments`). `stored` is each
- * case's expected markdown as written in paste-matrix-cases.ts: no server runs here.
- *
- * The editor is the one Dispatch runs, with the document service's own block schema, so a pasted
- * `:::ask` or a seeded `:::callout` is the typed block it is there.
- */
-
-/** happy-dom's window, which `withDomWindow` has put on `globalThis` for the editor. */
 function domWindow(): Record<string, unknown> {
   return (globalThis as unknown as { window: Record<string, unknown> }).window;
 }
 
-/**
- * Runs `paste` with `CSSStyleSheet.rules` readable. A browser's `rules` is the legacy alias of
- * `cssRules`, which happy-dom alone implements, and prosemirror-view's `readHTML` reads `rules`
- * on every sheet of the document it parses the clipboard in - the spreadsheet cases' clipboards
- * carry a `<style>` block, so without the alias the paste throws `style.rules is undefined`.
- */
 function withStyleSheetRules<T>(run: () => T): T {
   const sheets = domWindow().CSSStyleSheet as { prototype: object } | undefined;
   if (sheets === undefined || "rules" in sheets.prototype) return run();
@@ -98,7 +76,6 @@ function selectTarget(view: EditorView, target: PasteTarget): void {
   }
 }
 
-/** Copies the cells of the rectangle between the cells reading `cells` (`copySelection`). */
 function copyOfCells(view: EditorView, cells: readonly [string, string]): Clipboard {
   selectCells(view, cellAt(view, cells[0]), cellAt(view, cells[1]));
   return copySelection(view);
@@ -114,8 +91,6 @@ function drawnRows(view: EditorView): string[][] {
   return rows;
 }
 
-/** The hard breaks in the document: `hardbreak` is Milkdown's name for ProseMirror's
- *  `hard_break`. */
 function hardBreakCount(view: EditorView): number {
   let breaks = 0;
   view.state.doc.descendants((node) => {
@@ -125,40 +100,14 @@ function hardBreakCount(view: EditorView): number {
   return breaks;
 }
 
-/** The escaped space the editor writes, against the engine's `&#32;`. */
 const EDITOR_ESCAPED_SPACE = /&#x20;/gi;
 
-/** The bullet the editor writes, against the engine's `-`. */
 const EDITOR_BULLET = /^(\s*)\* /;
 
-/** A directive's own line, whose attributes the two writers spell differently. */
 const DIRECTIVE_LINE = /^:::.*$/;
 
 const BARE_ATTRIBUTE = /(?<=[\s{])([A-Za-z_][\w-]*)(?=[\s}])/g;
 
-/**
- * Two writers spell the markdown this file compares: the editor's own serializer writes what
- * `getMarkdown` answers, and the engine, the document service's writer, spells each case's
- * `stored` for the same document. They spell the same document differently, and only in these
- * ways, each of which this collapses so that nothing else can hide behind it:
- *
- * - a table row's cells are padded to a common width, the delimiter row's cells included, so the
- *   same left-aligned column is `| :---------- |` to the editor and `| :--- |` to the engine;
- * - an empty cell is `<br />` to the editor and nothing at all to the engine;
- * - a space that has to be escaped is `&#x20;` to the editor and `&#32;` to the engine;
- * - a bullet is `*` to the editor and `-` to the engine;
- * - the paragraph after a table inside a list item is written after a blank line by the engine
- *   and on the next line by the editor;
- * - an attribute with an empty value is `title` to the editor and `title=""` to the engine.
- *
- * A delimiter cell keeps its colons, so a column's alignment is compared rather than collapsed:
- * the padding is the writers' style, the colons are the document. `runCase` compares each
- * column's alignment against the case's own delimiter row as well (`columnAlignments` against
- * `delimiterAlignments`), which names the column a markdown diff only shows.
- *
- * It never touches a cell's own text, the number of cells in a row, the number of rows, or any
- * text outside a table: a wrong cell, a lost cell or a lost row still reports.
- */
 function withoutWriterStyle(markdown: string): string {
   const lines = markdown.split("\n");
   const read: string[] = [];
@@ -187,13 +136,6 @@ function withoutWriterStyle(markdown: string): string {
   return read.join("\n");
 }
 
-/** Each table's column alignments as the editor holds them: the cells of its header row, which
- *  is the row both writers read a column's alignment from - the editor's serializer from the
- *  table's first row (@milkdown/preset-gfm's `table.toMarkdown`), the document service's writer
- *  from the first row of its grid (`table`, render_table.go).
- *
- *  Every header cell of a column aligned nowhere holds "none", the live editor's value, which both
- *  writers spell `---`, so it reads as `null` here (`columnAlignmentOf`). */
 function columnAlignments(view: EditorView): ColumnAlignment[][] {
   const tables: ColumnAlignment[][] = [];
   view.state.doc.descendants((node) => {
@@ -213,9 +155,6 @@ test("a seeded column carries the alignment its spec spells", async () => {
   await withMarksEditor(
     spec,
     ({ handle, view }) => {
-      // The seed reaches the editor through the Y.Doc (`prosemirrorToYXmlFragment`), which stores
-      // no `null` attribute, and the editor reads a cell that stores no alignment as aligned
-      // nowhere, as the spec and the document service's parser do.
       expect(columnAlignments(view)).toEqual([[null, null]]);
       expect(withoutWriterStyle(handle.getMarkdown())).toBe(withoutWriterStyle(spec));
     },
@@ -233,9 +172,6 @@ function runCase({ clipboard, copyCells, hardBreaks, rows, spec, stored, target 
         if (pasted !== undefined) withStyleSheetRules(() => pasteClipboard(view, pasted));
       });
 
-      // What the stored markdown's delimiter row spells, column by column: a paste that lost or
-      // reset a column's alignment names the column here, before the markdown comparison reads
-      // the same loss as a changed delimiter row.
       expect(columnAlignments(view)).toEqual(delimiterAlignments(stored));
       expect(withoutWriterStyle(handle.getMarkdown())).toBe(withoutWriterStyle(stored));
       if (hardBreaks !== undefined) expect(hardBreakCount(view)).toBe(hardBreaks);

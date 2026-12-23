@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -576,7 +577,6 @@ func (s *stopSteps) record(step string, err error) {
 // daemon's. A stop that begins at serve's end, which cancels no context, stops the check too.
 func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	t.Parallel()
-	const check = 50 * time.Millisecond
 	for _, row := range []struct {
 		name          string
 		atStop        func(project string, observer *pgx.Conn, taken <-chan error, holder int32, steps *stopSteps) error
@@ -597,7 +597,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					return errors.New("the foreign session did not take the key within 10 s of the daemon's session's end")
 				}
-				time.Sleep(3 * check)
 				return nil
 			}},
 		{name: "at the release the boot is stamped and the hold is the daemon's", heldAtRelease: true},
@@ -606,7 +605,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
-				time.Sleep(3 * check)
 				pid, _, err := readKeyHolder(observer, project)
 				steps.mu.Lock()
 				steps.heldAfterStop = pid
@@ -619,6 +617,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			cfg := testConfig(t)
 			observer := databaseSession(t, cfg.PostgresDSN, "legion daemon test observer")
 			foreign := databaseSession(t, cfg.PostgresDSN, foreignHolder)
+			clock := clocktest.New(time.Now())
 			stopReader := databaseSession(t, cfg.PostgresDSN, "legion daemon test stop reader")
 			releaseReader := databaseSession(t, cfg.PostgresDSN, "legion daemon test release reader")
 			releaseTaker := databaseSession(t, cfg.PostgresDSN, "legion daemon test release taker")
@@ -627,13 +626,15 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			var holder atomic.Int32
 			var taken <-chan error
 			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.projectLockCheck = check
+			o.projectLockClock = clock
 			o.exitProcess = func(int, string) { exits.Add(1) }
 			o.holdStep = func(step string) {
 				var err error
 				switch step {
 				case "stop":
-					if row.atStop != nil {
+					if armed := clock.Armed(); len(armed) != 0 {
+						err = fmt.Errorf("the hold's check still has a tick armed for %v at the stop's first step", armed)
+					} else if row.atStop != nil {
 						err = row.atStop(cfg.Project, stopReader, taken, holder.Load(), steps)
 					}
 				case "release":
@@ -666,6 +667,9 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			holder.Store(session)
 			if row.foreignWaits {
 				taken = awaitProjectKey(t, observer, foreign, cfg.Project)
+			}
+			if armed := clock.AwaitArmed(t, "the hold's check to tick on its clock while the daemon serves", 1); len(armed) != 1 || !armed[0].Equal(clock.Now().Add(projectLockCheck)) {
+				t.Fatalf("the hold's clock has %v armed while the daemon serves, want the check's one tick at %s", armed, clock.Now().Add(projectLockCheck))
 			}
 
 			var stopped error
@@ -702,7 +706,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				t.Error("a foreign take of the key succeeded at the step before the release, want it the daemon's until then")
 			}
 			if row.servesEnd && steps.heldAfterStop != 0 {
-				t.Errorf("server session %d took the key again three checks after the stop's first step, want the check stopped", steps.heldAfterStop)
+				t.Errorf("server session %d took the key again after the stop's first step, want the check stopped", steps.heldAfterStop)
 			}
 		})
 	}

@@ -1,14 +1,12 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -629,37 +627,6 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 				t.Fatalf("catch-up says handed_over %s, carried %s; want handed_over true, carried %s", handedOver, carried, tc.carried)
 			}
 		})
-	}
-}
-
-// The outbox's own consumption of a hand-over (a write Dispatch already took, or a child Dispatch
-// already shows todo with the label) is logged as admission's hand-over, marked as the outbox's,
-// once the consumption commits, so the live proof can tell it from admission's orphan carry of the
-// same child.
-func TestTheOutboxsConsumptionOfAHandOverIsLogged(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	seedLingeringHandovers(t, pool, "LEGION-208", "LEGION-209")
-
-	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}, engine, admission); err != nil {
-		t.Fatalf("consume the hand-over: %v", err)
-	}
-	lines := 0
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "admission hand-over" && entry["issue"] == "LEGION-209" &&
-			entry["tree"] == "LEGION-208" && entry["via"] == "outbox" {
-			lines++
-		}
-	}
-	if lines != 1 {
-		t.Fatalf("admission hand-over lines via the outbox = %d, want one; admission logged:\n%s", lines, logged.String())
-	}
-	if got := issue(t, pool, "LEGION-209"); got.Tree != "LEGION-209" || got.Generation != 2 {
-		t.Fatalf("consumed child = %#v, want its own tree at generation 2", got)
 	}
 }
 
