@@ -1,8 +1,11 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:module_command.bzl", "go_module_command")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
+load(":quint_home.bzl", "quint_home")
 
 # with-tools.sh: the program of every with_tools_test (defs.bzl). race_memory.py: the sampler
 # with-tools.sh runs a capped test under (race_memory_limit_kb). bun-checkout.sh: the declared Bun
@@ -103,6 +106,22 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
+# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
+go_module_proxy(
+    name = "nats_server_config_reloader_modules",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+)
+
+go_module_command(
+    name = "nats_server_config_reloader",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+    gotags = ["timetzdata"],
+    package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
+    proxy = ":nats_server_config_reloader_modules",
+    visibility = ["//visibility:public"],
+    x_defs = {"main.Version": "0.24.0"},
+)
+
 # The declared tools of defs.bzl's TOOLS, each fetched by MODULE.bazel for the target OS
 # and CPU, with a <name>_row that names the release the repository holds.
 linux_tool(
@@ -198,6 +217,12 @@ alias(
     name = "nats_server_2_15_4",
     actual = "@com_github_nats_io_nats_server_v2//:v2",
     visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "prometheus_nats_exporter",
+    repository = "prometheus_nats_exporter",
+    target = "prometheus-nats-exporter",
 )
 
 linux_tool(
@@ -316,6 +341,34 @@ linux_tool(
 )
 
 linux_tool(
+    name = "apalache_dist",
+    repository = "apalache",
+    target = "dist",
+)
+
+quint_home(
+    name = "model_quint_home",
+    srcs = [
+        ":apalache_dist",
+        ":quint_evaluator",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "temurin_jre",
+    repository = "temurin_jre",
+    target = "release",
+)
+
+linux_tool(
+    name = "temurin_jre_files",
+    repository = "temurin_jre",
+    row = False,
+    target = "jre",
+)
+
+linux_tool(
     name = "shellcheck",
     macos = True,
     repository = "shellcheck",
@@ -352,6 +405,8 @@ linux_tool(
     target = "watchman",
 )
 
+_PINS = {"clustered_hub": ["//tools:pinned/nats-server-config-reloader/go.mod"]}
+
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins (watchman, which prints a stamp of the commit it was built from
@@ -370,8 +425,8 @@ linux_tool(
         name = "tool_%s%s_test" % (tool, suffix),
         size = "medium" if tool == "go" else "small",
         src = "tools.test.sh",
-        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
-        data = [":%s_row" % row for row in rows] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
+        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows] + ["$(rlocationpath %s)" % pin for pin in _PINS.get(tool, [])],
+        data = [":%s_row" % row for row in rows] + _PINS.get(tool, []) + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
         tags = ["block-network"] + (["x86_64"] if x86_64 else []),
         tools = [tool],
     )
@@ -381,6 +436,12 @@ linux_tool(
         "cc": [],
         "changie": ["changie"],
         "claude": ["claude"],
+        # The 2.15.4 server is the nats-server fork's release that go_deps builds (the alias above),
+        # so no row pins it: tools.test.sh holds it to the release its label names.
+        "clustered_hub": [
+            "helm",
+            "prometheus_nats_exporter",
+        ],
         "codex": ["codex"],
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
@@ -396,6 +457,12 @@ linux_tool(
         "omp": ["omp"],
         "prepush_strace": [],
         "pulumi": ["pulumi"],
+        "model_tools": [
+            "quint",
+            "quint_evaluator",
+            "apalache_dist",
+            "temurin_jre",
+        ],
         "pyyaml": ["pyyaml"],
         "quint": [
             "quint",

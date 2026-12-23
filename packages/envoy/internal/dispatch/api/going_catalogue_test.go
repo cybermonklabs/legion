@@ -50,22 +50,23 @@ var goingMutatingRoutesWithNoTool = []string{
 	// the loop that proposes operations on Dispatch's graph must never propose. Keep these and
 	// their PUTs below here; never give any a row.
 	"DELETE /api/v1/projects/{key}/access/persons/{email}",
-	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
+	// The architecture sources setting's two writes, which dispatch_config performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
 	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
 	// propose that. Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
-	// The proven-sessions setting's two routes, which dispatch_project_update performs.
+	// The proven-sessions setting's two routes, which dispatch_config performs.
 	// goingToolRoutes gives neither a row on purpose: each turns a check of a project on or off,
 	// and the loop that proposes operations on Dispatch's graph must never propose that. Keep
 	// both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/proven-sessions",
-	// The spec sources setting's two writes, which dispatch_spec_source performs. goingToolRoutes
+	// The spec sources setting's two writes, which dispatch_config performs. goingToolRoutes
 	// gives neither a row on purpose: each names which repositories' approved spec a project
 	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
 	// Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	"DELETE /api/v1/settings/new-issue",
 	// dispatch_artifact_rename's rename. goingToolRoutes gives it no row on purpose, for the reason
 	// goingToolsLeftOut gives. Keep it here; never give it a row.
 	"PATCH /api/v1/artifacts/{id}",
@@ -192,6 +193,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// The spec sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PUT /api/v1/settings/delivery",
+	"PUT /api/v1/settings/new-issue",
 }
 
 // withThrowawayToolRoutes gives one tool a set of rows for the length of a test, so a build is

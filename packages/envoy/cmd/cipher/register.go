@@ -65,6 +65,10 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return exitUsage(err)
 	}
+	if *wait < 0 || int64(*wait) > helper.MaxWaitSeconds {
+		fmt.Fprintf(stderr, "agent-secrets register: --wait is whole seconds from 0 to %d %s\n", helper.MaxWaitSeconds, valueNotPrinted)
+		return exitUsageError
+	}
 	projects, err := sessionProjectsFlag(*projectsFlag, flags)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets register: %v\n", err)
@@ -204,7 +208,7 @@ func registerWithPatience(sock string, req helper.Request, patience time.Duratio
 	deadline := start.Add(patience)
 	drainDeadline := start.Add(max(patience, time.Duration(req.WaitSeconds)*time.Second))
 	for {
-		resp, err := helper.Call(sock, req, time.Duration(req.WaitSeconds+10)*time.Second)
+		resp, err := helper.Call(sock, req, time.Duration(req.WaitSeconds)*time.Second+10*time.Second)
 		if err == nil {
 			if !resp.OK {
 				if resp.Code == helper.CodeDraining && time.Now().Before(drainDeadline) {

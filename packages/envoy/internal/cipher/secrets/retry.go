@@ -67,8 +67,8 @@ const (
 // waits on, make one attempt each and draw nothing from it (startOnce). A nil Retry makes one
 // attempt of each call and counts nothing.
 //
-// Now, Sleep and Draw are the clock, the wait and the jitter's draw, each the real one when nil,
-// so a test sets all three and never sleeps.
+// Now, Sleep, Draw and Bound are the clock, the wait, the jitter's draw and the attempt's bound,
+// each the real one when nil, so a test sets them and never sleeps.
 type Retry struct {
 	// Now is the clock the budget refills by, and the one a server's HTTP date or rate-limit reset
 	// and a context's deadline are read against (retryFits); time.Now when nil.
@@ -78,6 +78,11 @@ type Retry struct {
 	// Draw is the jitter: a wait from zero to ceiling, both included, uniform at random when nil.
 	// What it answers is held to that range.
 	Draw func(ceiling time.Duration) time.Duration
+	// Bound arms end to run once d has passed, and answers a stop that disarms it; time.AfterFunc
+	// when nil. Each attempt's mintAttemptTimeout is armed on it (attemptContext), so a test
+	// decides when an attempt's time ends, and an attempt whose answer is slow to read on a loaded
+	// machine is not cut short by that machine's load in a test whose subject is not the bound.
+	Bound func(d time.Duration, end func()) (stop func() bool)
 	// attempts counts each attempt in broker_mint_attempts_total by type, outcome and attempt;
 	// nil counts nothing. NewRetry sets it.
 	attempts *metrics.Counter
@@ -145,6 +150,34 @@ func (r *Retry) sleep(ctx context.Context, wait time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// attemptContext is the context one attempt runs under: parent, ended once mintAttemptTimeout has
+// passed on the Retry's Bound, when it fails as a deadline does (context.DeadlineExceeded), as
+// context.WithTimeout's would. A nil Retry, or one with no Bound, is context.WithTimeout itself.
+func (r *Retry) attemptContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if r == nil || r.Bound == nil {
+		return context.WithTimeout(parent, mintAttemptTimeout)
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	stop := r.Bound(mintAttemptTimeout, func() { cancel(context.DeadlineExceeded) })
+	return boundContext{ctx}, func() {
+		stop()
+		cancel(context.Canceled)
+	}
+}
+
+// boundContext is an attempt's context whose Bound ended it: its Err is context.DeadlineExceeded,
+// the error a timeout gives, so a caller reads a bound that ended an attempt as it reads a
+// deadline (classify, AppFailure); an end its parent caused keeps the parent's error.
+type boundContext struct{ context.Context }
+
+func (c boundContext) Err() error {
+	err := c.Context.Err()
+	if err != nil && errors.Is(context.Cause(c.Context), context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return err
 }
 
 func (r *Retry) draw(ceiling time.Duration) time.Duration {

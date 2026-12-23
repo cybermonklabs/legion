@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey drives the kind-free pair against a real
@@ -83,7 +84,11 @@ func rawCall(t *testing.T, sock, line string) Response {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		if err := conn.SetDeadline(giveUp); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := conn.Write([]byte(line + "\n")); err != nil {
 		t.Fatal(err)
 	}

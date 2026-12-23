@@ -111,18 +111,21 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 
 // SquashMergePullRequest squash-merges pull request number at its head sha
 // (`PUT /repos/{owner}/{repo}/pulls/{number}/merge`, merge_method squash) and answers the commit
-// GitHub made on the base branch. GitHub merges nothing and answers 405, 409 or 422 where the pull
-// request cannot merge at sha: a rule that does not pass, another head, a conflict. Each is a
-// *StatusError, and a rate limit a *RateLimitError.
-func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
+// GitHub made on the base branch. A message that is not empty is the squash commit's message
+// below its title (commit_message); an empty one sends none, so the repository's squash setting
+// writes it. GitHub merges nothing and answers 405, 409 or 422 where the pull request cannot merge
+// at sha: a rule that does not pass, another head, a conflict. Each is a *StatusError, and a rate
+// limit a *RateLimitError.
+func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo string, number int, sha, message string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge", http.StatusOK,
 		struct {
-			MergeMethod string `json:"merge_method"`
-			SHA         string `json:"sha"`
-		}{"squash", sha})
+			MergeMethod   string `json:"merge_method"`
+			SHA           string `json:"sha"`
+			CommitMessage string `json:"commit_message,omitempty"`
+		}{"squash", sha, message})
 	if err != nil {
 		return "", err
 	}

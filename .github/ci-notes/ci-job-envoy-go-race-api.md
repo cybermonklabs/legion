@@ -39,8 +39,8 @@ legs are far from it.
 The groups were `packages/envoy/internal/dispatch/api/test_groups.bzl`'s GROUPS, one
 `go_test_part` per earlier group, each compiling the 1,837-file package again, and their hand-kept
 lists of test names made the package's `BUILD.bazel` the file the most queue entries changed. They
-are gone. `api_test` is now one race binary, compiled and linked once, run as eight shards: `api_test`
-and `api_test_shard_2` to `api_test_shard_8`, each a test target of its own, so the partition of
+are gone. The 48 shards (`api_test` and `api_test_shard_2` through `api_test_shard_48`) run one race
+binary that Bazel compiles and links once. Each is a test target of its own, so the partition of
 its class places each in a leg as it places any test. `bazel/go/wrapper.sh --shard` hands rules_go's
 test main its shard (`TEST_SHARD_INDEX`, `TEST_TOTAL_SHARDS`), and the main runs the tests whose
 place in the binary's list falls to it. Bazel's own `shard_count` would run every shard of one

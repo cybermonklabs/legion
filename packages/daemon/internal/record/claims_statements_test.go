@@ -305,6 +305,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.Issues(ctx, tx)
 			return err
 		}),
+		recordOne("internal/record Postgres.ProjectIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.ProjectIssues(ctx, tx, "legion")
+			return err
+		}),
 		recordOne("internal/record Postgres.IssuesByKey 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.IssuesByKey(ctx, tx, []string{"LEGION-7", "LEGION-8"})
 			return err

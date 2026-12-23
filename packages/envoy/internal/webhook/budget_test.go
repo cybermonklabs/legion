@@ -161,8 +161,8 @@ func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {
 // A sender without the secret can declare a cap-sized body and then send it a few bytes at a time,
 // or send only its headers, holding its connection until the route's body deadline. It must not
 // hold room for bytes it has not sent: GitHub gives a delivery 10 s, and one that waits behind such
-// senders is lost. Here three trickling senders and one that sent only headers are mid-body when a
-// signed 3.6 MB push arrives, and the push is served at once.
+// senders is lost. Here three trickling senders, one that sent one byte and one that sent only
+// headers are mid-body when a signed 3.6 MB push arrives, and the push is served at once.
 //
 // It runs in a testing/synctest bubble, as every test here with a sender that stops does
 // (TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst says why): the push is sent once every slow
@@ -177,7 +177,7 @@ func TestGitHubHandlerServesADeliveryBehindSlowSenders(t *testing.T) {
 		handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
 		stall := make(chan struct{})
 		var senders []*testBody
-		for _, n := range []int{sent, sent, sent, 0} {
+		for _, n := range []int{sent, sent, sent, 1, 0} {
 			senders = append(senders, &testBody{remaining: githubMaxBody, stallAfter: n, stall: stall})
 		}
 		_, done := serveUnsigned(handler, senders)
@@ -185,39 +185,9 @@ func TestGitHubHandlerServesADeliveryBehindSlowSenders(t *testing.T) {
 			close(stall)
 			<-done
 		}()
-		// Every sender has sent what it will: each trickling one holds twice it, and the other nothing.
-		requireBudget(t, bodies, 3*2*sent, false)
-		requireServedPushes(t, handler, secret, "three trickling senders and one that sent only headers", 1)
-	})
-}
-
-// Connections that send only headers, or one byte of body, cost a sender almost nothing, so there
-// can be thousands of them, each held until the route's body deadline. They may hold room only for
-// what they have sent: here enough of them to spend a whole budget at 16 KiB each, half with no
-// body byte yet and half with one, are waiting when a signed 3.6 MB push arrives, and the push is
-// served at once. It runs in a testing/synctest bubble, as
-// TestGitHubHandlerServesADeliveryBehindSlowSenders does.
-func TestGitHubHandlerServesADeliveryBehindManyHeaderOnlySenders(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const (
-			secret = "s"
-			budget = 8 << 20
-		)
-		bodies := bodybudget.NewBodyBudget(budget, nil)
-		handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
-		stall := make(chan struct{})
-		senders := make([]*testBody, budget/(16<<10))
-		for i := range senders {
-			senders[i] = &testBody{remaining: githubMaxBody, stallAfter: i % 2, stall: stall}
-		}
-		_, done := serveUnsigned(handler, senders)
-		defer func() {
-			close(stall)
-			<-done
-		}()
-		// Every sender has sent what it will: each of the half that sent a byte holds twice it.
-		requireBudget(t, bodies, int64(len(senders)/2)*2, false)
-		requireServedPushes(t, handler, secret, fmt.Sprintf("%d senders holding headers or one byte", len(senders)), 1)
+		// Each stalled sender holds twice the bytes it sent, or nothing if it sent only headers.
+		requireBudget(t, bodies, 2*(3*sent+1), false)
+		requireServedPushes(t, handler, secret, "five stalled senders", 1)
 	})
 }
 

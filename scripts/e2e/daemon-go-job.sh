@@ -58,8 +58,8 @@ scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER)
-      refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER' ;;
+    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_TEST_NATS_IMAGE_HELPER|LEGION_PREPUSH_STRACE)
+      refuse "runner-owned name: ${pair%%=*}" ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
@@ -70,7 +70,7 @@ root=$(cd "$here/../.." && pwd)
 # hold older copies or none.
 # lib/daemon-go-job.test.ts stages its runner and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
@@ -120,7 +120,9 @@ trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
-  patch=$(realpath "$patch")
+  # Pin selection, hashing and upload must read the same patch bytes.
+  cp -- "$patch" "$work/change.patch"
+  patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
 step_json='[]'
@@ -128,7 +130,15 @@ for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
-  dir=$(realpath -ms --relative-to="$root" -- "$root/$dir")
+  IFS=/ read -r -a components <<<"$dir"
+  dir=''
+  for component in "${components[@]}"; do
+    case "$component" in
+      ''|.) ;;
+      *) dir="${dir:+$dir/}$component" ;;
+    esac
+  done
+  dir=${dir:-.}
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
@@ -239,7 +249,7 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
 # install.sh or a patch, and the client copies it into this run's input. The build depends on
 # those inputs alone, so every project's client reads the same one, outside the project's prefix.
-prepush_strace=null nats_server=null jj=null
+prepush_strace=null nats_server=null jj_tool=null
 # Snapshot and module cache lifetimes follow reuse, but the bytes a Job gets must stay pinned.
 daemon_go_shared() {
   local object=$1 file=$2 policy=$3 info gen sha attempt custom_time tries=1
@@ -283,6 +293,12 @@ daemon_go_recent_generation() {
   requested_seconds=$(date -u -d "$3" +%s) || return 1
   [ "$stamp_seconds" -ge "$requested_seconds" ]
 }
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_fetch_jj() {
+  # shellcheck disable=SC2016 # The nested shell expands $0 and $1.
+  CI_TOOLS_MANIFEST="$1" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$2"
+}
+
 # daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commits
 # and trees of its history, without their files. It runs under daemon_go_shared with errexit off, so
 # the walks are joined with && to keep a failed first walk from packing a snapshot without its files.
@@ -371,17 +387,21 @@ if [ "$dry" = false ]; then
   # build nodes are x86_64, so the row is jj on any client.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$work/tested/" -- .github/ci-tools.yaml ||
     refuse 'the tree the Job tests holds no .github/ci-tools.yaml'
-  jj_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest jj' "$root/.github/scripts/ci-tools.sh") ||
-    refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
-  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
+  ci_tools="$root/.github/scripts/ci-tools.sh"
+  manifest="$work/tested/.github/ci-tools.yaml"
+  jj_digest=$(CI_TOOLS_MANIFEST="$manifest" bash -c '. "$0" && ci_tools_digest jj' "$ci_tools") ||
+    refuse 'the tested tree has no CI Jujutsu digest'
+  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse 'the tested tree has no valid CI Jujutsu digest'
+  jj_version=$(CI_TOOLS_MANIFEST="$manifest" bash -c '. "$0" && ci_tools_field jj version' "$ci_tools") ||
+    refuse 'the tested tree has no CI Jujutsu version'
+  [ -n "$jj_version" ] || refuse 'the tested tree has no CI Jujutsu version'
   jj_object="gs://$bucket/out/builds/$project/jj/$jj_digest/jj"
-  # shellcheck disable=SC2016,SC2329 # the child shell expands these words; daemon_go_shared calls it
-  daemon_go_jj() { CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$1"; }
-  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" fixed daemon_go_jj) ||
-    refuse "no copy of jj at $jj_object"
+  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" fixed daemon_go_fetch_jj "$manifest") ||
+    refuse "could not stage the tested tree's CI-pinned Jujutsu executable"
   read -r jj_gen jj_sha <<<"$jj_copy"
   [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
-  jj=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_sha" '{object:$object,generation:$generation,sha256:$sha256}')
+  jj_tool=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_digest" --arg version "$jj_version" \
+    '{object:$object,generation:$generation,sha256:$sha256,version:$version}')
   # The Job's nats-server is the build of the nats-server the tested tree's packages/envoy/go.mod
   # names, made here by daemon_go_nats_copy with lib/daemon-go-job-run.sh's daemon_go_nats_build,
   # which the Job runs itself where it has no copy. The client runs on x86_64 Linux, as the build
@@ -428,7 +448,7 @@ if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
 settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
 print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
   refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none

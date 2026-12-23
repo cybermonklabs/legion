@@ -38,11 +38,13 @@ exports_files([
 # The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
 # bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
 # holds the inputs through a filegroup and a rule's output passes.
+# The shell case verifies that the inventory reports an unlisted medium test.
 tool_harness_test(
     name = "test_inventory_test",
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
+        "size_ratchet.py",
         "test-inventory.sh",
         "//.github/scripts:test-lib.sh",
         "@downloader_config_registry//:registry",
@@ -52,6 +54,21 @@ tool_harness_test(
         "INVENTORY_REGISTRY_ANCHOR": "$(rlocationpath @downloader_config_registry//:registry.json)",
     },
     tools = ["bazel"],
+)
+
+harness_test(
+    name = "size_ratchet_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "size_ratchet_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "size_ratchet.py",
+        "size_ratchet_test.py",
+    ],
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch

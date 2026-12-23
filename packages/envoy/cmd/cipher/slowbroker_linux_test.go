@@ -62,7 +62,8 @@ func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.
 	}
 	if srv.Clock == nil {
 		// Keep the exchange open past the test's client calls, including a client held between
-		// connect and write. Fake-clock rigs retain the five-second default.
+		// connect and write, for as much of the give-up span as the server takes: an hour at most.
+		// Fake-clock rigs retain the five-second default.
 		srv.ExchangeBound = testwait.UntilGiveUp(t)
 	}
 	sock := filepath.Join(shortTempDir(t), "helper.sock")

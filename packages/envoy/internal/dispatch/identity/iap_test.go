@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // iapAudience is the audience IAP signs for the test's load balancer backend service.
@@ -35,7 +36,7 @@ func newIAPRig(t *testing.T) iapRig {
 	people := newTestPeopleStore(nil)
 	fake := clocktest.New(time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC))
 	return iapRig{keys: keys, signing: signing, people: people, clock: fake, identity: IAPIdentity{
-		Verifier: oidc.NewIAPVerifierOn(iapAudience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+		Verifier: oidc.NewIAPVerifierOn(iapAudience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), fake),
 		Rule:     DomainRule{Domain: "example.com"},
 		People:   people,
 	}}

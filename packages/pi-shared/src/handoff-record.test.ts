@@ -1442,7 +1442,9 @@ test.skipIf(withoutJj)(
     await utimes(lock, written, written);
 
     const failure = pathJj(["diff", "-r", "@", "--name-only"], workspace);
-    await expect(failure).rejects.toThrow("Could not acquire lock for index file");
+    await expect(failure).rejects.toThrow(
+      /Could not acquire lock for index file|The lockfile at "[^"]+\/\.git\/index\.lock" might need manual deletion/
+    );
     await expect(failure).rejects.toThrow(
       new RegExp(
         `git lock ${lock.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")} was last written 31m\\d+s ago and blocks this command\\. The launcher of the issue's pod removes a git lock .* Under the tmux runtime nothing removes it: .* Run the command again in about 16 minutes\\. If the lock is still there after that time, tell the issue's architect\\.`

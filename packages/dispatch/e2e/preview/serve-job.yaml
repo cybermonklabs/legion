@@ -59,7 +59,7 @@ spec:
           - serviceAccountToken: {audience: theorem.dev/tailnet/dispatch-preview-serve, path: token}
       containers:
       - name: serve
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
         env:
         - {name: COMMIT, value: '@COMMIT@'}
         - {name: ARCHIVE_OBJECT, value: '@ARCHIVE_OBJECT@'}
