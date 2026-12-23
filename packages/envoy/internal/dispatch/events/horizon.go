@@ -227,7 +227,10 @@
 // Await whose every observation has failed for ten seconds returns that error to its caller
 // rather than wait on. One whose statements have run ten seconds without an answer
 // (horizonObservationBound) is passed over: its callers start another beside it, with a warning
-// that names it, and send it no cancel, and what it observes when it ends is dropped.
+// that names it, and send it no cancel, and what it observes when it ends is dropped. The server
+// ends each statement of an observation or a mark at horizonStatementBound and its transaction at
+// horizonTransactionBound (horizonBounds), so a statement a lock holds, such as a migration's of
+// the event log, ends with an error its caller reads, and the next observation tries again.
 //
 // Each observation consumes one transaction id, which brings anti-wraparound vacuum sooner. Its
 // read of the event writers (oldestEventWriterSQL) first reads pg_stat_activity, one row per
@@ -238,12 +241,20 @@
 // wrote. That second read copies the whole instance's lock table, each lock-manager partition's
 // lock held in shared mode while it does, so its cost grows with every lock held on the instance:
 // on PostgreSQL 18.6, with 5,000 locks held in another database, the whole observation took 2 to
-// 6.4 ms with that read and under 0.9 ms without it (pull request #4913). A Horizon observes only
-// when a caller asks it to (Safe, Await): the relay on each dispatch_events
-// notification and, while a gap is open, at once (GapUnproven) or every 10 to 250 ms (GapHeld);
-// a references read since a cursor, the suggestion outcome sweep and the keyword fill on their
-// own reads. No timer of its own starts one, so a process whose readers are idle observes
-// nothing, and concurrent callers share one observation.
+// 6.4 ms with that read and under 0.9 ms without it, its statements prepared (pull request #4913).
+// An observation and a mark send their statements by the names a connection prepares them under
+// once, in the transaction of its first observation or mark (send, prepareThenSend), so PostgreSQL
+// parses and plans none of them on each call: on one connection of a test database, 1,000 calls of
+// each after 20 to warm, an observation took 0.85 ms of wall time and a mark 0.49 ms, with no
+// statement planned. The same statements sent as text with BEGIN and COMMIT took 0.94 and 0.60 ms
+// in pgx's own batch, which prepares each once on the connection, and 6.4 and 1.5 ms in one
+// simple-protocol query, which PostgreSQL parses and plans on every call, most of that the plans
+// of the read of the event writers (2.5 ms) and of markSQL (0.6 ms). A Horizon observes only when
+// a caller asks it to (Safe, Await): the relay on each dispatch_events notification and, while a
+// gap is open, at once (GapUnproven) or every 10 to 250 ms (GapHeld); a references read since a
+// cursor, the suggestion outcome sweep and the keyword fill on their own reads. No timer of its
+// own starts one, so a process whose readers are idle observes nothing, and concurrent callers
+// share one observation.
 //
 // # Primary only
 //
@@ -278,6 +289,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -331,8 +343,12 @@ const (
 	// observation started beside a running one costs a transaction id and holds the horizon pool's
 	// other connection. It is no longer than Await rides out failing observations
 	// (horizonAwaitFailFor), so a hung observation holds a reader no longer than failing ones do.
-	// Passing one over sends it no cancel: its statements run on.
+	// Passing one over sends it no cancel: its statements run on to the server's own bounds.
 	horizonObservationBound = 10 * time.Second
+	// horizonStatementBound and horizonTransactionBound are those bounds (horizonBounds): no caller
+	// cancels an observation's or a mark's statements, so the server alone ends one that waits.
+	horizonStatementBound   = 3500 * time.Millisecond
+	horizonTransactionBound = 4500 * time.Millisecond
 	// horizonLagEvery bounds how often an observation logs the horizon's lag behind the head
 	// (LagMeasurement): at most once a second, so a process under a flood of event notifications
 	// records the lag that drives live-reader staleness without a line per observation. A stall
@@ -394,7 +410,11 @@ var StallHolderSQL = "with" + eventWritersFrom("pg_locks", "pg_snapshot_xmax(pg_
 `
 
 // HorizonConn is a connection a Horizon holds for one batch of an observation or a mark, as a
-// *pgxpool.Conn is: it releases the connection once the batch's results are closed.
+// *pgxpool.Conn is: it releases the connection once the batch's results are closed. It sends each
+// batch on one pgx connection, which runs the check the batch's first statement carries (send):
+// on a connection that has not prepared the batch's statements, the observation or the mark opens
+// its transaction on that pgx connection and sends its batch through the HorizonConn inside it
+// (prepareThenSend).
 type HorizonConn interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 	Release()
@@ -900,31 +920,17 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 }
 
-// mark sends Mark's batch on conn, on ctx, reads its answer and releases conn.
+// mark runs Mark's statement on conn, on ctx (send), reads its answer and releases conn.
 func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
 	defer conn.Release()
-	batch := &pgx.Batch{}
-	batch.Queue(`begin`)
-	batch.Queue(`set local synchronous_commit = off`)
-	batch.Queue(markSQL)
-	batch.Queue(`commit`)
-	results := conn.SendBatch(ctx, batch)
 	var mark Mark
 	var newestAt *time.Time
 	var xidText string
-	_, err := results.Exec()
-	if err == nil {
-		_, err = results.Exec()
-	}
-	if err == nil {
-		err = results.QueryRow().Scan(&mark.Newest, &newestAt, &xidText)
-	}
-	if err == nil {
-		_, err = results.Exec()
-	}
-	if closeErr := results.Close(); err == nil {
-		err = closeErr
-	}
+	err := send(ctx, conn, func(batch *pgx.Batch) {
+		batch.Queue(horizonMarkStatement)
+	}, func(results pgx.BatchResults) error {
+		return results.QueryRow().Scan(&mark.Newest, &newestAt, &xidText)
+	})
 	if err != nil {
 		return Mark{}, fmt.Errorf("mark the event log: %w", err)
 	}
@@ -1232,43 +1238,27 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	}
 }
 
-// take runs one observation on conn, on ctx, and releases conn: A with its event's created_at and
-// X, the observer's own transaction id (markSQL), then, after A's snapshot and in the same
-// transaction, the oldest transaction id an event writer of this database holds
-// (oldestEventWriterSQL, noEventWriter for none), which it answers beside the observation; and
-// whether that read proved A itself, which it did when it found no event writer below X (see the
-// package documentation's "Safe horizon" section). synchronous_commit is off for it alone, since
-// the observer writes nothing a crash could lose, and its commit need not wait for a WAL flush to
-// end its transaction id.
+// take runs one observation on conn, on ctx (send), and releases conn: A with its event's
+// created_at and X, the observer's own transaction id (markSQL), then, after A's snapshot and in
+// the same transaction, the oldest transaction id an event writer of this database holds
+// (oldestEventWriterSQL with $1 null, noEventWriter for none), which it answers beside the
+// observation; and whether that read proved A itself, which it did when it found no event writer
+// below X (see the package documentation's "Safe horizon" section).
 func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
 	defer conn.Release()
-	batch := &pgx.Batch{}
-	batch.Queue(`begin`)
-	batch.Queue(`set local synchronous_commit = off`)
-	batch.Queue(markSQL)
-	batch.Queue(oldestEventWriterSQL, nil)
-	batch.Queue(`commit`)
-	results := conn.SendBatch(ctx, batch)
 	var newest int64
 	var newestAt *time.Time
 	var xidText string
 	var oldestText *string
-	_, err := results.Exec()
-	if err == nil {
-		_, err = results.Exec()
-	}
-	if err == nil {
-		err = results.QueryRow().Scan(&newest, &newestAt, &xidText)
-	}
-	if err == nil {
-		err = results.QueryRow().Scan(&oldestText)
-	}
-	if err == nil {
-		_, err = results.Exec()
-	}
-	if closeErr := results.Close(); err == nil {
-		err = closeErr
-	}
+	err := send(ctx, conn, func(batch *pgx.Batch) {
+		batch.Queue(horizonMarkStatement)
+		batch.Queue(horizonWritersStatement, nil)
+	}, func(results pgx.BatchResults) error {
+		if err := results.QueryRow().Scan(&newest, &newestAt, &xidText); err != nil {
+			return err
+		}
+		return results.QueryRow().Scan(&oldestText)
+	})
 	if err != nil {
 		return horizonObservation{}, 0, fmt.Errorf("observe event horizon: %w", err)
 	}
@@ -1285,6 +1275,96 @@ func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservatio
 		observation.newestAt = *newestAt
 	}
 	return observation, oldest, nil
+}
+
+// horizonBounds is the first statement of an observation's and a mark's batch (send), and the
+// rest of the message that begins prepareThenSend's transaction (horizonBegin), so the bounds
+// stand before PostgreSQL binds or parses a read: the transaction ends at horizonTransactionBound
+// and each later statement at horizonStatementBound, whatever holds it. transaction_timeout goes
+// to 0 first: PostgreSQL leaves running the timer a session default armed at the transaction's
+// start when a positive value replaces it, and arms one anew only from 0. synchronous_commit is
+// off for the transaction alone, since the observer writes nothing a crash could lose, and its
+// commit need not wait for a WAL flush to end its transaction id.
+var horizonBounds = `select set_config('transaction_timeout', '0', true), ` +
+	`set_config('transaction_timeout', '` + strconv.FormatInt(horizonTransactionBound.Milliseconds(), 10) + `', true), ` +
+	`set_config('statement_timeout', '` + strconv.FormatInt(horizonStatementBound.Milliseconds(), 10) + `', true), ` +
+	`set_config('synchronous_commit', 'off', true)`
+
+// horizonBegin begins prepareThenSend's transaction (pgx.TxOptions.BeginQuery) with horizonBounds,
+// in the one message pgx sends for a statement with no argument, so the bounds are in force before
+// PostgreSQL parses the statements prepareThenSend prepares: markSQL's parse waits for the event
+// log's lock.
+var horizonBegin = "begin; " + horizonBounds
+
+// The names a connection prepares horizonBounds, markSQL and oldestEventWriterSQL under
+// (horizonNames), which it keeps for as long as it lives, and which send's batch sends them by.
+const (
+	horizonBoundsStatement  = "events_horizon_bounds"
+	horizonMarkStatement    = "events_horizon_mark"
+	horizonWritersStatement = "events_horizon_writers"
+)
+
+// horizonNames is each statement prepareThenSend prepares, under the name send's batch sends it by.
+var horizonNames = store.NewNamedStatements("events.horizon",
+	store.NamedStatement{Name: horizonBoundsStatement, SQL: horizonBounds},
+	store.NamedStatement{Name: horizonMarkStatement, SQL: markSQL},
+	store.NamedStatement{Name: horizonWritersStatement, SQL: oldestEventWriterSQL},
+)
+
+// send runs the statements queue queues, each one of horizonNames by its name, in one transaction
+// on conn under horizonBounds, and reads their results with read. On a connection marked as
+// holding horizonNames it sends one batch, one round trip, their own implicit transaction:
+// horizonBoundsStatement, whose check (store.NamedCheck) pgx runs on the connection before it sends
+// anything, and then the statements queue queues, so nothing of the batch is parsed or planned
+// anew and the bounds have run before a read binds and waits for the event log's lock. On any
+// other connection the check refuses the batch before pgx sends anything, and the statements run
+// in prepareThenSend's transaction instead, which prepares the names and marks the connection; so
+// do they after a batch PostgreSQL answers that a name is gone, once.
+func send(ctx context.Context, conn HorizonConn, queue func(*pgx.Batch), read func(pgx.BatchResults) error) error {
+	check := horizonNames.Check()
+	batch := &pgx.Batch{}
+	batch.Queue(horizonBoundsStatement, check)
+	queue(batch)
+	results := conn.SendBatch(ctx, batch)
+	_, err := results.Exec()
+	if err == nil {
+		err = read(results)
+	}
+	check.Ended(err)
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
+	if !horizonNames.NeedsPrepare(err) {
+		return err
+	}
+	return prepareThenSend(ctx, check.Conn(), conn, queue, read)
+}
+
+// prepareThenSend runs send's statements as send does, in a transaction on c, conn's pgx
+// connection, whose BEGIN carries horizonBounds (horizonBegin): it prepares horizonNames there
+// first, so PostgreSQL parses each under the bounds, and then sends the statements queue queues by
+// name on conn, as send does. The connection keeps the names once the transaction ends, so its
+// next observation or mark is send's one batch.
+func prepareThenSend(ctx context.Context, c *pgx.Conn, conn HorizonConn, queue func(*pgx.Batch), read func(pgx.BatchResults) error) error {
+	tx, err := c.BeginTx(ctx, pgx.TxOptions{BeginQuery: horizonBegin})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err = horizonNames.Prepare(ctx, c); err != nil {
+		return err
+	}
+	batch := &pgx.Batch{}
+	queue(batch)
+	results := conn.SendBatch(ctx, batch)
+	err = read(results)
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // record checks every pending observation against oldest, the oldest transaction id an event

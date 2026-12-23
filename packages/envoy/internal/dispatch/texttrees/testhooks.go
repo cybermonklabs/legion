@@ -12,9 +12,9 @@ import (
 const ReadStatementForTest = readKeysStatement
 
 // PrepareReadForTest prepares on conn the statements a read of stored trees sends by name and
-// marks conn prepared, as the read's first transaction on a connection does (prepareSliceNames),
-// so a test that counts what a request sends counts the read's one batch whichever connection of
-// its pool the request takes. It prepares them under no bound.
+// marks conn prepared, as the read's first transaction on a connection does (readKeysNames), so a
+// test that counts what a request sends counts the read's one batch whichever connection of its
+// pool the request takes. It prepares them under no bound.
 func PrepareReadForTest(ctx context.Context, conn *pgx.Conn) error {
-	return prepareSliceNames(ctx, conn)
+	return readKeysNames.Prepare(ctx, conn)
 }

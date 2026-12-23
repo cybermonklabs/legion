@@ -35,7 +35,9 @@ go_test(
         "broker_test.go",
         "comment_delivery_test.go",
         "derived_test.go",
+        "horizon_bound_test.go",
         "horizon_lag_test.go",
+        "horizon_names_test.go",
         "horizon_test.go",
         "horizon_wait_test.go",
         "issue_newest_event_test.go",
@@ -54,5 +56,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

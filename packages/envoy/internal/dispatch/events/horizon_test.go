@@ -982,9 +982,9 @@ const pausedXactIDFunction = "horizon_test_paused_xact_id"
 // pausedHorizonDB, once armed, holds the next observation on the advisory lock
 // pausedObservationLock and passes every other batch through. It holds the observation between
 // its two reads, with one statement added there that waits on the lock, or, with withinWriters
-// set, inside its read of the event writers (oldestEventWriterSQL), which then calls
-// pausedXactIDFunction in place of observerXactIDCall: after the read's first step has read the
-// backends and the prepared transactions, and before its second reads pg_locks.
+// set, inside its read of the event writers, which it then sends as oldestEventWriterSQL's text
+// calling pausedXactIDFunction in place of observerXactIDCall: after the read's first step has read
+// the backends and the prepared transactions, and before its second reads pg_locks.
 type pausedHorizonDB struct {
 	*store.Pool
 	armed         atomic.Bool
@@ -996,16 +996,19 @@ func (db *pausedHorizonDB) Acquire(ctx context.Context) (poolConn, error) {
 }
 
 func (db *pausedHorizonDB) send(ctx context.Context, conn HorizonConn, batch *pgx.Batch) pgx.BatchResults {
-	if len(batch.QueuedQueries) != 5 || !db.armed.CompareAndSwap(true, false) {
+	observation := slices.ContainsFunc(batch.QueuedQueries, func(query *pgx.QueuedQuery) bool {
+		return query.SQL == horizonWritersStatement
+	})
+	if !observation || !db.armed.CompareAndSwap(true, false) {
 		return conn.SendBatch(ctx, batch)
 	}
 	paused := &pgx.Batch{}
-	for index, query := range batch.QueuedQueries {
+	for _, query := range batch.QueuedQueries {
 		sql := query.SQL
 		switch {
-		case index == 3 && db.withinWriters:
-			sql = strings.Replace(sql, observerXactIDCall, pausedXactIDFunction+"()", 1)
-		case index == 3:
+		case sql == horizonWritersStatement && db.withinWriters:
+			sql = strings.Replace(oldestEventWriterSQL, observerXactIDCall, pausedXactIDFunction+"()", 1)
+		case sql == horizonWritersStatement:
 			paused.Queue(`select pg_advisory_xact_lock($1)`, pausedObservationLock)
 		}
 		paused.Queue(sql, query.Arguments...)
@@ -1028,23 +1031,30 @@ func (c poolConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 	return c.send(ctx, c.HorizonConn, batch)
 }
 
-// acquirePoolConn acquires a connection of pool on ctx whose batches go through send.
+// acquirePoolConn acquires a connection of pool on ctx whose batches go through send. It prepares
+// the horizon's statements on the connection first (horizonNames), so each observation and mark
+// on it is one batch, the bounds' and then its reads', which send sees whole.
 func acquirePoolConn(ctx context.Context, pool *store.Pool, send func(context.Context, HorizonConn, *pgx.Batch) pgx.BatchResults) (poolConn, error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return poolConn{}, err
 	}
+	if err := horizonNames.Prepare(ctx, conn.Conn()); err != nil {
+		conn.Release()
+		return poolConn{}, err
+	}
 	return poolConn{HorizonConn: conn, send: send}, nil
 }
 
-// pausedResults reads past the added statement's result before the observation's fourth.
+// pausedResults reads past the added statement's result before the observation's third, its
+// read of the event writers.
 type pausedResults struct {
 	pgx.BatchResults
 	read int
 }
 
 func (r *pausedResults) next() {
-	if r.read++; r.read == 4 {
+	if r.read++; r.read == 3 {
 		_, _ = r.BatchResults.Exec()
 	}
 }

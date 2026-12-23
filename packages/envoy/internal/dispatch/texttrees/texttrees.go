@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -326,63 +325,29 @@ var readKeysBegin = "begin isolation level read committed read only; " + store.S
 // statement_timeout, local to the batch's transaction, which has run before the statement binds.
 const readKeysBoundSetting = `select set_config('statement_timeout', $1, true)`
 
-// readKeysStatement and readKeysBoundStatement are the names prepareSliceNames prepares
-// ReadStatement and readKeysBoundSetting under (readKeysPrepared), which its connection keeps for as
-// long as it lives, and which readSlice's batch sends them by: pgx sends a name its connection has
-// prepared as the statement it names, with no parse.
+// readKeysStatement and readKeysBoundStatement are the names a connection prepares ReadStatement
+// and readKeysBoundSetting under (readKeysNames), which it keeps for as long as it lives, and which
+// readSlice's batch sends them by.
 const (
 	readKeysStatement      = "texttrees_read_slice"
 	readKeysBoundStatement = "texttrees_read_slice_bound"
 )
 
-// readKeysPrepared is each statement prepareSliceNames prepares, under the name readSlice's batch
-// sends it by, the read first.
-var readKeysPrepared = [...]struct{ name, sql string }{
-	{readKeysStatement, ReadStatement},
-	{readKeysBoundStatement, readKeysBoundSetting},
-}
-
-// sliceNamesKey is the key of a connection's mark (pgconn.PgConn.CustomData, a map that lives and
-// dies with the connection): sliceNamesPrepared once prepareSliceNames has prepared both names on
-// it, sliceNamesStale where a batch found a name gone since, and no value where neither happened,
-// or where a reset of the connection's session dropped the names and the mark with them
-// (store.SessionMarkPrefix).
-const sliceNamesKey = store.SessionMarkPrefix + "texttrees.sliceNames"
-
-// sliceNames is a value of a connection's mark (sliceNamesKey).
-type sliceNames string
-
-const (
-	sliceNamesPrepared sliceNames = "prepared"
-	// sliceNamesStale is the mark of a connection whose batch PostgreSQL answered that a name does
-	// not exist (26000), or whose pgx forgot one (42601), since prepareSliceNames prepared them:
-	// pgx's own list may still name a statement the server dropped, which pgx would answer a
-	// prepare of from that list without a message, so the next prepare deallocates both first.
-	sliceNamesStale sliceNames = "stale"
+// readKeysNames is each statement prepareSlice prepares, under the name readSlice's batch sends it
+// by, the read first.
+var readKeysNames = store.NewNamedStatements("texttrees.sliceNames",
+	store.NamedStatement{Name: readKeysStatement, SQL: ReadStatement},
+	store.NamedStatement{Name: readKeysBoundStatement, SQL: readKeysBoundSetting},
 )
 
-// errSliceNamesUnprepared is sliceConn's refusal of a batch on a connection that has not prepared
-// the names, before pgx sends anything.
-var errSliceNamesUnprepared = errors.New("texttrees: the connection has not prepared the read's statements")
+// sliceNamesKey is the key of a connection's mark of readKeysNames, and sliceNamesPrepared its
+// value once the connection holds them.
+var sliceNamesKey = readKeysNames.Key()
 
-// sliceConn is the pgx.QueryRewriter readSlice's batch queues its first statement with: pgx calls
-// it with the connection about to send the batch before it writes anything (pgx.Conn's sendBatch),
-// so the check of the connection's mark and the batch are on one connection. It keeps that
-// connection, which the batch holds until its results close.
-type sliceConn struct {
-	conn *pgx.Conn
-}
-
-func (s *sliceConn) RewriteQuery(_ context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
-	s.conn = conn
-	if conn.PgConn().CustomData()[sliceNamesKey] != sliceNamesPrepared {
-		return "", nil, errSliceNamesUnprepared
-	}
-	return sql, args, nil
-}
+const sliceNamesPrepared = store.NamedPrepared
 
 // readSlice reads the trees of the pairs sums[i] with modes[i] into stored, in one statement under
-// its bound (readKeysBound). At the present, on a connection marked prepared (sliceNamesKey), it
+// its bound (readKeysBound). At the present, on a connection marked as holding readKeysNames, it
 // sends the bound and the statement by name in one batch, one round trip, their own implicit
 // transaction; on any other it sends nothing and reads in prepareSlice's transaction instead, which
 // prepares the names and marks the connection. So does a batch PostgreSQL answers that a name is
@@ -398,8 +363,8 @@ func (t Table) readSlice(ctx context.Context, sums [][]byte, modes []int16, stor
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return t.sendSlice(ctx, nil, readKeysBoundSetting, ReadStatement, sums, modes, stored)
 	}
-	err := t.sendSlice(ctx, &sliceConn{}, readKeysBoundStatement, readKeysStatement, sums, modes, stored)
-	if _, cut := store.FailoverCut(err); cut || errors.Is(err, errSliceNamesUnprepared) || namesGone(err) {
+	err := t.sendSlice(ctx, readKeysNames.Check(), readKeysBoundStatement, readKeysStatement, sums, modes, stored)
+	if _, cut := store.FailoverCut(err); cut || readKeysNames.NeedsPrepare(err) {
 		return t.prepareSlice(ctx, sums, modes, stored)
 	}
 	return err
@@ -408,7 +373,7 @@ func (t Table) readSlice(ctx context.Context, sums [][]byte, modes []int16, stor
 // sendSlice sends bound with readKeysBound and then read in one batch, and reads read's rows into
 // stored. Where names is not nil, the batch's first statement carries it, and a batch that finds a
 // name gone marks its connection stale before it gives the connection back.
-func (t Table) sendSlice(ctx context.Context, names *sliceConn, bound, read string, sums [][]byte, modes []int16, stored map[Key]json.RawMessage) error {
+func (t Table) sendSlice(ctx context.Context, names *store.NamedCheck, bound, read string, sums [][]byte, modes []int16, stored map[Key]json.RawMessage) error {
 	boundArgs := []any{strconv.FormatInt(store.StatementTimeout(readKeysBound).Milliseconds(), 10)}
 	if names != nil {
 		boundArgs = append([]any{names}, boundArgs...)
@@ -424,8 +389,8 @@ func (t Table) sendSlice(ctx context.Context, names *sliceConn, bound, read stri
 			err = scanTrees(rows, stored)
 		}
 	}
-	if names != nil && names.conn != nil && namesGone(err) {
-		names.conn.PgConn().CustomData()[sliceNamesKey] = sliceNamesStale
+	if names != nil {
+		names.Ended(err)
 	}
 	if closed := results.Close(); err == nil {
 		err = closed
@@ -433,30 +398,14 @@ func (t Table) sendSlice(ctx context.Context, names *sliceConn, bound, read stri
 	return err
 }
 
-// namesGone answers whether err is a batch of readSlice's refused for a name its connection was
-// marked as holding: PostgreSQL holds no statement of that name (26000), or pgx no longer names it
-// and sent the name as a statement's text, which PostgreSQL cannot parse (42601).
-func namesGone(err error) bool {
-	state := store.ReadSQLState(err)
-	if state.Is(pgerrcode.InvalidSQLStatementName) {
-		return true
-	}
-	var preprocessing pgx.ErrPreprocessingBatch
-	return state.Is(pgerrcode.SyntaxError) && errors.As(err, &preprocessing) &&
-		(preprocessing.SQL() == readKeysStatement || preprocessing.SQL() == readKeysBoundStatement)
-}
-
 // prepareSlice reads as readSlice does, in a read-only transaction whose BEGIN carries the bound
-// (readKeysBegin): on a connection not marked prepared it prepares the names there first
-// (prepareSliceNames), so PostgreSQL parses ReadStatement under the bound, and it reads by name.
-// The connection keeps the names once the transaction ends, so its next read is readSlice's one
-// batch.
+// (readKeysBegin): on a connection not marked as holding readKeysNames it prepares them there
+// first, so PostgreSQL parses ReadStatement under the bound, and it reads by name. The connection
+// keeps the names once the transaction ends, so its next read is readSlice's one batch.
 func (t Table) prepareSlice(ctx context.Context, sums [][]byte, modes []int16, stored map[Key]json.RawMessage) error {
 	return t.pool.RunReadOnly(ctx, pgx.TxOptions{BeginQuery: readKeysBegin}, func(tx pgx.Tx) error {
-		if conn := tx.Conn(); conn.PgConn().CustomData()[sliceNamesKey] != sliceNamesPrepared {
-			if err := prepareSliceNames(ctx, conn); err != nil {
-				return err
-			}
+		if err := readKeysNames.Prepare(ctx, tx.Conn()); err != nil {
+			return err
 		}
 		rows, err := tx.Query(ctx, readKeysStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
 		if err != nil {
@@ -464,24 +413,6 @@ func (t Table) prepareSlice(ctx context.Context, sums [][]byte, modes []int16, s
 		}
 		return scanTrees(rows, stored)
 	})
-}
-
-// prepareSliceNames prepares readKeysPrepared on conn and marks conn prepared (sliceNamesKey). On a
-// connection marked stale it deallocates each name first, which also drops it from pgx's list.
-func prepareSliceNames(ctx context.Context, conn *pgx.Conn) error {
-	stale := conn.PgConn().CustomData()[sliceNamesKey] == sliceNamesStale
-	for _, statement := range readKeysPrepared {
-		if stale {
-			if err := conn.Deallocate(ctx, statement.name); err != nil {
-				return err
-			}
-		}
-		if _, err := conn.Prepare(ctx, statement.name, statement.sql); err != nil {
-			return err
-		}
-	}
-	conn.PgConn().CustomData()[sliceNamesKey] = sliceNamesPrepared
-	return nil
 }
 
 // scanTrees reads the rows of ReadStatement into stored, and closes them.
