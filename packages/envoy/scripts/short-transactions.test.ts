@@ -220,6 +220,7 @@ import {
   pageCacheArgv,
   parkedState,
   parseTopIssueShares,
+  pgMemorySizing,
   pgTextArray,
   pickProtectedRead,
   postgresScramVerifier,
@@ -27228,6 +27229,33 @@ test("RF4: legion-shape's counts hold each figure exactly, and every count from 
   for (let n = 30; n <= 11000; n += 7) {
     const workflow = legionWorkflow(n);
     expect(workflow === undefined ? undefined : legionWorkflowTuples(workflow)).toBe(n);
+  }
+});
+
+test("RF5: pg-memory sizes shared_buffers and the page cache as production's shares of the fixture's database size, states its arithmetic, and refuses to size without each production figure", () => {
+  const production = { sharedBuffersMiB: 69632, pageCacheMiB: 113664, databaseBytes: 681826795520 };
+  expect(pgMemorySizing(production, 80530636800)).toMatchObject({
+    shared_buffers_mib: 8224,
+    page_cache_allowance_mib: 13425,
+  });
+  const figures = [
+    ["--prod-shared-buffers-mib", "69632"],
+    ["--prod-page-cache-mib", "113664"],
+    ["--prod-database-bytes", "681826795520"],
+    ["--fixture-database-bytes", "80530636800"],
+  ] as const;
+  const sized = Bun.spawnSync(["bun", SCRIPT, "pg-memory", ...figures.flat()]);
+  expect(sized.exitCode).toBe(0);
+  expect(JSON.parse(sized.stdout.toString())).toMatchObject({
+    shared_buffers_mib: 8224,
+    page_cache_allowance_mib: 13425,
+    arithmetic:
+      "shared_buffers = 69632 MiB x 80530636800 / 681826795520 bytes = 8224 MiB; page cache = 113664 MiB x 80530636800 / 681826795520 bytes = 13425 MiB",
+  });
+  for (const [name] of figures) {
+    const refused = Bun.spawnSync(["bun", SCRIPT, "pg-memory", ...figures.filter(([other]) => other !== name).flat()]);
+    expect(refused.stderr.toString()).toContain(`${name} is required`);
+    expect(refused.exitCode).toBe(2);
   }
 });
 

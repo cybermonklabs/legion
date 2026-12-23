@@ -97,6 +97,7 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    [--meaning-catalog-command PATH | --meaning-catalog-test PATH]
                                    [--stub-loadgen-binary PATH --stub-loadgen-commit SHA]
                                    [--top-issue-per-hour R] [--top-issue-shares KIND=S,...]
+                                   [--fixture-database-bytes N] [--memory-sizing FILE]
        short-transactions.sh cold-case --case restart|failover --pgbin DIR --dir DIR
                                        [--event-at-s N] [--reconnect-limit S]
                                        --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
@@ -3259,7 +3260,7 @@ st_drive() {
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer="" buckets=""
   local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites="" meaning_only=""
   local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit="" server_repo=""
-  local stub_loadgen="" stub_loadgen_commit="" top_issue_args=()
+  local stub_loadgen="" stub_loadgen_commit="" top_issue_args=() fixture_bytes="" memory_sizing=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -3304,6 +3305,8 @@ st_drive() {
       --stub-loadgen-commit) stub_loadgen_commit=${2:-}; st_value "$1" "$stub_loadgen_commit"; shift 2 ;;
       --top-issue-per-hour) st_value "$1" "${2:-}"; top_issue_args+=(--per-hour "$2"); shift 2 ;;
       --top-issue-shares) st_value "$1" "${2:-}"; top_issue_args+=(--shares "$2"); shift 2 ;;
+      --fixture-database-bytes) fixture_bytes=${2:-}; st_value "$1" "$fixture_bytes"; shift 2 ;;
+      --memory-sizing) memory_sizing=${2:-}; st_value "$1" "$memory_sizing"; shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
@@ -3455,6 +3458,24 @@ st_drive() {
     st_die "could not read the fixture's comment"
   [[ "$comment" == "short-transactions fixture $fingerprint" ]] ||
     st_refuse "the database $fixture is not the fixture $fixture_json describes (its comment is '$comment')"
+  # The memory PostgreSQL runs with was sized against the fixture's database size its pin records
+  # (short-transactions.ts pg-memory, launch-time), so the restored database must be that size, to
+  # within 1%.
+  if [[ -n "$memory_sizing" ]]; then
+    [[ -f "$memory_sizing" ]] || st_refuse "--memory-sizing names no file"
+    cp "$memory_sizing" "$st_out/memory-sizing.json" || st_die "could not keep --memory-sizing"
+    st_log "PostgreSQL's memory, sized by production's ratio: $(tr -d ' \n' <"$memory_sizing")"
+  fi
+  if [[ -n "$fixture_bytes" ]]; then
+    [[ "$fixture_bytes" =~ ^[1-9][0-9]{0,14}$ ]] || st_refuse "--fixture-database-bytes takes a whole number of bytes"
+    local restored_bytes
+    restored_bytes="$(st_admin_psql -tA -v name="$fixture" <<<"select pg_database_size(:'name')")" ||
+      st_die "could not read the size of the fixture $fixture"
+    st_log "the fixture $fixture holds $restored_bytes bytes; its pin records $fixture_bytes"
+    local off=$((restored_bytes - fixture_bytes))
+    ((${off#-} * 100 <= fixture_bytes)) ||
+      st_refuse "the fixture $fixture holds $restored_bytes bytes, more than 1% off the $fixture_bytes its pin records, which PostgreSQL's memory was sized against"
+  fi
   # The stub reads the copy whose digest was checked, so the vectors it answers are the ones the
   # fixture's fingerprint covers.
   cp "$fixture_dir/query-vectors.json" "$st_work/query-vectors.json" || st_die "could not copy query-vectors.json"

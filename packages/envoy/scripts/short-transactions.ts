@@ -43,6 +43,7 @@
 //   issue-artifacts  writes production's top issue's artifacts and versions at the growth factor
 //              through the server's upload route
 //   top-issue-drive  reads those issues by production's top issue's routes and rate
+//   pg-memory  sizes a run's shared_buffers and page-cache allowance by production's memory ratio
 //
 // No subcommand reads a credential from its command line: a database connection string and the
 // agent bearer each come from an environment variable that the caller names.
@@ -151,6 +152,8 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
             --file-bytes N --out FILE
   top-issue-drive --record FILE [--per-hour R] [--shares KIND=S,...]
             (--describe yes | --url URL --token-env NAME --until FILE --out FILE [--ready FILE])
+  pg-memory --prod-shared-buffers-mib N --prod-page-cache-mib N --prod-database-bytes N
+            --fixture-database-bytes N
   get       --file FILE (--key KEY [--join FIELD] | --keys KEY,...)
 
 Kinds of load: ${KINDS.join(", ")}.
@@ -220,6 +223,7 @@ function main(argv: string[]): Promise<number> {
     "legion-shape": runLegionShape,
     "issue-artifacts": runIssueArtifacts,
     "top-issue-drive": runTopIssueDrive,
+    "pg-memory": runPgMemory,
   };
   const handler = handlers[command];
   if (handler === undefined) {
@@ -45575,6 +45579,50 @@ async function runTopIssueDrive(flags: Flags): Promise<number> {
     console.error(`short-transactions top-issue-drive: reads answered other than 200: ${failed.join(", ")}`);
     return 1;
   }
+  return 0;
+}
+
+/** ProductionMemory is production's shared_buffers, the page cache its instance holds in use, and
+ *  its database size, which a run's PostgreSQL is sized against (pgMemorySizing). */
+export interface ProductionMemory {
+  sharedBuffersMiB: number;
+  pageCacheMiB: number;
+  databaseBytes: number;
+}
+
+/**
+ * pgMemorySizing sizes a run's shared_buffers and page-cache allowance as the shares of the
+ * fixture's database size that production's shared_buffers and page cache are of its database
+ * size, each rounded to a whole MiB, and states the arithmetic. A run's other allowances (its
+ * backends, maintenance and active work) are its launcher's, on top.
+ */
+export function pgMemorySizing(production: ProductionMemory, fixtureDatabaseBytes: number) {
+  const share = (mib: number) => Math.round((mib * fixtureDatabaseBytes) / production.databaseBytes);
+  const sharedBuffersMiB = share(production.sharedBuffersMiB);
+  const pageCacheMiB = share(production.pageCacheMiB);
+  return {
+    shared_buffers_mib: sharedBuffersMiB,
+    page_cache_allowance_mib: pageCacheMiB,
+    arithmetic:
+      `shared_buffers = ${production.sharedBuffersMiB} MiB x ${fixtureDatabaseBytes} / ${production.databaseBytes} bytes ` +
+      `= ${sharedBuffersMiB} MiB; page cache = ${production.pageCacheMiB} MiB x ${fixtureDatabaseBytes} / ` +
+      `${production.databaseBytes} bytes = ${pageCacheMiB} MiB`,
+  };
+}
+
+/** runPgMemory prints pgMemorySizing's sizes as JSON; each production figure is required, since no
+ *  default stands for production's own. */
+async function runPgMemory(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--prod-shared-buffers-mib", "--prod-page-cache-mib", "--prod-database-bytes",
+    "--fixture-database-bytes"]);
+  const whole = (name: string) => integer(required(flags, name), name, 1, Number.MAX_SAFE_INTEGER);
+  const production = {
+    sharedBuffersMiB: whole("--prod-shared-buffers-mib"),
+    pageCacheMiB: whole("--prod-page-cache-mib"),
+    databaseBytes: whole("--prod-database-bytes"),
+  };
+  const fixture = whole("--fixture-database-bytes");
+  console.log(canonical({ production, fixture_database_bytes: fixture, ...pgMemorySizing(production, fixture) }));
   return 0;
 }
 
