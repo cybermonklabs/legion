@@ -31,8 +31,6 @@ type KeyScan struct {
 	Markers int
 }
 
-// count adds entry to the scan and reports whether it is a live key. A delete, a purge and a
-// record the server removed for its TTL (a purge, Entry) are markers.
 func (s *KeyScan) count(entry Entry) bool {
 	if entry.Op == OpPut {
 		s.Puts++
@@ -52,9 +50,7 @@ func (s *KeyScan) count(entry Entry) bool {
 // either. Use ScanWritesSince to read the writes since a revision.
 type ScanOption func(*scanOptions)
 
-// scanOptions is what a scan's ScanOptions set.
 type scanOptions struct {
-	// metaOnly has the watch deliver no values (ScanMetaOnly).
 	metaOnly bool
 }
 
@@ -177,20 +173,13 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
 }
 
-// drainScan is both scans (ScanExistingKeys, ScanFilteredKeys) over patterns: the stream's state;
-// the list of each pattern's keys through its last sequence; one watch of them all
-// (WatchFilteredKeys where filtered, else WatchKeys of the one pattern), opened even when the list
-// names no key, so a scan makes exactly one; its first delivery up to the nil entry
-// (scanFirstDelivery); and then each listed key that the first delivery left out or whose newest
-// entry in it was a marker written after the list, read from the leader in the list's order. The
-// first delivery's idle bound runs on idleClock (scanFirstDelivery).
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
 		return KeyScan{}, fmt.Errorf("%s: read the bucket's stream state: %w", what, err)
 	}
 	var listed []string
-	var settled map[string]bool // true if the key needs no leader read after the watch
+	var settled map[string]bool
 	for i, pattern := range patterns {
 		keys, err := kv.StoredKeys(ctx, pattern, state.LastSeq)
 		if err != nil {
@@ -261,20 +250,6 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	return scan, nil
 }
 
-// scanFirstDelivery reads a watch through its nil entry, distinguishing an early close, ctx
-// ending and the idle bound. beforeCount, if set, sees every entry, including markers. The idle
-// bound's timer runs on idleClock: ScanExistingKeysOn's through drainScan, and the real clock for
-// ScanFilteredKeys and ScanWritesSince. A nil idleClock is the real clock.
-//
-// The caller creates the watch in a context derived from ctx and hands its cancel to this loop.
-// Retirement owns the stop, that cancel and the bounded drain (drainAfterStop), so no return waits
-// for the stop's consumer delete. If ctx carries a ScanStops owner, the loop registers Stop before
-// it returns and releases the registration after Stop returns and cancel runs, not after the
-// drain's tail. An early close needs only the cancel, and registers nothing. The loop does not
-// log a failed stop after the caller's ctx ends because nats.go unsubscribes the watch when ctx
-// ends. The watcher's stop ends at its connection's loss (bus.KeyWatcher.Stop), so a stop the loss
-// cut off returns at the loss, with its WARN naming it, rather than at the delete's own wait, and
-// a ScanStops owner waits no longer than that.
 func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()
@@ -294,7 +269,6 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 				defer close(stopped)
 				defer stops.done()
 				defer cancel()
-				// Only the caller's end suppresses a stop warning, not retirement's own cancel.
 				if err := watcher.Stop(); err != nil && ctx.Err() == nil {
 					log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
 				}

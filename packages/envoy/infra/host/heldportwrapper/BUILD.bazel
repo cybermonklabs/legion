@@ -32,6 +32,7 @@ go_binary(
 
 go_test(
     name = "heldportwrapper_test",
+    size = "small",  # keep
     srcs = [
         "descendants_linux_test.go",
         "descendants_other_test.go",
@@ -42,11 +43,8 @@ go_test(
         ":heldportwrapper",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":heldportwrapper_lib"],
-    # Its tests run the wrapper and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
-    # host go builds, against NATS servers they start in the process, so they run in the sandbox
-    # and Bazel can reuse their result.
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "binaries": [{
@@ -63,9 +61,6 @@ go_test(
             "command": "envoy-listener",
         },
     ])},  # keep
-    # The race detector checks heldport.HoldPort's server goroutine, which these tests drive
-    # through real wrapper processes. Neither heldport nor the wrapper imports the Pulumi SDKs, so
-    # the race build compiles none of them.
     race = "on",  # keep
     deps = [
         "//packages/envoy/infra/internal/heldport",
@@ -77,7 +72,6 @@ go_test(
     ],
 )
 
-# Replace only the entry point, keeping the listener at the path the wrapper execs.
 # keep
 static_binaries(
     name = "heldport_real_program",
@@ -130,8 +124,6 @@ built_image_loader(
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["Dockerfile"],

@@ -1,36 +1,15 @@
-# The image the envoy-infra live tests run (host/live_test.go, pulumitest.HeldPortImage): the smoke
-# image BASE names, with this directory's wrapper as its envoy-listener and the real listener moved
-# to /usr/local/libexec/envoy-listener, where the wrapper executes it on the socket the test holds.
-# The user, entrypoint, healthcheck and curl stay the smoke image's. Build context is the repository
-# root, read through Dockerfile.dockerignore beside this file:
-#
-#   docker buildx build --load --build-arg BASE=legion-envoy-smoke:local \
-#     -t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .
 ARG BASE
 
 FROM ${BASE} AS base
 
-# Go version must match packages/envoy/infra/go.mod. Bazel's live test loads the declared
-# heldport_image instead of running this Dockerfile.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS wrapper
 
 WORKDIR /src/packages/envoy/infra
 
-# A `|` between proxy entries makes a go command fall through to the next source after any error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# go.sum holds each module's hash either way, so this is a second path, not a weaker check
-# (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# The direct fallback uses Git, which the Alpine Go image does not include.
 RUN apk add --no-cache git
 
-# The module builds in module mode, from its go.mod and go.sum and the Envoy module its replace
-# names: the root go.work, which binds the two in CI, is outside this context, and `go work sync`
-# keeps each module's go.mod at the versions that workspace resolves, so both builds take the same
-# ones. Both modules are copied whole, so a new import of the wrapper builds with no edit to this
-# file; Dockerfile.dockerignore beside this file leaves out what no build compiles.
 COPY packages/envoy /src/packages/envoy
 RUN CGO_ENABLED=0 go build -o /out/envoy-listener-heldport ./host/heldportwrapper
 

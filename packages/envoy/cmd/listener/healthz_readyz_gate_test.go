@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// /readyz, the path a load balancer's health check reads, takes no credential and answers 503
-// "starting" while the /v1 gate is closed, and while it is open but its dependencies are not yet
-// published, and 200 "serving" once both are and the bus answers: a starting listener is unhealthy
-// to the balancer until /v1 serves, where /healthz answers it 200 "starting" from its first answer.
 func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 	t.Parallel()
 	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
@@ -47,16 +43,6 @@ func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 	}
 }
 
-// Once /v1 is open, /readyz's bus check is one core PING on the listener's connection
-// (busAnswers). A server that stops answering while the connection stays CONNECTED, as a frozen
-// one leaves it, must get /readyz's 503 "unavailable" with "nats unavailable" at healthzBudget, so
-// a load balancer takes the replica out of its backends.
-//
-// /readyz's budget is armed on the listener's clock (listenerDeps.clock), a fake here, as the one
-// deadline, due exactly at the request's arrival plus healthzBudget, and the 503 comes once the
-// fake reaches it. A budget armed on the machine's own clock arms nothing on the fake, and a
-// shorter or a longer one is a deadline at another moment; either fails the row. The negative
-// control is /readyz on the same rig before the freeze: 200 serving.
 func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -78,7 +64,6 @@ func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 		t.Fatalf("/readyz with the bus answering = %+v, want 200 serving", got)
 	}
 
-	// Cleanups run last-in first-out, so the thaw precedes the client's Close.
 	t.Cleanup(server.Freeze(t))
 	budgetEnd := fake.Now().Add(healthzBudget)
 	answered := serve()

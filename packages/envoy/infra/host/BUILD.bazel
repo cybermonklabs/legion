@@ -24,6 +24,7 @@ go_library(
 
 go_test(
     name = "host_test",
+    size = "small",  # keep
     srcs = [
         "construct_test.go",
         "export_test.go",
@@ -31,11 +32,8 @@ go_test(
         "listener_test.go",
         "live_test.go",
     ],
-    # Its plain build constructs the components over Pulumi's in-process mocks and reads nothing
-    # outside the sandbox; the live tests (live_test.go, //go:build pulumilive) are
-    # host_pulumilive_test's.
     data = glob(["testdata/**"]),
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":host"],
     deps = [
         "//packages/envoy/infra/core",
@@ -75,6 +73,7 @@ go_test_part(
     of = "host_test",
     args = ["-test.v"],
     data = [
+        "//:go_work",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
         _DOCKER_PROVIDER,
     ] + glob(["testdata/**"]),
