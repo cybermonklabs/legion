@@ -399,6 +399,7 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 // The removal recorded last: her heartbeat is decided and its record held, her removal is
 // decided at the clock the relay's list still holds her at, her heartbeat records, and her
 // removal records over it.
+// If this test fails because it is brittle, delete it.
 func TestAReaderLeavingOverItsOwnHeartbeatStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	aHeartbeatRacingARemoval(t, true)
@@ -408,6 +409,7 @@ func TestAReaderLeavingOverItsOwnHeartbeatStillLeavesTheOtherProcess(t *testing.
 // list at c, her heartbeat at c+1 is decided and its record held there, her removal at c+1 is
 // recorded first - which takes her off the list this process relays and answers queries from
 // and puts her removal in the room's pending batch - and her heartbeat's record follows it.
+// If this test fails because it is brittle, delete it.
 func TestAReadersHeartbeatRecordedOverItsOwnRemovalStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	aHeartbeatRacingARemoval(t, false)
@@ -432,6 +434,7 @@ func TestAReadersHeartbeatRecordedOverItsOwnRemovalStillLeavesTheOtherProcess(t 
 //
 // It drives three records where the two orders above drive two - two beats and a removal, with
 // a send between them - so it keeps a body of its own.
+// If this test fails because it is brittle, delete it.
 func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")

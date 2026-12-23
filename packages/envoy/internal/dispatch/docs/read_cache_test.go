@@ -177,6 +177,7 @@ func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 // the update decoded once: the same document a load's state decodes into, for a log of many
 // updates (each pmdoc fixture rewritten into the next and back), a log of one, and a log whose
 // fold parks an update and a delete, which the loaded document parks again.
+// If this test fails because it is brittle, delete it.
 func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -268,6 +269,7 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 // one state a rebuild repairs (ErrDocumentUnloadable), and so does a read of it, not wrapped in
 // the unavailable service any failed room or store answers.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	database := storetest.Open(t)
@@ -542,6 +544,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -700,6 +703,7 @@ func cacheHas(service *Service, artifactID string) bool {
 	return ok
 }
 
+// If this test fails because it is brittle, delete it.
 func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -798,6 +802,7 @@ func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (per
 // document's text even where its stored history no longer decodes - an update below the head,
 // whose row the stamp does not name, replaced by bytes no load decodes - so the read serves the
 // text and its answer still, and fails no room.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

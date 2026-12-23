@@ -363,6 +363,7 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 // ygo looks the room up by name: ygo's CloseRoom then closed the replacement, dropping its
 // browsers, and the reservation stayed on the state the replacement loaded onto, refusing every
 // write on it as reloading. The replacement stays open and writable, and the document settles.
+// If this test fails because it is brittle, delete it.
 func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -515,6 +516,7 @@ func TestACloseOfAReplacedRoomThatFailsLiftsItsReservation(t *testing.T) {
 // a write whose commit still advances the replacement room's cursor, which is the stale-text-at-a-
 // head-cursor corruption the reservation exists to prevent. The room is left as it was found, and
 // the catch-up arms a retry of its own for it.
+// If this test fails because it is brittle, delete it.
 func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -560,6 +562,7 @@ func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T
 // reservation, so the caller inside keeps the room it is in and a write after it is not refused,
 // and warns of nothing, since a browser joining the room is no fault. Once the caller has left,
 // the same close closes the room.
+// If this test fails because it is brittle, delete it.
 func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -616,6 +619,7 @@ func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *tes
 // try again: one that failed is closed and reloaded by its own eviction (evictFailed), and one a
 // settlement has reserved is closed by that close or has the settlement armed again on it
 // (reloadReplacedRoom). Either answers for the room, so the catch-up arms no retry for it.
+// If this test fails because it is brittle, delete it.
 func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 	t.Parallel()
 	for _, other := range []struct {

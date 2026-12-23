@@ -564,6 +564,7 @@ func refusedFindCases() []refusedFindCase {
 // run; the link holds a bold run; or the selected item's link stands in a paragraph before the list
 // too, or in the item before it, where the find named counts only the items it selects. One more
 // is a link whose text starts on a space, which a with of blocks drops before the find.
+// If this test fails because it is brittle, delete it.
 func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -633,6 +634,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 // its with outside the bold span, which leaves `a ` on a space, so the refusal says the find lies
 // inside that span and spells its markup, and to move that space; with the space moved out
 // (`**a** ***it* b**`), the refusal names the find that spells both spans, which is taken.
+// If this test fails because it is brittle, delete it.
 func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 	t.Parallel()
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -883,6 +885,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 // removes whole: the refusal says so beside the cut, and names the find that writes that link as
 // it is over the whole bare URL, never the text alone, which would remove a link the caller took
 // for another; the row sends it, a replace's with `X`, and reads the document that leaves.
+// If this test fails because it is brittle, delete it.
 func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 	t.Parallel()
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}

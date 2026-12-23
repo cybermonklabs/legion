@@ -353,6 +353,7 @@ func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 // one before it took (refs.ListOwedAfter), so the first ends at the document past its bound and
 // the second starts there, and a pass that reaches the end of the queue starts the next walk at its
 // start, where the stuck documents are listed, and left owed, again.
+// If this test fails because it is brittle, delete it.
 func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -421,6 +422,7 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 // ahead without being read, so it is not indexed at the version its live text is ahead of even
 // once that version holds the live text. A new version has the next pass read it again, index it
 // and settle its row, and the memo forgets it.
+// If this test fails because it is brittle, delete it.
 func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

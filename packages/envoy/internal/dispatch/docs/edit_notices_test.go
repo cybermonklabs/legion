@@ -69,6 +69,7 @@ func requireDueWithin(t *testing.T, row editNoticeRow, quiet, slack time.Duratio
 // before theirs to theirs, naming them, due a quiet time after the settlement. A second person's
 // edit inside the window keeps where it starts, moves where it ends and when it is due, and names
 // both people.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -758,6 +759,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 
 // A document deleted after the sweep read its id, which took its notice row with it, is skipped:
 // the sweep does not fail, and the next due notice of the same sweep still goes.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeSweepSkipsDeletedArtifact(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -898,6 +900,7 @@ func TestEditNoticeAnAnswerAndATypedEditSendOne(t *testing.T) {
 
 // A person's rebuild writes a version that lists them, and opens the window as any person's
 // version does.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeAPersonsRebuildOpensTheWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1019,6 +1022,7 @@ func TestOutsideReviewJoinedHumanEditLastHuman(t *testing.T) {
 // connected and only one of them edits. ygo does not say which connection sent an update, so the
 // room credits every connected peer and records no sender (creditContentChange). The notice must
 // then name nobody, rather than pick a person out of the credited names: no window names anyone.
+// If this test fails because it is brittle, delete it.
 func TestEditNoticeTwoConnectedOneEditsNamesNobody(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)

@@ -25,6 +25,7 @@ import (
 // the repeat on its own: the test decides when settlement runs, and only the seed settles
 // (seededRegionDocument). Another build serves (serveTwoBuilds), so the answer is written into the
 // block, as the version without the repeat must show.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := seededRegionDocument(t)

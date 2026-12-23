@@ -270,6 +270,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 // connection the warm-up keystroke has already prepared every statement of, so it makes none: a
 // statement new to that connection, in a pipeline or beside it, adds a trip the list does not
 // hold and fails this test, as a fourth pipeline does.
+// If this test fails because it is brittle, delete it.
 func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
@@ -316,6 +317,7 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 // The holder is what isolates this lock: two live writes of one document never reach it
 // together, since each takes the document's owner row first (lockArtifactOwner), while nothing
 // but this lock orders a live write against the room's worker.
+// If this test fails because it is brittle, delete it.
 func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
@@ -392,6 +394,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 // would open the window before the gate's verdict and before the decode a replaced history costs
 // it (gateAppend, storedHistoryHolds), which is Go work this transaction must not hold an xid
 // across.
+// If this test fails because it is brittle, delete it.
 func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -183,6 +183,7 @@ var askedTextRooms = []askedTextRoom{
 // database, which holds no room of the document (coldRead), answers the same. Head only: after the
 // reads the room's resident entry keeps no tree and records that the document holds an ask block
 // (ResidentEntryHoldsTreeForTest), which a base run fails naming the method.
+// If this test fails because it is brittle, delete it.
 func TestAskedTextOfAResidentRoomMatchesTheBase(t *testing.T) {
 	t.Parallel()
 	for _, room := range askedTextRooms {

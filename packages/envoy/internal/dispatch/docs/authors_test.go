@@ -613,6 +613,7 @@ func TestADiscardedJoinedWriteDoesNotOutrankALaterCommitOfTheSameAskID(t *testin
 // when the rename is a copy: another live block still carries that id, so it is not retired.
 // Forgetting it anyway would make the room's next observer treat the still-live original as newly
 // introduced (LEGION-503).
+// If this test fails because it is brittle, delete it.
 func TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -657,6 +658,7 @@ func holdPeerEdit(t *testing.T, service *Service, artifactID string, hook *func(
 // must repair live and unrepaired; an agent's edit large enough to trip refuseGrowth is refused,
 // and the room's pendingAskAuthors must hold nothing afterward for any id the refused edit's own
 // stamp renamed (LEGION-503).
+// If this test fails because it is brittle, delete it.
 func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}

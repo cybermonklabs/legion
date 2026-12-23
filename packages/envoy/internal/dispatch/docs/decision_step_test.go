@@ -145,6 +145,7 @@ func (p *tickProbes) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (*tickProbes) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// If this test fails because it is brittle, delete it.
 func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 	t.Parallel()
 	for _, interval := range []time.Duration{0, -time.Nanosecond} {
@@ -437,6 +438,7 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 // ErrAnotherBuildLive with DOC-1 alone touched and its decisions document retired, while DOC-2's
 // decisions document stands at the one version it was written at and its spec gains no version.
 // Once that process leaves the fleet, the next pass converts DOC-2 and retires its document.
+// If this test fails because it is brittle, delete it.
 func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

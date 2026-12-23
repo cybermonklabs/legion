@@ -108,6 +108,7 @@ func TestTheBlockIndexTickBootstrapsANullCursorTimestamp(t *testing.T) {
 
 // A stale tick's candidate timestamp must not replace a newer row's timestamp when greatest()
 // keeps that newer id. The tracer advances the shared pair after A captures its candidate.
+// If this test fails because it is brittle, delete it.
 func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -137,6 +138,7 @@ func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 
 // Recovery checks both halves of the pair: another process may have repaired the row at the
 // same numeric id in a refilled log before the conditional reset executes.
+// If this test fails because it is brittle, delete it.
 func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)

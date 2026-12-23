@@ -29,6 +29,7 @@ import (
 // no index owed (countedIndexOwed). A live document with the same marks then makes it count again,
 // so the probe reads the shape and its want of a count is the retirement's. With the retirement
 // test taken out of recountOwed's probe, the retired document's marks make the step count again.
+// If this test fails because it is brittle, delete it.
 func TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

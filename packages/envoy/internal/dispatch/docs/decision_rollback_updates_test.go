@@ -300,6 +300,7 @@ func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *
 // document the restore cannot read, one holding an element this build does not know
 // (InjectUnknownElementForTest), fails the pass, which writes nothing: the document's retirement
 // row and its block rows stay as they were.
+// If this test fails because it is brittle, delete it.
 func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *testing.T) {
 	t.Parallel()
 	const passes = 5

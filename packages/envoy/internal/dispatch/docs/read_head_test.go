@@ -155,6 +155,7 @@ func (pair readPair) typeIntoTheRoomBehindTheHead(t *testing.T, text string) (la
 // the room stays behind and sound, since no read waits for or forces the catch-up. Both read paths
 // do (readDocument through heldTree, and docTree), inside a joined transaction as well as outside
 // one. Once the catch-up lands, the same reads come from the room, with no decode of the store.
+// If this test fails because it is brittle, delete it.
 func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)

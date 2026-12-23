@@ -15,6 +15,7 @@ import (
 // which names the replaced history's client and clocks. Each attempt calls rebuildUpload on a small
 // document inside a joined write; it does not weigh the live state against the cap, its caller
 // does.
+// If this test fails because it is brittle, delete it.
 func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

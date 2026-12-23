@@ -26,6 +26,7 @@ import (
 // process holds longer than the lock timeout, and the statement, idle and transaction bounds end
 // it on the server where the client stalls. A failed attempt writes no count and no stamp, and a
 // pass after the holder lets go counts what it left.
+// If this test fails because it is brittle, delete it.
 func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

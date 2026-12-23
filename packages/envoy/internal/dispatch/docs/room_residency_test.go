@@ -604,6 +604,7 @@ func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Po
 // does not take. A running Dispatch process keeps one service for its whole life, so a record
 // the cleanup fails to take is one more for every room the process ever loads.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	service, artifactID := newTestService(t)

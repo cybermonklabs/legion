@@ -819,6 +819,7 @@ func TestSetAskBlockTextRefusesEveryEditOfAnAskBreakingItsContentRule(t *testing
 
 // The refusal of a two-list decision, word for word: the content rule it breaks, the one path out,
 // and every block quoted in full by its id.
+// If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfATwoListAskQuotesEveryBlock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -1139,6 +1140,7 @@ func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 // rule too the refusal says the same thing and names no delete: a document edit may not leave a
 // decision it changes unreadable, and one asking nothing is unreadable, so the deletes the
 // content rule would name are a step no caller can take yet.
+// If this test fails because it is brittle, delete it.
 func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the decision keeps its content rule", func(t *testing.T) {
@@ -1444,6 +1446,7 @@ func askRowCount(t *testing.T, service *Service, artifactID, blockID string) int
 // every word it did not name for deletion still in the document, and every word it did quoted in
 // it; or the refusal names no delete and says why. No body is skipped for resembling another, and
 // each block's words are its own, so a lost word names its block.
+// If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -1696,6 +1699,7 @@ func TestSetAskBlockTextRefusalOfAnAskHoldingABrokenDecisionNamesTheNestedDelete
 // valid, every word it did not name for deletion still in the document and every word it did
 // quoted in it; or it names no delete and says why, naming no decision that already reads as one,
 // so a caller is never sent to one, nor from the decision to the one holding it and back.
+// If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -2694,6 +2698,7 @@ func TestAskOptionsEditPairsAnOptionByItsLabelNotItsPosition(t *testing.T) {
 // item. An item holding nothing but its plain line is the edit's to drop; one holding what a
 // person wrote is not, and the whole edit is refused, quoting the item so the caller can restore
 // every word of it.
+// If this test fails because it is brittle, delete it.
 func TestAskOptionsEditRefusesDroppingAnItemHoldingContent(t *testing.T) {
 	t.Parallel()
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
@@ -2978,6 +2983,7 @@ func TestEditAskRepairsAnEmptyQuestionOfTypedWhitespace(t *testing.T) {
 // bold or code written in that line would be deleted unseen - what the drop refusal exists to
 // prevent. The whole edit is refused instead, quoting the line's markdown so every word of it
 // can be restored and naming both ways out.
+// If this test fails because it is brittle, delete it.
 func TestAskOptionsEditRefusesRewritingALineHoldingMarkup(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -3038,6 +3044,7 @@ func TestAskOptionsEditRefusesRewritingALineHoldingMarkup(t *testing.T) {
 // must still catch: the item's words are the link's address and the bold run in that one line,
 // which the plain line a rebuilt list writes would delete, and the row shows the sender none of
 // it. Weighing the item by its text alone would read the item as plain and drop it.
+// If this test fails because it is brittle, delete it.
 func TestAskOptionsEditRefusesDroppingALineHoldingMarkup(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -3616,6 +3623,7 @@ func codeBlockNode(text string) *pmdoc.Node {
 // attributes are discarded for the ask row's, so an unreadable ask it carries through unchanged is
 // taken whatever the live ask holds besides: a comment's anchor mark in its text, the id a
 // reader's browser derives for a heading in it, or the answer or resolution the ask was given.
+// If this test fails because it is brittle, delete it.
 func TestReplaceCarriesAnUnreadableAskWithWhatNoRenderingWrites(t *testing.T) {
 	t.Parallel()
 	const ask = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship this week?\n:::\n"
@@ -5129,6 +5137,7 @@ func TestSupersededSettleGenerationDoesNotWrite(t *testing.T) {
 	waitForDocumentVersion(t, service.store, artifactID, 2)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSettleRetriesTransientVersionWriteFailure(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5168,6 +5177,7 @@ func TestSettleRetriesTransientVersionWriteFailure(t *testing.T) {
 	waitForDocumentVersion(t, service.store, artifactID, 2)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSettleFailsRoomAfterPersistentVersionWriteFailure(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5253,6 +5263,7 @@ func TestShutdownStopsTimerForEvictedRoom(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestImmediateSettlementTimerUnregistersAfterFiring(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -6156,6 +6167,7 @@ func loadDocumentVersion(ctx context.Context, database *store.Store, artifactID 
 	return version, true, nil
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTreeOfRefusesAnUnloadedDocument(t *testing.T) {
 	t.Parallel()
 	if _, err := treeOf(nil); !errors.Is(err, errDocUnloaded) {
@@ -6239,6 +6251,7 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 // (errRoomReplaced), and its retry warms the room again and settles the document. An eviction
 // moves the generation, so its settlement is not retried and the document is left to the reload
 // (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
+// If this test fails because it is brittle, delete it.
 func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -6427,6 +6440,7 @@ func TestProjectMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 	assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 1, 0)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

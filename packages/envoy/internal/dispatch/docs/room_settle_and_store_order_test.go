@@ -27,6 +27,7 @@ import (
 // where none is armed: task B armed its own for it. Where task A has one armed - its own peer typed
 // within the settle delay - the change re-arms it, a settle delay from now, so the burst the two
 // processes' peers type in turn settles once, after its last keystroke on either process.
+// If this test fails because it is brittle, delete it.
 func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

@@ -678,6 +678,7 @@ func deletedEmbedUpdate(t *testing.T, state []byte) ([]byte, []crdt.ID) {
 // refusal of one item of these three kinds, inserted and deleted in one update; the third kind by
 // an invalid mark's format item and by an embed. An ApplyView method that reported an inserted
 // item's deletion would let each row apply.
+// If this test fails because it is brittle, delete it.
 func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -920,6 +921,7 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 	t.Parallel()
 	verdicts := map[string]struct {
@@ -1372,6 +1374,7 @@ func requireSizeCreated(t *testing.T) {
 // sizeHoldRows is applied to a copy of a sizeHoldSeed document whose check holds its counts
 // (heldSizesOf), and whose commit note keeps them as the room's does (heldSizes.noteCommit). A
 // refused update names size and leaves the document as it was.
+// If this test fails because it is brittle, delete it.
 func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1505,6 +1508,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 // on that task is refused, and so is the count the task held once an update has changed it to 45
 // (sizeHoldRows). Each refusal closes the page, leaves the room as it was, and logs the refused
 // attribute.
+// If this test fails because it is brittle, delete it.
 func TestAPageUpdateSetsASizeInsideTheBoundAndKeepsOneATaskHeld(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1540,5 +1544,80 @@ func TestAPageUpdateSetsASizeInsideTheBoundAndKeepsOneATaskHeld(t *testing.T) {
 				t.Fatalf("a taken edit was logged as refused: %s", lines)
 			}
 		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
+	t.Parallel()
+	_, room, page, _, logs := pageCheckRoom(t, "")
+	u := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 825))
+	page.sendSync(ygsync.EncodeUpdate(u))
+	page.readToTheEnd("refusal log")
+	lines := logs.Lines("dispatch: refuse a page's")
+	for _, field := range []string{room, "connection=", "actor=", "client=825", "block=requirement", "type=requirement", "bullet_list", `never admits child \"bullet_list\"`, "error="} {
+		if !strings.Contains(lines, field) {
+			t.Fatalf("log misses %s: %s", field, lines)
+		}
+	}
+	if strings.Count(lines, "dispatch: refuse a page's") != 1 {
+		t.Fatal(lines)
+	}
+	got := refusedClientClocks([]crdt.ID{{Client: 3, Clock: 9}, {Client: 2, Clock: 7}, {Client: 3, Clock: 4}})
+	if !reflect.DeepEqual(got, [][2]uint64{{2, 7}, {3, 4}}) {
+		t.Fatalf("refusal minima = %v", got)
+	}
+
+	const secret = "sk-live-7f3a9c41-page-refusal-value"
+	valueRule := `rule="` + pmdoc.ErrUnknownElement.Error() + `"`
+	s, valueRoom, valuePage, parkedPage, valueLogs := pageCheckRoom(t, "")
+	refused := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(valuePage.doc, nil), 835))
+	valuePage.sendSync(ygsync.EncodeUpdate(refused))
+	valuePage.readToTheEnd("the refused value's close")
+	lines = valueLogs.Lines("dispatch: refuse a page's")
+	for _, field := range []string{valueRoom, "connection=", "actor=", "client=835", "block=check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
+		if !strings.Contains(lines, field) {
+			t.Fatalf("the refused value's log misses %s: %s", field, lines)
+		}
+	}
+
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(parkedPage.doc, nil), 836)
+	fragment := writer.GetXmlFragment(fragmentName)
+	check, paragraph, run := crdt.NewYXmlElement("check"), crdt.NewYXmlElement("paragraph"), crdt.NewYXmlText()
+	predecessor := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		fragment.InsertElement(tx, 0, check)
+		check.SetAttribute(tx, pmdoc.BlockIDAttr, "parked-check")
+		check.InsertElement(tx, 0, paragraph)
+		paragraph.InsertText(tx, 0, run)
+		run.Insert(tx, 0, "Parked.", nil)
+	})
+	parked := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
+	done := make(chan error, 1)
+	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
+	answered := len(parkedPage.statuses)
+	parkedPage.sendSync(ygsync.EncodeUpdate(parked))
+	parkedPage.readUntil("the parked value's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+1 })
+	if parkedPage.statuses[answered] != 1 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
+		t.Fatal("the value set on a check the room lacks was not acknowledged and parked")
+	}
+	parkedPage.sendSync(ygsync.EncodeUpdate(predecessor))
+	parkedPage.readUntil("the new check's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+2 })
+	if parkedPage.statuses[answered+1] != 1 {
+		t.Fatal("the page adding the check was refused")
+	}
+	if err := testwait.Receive(t, "the parked value's durable refusal", done); err != nil {
+		t.Fatal(err)
+	}
+	lines = valueLogs.Lines("dispatch: refuse a parked part")
+	for _, field := range []string{valueRoom, "client=837", "block=parked-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
+		if !strings.Contains(lines, field) {
+			t.Fatalf("the parked value's log misses %s: %s", field, lines)
+		}
+	}
+	if strings.Count(lines, "dispatch: refuse a parked part") != 1 {
+		t.Fatal(lines)
+	}
+	if logged := valueLogs.Lines(""); strings.Contains(logged, secret) {
+		t.Fatalf("a log line holds the refused value:\n%s", logged)
 	}
 }

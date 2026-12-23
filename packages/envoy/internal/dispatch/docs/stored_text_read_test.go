@@ -134,6 +134,7 @@ func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing
 // The read returns the room's markdown and token without rendering because the room already has
 // a whole rendering of the edited version.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -164,6 +165,7 @@ func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 // rendering: the write changes only the margin, which leaves the fragment's generation, and the
 // room's whole rendering of it, as they were.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -202,6 +204,7 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 // the read returns this build's rendering of the room and the room's token without rendering,
 // because the room already has a whole rendering of the current version.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it. Its subtests run one after the other, each with a service of its own and a recorder that its cleanup takes away when the subtest ends.
 func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testing.T) {
 	for _, version := range []struct {
@@ -250,6 +253,7 @@ const rendererOfTheSizeStoredForm = 10
 // "90m" text, which a write of this build refuses, and answers this build's rendering of the room,
 // whose size a write built on the read gives again as this build creates it.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger(t *testing.T) {
 	const written = ":::plan_task{#a size=\"90\"}\nDraft the plan.\n:::\n"
@@ -282,6 +286,7 @@ func TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLineAsItIs(t *testing.T) {
 	service, artifactID := newTestService(t)

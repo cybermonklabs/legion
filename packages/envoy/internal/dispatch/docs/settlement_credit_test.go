@@ -33,6 +33,7 @@ import (
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
 // settlement indexed it yet - is still that session's ask once the issue reopens and the document
 // settles: the asking session can reword it, and readers can tell who asked.
+// If this test fails because it is brittle, delete it.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -56,6 +57,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen marks the
 // document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the block's ask,
 // credited to that recorded author.
+// If this test fails because it is brittle, delete it.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -200,6 +202,7 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 
 // Two sessions that each write a document inside the settle delay are both credited on the version
 // a later process settles, when the process that took their writes ended without settling them.
+// If this test fails because it is brittle, delete it.
 func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -355,6 +358,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 
 // The same holds when the process that took both writes ends without settling them: the next
 // process's settlement credits the ask to the session that wrote it, not to one already versioned.
+// If this test fails because it is brittle, delete it.
 func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

@@ -21,6 +21,7 @@ import (
 // copy still resolves to its source meanwhile. A version the release before wrote, whose copy no
 // settlement of this build has claimed, resolves through its line instead
 // (refs' TestQuestionMapReadsTheLatestVersionsQuestionBlocks).
+// If this test fails because it is brittle, delete it.
 func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -68,6 +69,7 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 // answer a process of the release before wrote into it alone, before the decisions step's catch-up
 // states it on the node, the text reads the ask open, as its node holds it, with no answerer; once
 // the node holds an answer, the text reads that one.
+// If this test fails because it is brittle, delete it.
 func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

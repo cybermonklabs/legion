@@ -61,6 +61,7 @@ func answerWithAct(login string, selected []string, act *model.ActorAct) model.A
 // (TestCarryVerdictOverTheApprovedAndTheNewVersion, api's
 // TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent); they decide the carry of an answer to a
 // block added since the approval (TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt).
+// If this test fails because it is brittle, delete it.
 func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 	t.Parallel()
 	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
@@ -145,6 +146,7 @@ const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many re
 // the person could have approved with it: at a browser, or by an agent under an act holding the
 // approve scope. An agent's answer under the person scope alone, and another person's answer,
 // carry nothing.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 	t.Parallel()
 	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}

@@ -376,6 +376,7 @@ func TestACompactionReadsTheCursorASettlementMovedInsideIt(t *testing.T) {
 
 // Rows that do not fold are left as stored and logged once. A second compaction of the same rows
 // skips them without folding again or logging, and a compaction after they changed folds again.
+// If this test fails because it is brittle, delete it.
 func TestACompactionSkipsAnUnfoldableLogUntilItChanges(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -501,6 +502,7 @@ func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 // A compaction takes every connection it uses from the compaction pool: none of the shared or the
 // document-rooms pool is in use while it is inside its fold, and neither pool hands out a
 // connection across the whole compaction, its write included.
+// If this test fails because it is brittle, delete it.
 func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)

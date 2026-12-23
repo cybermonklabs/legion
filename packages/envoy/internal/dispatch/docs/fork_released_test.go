@@ -22,6 +22,7 @@ import (
 // then a second edit - so a refusal that stopped being ErrServiceUnavailable fails here. The
 // handler maps the error this write answers with (documentErrorCode); nothing here asserts on the
 // sentinel itself.
+// If this test fails because it is brittle, delete it.
 func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

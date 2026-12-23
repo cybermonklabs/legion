@@ -32,6 +32,7 @@ func (opaqueContext) Value(any) any { return nil }
 // a close. A header still split at the end and any later continuation are undecided frames and
 // are dropped whole. Every write is acknowledged in full. Own-context revocation and cancellation
 // through an opaque request context obey the same rule; without an end every byte goes through.
+// If this test fails because it is brittle, delete it.
 func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testing.T) {
 	t.Parallel()
 	first, err := os.ReadFile("testdata/socket-end-gorilla-first.bin")

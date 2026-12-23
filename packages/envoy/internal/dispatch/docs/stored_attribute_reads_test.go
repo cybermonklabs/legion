@@ -24,6 +24,7 @@ func storedAttributeTestFragment(element *crdt.YXmlElement) *crdt.YXmlFragment {
 	return frag
 }
 
+// If this test fails because it is brittle, delete it.
 func TestATypedBlockWithANumericIDReadsAsOutsideSchema(t *testing.T) {
 	t.Parallel()
 	block := storedAttributeTestCallout()

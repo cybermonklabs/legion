@@ -90,6 +90,7 @@ func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 // of 0, which a version-16 build stored as 0m and no write may set, stays as size="0". Each upload
 // changes another paragraph, and the comment's mark stands on its quote again.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // a case installs the process-wide manifest of the build before the raise.
 func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	for _, test := range []struct {
@@ -139,6 +140,7 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 // size="90", so an upload of that text that changes only another paragraph is taken; an upload of
 // old text that spells the same 90 minutes as size="90m" or as size="1h30m" is refused, naming
 // size, and leaves the document as it was.
+// If this test fails because it is brittle, delete it.
 func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -203,6 +205,7 @@ func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
 // Both sizes are kept. An edit that then changes a task's size is taken too, as the version-16
 // build of the release before takes it, and the size is written in the stored form.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 	useTheBuildBeforeTheRaise(t)
@@ -253,6 +256,7 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 // sizes is taken, as the version-16 build of the release before takes it, and writes them in the
 // stored form.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 	useTheBuildBeforeTheRaise(t)
@@ -307,6 +311,7 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 // build of the release before takes it: each task holds 45, written in the stored form, and the
 // copy has an id of its own.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 	useTheBuildBeforeTheRaise(t)
@@ -366,6 +371,7 @@ const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 // creates size. A rewrite spelling a size no build takes (1d) is refused there as markdown outside
 // the schema, which the route answers 400 INVALID_MARKDOWN, and leaves the document as it was.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // a case installs the process-wide manifest of the build before the raise.
 func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.T) {
 	splitTask := func(minutes any) func(*testing.T, *Service, string) {

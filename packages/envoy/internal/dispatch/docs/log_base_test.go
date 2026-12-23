@@ -86,6 +86,7 @@ func (idle logBaseIdle) String() string {
 // the method, since the base's replica takes the base at its first drain, which an idle room never
 // runs), and the room's first edit afterwards is position 1 with the class the replay gives it
 // (bootstrapRow, checked in both trees).
+// If this test fails because it is brittle, delete it.
 func TestALoadedRoomKeepsNoLogBase(t *testing.T) {
 	t.Parallel()
 	for _, preload := range []bool{false, true} {

@@ -332,6 +332,7 @@ func latestVersionNumber(t *testing.T, service *Service, artifactID string) int 
 // write. That slot is released every time: one nothing finishes or discards holds the room's
 // persistence worker at the next update it is handed, and every later update of the room with it
 // (LEGION-479).
+// If this test fails because it is brittle, delete it.
 func TestSettlementReleasesTheSlotOfAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -424,6 +425,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 // block while another build serves - writes two updates into the room, and the room's persistence
 // worker is handed each on its own. Both are held from it and released once each reaches it
 // (LEGION-479).
+// If this test fails because it is brittle, delete it.
 func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

@@ -500,6 +500,7 @@ func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
 // admitting. The first pass once that process joins closes the two and counts 2; the second
 // finds the two revoked and the third admitted, closes nothing and counts 0; and the third's
 // socket is writable throughout.
+// If this test fails because it is brittle, delete it.
 func TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1110,6 +1111,7 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 // revoked socket is still open and its token still unanswered, and the reconnect - read-only now,
 // since the fleet no longer admits the page - is admitted and answered read-only, while the
 // revoked socket's late token is answered read-only too.
+// If this test fails because it is brittle, delete it.
 func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 	t.Parallel()
 	const room, token = "room", "2"

@@ -97,6 +97,7 @@ func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 
 // A repair holds the exact document Server.Apply found. Once its room has retired that document,
 // holdOpen refuses and releases the gate it acquired for the check.
+// If this test fails because it is brittle, delete it.
 func TestHoldOpenRefusesRoomThatNoLongerHoldsItsDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -207,6 +208,7 @@ func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

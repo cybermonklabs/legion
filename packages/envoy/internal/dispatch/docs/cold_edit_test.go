@@ -21,6 +21,7 @@ import (
 // Its publish loads none either, which would hold the document with no reader in it
 // (audit finding 11): the write keeps no fork, its verdict on what it inserted is judged on the
 // store (nothing was lost), and the next read loads the room from the store, holding the write.
+// If this test fails because it is brittle, delete it.
 func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -85,6 +86,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 // loads is retired as that settlement ends (retireSettlementRoom). The test's rooms are held
 // resident (holdRoomsResident), so its result does not depend on how long the machine takes to
 // settle.
+// If this test fails because it is brittle, delete it.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

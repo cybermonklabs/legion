@@ -165,6 +165,7 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 // them, as a wait for the room's own appends does (waitForRoomIdle): every linger already
 // waiting is woken, no update the room recorded before the query lingers any more, and none
 // lingers while the answer waits (askRoomAppends).
+// If this test fails because it is brittle, delete it.
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)

@@ -367,6 +367,7 @@ func TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart(t *testing.T) {
 
 // A room whose settlement wrote no version is released once it idles out, like any other: the
 // state holds nothing the durable record does not (LEGION-513).
+// If this test fails because it is brittle, delete it.
 func TestARoomWhoseSettlementWroteNoVersionIsReleasedWhenIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
@@ -627,6 +628,7 @@ func heldEntries(hold *roomHold) int {
 // So the statement's builder refuses an author named twice at one writing update before any SQL
 // is sent, and its refusal leaves out the author's id, which can be a person's login. The upsert
 // then writes nothing. The same author at two updates is two rows and is written.
+// If this test fails because it is brittle, delete it.
 func TestUpsertPendingAuthorsRefusesAnAuthorNamedTwiceAtOneUpdate(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

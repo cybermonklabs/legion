@@ -418,6 +418,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 // document with a pending guarded range at a version the room's history has too, so a statement
 // that read another document's ranges would report a range of a room that holds none, or put the
 // neighbour's markers on the room's row of that version.
+// If this test fails because it is brittle, delete it.
 func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

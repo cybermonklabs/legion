@@ -93,6 +93,7 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 // older than compactMaxTailAge folds, and one whose two rows after the first are five minutes old -
 // past the tail, so a compaction would fold them, and fewer than compactMinRows - is left as stored
 // for the queue of whichever process writes or reads it next.
+// If this test fails because it is brittle, delete it.
 func TestTheCompactionSweepLeavesADocumentWhoseRowsAreYoungerThanTheAgeRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

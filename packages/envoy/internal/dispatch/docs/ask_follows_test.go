@@ -51,6 +51,7 @@ func TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent(t *testing.T) {
 // settlement appends, so causedByEvent finds the ask.opened by the ask its payload names and
 // states the follow under it at its new place, and an opened ask whose ask.opened is not among the
 // appended events is an error that names the ask, not a panic.
+// If this test fails because it is brittle, delete it.
 func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)

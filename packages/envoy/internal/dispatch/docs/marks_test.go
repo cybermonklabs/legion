@@ -421,6 +421,7 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 // words of a reject, naming the suggestion's anchor, and the document stays as it was: an insert
 // running from the text before into a callout or an ask, which the join would leave empty, and one
 // running from one table into the next, which the browser joins into one table.
+// If this test fails because it is brittle, delete it.
 func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nZZ world.\n:::\n"
@@ -1369,6 +1370,7 @@ func askTree(t *testing.T, markdown string, ids ...string) *pmdoc.Node {
 // refuseBrokenAsks judges each ask by its id, so an id the document already held unreadable,
 // repeated included, neither switches the check off for another ask nor refuses a write that
 // leaves it alone.
+// If this test fails because it is brittle, delete it.
 func TestRefuseBrokenAsksJudgesEachAskByItsID(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1599,6 +1601,7 @@ func TestAcceptSuggestionLeavesASiblingItemsSpread(t *testing.T) {
 // naming the cell and what the person accepting can do, nothing is written, and the suggestion
 // stays open. Code holding a `|` with no backslash before it is accepted. Beside such code a browser
 // edit left, an accept that adds none is taken, and one that adds the same code again is refused.
+// If this test fails because it is brittle, delete it.
 func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

@@ -292,6 +292,7 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 // a load the failed room refuses failed nothing itself (onLoadDocument). Each row fails a
 // document's room of its own with a cause that quotes the marker: one the classifier cannot
 // identify, a known server fault, a recovered panic, a database answer and a document refusal.
+// If this test fails because it is brittle, delete it.
 func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 	t.Parallel()
 	const marker = "synthetic-document-text synthetic-credential-token-5f2a"

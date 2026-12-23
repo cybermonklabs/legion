@@ -144,6 +144,7 @@ func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *te
 // B-tree key holds - settles as any other: its ask opens under that id, an edit of its question
 // reaches the row, and a second document of the issue holding a copy of the block shows that ask
 // and opens none. No settlement fails on an index key past its limit (SQLSTATE 54000).
+// If this test fails because it is brittle, delete it.
 func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)

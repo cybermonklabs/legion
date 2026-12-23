@@ -21,6 +21,7 @@ import (
 // question unchanged, so the edit writes nothing and the question keeps its block ids, and the
 // anchors in it (INFRA-4345 R4, from dispatch://INFRA-2374: the option was refused as a rewrite
 // of a line holding markup, and the question stored each backtick escaped).
+// If this test fails because it is brittle, delete it.
 func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	t.Parallel()
 	const switchLine = "Switch only: `coqc` and `rocqchk` take a switch"
@@ -147,6 +148,7 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 //     moves the whole option list under one of its options; an option moved among the direct options
 //     stands, and so does a sub-item promoted to one.
 //
+// If this test fails because it is brittle, delete it.
 //nolint:paralleltest // installs pmdoc's process-wide block schema. Both manifests are built from the shipped one before either is installed.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	pollWaits := pmdoctest.WaitingCopySchema("poll")
@@ -311,6 +313,7 @@ func typedBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
 // R4, dispatch://INFRA-2374), takes an edit that sends those parts back as the row reads them or as
 // their stored line; a stored line holding bold, an escape or a link, sent back as stored, is that
 // option unchanged. Each edit keeps the line the document held, and an option it adds is added.
+// If this test fails because it is brittle, delete it.
 func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	const legacy = ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +

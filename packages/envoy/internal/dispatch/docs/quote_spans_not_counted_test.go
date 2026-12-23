@@ -74,6 +74,7 @@ func TestAQuoteWithOneMatchInsideABlockAppliesWhateverSpansItAlsoHas(t *testing.
 
 // A quote whose only matches run across blocks is refused as spanning blocks: at
 // version 51 neither `v46). The` nor `v46). The errors` is inside one block.
+// If this test fails because it is brittle, delete it.
 func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(planAtVersion51)
@@ -105,6 +106,7 @@ func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 // inside three blocks of each version; `v46). The` with a second paragraph holding it is inside
 // two, besides the list's join; and an occurrence counts the matches inside blocks, so the
 // paragraph's match is occurrence 0 and there is no occurrence 1.
+// If this test fails because it is brittle, delete it.
 func TestAQuoteWithSeveralMatchesInsideBlocksNamesThoseAlone(t *testing.T) {
 	t.Parallel()
 	twoInside := planAtVersion50 + "\nAgain the gate holds (the gate on v46). The end.\n"

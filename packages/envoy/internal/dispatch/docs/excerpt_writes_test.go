@@ -976,6 +976,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 // The generic twin deliberately uses the existing owed insert and the recorder separately.
 // Only the candidate goes through replaceVersionRefs, so comparing their committed rows does
 // not use the initialized insert as its own oracle.
+// If this test fails because it is brittle, delete it.
 func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

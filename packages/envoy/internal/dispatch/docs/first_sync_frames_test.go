@@ -124,6 +124,7 @@ var pastedItem = strings.Repeat("prose a browser pasted as one item of text. ", 
 // here is what a room of people leaves - several browsers writing in turn, each against what the
 // others have already written - and holds one pasted item longer than the cap, which no V1 update
 // can carry whole and the cut has to cut inside (crdt.SplitUpdateV1, cuttableContent).
+// If this test fails because it is brittle, delete it.
 func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

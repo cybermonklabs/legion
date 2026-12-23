@@ -115,6 +115,7 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 // A document opened and left without an edit never armed a settlement, so its state holds no
 // timer, and it goes with its room even while another document's settlement timer sits between its
 // registration and its attachment, which the register holds as a nil entry.
+// If this test fails because it is brittle, delete it.
 func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 	t.Parallel()
 	service, _ := newRoomReleaseService(t)
@@ -166,6 +167,7 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 // A state forgotten between a lookup finding it and the lookup taking its lock is never the one the
 // lookup hands out, so the write the lookup was for lands on the document's current state: here a
 // seed's author, which the document's settlement attributes its ask blocks to.
+// If this test fails because it is brittle, delete it.
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)
