@@ -1009,6 +1009,27 @@ def Rules.afterWorkerClock (rules : Rules) (next : TimedFleet.State)
     else next
   | _ => next
 
+/-- The failure mutant still takes the lawful event. Only its configured
+child-failure enqueue effect is suppressed, after validating the move. -/
+def Rules.dropsChildFailure (rules : Rules) (s : State) (label : Event) : Bool :=
+  decide (rules.parent = .dropsChildFailureDuty) && s.native.limits.isSome &&
+    label.capturedFleet.any ParentCapacityControls.childFailureEnqueue
+
+def Rules.parentEffect (rules : Rules) (s : State) (label : Event) (after : State) : State :=
+  if rules.dropsChildFailure s label then s else after
+
+@[simp] theorem Rules.parentEffectUnconfigured (rules : Rules) (s : State) (label : Event) (after : State)
+    (unconfigured : s.native.limits = none) : rules.parentEffect s label after = after := by
+  simp [Rules.parentEffect, Rules.dropsChildFailure, unconfigured]
+
+private theorem parentEffectField {α : Type} {rules : Rules} {s after : State} {e : Event}
+    (field : State → α) (ordinary : field after = field s) :
+    field (rules.parentEffect s e after) = field s := by
+  unfold Rules.parentEffect
+  split
+  · rfl
+  · exact ordinary
+
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
   | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
       (keepsMode : s.keepsModeAt (.fleet e) t) (untracked : s.gap = none)
@@ -1016,7 +1037,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (parent : rules.parent.keeps e := by exact Or.inl rfl)
       (native : rules.permitsNativeFleet s e t := by trivial)
       (drain : rules.permitsDrainFleet s e t := by trivial) :
-      Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+      Step rules s p (.fleet e)
+        (rules.parentEffect s (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t })
   | merge (s : State) {p e t} (move : OpaqueMerge.Step rules.merge s.merge p e t) :
       Step rules s p (.merge e) { s with merge := t }
   | mode (s : State) {p e t issue} (move : OpaqueModeDrain.Step rules.mode s.mode p e t)
@@ -1036,17 +1058,19 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (parent : rules.parent.keeps e := by exact Or.inl rfl)
       (native : rules.permitsNativeFleet s e t := by trivial)
       (drain : rules.permitsDrainFleet s e t := by trivial) :
-      Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+      Step rules s p (.fleet e)
+        (rules.parentEffect s (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t })
   | gap (s : State) {p e t cursor} (tracked : s.gap = some cursor)
       (move : GapControls.Step rules.gap (cursor.withFleet s.fleet) p e t)
       (keepsMode : s.keepsModeAt (.gap e) t.fleet)
       (parent : match e with | .fleet action => rules.parent.keeps action | _ => True)
       (native : rules.permitsNativeGap s e t.fleet := by trivial)
       (drain : rules.permitsDrainGap s e t.fleet := by trivial) :
-      Step rules s p (.gap e) { s with
+      Step rules s p (.gap e) (rules.parentEffect s (.gap e) {
+        s with
         fleet := t.fleet
         gap := some t.cursor
-        native := s.native.captureGap s.fleet e t.fleet }
+        native := s.native.captureGap s.fleet e t.fleet })
   | request (s : State) {p e cursor next} (tracked : s.request = some cursor)
       (move : RequestTransport.Step rules.request s.fleet cursor p e next) :
       Step rules s p (.request e) { s with request := some next }
@@ -1055,7 +1079,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (permits : rules.permitsFleetEvent s e)
       (native : rules.permitsNativeFleet s e t := by trivial)
       (drain : rules.permitsDrainFleet s e t := by trivial) :
-      Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+      Step rules s p (.fleet e)
+        (rules.parentEffect s (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t })
   | ingress (s : State) (event : Ingress) (unbuffered : s.native.pendingInput = none := by rfl) :
       Step rules s .daemon (.ingress event) { s with native := s.native.ingest s.fleet.now event }
   | acceptReady (s : State) (id : SessionId) (ticket : StartClock) (next : World)
@@ -1290,6 +1315,25 @@ theorem Step.replacementKeepsNativeOwnership {s t : State} {p id attempt}
 
 #print axioms Step.replacementKeepsNativeOwnership
 
+theorem Step.droppedChildFailureStutters {rules : Rules} {s t : State} {p : Part} {key : ParentDutyKey}
+    (fault : rules.parent = .dropsChildFailureDuty) (cause : key.cause = .childArchitectFailed)
+    (configured : s.native.limits.isSome = true)
+    (step : Step rules s p (.fleet (ParentCapacityControls.enqueueEvent key)) t) : t = s := by
+  cases step <;>
+    simp [Rules.parentEffect, Rules.dropsChildFailure, fault, configured, Event.capturedFleet,
+      ParentCapacityControls.enqueueEvent, ParentCapacityControls.childFailureEnqueue, cause]
+
+theorem Step.droppedTrackedChildFailureStutters {rules : Rules} {s t : State} {p : Part} {key : ParentDutyKey}
+    (fault : rules.parent = .dropsChildFailureDuty) (cause : key.cause = .childArchitectFailed)
+    (configured : s.native.limits.isSome = true)
+    (step : Step rules s p (.gap (.fleet (ParentCapacityControls.enqueueEvent key))) t) : t = s := by
+  cases step
+  simp [Rules.parentEffect, Rules.dropsChildFailure, fault, configured, Event.capturedFleet,
+    ParentCapacityControls.enqueueEvent, ParentCapacityControls.childFailureEnqueue, cause]
+
+#print axioms Step.droppedChildFailureStutters
+#print axioms Step.droppedTrackedChildFailureStutters
+
 theorem Step.retireOlderEffect {rules : Rules} {s t : State} {p id}
     (step : Step rules s p (.retireOlder id) t) :
     p = .daemon ∧ ∃ attempt row, s.fleet.fleet.engine.world.daemon.attempts id = some attempt ∧
@@ -1368,6 +1412,54 @@ theorem Step.drainEffect {rules : Rules} {s t : State} {p event}
   cases step
   assumption
 
+private theorem unchangedEnqueueCapture (s : State) (key : ParentDutyKey)
+    (mode : OpaqueModeDrain.Variant) :
+    let e := ParentCapacityControls.enqueueEvent key
+    s.native.drain.permitsFleet s.fleet e s.fleet mode ∧
+      s.native.drain = s.native.drain.afterFleet s.fleet e s.fleet ∧
+      s.native.duties = s.native.duties.captureFleet s.fleet s.fleet e := by
+  let e := ParentCapacityControls.enqueueEvent key
+  have noQueue (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureQueue s.native.drain s.fleet s.fleet e i a = none := by
+    obtain ⟨kind, id⟩ := a
+    cases kind <;> rfl
+  have noCommit (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureCommit s.fleet s.fleet e i a = false := by
+    obtain ⟨kind, id⟩ := a
+    cases kind <;> rfl
+  refine ⟨⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩, ?_, rfl⟩
+  · intro i a _ written
+    rw [noQueue] at written
+    cases written
+  · intro i a written
+    rw [noCommit] at written
+    cases written
+  · have frame (event : TimedFleet.Event)
+        (q : ∀ i a, NativeDrain.captureQueue s.native.drain s.fleet s.fleet event i a = none)
+        (c : ∀ i a, NativeDrain.captureCommit s.fleet s.fleet event i a = false) :
+        s.native.drain.afterFleet s.fleet event s.fleet = s.native.drain := by
+      simp [NativeDrain.State.afterFleet, q, c]
+    exact (frame e noQueue noCommit).symm
+
+private theorem parentEffectCapture {rules : Rules} {s after : State} {label : Event} {e : TimedFleet.Event}
+    (captured : label.capturedFleet = some e)
+    (ordinary : s.native.drain.permitsFleet s.fleet e after.fleet rules.mode ∧
+      after.native.drain = s.native.drain.afterFleet s.fleet e after.fleet ∧
+      after.native.duties = s.native.duties.captureFleet s.fleet after.fleet e) :
+    let t := rules.parentEffect s label after
+    s.native.drain.permitsFleet s.fleet e t.fleet rules.mode ∧
+      t.native.drain = s.native.drain.afterFleet s.fleet e t.fleet ∧
+      t.native.duties = s.native.duties.captureFleet s.fleet t.fleet e := by
+  by_cases dropped : rules.dropsChildFailure s label = true
+  · have selected : ParentCapacityControls.childFailureEnqueue e = true := by
+      unfold Rules.dropsChildFailure at dropped
+      rw [captured] at dropped
+      simp only [Bool.and_eq_true, Option.any_some] at dropped
+      first | exact dropped.2 | exact dropped.2.2
+    obtain ⟨key, rfl, _⟩ := ParentCapacityControls.childFailureEnqueueIdentifies selected
+    simpa only [Rules.parentEffect, dropped, ite_true] using unchangedEnqueueCapture s key rules.mode
+  · simpa only [Rules.parentEffect, ite_eq_right dropped] using ordinary
+
 theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
     (step : Step rules s p event t) (configured : s.native.limits.isSome = true)
     (captured : event.capturedFleet = some e) :
@@ -1378,6 +1470,7 @@ theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
   case gap =>
     cases ‹GapControls.Event› <;> simp at captured
     subst e
+    apply parentEffectCapture (captured := rfl)
     cases chosen : s.native.limits with
     | none => simp [chosen] at configured
     | some limits =>
@@ -1387,6 +1480,7 @@ theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
         by simp [NativeState.captureGap, NativeState.captureFleet, chosen]⟩
   all_goals
     subst e
+    try apply parentEffectCapture (captured := rfl)
     cases chosen : s.native.limits with
     | none => simp [chosen] at configured
     | some limits =>
@@ -1485,6 +1579,8 @@ theorem Step.keepsLimits {rules : Rules} {s t : State} {p e} (move : Step rules 
     t.native.limits = s.native.limits := by
   cases move <;> first
   | rfl
+  | exact parentEffectField (fun s => s.native.limits) rfl
+  | exact parentEffectField (fun s => s.native.limits) (NativeState.captureGapKeepsLimits _ _ _ _)
   | exact NativeState.ingestKeepsLimits _ _ _
   | exact NativeState.captureGapKeepsLimits _ _ _ _
   | unfold NativeState.recordReleaseEnd; split <;> rfl
@@ -1521,6 +1617,15 @@ theorem daemonFleetDecisionIgnoresGit {s t : State} {e : TimedFleet.Event}
   | parent move mode gap _ native drain =>
     exact .parent _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) native drain
 
+private theorem parentEffectModeAttachment {rules : Rules} {s after : State} {event : Event}
+    (ordinary : after.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → after.keepsMode after.fleet)) :
+    let t := rules.parentEffect s event after
+    t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
+  unfold Rules.parentEffect
+  split
+  · exact ⟨rfl, id⟩
+  · exact ordinary
+
 theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {event : Event}
     (step : Step rules s p event t) :
     t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
@@ -1531,15 +1636,23 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   case retireReady => exact ⟨rfl, id⟩
   case dutyDrain => exact ⟨rfl, id⟩
   case discardDutyInput => exact ⟨rfl, id⟩
-  · expose_names
+  case fleet =>
+    apply parentEffectModeAttachment
+    expose_names
     exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
+  case admission =>
+    apply parentEffectModeAttachment
+    exact ⟨rfl, fun _ => by assumption⟩
+  case gap =>
+    apply parentEffectModeAttachment
+    expose_names
+    exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
+  case parent =>
+    apply parentEffectModeAttachment
+    exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ issue tracked => keepsReflectedMode s _ _ (by assumption) (by assumption) issue tracked⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
-  · expose_names
-    exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
   · exact ⟨rfl, id⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
@@ -1610,8 +1723,10 @@ theorem fleetTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
-    exact .next ih (.fleet _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
+    have lifted := Step.fleet (rules := rules) ⟨_, merge, mode, none, none, none, {}⟩ move
+      (by intro _ impossible; cases impossible) rfl
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge)
+    exact .next ih (by simpa using lifted)
 
 theorem admissionTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (AdmissionControls.MoveWith rules.admission) a b)
@@ -1623,8 +1738,10 @@ theorem admissionTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
-    exact .next ih (.admission _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
+    have lifted := Step.admission (rules := rules) ⟨_, merge, mode, none, none, none, {}⟩ move
+      (by intro _ impossible; cases impossible) rfl
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge)
+    exact .next ih (by simpa using lifted)
 
 def attachGap (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (gap : GapControls.State) : State :=
   ⟨gap.fleet, merge, mode, none, some gap.cursor, none, {}⟩
@@ -1633,10 +1750,11 @@ private theorem gapStepEmbeds {rules : Rules} {a b : GapControls.State} {p : Par
     (step : GapControls.Step rules.gap a p e b) (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (parent : rules.parent = .original := by rfl) :
     Step rules (attachGap merge mode a) p (.gap e) (attachGap merge mode b) := by
-  exact .gap (attachGap merge mode a) rfl
+  have lifted := Step.gap (rules := rules) (attachGap merge mode a) rfl
     (by simpa only [attachGap, GapControls.Cursor.roundTrip] using step)
     (by intro _ impossible; cases impossible)
     (by cases e <;> first | exact Or.inl parent | trivial)
+  simpa [attachGap, NativeState.captureGap] using lifted
 
 theorem gapTraceEmbeds {rules : Rules} {a b : GapControls.State}
     (trace : GapControls.Path rules.gap a b) (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
@@ -1680,14 +1798,8 @@ theorem mergeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b
   | initial => exact .initial
   | next _ move ih =>
     cases move
-    · exact ih
-    · exact .next ih (by assumption)
-    · exact ih
-    · exact ih
-    · exact ih
-    · exact ih
-    · exact ih
-    · exact ih
+    case merge => exact .next ih (by assumption)
+    all_goals try rw [parentEffectField State.merge rfl]
     all_goals exact ih
 
 theorem modeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b) :
@@ -1696,14 +1808,8 @@ theorem modeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b)
   | initial => exact .initial
   | next _ move ih =>
     cases move
-    · exact ih
-    · exact ih
-    · exact .next ih (by assumption)
-    · exact ih
-    · exact ih
-    · exact ih
-    · exact ih
-    · exact ih
+    case mode => exact .next ih (by assumption)
+    all_goals try rw [parentEffectField State.mode rfl]
     all_goals exact ih
 
 theorem protectedMergeSafe {a b : State} {base : OpaqueMerge.Base} {policy : OpaqueMerge.Policy}
@@ -1745,8 +1851,11 @@ def embedFleetRun {rules : Rules} (run : Audit.Run rules.fleet) (merge : OpaqueM
   state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
   owner := run.owner
   event n := .fleet (run.event n)
-  valid n := .fleet _ (run.valid n) (by intro _ impossible; cases impossible) rfl
-    (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge)
+  valid n := by
+    have lifted := Step.fleet (rules := rules) ⟨run.state n, merge, mode, none, none, none, {}⟩ (run.valid n)
+      (by intro _ impossible; cases impossible) rfl (originalPermitsFleetEvent clean _ _) (Or.inl parent)
+      (unconfiguredNativeFleet rfl noRenudge)
+    simpa using lifted
 
 def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (parent : rules.parent = .original := by rfl) : Run rules where
@@ -1759,9 +1868,10 @@ private theorem parentCapacityStep {rules : Rules} {a b : TimedFleet.State} {p e
     (move : ParentCapacityControls.MoveWith rules.parent a p e b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false)
     (noRenudge : rules.fleet ≠ .renudgesAfterRetention) :
-    Step rules ⟨a, merge, mode, none, none, none, {}⟩ p (.fleet e) ⟨b, merge, mode, none, none, none, {}⟩ :=
-  .parent _ move (by intro _ impossible; cases impossible) rfl (originalPermitsFleetEvent clean _ _)
-    (unconfiguredNativeFleet rfl noRenudge)
+    Step rules ⟨a, merge, mode, none, none, none, {}⟩ p (.fleet e) ⟨b, merge, mode, none, none, none, {}⟩ := by
+  have lifted := Step.parent (rules := rules) ⟨a, merge, mode, none, none, none, {}⟩ move
+    (by intro _ impossible; cases impossible) rfl (originalPermitsFleetEvent clean _ _) (unconfiguredNativeFleet rfl noRenudge)
+  simpa using lifted
 
 theorem parentCapacityTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (ParentCapacityControls.MoveWith rules.parent) a b)

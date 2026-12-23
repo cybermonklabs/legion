@@ -28,7 +28,7 @@ namespace Engine.V7.TimedFleet.ParentCapacityControls
 open Engine.V6
 
 inductive Variant where
-  | original | dropsOverdueChildDuty | dropsRefusedParentRearm
+  | original | dropsOverdueChildDuty | dropsRefusedParentRearm | dropsChildFailureDuty
   deriving DecidableEq, Repr
 
 /-- The removed rule: the daemon opening a decision 5 obligation for an overdue
@@ -37,6 +37,11 @@ def removedRule : Event → Prop
   | .base (.engine (.enqueue key)) => key.cause = .childOverdue
   | _ => False
 
+/-- The repeated-failure notice is separate from an overdue-child notice. -/
+def childFailureEnqueue : Event → Bool
+  | .base (.engine (.enqueue key)) => decide (key.cause = .childArchitectFailed)
+  | _ => false
+
 /-- The gate a shared runner applies to native fleet steps: the mutant keeps
     every native event except the removed rule. -/
 def Variant.keeps (variant : Variant) (e : Event) : Prop :=
@@ -44,11 +49,25 @@ def Variant.keeps (variant : Variant) (e : Event) : Prop :=
     match variant, e with
     | .dropsRefusedParentRearm, .base (.engine (.rearmDuty _)) => False
     | .dropsRefusedParentRearm, _ => True
+    | .dropsChildFailureDuty, _ => True
     | _, e => ¬ removedRule e
 
 theorem originalKeeps (e : Event) : Variant.original.keeps e := Or.inl rfl
 
 abbrev enqueueEvent (key : ParentDutyKey) : Event := .base (.engine (.enqueue key))
+
+theorem childFailureEnqueueIdentifies {e : Event} (selected : childFailureEnqueue e = true) :
+    ∃ key, e = enqueueEvent key ∧ key.cause = .childArchitectFailed := by
+  cases e <;> try contradiction
+  case base action =>
+    cases action <;> try contradiction
+    case engine action =>
+      cases action <;> try contradiction
+      case enqueue key =>
+        change decide (key.cause = .childArchitectFailed) = true at selected
+        exact ⟨key, rfl, of_decide_eq_true selected⟩
+
+#print axioms childFailureEnqueueIdentifies
 
 inductive MoveWith (variant : Variant) : State → Part → Event → State → Prop where
   | native {s t p e} (move : Step s p e t) (kept : variant.keeps e) : MoveWith variant s p e t
@@ -440,16 +459,15 @@ theorem Control.breaksFairOwing {init due : State} {key : ParentDutyKey} {limit 
 private def KeptStep (s : State) (p : Part) (e : Event) (t : State) : Prop := Step s p e t ∧ ¬ removedRule e
 
 private theorem liftPath {v : Variant} {a b : State} (trace : Fleet.Path KeptStep a b)
-    (notRearmFault : v ≠ .dropsRefusedParentRearm := by decide) :
+    (supported : v = .original ∨ v = .dropsOverdueChildDuty := by decide) :
     Fleet.Path (MoveWith v) a b := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     refine .next ih (.native move.1 ?_)
-    cases v
-    · exact Or.inl rfl
-    · exact Or.inr move.2
-    · exact (notRearmFault rfl).elim
+    rcases supported with rfl | rfl
+    · exact .inl rfl
+    · exact .inr move.2
 
 private theorem reachablePath {a b : State} (start : Reachable a) (trace : Fleet.Path KeptStep a b) :
     Reachable b := by
@@ -979,9 +997,10 @@ private theorem back : Fleet.Path KeptStep moved due := by
   exact .next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next
     (.next .initial p0) p1) r) g) p2) st) se) co) de) ac) el) (tickStep eligible)) (tickStep (tick eligible))
 
-private theorem prefixPath (v : Variant) (notRearmFault : v ≠ .dropsRefusedParentRearm := by decide) :
+private theorem prefixPath (v : Variant)
+    (supported : v = .original ∨ v = .dropsOverdueChildDuty := by decide) :
     Fleet.Path (MoveWith v) init due :=
-  append (.next (liftPath front notRearmFault) (.observed directed)) (liftPath back notRearmFault)
+  append (.next (liftPath front supported) (.observed directed)) (liftPath back supported)
 
 private theorem dueSlots : due.fleet.engine.world.daemon.slots = [0] := by decide
 
