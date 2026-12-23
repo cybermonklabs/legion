@@ -19,21 +19,13 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 )
 
-// eventStoreType is the component's token, registered as a constant for the reason natsServiceType
-// gives.
 const eventStoreType = "envoy-infra:aws:EventStore"
 
-// The defaults of what the instance and its data volume are made of: a Graviton instance with 8 GiB
-// of memory, and 100 GiB of gp3, as gcp:EventStore's claim.
 const (
 	defaultEventStoreInstanceType = "m7g.large"
 	defaultEventStoreDiskSizeGb   = 100
-	// eventStoreRootGb is the instance's root volume: the AMI, Docker and the two images, which
-	// together outgrow the AMI's own 8 GiB.
-	eventStoreRootGb = 20
-	// eventStoreDataDevice is the name the data volume is attached under. A Nitro instance shows it
-	// as an NVMe device whatever this name is, so the instance finds it by its volume id.
-	eventStoreDataDevice = "/dev/sdf"
+	eventStoreRootGb              = 20
+	eventStoreDataDevice          = "/dev/sdf"
 )
 
 // EventStoreArgs are the inputs of an envoy-infra:aws:EventStore: the event store's ClickHouse and
@@ -42,65 +34,39 @@ const (
 // reader's seed. Every other input names an existing piece or sets a value; left out, the component
 // makes the piece or derives the value from its name (resolveEventStore).
 type EventStoreArgs struct {
-	// The ClickHouse server's image and the bus reader's (Redpanda Connect), each by digest, which
-	// a tag would not hold: a new instance pulls each image anew. Each must be pullable with no
-	// registry login, since the instance runs Docker with none.
 	Image       string `pulumi:"image"`
 	ReaderImage string `pulumi:"readerImage"`
 
-	// The NATS servers the reader binds ClickHouse's durables on, and the Secrets Manager secret
-	// whose whole value is the nkey seed of the hub's clickHouse user. natsSecurityGroupId, when
-	// given, is the NATS service's group: the component admits its instance there on NATS's client
-	// port, so the NATS service needs no rule naming the store, which would wait for the store.
 	NatsUrls            pulumi.StringArrayInput `pulumi:"natsUrls"`
 	NatsSeedSecretArn   pulumi.StringInput      `pulumi:"natsSeedSecretArn"`
 	NatsSecurityGroupId pulumi.StringInput      `pulumi:"natsSecurityGroupId,optional"`
 
-	// The instance's network: vpcId with subnetId names it, subnetId the instance's subnet, whose
-	// zone the data volume is made in, availabilityZone, or read through the provider when it is
-	// unset; neither, the component makes its own (newNetwork) and runs in its first private
-	// subnet. clients and ingressCidrBlocks are what its group admits on both of ClickHouse's
-	// ports, and nothing else is. Dispatch reaches the store through a Dispatch peers entry naming
-	// the store's group, which also opens Dispatch's own egress to it: a client here must allow
-	// its own egress to the store.
 	VpcId             pulumi.StringInput `pulumi:"vpcId,optional"`
 	SubnetId          pulumi.StringInput `pulumi:"subnetId,optional"`
 	AvailabilityZone  pulumi.StringInput `pulumi:"availabilityZone,optional"`
 	Clients           []TaskClientArgs   `pulumi:"clients,optional"`
 	IngressCidrBlocks []string           `pulumi:"ingressCidrBlocks,optional"`
 
-	// The instance: its type (unset: m7g.large), its AMI (unset: the latest Amazon Linux 2023 of the
-	// type's architecture, read at each preview and ignored once the instance exists), and the data
-	// volume's size in GiB. amiId is an Input, since a deployment may make the AMI in the same
-	// program, such as a copy encrypted under a key of its own. ssmSessions attaches AWS's
-	// AmazonSSMManagedInstanceCore to the instance's role, so an operator can open a shell on it
-	// through Session Manager.
 	InstanceType string             `pulumi:"instanceType,optional"`
 	AmiId        pulumi.StringInput `pulumi:"amiId,optional"`
 	DiskSizeGb   *int               `pulumi:"diskSizeGb,optional"`
 	SsmSessions  bool               `pulumi:"ssmSessions,optional"`
 
-	// What the instance's role takes, as for NatsServiceArgs: a permissions boundary, an IAM path
-	// ("/" unset) and a prefix of its physical name (unset, Pulumi names it from its logical name).
 	PermissionsBoundaryArn pulumi.StringInput `pulumi:"permissionsBoundaryArn,optional"`
 	IamPath                string             `pulumi:"iamPath,optional"`
 	NamePrefix             string             `pulumi:"namePrefix,optional"`
 
-	Region           string            `pulumi:"region,optional"`       // the containers' awslogs-region and the secrets' region; unset: the aws provider's
-	LogGroupName     string            `pulumi:"logGroupName,optional"` // unset: /ec2/<N>
+	Region           string            `pulumi:"region,optional"`
+	LogGroupName     string            `pulumi:"logGroupName,optional"`
 	LogRetentionDays *int              `pulumi:"logRetentionDays,optional"`
-	BaseTags         map[string]string `pulumi:"baseTags,optional"` // the component adds `service`
+	BaseTags         map[string]string `pulumi:"baseTags,optional"`
 }
 
 // EventStore is the event store's ClickHouse and its bus reader on one EC2 instance.
 type EventStore struct {
 	pulumi.ResourceState
-	// Where Dispatch and the readers reach ClickHouse: http://<address>:8123 and <address>:9000, the
-	// address of the store's network interface, which outlives the instance.
-	HttpUrl       pulumi.StringOutput `pulumi:"httpUrl"`
-	NativeAddress pulumi.StringOutput `pulumi:"nativeAddress"`
-	// Each login a deployment hands out: its name, its password, and the secret holding the
-	// password, which an ECS task reads as aws:Dispatch's eventStore does.
+	HttpUrl                         pulumi.StringOutput `pulumi:"httpUrl"`
+	NativeAddress                   pulumi.StringOutput `pulumi:"nativeAddress"`
 	SchemaUser                      pulumi.StringOutput `pulumi:"schemaUser"`
 	SchemaPassword                  pulumi.StringOutput `pulumi:"schemaPassword" provider:"secret"`
 	SchemaPasswordSecretArn         pulumi.StringOutput `pulumi:"schemaPasswordSecretArn"`
@@ -110,30 +76,24 @@ type EventStore struct {
 	DispatchReaderUser              pulumi.StringOutput `pulumi:"dispatchReaderUser"`
 	DispatchReaderPassword          pulumi.StringOutput `pulumi:"dispatchReaderPassword" provider:"secret"`
 	DispatchReaderPasswordSecretArn pulumi.StringOutput `pulumi:"dispatchReaderPasswordSecretArn"`
-	// What the store runs on, named or made.
-	InstanceId      pulumi.StringOutput `pulumi:"instanceId"`
-	VolumeId        pulumi.StringOutput `pulumi:"volumeId"`
-	SecurityGroupId pulumi.StringOutput `pulumi:"securityGroupId"`
-	VpcId           pulumi.StringOutput `pulumi:"vpcId"`
-	SubnetId        pulumi.StringOutput `pulumi:"subnetId"`
-	LogGroupName    pulumi.StringOutput `pulumi:"logGroupName"`
-	RoleArn         pulumi.StringOutput `pulumi:"roleArn"`
+	InstanceId                      pulumi.StringOutput `pulumi:"instanceId"`
+	VolumeId                        pulumi.StringOutput `pulumi:"volumeId"`
+	SecurityGroupId                 pulumi.StringOutput `pulumi:"securityGroupId"`
+	VpcId                           pulumi.StringOutput `pulumi:"vpcId"`
+	SubnetId                        pulumi.StringOutput `pulumi:"subnetId"`
+	LogGroupName                    pulumi.StringOutput `pulumi:"logGroupName"`
+	RoleArn                         pulumi.StringOutput `pulumi:"roleArn"`
 }
 
-// eventStoreSettings are an EventStore's inputs with each value left out replaced by its default.
 type eventStoreSettings struct {
 	instanceType, logGroupName   string
 	diskSizeGb, logRetentionDays int
 }
 
-// imageByDigest is an image reference pinned by digest.
 var imageByDigest = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
 
-// amiIdShape is an AMI's id.
 var amiIdShape = regexp.MustCompile(`^ami-([0-9a-f]{8}|[0-9a-f]{17})$`)
 
-// resolveEventStore refuses the inputs NewEventStore cannot build a working store from, each a
-// core.InputError naming its input, and returns the settings it builds from.
 func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return eventStoreSettings{}, err
@@ -160,9 +120,6 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	if args.AvailabilityZone != nil && args.SubnetId == nil {
 		return eventStoreSettings{}, core.InputErrorf("availabilityZone", "availabilityZone is the zone of subnetId, which is not given: the component's own network places its subnet itself")
 	}
-	// A task group's rules for its sources, but two: the store's group admits no VPC CIDR of its
-	// own, so a block equal to the made network's duplicates no rule; and it may name no source,
-	// for a store Dispatch reaches through its peers entry alone. Hence one subnet and the VPC flag.
 	if err := validateTaskIngress(1, nil, args.Clients, args.IngressCidrBlocks, true); err != nil {
 		return eventStoreSettings{}, err
 	}
@@ -242,8 +199,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		waits = append(waits, rule)
 	}
 
-	// The instance's address is this interface's, which outlives the instance, so httpUrl, and the
-	// Dispatch task definition that holds it, stay as they are when the instance is replaced.
 	eni, err := ec2.NewNetworkInterface(ctx, name+"-eni", &ec2.NetworkInterfaceArgs{
 		SubnetId:       subnet,
 		SecurityGroups: pulumi.StringArray{group},
@@ -253,8 +208,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	if err != nil {
 		return nil, err
 	}
-	// The subnet's zone: the one the consumer gives, the zone the component's own network put its
-	// subnet in, or else the named subnet's, read through the provider.
 	var zone pulumi.StringOutput
 	switch {
 	case args.AvailabilityZone != nil:
@@ -264,8 +217,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	default:
 		zone = ec2.LookupSubnetOutput(ctx, ec2.LookupSubnetOutputArgs{Id: subnet}, invoke).AvailabilityZone()
 	}
-	// The store's data, protected and kept in AWS when the component no longer declares it, so no
-	// update, replacement or destroy deletes the event store with it.
 	volume, err := ebs.NewVolume(ctx, name+"-data", &ebs.VolumeArgs{
 		AvailabilityZone: zone,
 		Size:             pulumi.Int(s.diskSizeGb),
@@ -316,12 +267,9 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 
 	instanceOpts := []pulumi.ResourceOption{
 		pulumi.DependsOn(waits),
-		// The interface and the volume are one instance's at a time: the old one goes first.
 		pulumi.DeleteBeforeReplace(true),
 	}
 	if args.AmiId == nil {
-		// The default AMI is the latest one, read at each preview: a new release must not replace
-		// the instance at the next update.
 		instanceOpts = append(instanceOpts, pulumi.IgnoreChanges([]string{"ami"}))
 	}
 	instance, err := ec2.NewInstance(ctx, name+"-instance", &ec2.InstanceArgs{
@@ -331,22 +279,14 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		PrimaryNetworkInterface: ec2.InstancePrimaryNetworkInterfaceArgs{
 			NetworkInterfaceId: eni.ID(), DeleteOnTermination: pulumi.Bool(false),
 		},
-		// IMDSv2 alone, one hop: the containers, a hop further on Docker's bridge, cannot take the
-		// instance's credentials, which read the reader's secrets.
 		MetadataOptions: ec2.InstanceMetadataOptionsArgs{
 			HttpEndpoint: pulumi.String("enabled"), HttpTokens: pulumi.String("required"), HttpPutResponseHopLimit: pulumi.Int(1),
 		},
 		MaintenanceOptions: ec2.InstanceMaintenanceOptionsArgs{AutoRecovery: pulumi.String("default")},
-		// The root volume alone takes the instance's tags here: the data volume is a resource of its
-		// own, whose tags volumeTags would rewrite at each refresh.
 		RootBlockDevice: ec2.InstanceRootBlockDeviceArgs{
 			VolumeType: pulumi.String("gp3"), VolumeSize: pulumi.Int(eventStoreRootGb), Encrypted: pulumi.Bool(true),
 			DeleteOnTermination: pulumi.Bool(true), Tags: tags,
 		},
-		// cloud-init writes the files and enables the units once per instance, so a changed user data
-		// takes a new instance, which attaches the same volume and interface. The user data names
-		// the data volume's size, so a larger one takes a new instance too, whose boot grows the
-		// filesystem to it.
 		UserDataBase64:          userData,
 		UserDataReplaceOnChange: pulumi.Bool(true),
 		Tags:                    tags,
@@ -354,8 +294,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	if err != nil {
 		return nil, err
 	}
-	// The instance is stopped before the volume is detached, so ClickHouse shuts down and the
-	// filesystem is unmounted rather than losing the writes in flight.
 	if _, err := ec2.NewVolumeAttachment(ctx, name+"-data-attachment", &ec2.VolumeAttachmentArgs{
 		DeviceName:                  pulumi.String(eventStoreDataDevice),
 		InstanceId:                  instance.ID(),
@@ -380,11 +318,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	return comp, nil
 }
 
-// newEventStoreGroup registers <name>-sg, the instance's group: <name>-sg-ingress-<port>-cidr-<block>
-// and <name>-sg-ingress-<port>-client-<key> on each of ClickHouse's HTTP and native ports, and
-// <name>-sg-egress to any IPv4 address, for the image pulls, the secrets, the logs and NATS. The
-// provider takes the group's own allow-all egress away as it creates the group, so it returns the
-// rules for the instance to wait for.
 func newEventStoreGroup(ctx *pulumi.Context, name string, vpcId pulumi.StringInput, clients []TaskClientArgs, blocks []string,
 	tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (pulumi.StringOutput, []pulumi.Resource, error) {
@@ -425,12 +358,6 @@ func newEventStoreGroup(ctx *pulumi.Context, name string, vpcId pulumi.StringInp
 	return group.ID().ToStringOutput(), append(rules, egress), nil
 }
 
-// eventStoreAmi is amiId, refused once it resolves to no AMI id, or, when it is unset, the latest
-// Amazon Linux 2023 AMI of instanceType's architecture, arm64 when the type runs it and x86_64
-// otherwise, each read through the component's aws provider (ec2:DescribeInstanceTypes, then
-// ssm:GetParameter of AWS's public parameter). The provider marks every parameter's value
-// sensitive, and the SDK then the whole read, but a public AMI's id is no secret: a preview shows
-// it.
 func eventStoreAmi(ctx *pulumi.Context, name string, amiId pulumi.StringInput, instanceType string, invoke pulumi.InvokeOption) pulumi.StringInput {
 	if amiId != nil {
 		return amiId.ToStringOutput().ApplyT(func(ami string) (string, error) {
@@ -453,12 +380,6 @@ func eventStoreAmi(ctx *pulumi.Context, name string, amiId pulumi.StringInput, i
 	}, invoke).InsecureValue()).(pulumi.StringOutput)
 }
 
-// newEventStoreRole registers <name>-instance-role, the role the instance runs as, with
-// <name>-instance-secrets-read (the reader's NATS seed and ClickHouse password),
-// <name>-instance-logs-write (Docker's awslogs driver, on the store's log group alone), AWS's
-// AmazonSSMManagedInstanceCore as <name>-instance-role-policy-0 with ssmSessions, and the
-// instance profile <name>-instance-profile. It returns the role, the profile and what the instance
-// waits for, so its first boot can read its secrets and log.
 func newEventStoreRole(ctx *pulumi.Context, name string, args *EventStoreArgs, passwordSecret, logGroupArn pulumi.StringOutput,
 	tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (*iam.Role, *iam.InstanceProfile, []pulumi.Resource, error) {

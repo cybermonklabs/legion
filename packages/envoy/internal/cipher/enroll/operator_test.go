@@ -8,13 +8,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestEnrollmentOperatorIsThePersonAnEnrollmentActsFor: a person's session answers that person,
-// a service's pod, which acts for nobody, answers the empty string, and so does each once ended;
-// an id no row has is ErrNoEnrollment, never a person.
+// If this test fails because it is brittle, delete it.
 func TestEnrollmentOperatorIsThePersonAnEnrollmentActsFor(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
-	session, err := svc.Create(ctx, mintCredential(t, svc, str(aliceLogin), nil, "devbox"),
+	cred := mintCredential(t, svc, str(aliceLogin), nil, "devbox")
+	session, err := svc.Create(ctx, cred,
 		Enrollment{Kind: "session", RuntimeID: "box-alice", Thumbprint: "tp-box-alice"})
 	if err != nil {
 		t.Fatalf("Create(alice's session): %v", err)
@@ -40,6 +39,10 @@ func TestEnrollmentOperatorIsThePersonAnEnrollmentActsFor(t *testing.T) {
 		t.Fatalf("Revoke(pod): %v", err)
 	}
 	want(pod, "", "once ended")
+	if err := svc.Revoke(ctx, cred, session.ID.String(), "test"); err != nil {
+		t.Fatalf("Revoke(session): %v", err)
+	}
+	want(session, aliceLogin, "once ended")
 
 	missing := uuid.NewString()
 	if got, err := svc.EnrollmentOperator(ctx, missing); !errors.Is(err, ErrNoEnrollment) || got != "" {

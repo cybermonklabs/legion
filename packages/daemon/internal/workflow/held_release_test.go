@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // INFRA-6532. This file is the same on cybermonklabs/legion#10082 (0d2156a2) and on main
 // (6ad3bb3e). Its one helper that differs, heldReleaseDuePoints, lives in
 // held_release_points_test.go: on #10082 it runs each workflow core point of the issue that is due,

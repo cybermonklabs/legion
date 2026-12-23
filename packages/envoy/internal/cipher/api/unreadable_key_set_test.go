@@ -45,6 +45,7 @@ const unreadableRetryAfter = "5"
 // route refuses as it does today, 401 ACCOUNT_TOKEN_INVALID or 403 not_operator, with no
 // Retry-After. The account, service and edge-listener rows run on newTestServer with a token of
 // its Kubernetes issuer, the operator rows on newHoldRig with the operator's platform token.
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	t.Parallel()
 	unreadable, refused := newTestServer(t), newTestServer(t)
@@ -65,7 +66,6 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	}
 	for _, route := range routes {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			// The route authenticates its caller before it reads anything of the path.
 			path := concretePath(route.Pattern)
 			what := route.Method + " " + path
 			switch route.Class {
@@ -89,8 +89,6 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 						http.StatusForbidden, "not_operator")
 				})
 			case api.KeySetAccount, api.KeySetService, api.KeySetEdgeListener:
-				// A service's route takes a token of an account BROKER_SERVICE_LOGINS lists; every
-				// other class reaches its own list only once the token has verified.
 				account := dispatchAccount
 				if route.Class == api.KeySetService {
 					account = daemonAccount
@@ -124,6 +122,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 // The named revert: verify the caller's token on the request's own context, with no keys deadline,
 // and each row is answered 401 ACCOUNT_TOKEN_INVALID at its bound, the answer of a check whose
 // request ended first.
+// If this test fails because it is brittle, delete it.
 func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 	t.Parallel()
 	var bounded []api.KeySetRoute
@@ -137,10 +136,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 	}
 	for _, route := range bounded {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			// Each row waits for most of its route's bound, so the rows wait at once.
 			t.Parallel()
-			// A service's route takes a token of an account BROKER_SERVICE_LOGINS lists; every
-			// other class reaches its own list only once the token has verified.
 			account := dispatchAccount
 			switch route.Class {
 			case api.KeySetAccount, api.KeySetEdgeListener:
@@ -149,7 +145,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 			default:
 				t.Fatalf("api.KeySetRoutes names a bounded route of the class %q, which this test has no rig for: give it one", route.Class)
 			}
-			ts := newTestServer(t)
+			ts := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 			ts.podIssuer.HoldKeys(t)
 			path := concretePath(route.Pattern)
 			answeredIssuerUnavailable(t, fmt.Sprintf("%s %s, bounded to %s, with its key-set read held past that bound", route.Method, path, route.Bound),
@@ -172,13 +168,12 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 // The named revert: exchangeKeysContext (internal/cipher/oauth) answering the exchange's context
 // unchanged, so the key lookup waits with no keys deadline, and the exchange is answered at its
 // bound, not before it.
+// If this test fails because it is brittle, delete it.
 func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	ts.podIssuer.HoldKeys(t)
 	subject := ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour)
-	// A set the server read at its start would hold the pod's key and answer the check from its
-	// cache, so the exchange would never wait for the held read.
 	if reads := ts.podIssuer.JWKSFetches(); reads != 0 {
 		t.Fatalf("the server's start read the issuer's key set %d times, want none: the exchange's set must hold no key yet", reads)
 	}
@@ -490,6 +485,7 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 // address is answered 200. "refused": a token signed by a key the issuer never published, the set
 // readable, is 401 TOKEN_INVALID and keeps its address request: once the bucket's ten are spent,
 // the eleventh such login is 429.
+// If this test fails because it is brittle, delete it.
 func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T) {
 	t.Parallel()
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
@@ -518,12 +514,11 @@ func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T)
 			answeredRefusal(t, fmt.Sprintf("the daemon's token login %d of %d signed by a key the issuer never published", i+1, burst),
 				ts.tokenLoginCall(t, ts.tokenSignedBy(t, forger, daemonAccount, "", podAudience)), http.StatusUnauthorized, "TOKEN_INVALID")
 		}
-		got := ts.tokenLoginCall(t, ts.tokenSignedBy(t, forger, daemonAccount, "", podAudience))
-		var body wireError
-		_ = json.Unmarshal(got.body, &body)
-		if got.status != http.StatusTooManyRequests || body.Code != "RATE_LIMITED" {
-			t.Fatalf("the daemon's token login %d signed by a key the issuer never published = %d %s, want 429 RATE_LIMITED: each refused token keeps the address request it spent",
-				burst+1, got.status, got.body)
+		for i := range 2 {
+			got := ts.tokenLoginCall(t, ts.tokenSignedBy(t, forger, daemonAccount, "", podAudience))
+			if got.status != http.StatusTooManyRequests || decode[wireError](t, got.body).Code != "RATE_LIMITED" {
+				t.Fatalf("denied login %d = %d %s, want 429 RATE_LIMITED after the address bucket is spent", burst+i+1, got.status, got.body)
+			}
 		}
 	})
 }

@@ -8,52 +8,8 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { canHoldFocus } from "./focus-keeper";
 import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 
-/**
- * Putting the caret in a node's own text, where that text lives, and holding the editor that
- * text is drawn in to the window while the row holds it.
- *
- * The edit key draws the node's document in the row (`document-stage.tsx`) and then calls these:
- * `caretInBlock` places the caret at the start of that node's own block, and `holdEditorAtBlock`
- * opens the editor's box at that block. The caret is a DOM selection inside the editor and
- * nothing else: the editor's own observer reads the selection back as the document's, so this
- * touches neither the room nor the editor. While the row holds the editor, `holdEditsToBlock`
- * keeps every edit the editor makes inside that block, and `confineKey` and `selectionIntoBlock`
- * keep the reader's caret there.
- *
- * The editor is the document's whole editor, its box opened at the node's block, and the keys
- * the editor answers for a whole document reached past that block: measured on a preview,
- * Ctrl+Home moved the caret before the spec's `## Summary`, and a `Y` typed then made it
- * `## YSummary`, scrolled out of the box above the row; Up after Left put the caret before a
- * heading above the statement. An edit of text the reader cannot see is the loss the caret
- * placed at the top of the document was, so the row's editor keeps its selection, and every
- * edit, inside the node's block. Free editing of the whole document stays on the document page.
- *
- * `focusBlock` on the editor handle is neither: it scrolls the block into the middle of the
- * screen - the page as well as the box - and pulses it, which is what a link into a document
- * wants, and it places no caret (`@legion/proof-editor`'s `lib.ts`). A row wants the caret,
- * because editing is what the row opened the document for, and the page around the row where
- * the reader left it.
- */
-
-/** The mark of the box the editor of a row's document scrolls in (`StagedDocument.tsx`). */
 export const EDITOR_BOX_ATTRIBUTE = "data-editor-box";
 
-/**
- * Places the caret at the start of `blockId`'s block of the editor in `host`, and answers whether
- * it did. An editor that draws no such block gets neither the focus nor a caret: it is made
- * editable before it has read the document and may draw the document's blocks over more than
- * one frame after that, and a caret put anywhere else in it - its first text, where it has drawn
- * other blocks before the node's - sends the keys the reader presses next to the top of the
- * document, which is saved to the shared document. The focus stays where it was then: on the
- * row, as Enter left it, where no key edits the document. A block with no text a caret can
- * enter - an empty paragraph - takes the caret in the block itself, which the editor reads as a
- * place in that block: an editable given the focus with no caret put in it takes the next key
- * wherever the browser puts its own caret. The focus moves the page by nothing: the box the
- * editor scrolls in is `holdEditorAtBlock`'s to place. The editor takes the caret as its own in
- * the task that gives it the focus (`selectInEditor`), so no key reaches it before its selection
- * is the block's. Called again, it puts back a caret the editor dropped or moved as it redrew
- * itself (`useNodeEditing.ts`), in the node's block and nowhere else.
- */
 export function caretInBlock(host: HTMLElement, blockId: string | undefined): boolean {
   const drawn = drawnBlock(host, blockId);
   if (drawn === null) return false;
@@ -62,38 +18,15 @@ export function caretInBlock(host: HTMLElement, blockId: string | undefined): bo
   return true;
 }
 
-/** Whether the editor in `host` draws `blockId`'s block, which is when a caret can go in it
- *  (`caretInBlock`). */
 export function drawsBlock(host: HTMLElement, blockId: string | undefined): boolean {
   return drawnBlock(host, blockId) !== null;
 }
 
-/**
- * Puts the selection from `anchor` to `focus` in the editor holding the focus, and has the
- * editor take it as its own at once. The editor reads a selection put in it only once the
- * browser reports the change - its observer listens for the document's `selectionchange`
- * (`prosemirror-view`'s `DOMObserver`) - which the browser does a task later, and later still on
- * a busy page, or as it handles a key itself, which reads the page's caret first (its keydown
- * flush, `patches/prosemirror-view@1.42.3.patch`). Until then the editor writes its own selection
- * back over the DOM's as it takes the focus (its focus handler, 20 ms after it) and as it
- * redraws. So the report is made here, in the same task: the editor reads the selection on it,
- * and the browser's own report, when it comes, holds nothing new. One move, rather than a
- * selection emptied and then filled: where a change of the selection is reported the moment it
- * is made (happy-dom), the emptied one reads as a caret out of the block (`caretOutOfBlock`),
- * which places it again, and again.
- */
 function selectInEditor(anchor: Point, focus: Point = anchor): void {
   window.getSelection()?.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);
   document.dispatchEvent(new Event("selectionchange"));
 }
 
-/**
- * Whether the editor in `host` holds the focus with the caret out of `blockId`'s block, where
- * `caretInBlock` put it: ProseMirror writes its own selection over a caret it has not read yet,
- * as it takes the focus and as it redraws (`selectInEditor`), which moves the caret out
- * (`useNodeEditing.ts`). False where the editor draws no such block, where `caretInBlock` puts
- * no caret either.
- */
 export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined): boolean {
   const drawn = drawnBlock(host, blockId);
   if (drawn === null || !drawn.editable.contains(document.activeElement)) return false;
@@ -101,10 +34,6 @@ export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined):
   return anchor === null || anchor === undefined || !drawn.block.contains(anchor);
 }
 
-/** The keys `confineKey` leaves to a row's editor wherever its selection stands: Escape, which
- *  ends the editing (`useNodeEditing.ts`), and the modifiers, held for the next key. None of them
- *  edits. `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) can move a list item on Tab or
- *  Shift+Tab. */
 const PASSING_KEYS: Readonly<Record<string, true>> = {
   Alt: true,
   AltGraph: true,
@@ -115,12 +44,6 @@ const PASSING_KEYS: Readonly<Record<string, true>> = {
   Shift: true,
 };
 
-/** The keys held with Ctrl or Meta that the editor answers with an edit, or the browser does, by
- *  `event.key` in lower case: select-all, the marks (bold, italic, code, a browser's underline),
- *  cut and paste, undo and redo, a Mac's Ctrl+D and Ctrl+H, a list item's sink and lift, the
- *  deletes of a word and Enter's way out of a code block (`prosemirror-commands`' base keymaps,
- *  `@milkdown/preset-commonmark`, `@milkdown/plugin-history`, `@milkdown/plugin-collab`). Every
- *  block shortcut holds Alt as well (`Mod-Alt-0` to `Mod-Alt-8`, `Mod-Alt-c`). */
 const EDITING_CHORDS: Readonly<Record<string, true>> = {
   "[": true,
   "]": true,
@@ -140,38 +63,10 @@ const EDITING_CHORDS: Readonly<Record<string, true>> = {
   z: true,
 };
 
-/** The platforms ProseMirror reads as a Mac (`prosemirror-keymap`). */
 export const MAC_PLATFORM = /Mac|iP(hone|[oa]d)/;
 
-/** A place in the page, as each end of a selection is one. */
 type Point = readonly [node: Node, offset: number];
 
-/**
- * Keeps a key pressed in the editor in `host` from taking its caret out of `blockId`'s block,
- * before the editor acts on it: called on the key in the capture phase, so before ProseMirror's
- * own listener on the editable, which acts on a key on its keydown - its keymap moves its own
- * selection, and a key it leaves to the browser moves the DOM's - and ignores a key whose default
- * is prevented (`prosemirror-view`'s `eventBelongsToView`). Every edit is held to the block by
- * the editor itself (`holdEditsToBlock`), which refuses a move of its selection out of the block
- * too; but by then the browser has moved the page's caret, and scrolled the box to it, and the
- * editor writes its own selection back over that caret a task later. So a key is refused
- * (`preventDefault`) where it would take the caret out of the block:
- *
- * - every key that could edit (`couldEdit`) while the selection is not inside the block, or the
- *   editor draws no such block: before the caret is placed, or a Tab into the editable before the
- *   block is drawn, no key edits the document, while the browser's own keys - find, print, the
- *   address bar, a function key - still reach it. Tab alone is kept from the editor rather than
- *   refused, so the browser still moves the focus on with it;
- * - Up on the block's first line and Down on its last, Left at its start and Right at its end,
- *   PageUp and PageDown, which leave the caret where it is.
- *
- * Ctrl+Home and Ctrl+End (Meta too, and Meta+Up and Meta+Down, a Mac's keys for them) put the
- * caret at the block's start and end, and Ctrl+A (Meta+A on a Mac) selects the block's text
- * alone, which the editor takes as its own at once (`selectInEditor`); with Shift held a move
- * extends the selection to the block's end it stops at. A Mac's Ctrl+A is the editor's own move
- * to the start of the line's paragraph (`prosemirror-commands`' `macBaseKeymap`), which stays in
- * the block, and is left to it.
- */
 export function confineKey(
   host: HTMLElement,
   blockId: string | undefined,
@@ -184,13 +79,6 @@ export function confineKey(
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
     if (event.key === "Tab") {
-      // `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could edit another block
-      // before the hold is on or consume the key after the hold refuses the edit.
-      // Stop both keys in the box's capture phase (`useNodeEditing.ts`) without cancelling
-      // the browser's focus move. ProseMirror's listener on the editable, including the table
-      // keymap, and the box's bubble-phase Tab listener do not get the key. Window and document
-      // capture listeners run before the box. The page keymap's window listener runs in the
-      // bubble phase and binds neither key in an editable (`shell/keymap.ts`'s `isEditableTarget`).
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();
@@ -199,17 +87,12 @@ export function confineKey(
   }
   const taken = keyAtBlock(event, block, ...selected);
   if (taken === undefined) {
-    // The editor reads the page's caret itself as it handles a key outside a composition
-    // (`prosemirror-view`'s keydown flush, `patches/prosemirror-view@1.42.3.patch`), so the key
-    // acts where the browser's caret stands.
     return;
   }
   event.preventDefault();
   if (taken !== null) selectInEditor(...taken);
 }
 
-/** The elements the browser stops at for Tab unless a negative `tabindex` says otherwise, and
- *  every element a `tabindex` puts among them (`isTabStop`). */
 const TAB_STOPS = [
   "a[href]",
   "area[href]",
@@ -224,45 +107,10 @@ const TAB_STOPS = [
   "[tabindex]",
 ].join(", ");
 
-/** The class of the action bar the editor draws for its selection (`@legion/proof-editor`'s
- *  `dispatch-action-bar.ts`): one element, hidden with an inline `display: none` while the
- *  selection holds no text, and put in the element that holds the editable as the editor makes
- *  it - on this page, inside the editor's box (`EditorBox`). ProseMirror puts the editable in the
- *  element the page gives the editor (`ProofDocument.tsx`'s root) before it makes any plugin's
- *  view, and Milkdown moves it into a box of its own inside that element, and back, as it makes
- *  its plugins' views and drops them again, so the editable stands in that element whenever the
- *  bar is made. */
 const ACTION_BAR = ".dispatch-action-bar";
 
-/** The mark of the button a document draws for each block with comments or asks on it, which
- *  names that block's id (`doc/ProofDocument.tsx`'s "Block references"): the buttons stand in an
- *  aside of their own beside the editor, inside the editor's box, outside every block. */
 const BLOCK_REFERENCES_ATTRIBUTE = "data-block-references";
 
-/**
- * Where Tab - Shift+Tab where `back` - may take the focus from `from`, inside the box the editor
- * of the row `row` scrolls in (`EDITOR_BOX_ATTRIBUTE`), while that editor draws `blockId`'s
- * block: the browser's own tab stops in the key's direction, nearest first, in the order it steps
- * through them - the page's order, which nothing in Dispatch changes with a positive `tabindex` -
- * passing over every one the editor draws outside that block: another block's link or button.
- * Its editable and what the node's block draws stay among them, and so do two controls drawn
- * outside every block that act on the node's own:
- *
- * - the action bar while it shows (`ACTION_BAR`): its Comment, Suggest and Ask act on the
- *   selection, which the row holds inside the node's block (`selectionIntoBlock`). A bar hidden
- *   is read by its own inline `display: none`, not through the layout, so a page with none
- *   answers as the browser does, which gives no hidden control the focus;
- * - the references button of the node's block, or of a block inside it
- *   (`BLOCK_REFERENCES_ATTRIBUTE`), which shows the comments and asks on that block and puts the
- *   reader in it. A comment's quote is anchored to the innermost block that holds it: measured
- *   in Chromium, a comment on a statement's words named the paragraph inside the statement's
- *   typed block, by the id the editor gave that paragraph, and its button named the same. Another
- *   block's button takes the reader to that block, and the box with it, away from the node's.
- *
- * Tab reaches those as it did before the rest of the editor's were passed over. Shift+Tab past
- * the box's start goes to the row itself, the outline's one tab stop, where the editing began.
- * Null where `from` is not inside that box, or the editor draws no such block.
- */
 export function tabStopsFrom(
   row: HTMLElement,
   blockId: string | undefined,
@@ -275,7 +123,6 @@ export function tabStopsFrom(
   const { editable, block } = drawn;
   const bar = box.querySelector<HTMLElement>(ACTION_BAR);
   const shownBar = bar !== null && bar.style.display !== "none" ? bar : null;
-  // An ancestor of `from` stands before it in the page's order, and a descendant after it.
   const side = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
   const stops = Array.from(document.querySelectorAll<HTMLElement>(TAB_STOPS)).filter((stop) => {
     if ((from.compareDocumentPosition(stop) & side) === 0 || !isTabStop(stop)) return false;
@@ -293,14 +140,6 @@ export function tabStopsFrom(
   return back ? [...stops.filter((stop) => box.contains(stop)).reverse(), row] : stops;
 }
 
-/** Whether the browser stops at `element`, one of `TAB_STOPS`, for Tab: no negative `tabindex`,
- *  nothing editable inside an editable - a link in the editor's text takes no focus of its own,
- *  while the editable itself does, and so does a control the editor draws
- *  `contenteditable="false"`, even one right in its text, as a mermaid block's "Mermaid source"
- *  toggle stands in an editable `details` (`@legion/proof-editor`'s `mermaid-code-block-view.ts`)
- *  and a callout may hold that block - and able to take the focus (`canHoldFocus`). A stop the
- *  page draws nothing of - `display: none`, a closed `details` - is one the browser refuses the
- *  focus to, which `useNodeEditing.ts` steps past. */
 function isTabStop(element: HTMLElement): boolean {
   return (
     (!element.hasAttribute("tabindex") || element.tabIndex >= 0) &&
@@ -309,27 +148,15 @@ function isTabStop(element: HTMLElement): boolean {
   );
 }
 
-/** Whether `event` is a key the editor or the browser could edit the document with, or move its
- *  caret with: any key but a function key, held with neither Ctrl nor Meta, and those held with
- *  either that the editor binds (`EDITING_CHORDS`, and every one with Alt held as well, which a
- *  Mac's Alt and Windows' AltGr type letters with too). */
 function couldEdit(event: KeyboardEvent): boolean {
   if (/^F\d+$/.test(event.key)) return false;
   if (!event.ctrlKey && !event.metaKey) return true;
   return event.altKey || EDITING_CHORDS[event.key.toLowerCase()] === true;
 }
 
-/** What the hold on a row's editor is built of: the editor library's `holdEditsToBlock`, whose
- *  ProseMirror plugin keeps the editor's own edits to the row's block. The library sits behind
- *  its own `import()` (`doc/editor.ts`), so it is imported here only once a row is edited, and
- *  kept from then on. */
 export type EditsHold = typeof holdEditsInEditor;
 let loadingEditsHold: Promise<EditsHold> | undefined;
 
-/** Loads what `holdEditsToBlock` is built of, once. A row asks for it as it starts editing, so
- *  it has loaded by the time the page hands the row its editor, and the row gives the hold what
- *  this answers. A load that failed is the caller's to answer for, and the next call loads
- *  again. */
 export function loadEditsHold(): Promise<EditsHold> {
   loadingEditsHold ??= importWhenOnline(() => import("@legion/proof-editor"))
     .then((editor) => editor.holdEditsToBlock)
@@ -340,20 +167,6 @@ export function loadEditsHold(): Promise<EditsHold> {
   return loadingEditsHold;
 }
 
-/**
- * Holds every edit the editor `view` makes of its own to the block `heldBlock` names, while the
- * row holds the editor (`@legion/proof-editor`'s `holdEditsToBlock` says which edits it keeps
- * out, and how a change of the document an edit of the reader's makes reaches `onOwnEdit`).
- *
- * The hold goes on once `hold` has loaded - what it is built of, which the row asks for as it
- * starts editing (`loadEditsHold`) - and `onHeld` is called as it goes on: the row puts no caret
- * in the editor before that (`useNodeEditing.ts`). Where it had loaded before the page handed
- * the editor over, that is in the task it was handed over in, before a key or a press can reach
- * the editor; the editor may have drawn the document by then. A load that failed puts no hold
- * on, and is the row's to answer for, which asked for it. A change of the editor's plugins makes
- * ProseMirror make each plugin's view again (`useNodeEditing.ts`). Answers what lets the hold
- * go, or keeps it from going on.
- */
 export function holdEditsToBlock(
   view: EditorView,
   heldBlock: () => string | undefined,
@@ -369,7 +182,6 @@ export function holdEditsToBlock(
       release = loaded(view, heldBlock, onOwnEdit);
       onHeld();
     },
-    // The row answers for a load that failed, which asked for it.
     () => undefined
   );
   return () => {
@@ -378,17 +190,6 @@ export function holdEditsToBlock(
   };
 }
 
-/**
- * Brings each end of the selection that stands out of `blockId`'s block, while the editor in
- * `host` holds the focus, back to the block's nearer end - its start for an end above it, its
- * end for one below - as the editor's own at once (`selectInEditor`). The backstop for a move
- * `confineKey` does not name: a press on another block of the editor, a drag across blocks, a
- * platform's own key for a move. A selection whose ends both stand in the block is left alone,
- * so the report of the move this makes, which calls this again, changes nothing. The selection a
- * browser puts at the editable's start as a script gives the editable the focus back is no such
- * move: the row puts the editor's own selection on the page as the focus comes in, before that
- * reset (`useNodeEditing.ts`), so this finds the caret where the reader left it.
- */
 export function selectionIntoBlock(host: HTMLElement, blockId: string | undefined): void {
   const drawn = drawnBlock(host, blockId);
   const selection = window.getSelection();
@@ -414,11 +215,6 @@ export function selectionIntoBlock(host: HTMLElement, blockId: string | undefine
   selectInEditor(inside([anchor, selection.anchorOffset]), inside([focus, selection.focusOffset]));
 }
 
-/**
- * What `event` does with the selection from `anchor` to `focus` inside `block`: nothing of this
- * guard's (`undefined`), nothing at all (`null`), or the selection it makes instead, as its
- * anchor and its focus (`confineKey`).
- */
 function keyAtBlock(
   event: KeyboardEvent,
   block: HTMLElement,
@@ -429,11 +225,8 @@ function keyAtBlock(
   const order = compare(anchor, focus);
   const collapsed = order === 0;
   const extendTo = (edge: Point): readonly [Point, Point] => [event.shiftKey ? anchor : edge, edge];
-  // The end of the selection a vertical move starts from: the focus where Shift extends the
-  // selection, and otherwise the end on the move's side, where the browser collapses it to.
   const earlier = order <= 0 ? anchor : focus;
   const later = earlier === anchor ? focus : anchor;
-  // The block's edges are looked for by the keys that move to them alone, not by every letter.
   switch (event.key) {
     case "Home":
       return jump ? extendTo(firstPlace(block)) : undefined;
@@ -469,44 +262,11 @@ function keyAtBlock(
     case "PageUp":
     case "PageDown":
       return null;
-    // Backspace, Delete, Enter and the editor's own block keys are held to the block by the
-    // editor itself (`holdEditsToBlock`).
     default:
       return undefined;
   }
 }
 
-/**
- * Opens the editor in `host`, the row being edited, at `blockId`'s block, in a box that leaves the
- * row no taller than the window. The editor holds the whole document, and drawn whole in the row
- * it made the row as tall as the document - 35,635 px for the spec of a real issue of some 160
- * rows - and took everything under the row down by as much. So the box it scrolls in
- * (`EDITOR_BOX_ATTRIBUTE`) is held short enough that the whole row - what the row draws over the
- * box, the box, and the body under it: the node's facts, Keep open, Copy reference - fits the
- * room between the band at the top and the box at the foot of the screen, and that the body ends
- * above the foot's box: the room from the box's top down to the foot is shared with the body
- * under it. The page stays where the reader had it, and every line of the row is on screen, so
- * the editor, which keeps its caret in view as the reader writes, scrolls the box and never the
- * page. A box held to the room under its top alone left the body under the window: a long
- * statement the reader moved to made a row of 971 px in a window 900 px tall. The box - never the
- * page - is then scrolled so the block stands at its top, where the row's words stood, and once
- * more after the drawing above the block has settled (`refocusWhenSettled`): a picture or a
- * diagram above it draws after the editor opened, and pushes it down. The box is held, and the
- * row brought on screen, again then: the body under the box can have grown in that time too, as
- * the page's reads answer - a requirement's counts and gaps come with the coverage read. A body
- * that grows where nothing of the drawing is waited on is not held again.
- *
- * A row so low on the screen that the room under its box's top, less the body, is less than half
- * the room the row leaves its box would leave an editor a line or two tall, so its box takes that
- * half, and the page is scrolled just as far as brings the whole row on screen (`bringOnScreen`,
- * which leaves a row already on screen where it is).
- *
- * A body so tall that the room leaves the box fewer than `LEAST_BOX_LINES` of the editor's lines
- * still gets a box of that many lines. The row is then taller than the window, and the page is
- * scrolled only as far as brings the box on screen, the body running on under the foot's box.
- *
- * Answers what drops that second look.
- */
 export function holdEditorAtBlock(host: HTMLElement, blockId: string | undefined): () => void {
   const box = host.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}]`);
   if (box === null) return () => {};
@@ -521,23 +281,10 @@ export function holdEditorAtBlock(host: HTMLElement, blockId: string | undefined
   return refocusWhenSettled(place, editable ?? undefined);
 }
 
-/** The fewest of the editor's lines a row's box is held to, however tall the body under it
- *  (`holdEditorAtBlock`): the line the caret is on and one on either side of it, the least that
- *  still shows the words around the caret rather than a slit a line tall. */
 const LEAST_BOX_LINES = 3;
 
-/** CSS's `normal` line height, which a computed style keeps as the word rather than a length:
- *  about 1.2 times the font size, as browsers draw it for most faces. */
 const NORMAL_LINE_HEIGHT = 1.2;
 
-/**
- * Holds `box`, the editor's box in `row`, to the height `holdEditorAtBlock`'s rules give it and
- * no lower than `least` px, and brings the row on screen: the whole row where it fits the room,
- * and the box alone where `least` makes the row taller than the room. What the row draws over
- * the box and under it is read from where the two stand, so it counts whatever the row draws
- * there: the body under the words, and on a phone the line of the tag, the author and the time
- * under them (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`).
- */
 function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
   const published = getComputedStyle(document.documentElement);
   const height = (property: string) => {
@@ -549,32 +296,25 @@ function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
   const rowRect = row.getBoundingClientRect();
   const boxRect = box.getBoundingClientRect();
   const below = rowRect.bottom - boxRect.bottom;
-  // The room the row leaves its box, and the room under the box's top the body leaves it.
   const fits = room - (boxRect.top - rowRect.top) - below;
   const under = floor - boxRect.top - below;
   const cap = Math.max(least, Math.min(fits, Math.max(under, fits / 2)));
-  // Whole pixels down, so a row that ends on the line the foot's box starts at is not read as
-  // reaching under it by a fraction and scrolled for it.
   box.style.maxHeight = `${Math.floor(cap)}px`;
   bringOnScreen(cap > fits ? box : row);
 }
 
-/** One line of `element`'s text, in px, from its computed style. */
 function lineHeightOf(element: Element): number {
   const style = getComputedStyle(element);
   const line = Number.parseFloat(style.lineHeight);
   return Number.isFinite(line) ? line : NORMAL_LINE_HEIGHT * Number.parseFloat(style.fontSize);
 }
 
-/** `blockId`'s block of the editor in `root`, or null where it draws none. */
 function blockIn(root: HTMLElement, blockId: string | undefined): HTMLElement | null {
   return blockId === undefined
     ? null
     : root.querySelector<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(blockId)}"]`);
 }
 
-/** The editable of the editor in `host`, and `blockId`'s block of it, or null where it draws no
- *  such block. */
 function drawnBlock(
   host: HTMLElement,
   blockId: string | undefined
@@ -584,14 +324,11 @@ function drawnBlock(
   return editable === null || block === null ? null : { editable, block };
 }
 
-/** The editable of the editor in `host`, where it holds `target`: the element a key or an input
- *  is sent to while the editable holds the focus. */
 function editableHolding(host: HTMLElement, target: EventTarget | null): HTMLElement | null {
   const editable = host.querySelector<HTMLElement>('[contenteditable="true"]');
   return editable !== null && target instanceof Node && editable.contains(target) ? editable : null;
 }
 
-/** The selection's anchor and focus, where both stand inside `block`, or null. */
 function selectionIn(block: HTMLElement): readonly [Point, Point] | null {
   const selection = window.getSelection();
   const anchor = selection?.anchorNode ?? null;
@@ -604,9 +341,6 @@ function selectionIn(block: HTMLElement): readonly [Point, Point] | null {
   ];
 }
 
-/** The first place of `block` a caret can stand at: the start of its first text a caret can
- *  enter, or the block itself where it holds none. An atom's text and a collaborator's cursor
- *  label sit in `contenteditable="false"`, where a caret cannot go. The walk stops at that text. */
 function firstPlace(block: HTMLElement): Point {
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -615,8 +349,6 @@ function firstPlace(block: HTMLElement): Point {
   return [block, 0];
 }
 
-/** The last place of `block` a caret can stand at: the end of its last text a caret can enter,
- *  or the block itself where it holds none (`firstPlace`). */
 function lastPlace(block: HTMLElement): Point {
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   let last: Node | null = null;
@@ -626,17 +358,12 @@ function lastPlace(block: HTMLElement): Point {
   return last === null ? [block, 0] : [last, last.textContent?.length ?? 0];
 }
 
-/** Where `point` stands against `edge` in the page: before it (negative), at it (zero) or after
- *  it (positive). */
 function compare(point: Point, edge: Point): number {
   const range = document.createRange();
   range.setStart(edge[0], edge[1]);
   return range.comparePoint(point[0], point[1]);
 }
 
-/** Whether a caret at `point` stands on the line a caret at `edge` does: the middle of its box
- *  inside the other's. A place the page draws no box for counts as on that line, so a move whose
- *  line cannot be read stays in the block. */
 function sameLine(point: Point, edge: Point): boolean {
   const caret = caretBox(point);
   const line = caretBox(edge);
@@ -645,8 +372,6 @@ function sameLine(point: Point, edge: Point): boolean {
   return middle >= line.top && middle <= line.bottom;
 }
 
-/** The box of a caret at `point`: the collapsed range's own, or the box of the element it is in
- *  where the browser draws the range none - a place between elements, an empty paragraph. */
 function caretBox([node, offset]: Point): DOMRect | null {
   const range = document.createRange();
   range.setStart(node, offset);

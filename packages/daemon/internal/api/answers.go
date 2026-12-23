@@ -50,8 +50,6 @@ func SupportedContracts() []int { return registry().supported }
 
 // frozenContracts is SupportedContracts' numbered half: each number version.go carries a numbered
 // entry for, from ServingFloor up to LastNumberedContract, which no entry moves.
-// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp (`version_test.go`) reads the entry
-// headers out of version.go and holds this list to them in both directions, and
 // TestReleasedContractsGolden writes it as `released-contracts.json`.
 //
 // 193, 202, 205, 213, 219, 220, 228, 246, 250, 256 and 275 are constants rather than their
@@ -260,7 +258,7 @@ type EnumeratedField struct {
 	// OpenFrom is the contract from which the field is no enumeration, and 0 for a field that is
 	// one at every contract. An entry ends a field's enumeration at its own number
 	// (contracts.go's openedFields) when the field comes to take any word of a grammar that no
-	// list holds, as a claim's role takes any role a deployment defines from
+	// list holds, as a claim's role takes any role an issue's plan defines from
 	// deploymentRolesContract's entry. A reader at or above OpenFrom parses the field with no
 	// enumeration, so the record of such a contract holds no domain of it and the gate checks
 	// none of its values there. A reader below it parses the field with the list of Values, so
@@ -579,7 +577,7 @@ var strandedStates = []EnumeratedValue{
 // out of that enumeration (version.go's 86). It has gained two: the gate-basis entry adds
 // `awaiting_children`, a parent that an open Dispatch child of it holds (dispatch://INFRA-3320),
 // in its own file (contract_20261125161152_gate-basis.go), and deploymentRolesContract's entry
-// adds `step`, a step of a role the deployment defines (its enumeratedValues), below which an
+// adds `step`, a step of a role the issue's plan defines (its enumeratedValues), below which an
 // issue at step is served as implementing (shaping.go's withoutDeploymentRoles). The list is
 // written out value by value, sorted by value, as waitAnswers is.
 //
@@ -726,7 +724,7 @@ var floorRoles = []claim.Role{
 // claimRoles is the six roles of Legion, which four rows share: the stranded report's, the
 // registration's, the wake's and the pause stop's, those last two at their own arrivals
 // (wakeRoles, pauseStopRoles). The list has not moved since the floor. From
-// deploymentRolesContract's entry a claim may also hold a role the deployment defines, any word
+// deploymentRolesContract's entry a claim may also hold a role outside the six, one the issue's plan defines, any word
 // of the role grammar (claim.IsRole) that no list holds, and a reader of that entry reads each
 // of the four fields by that grammar. So the entry opens the four rows at its number
 // (EnumeratedField.OpenFrom), and the six stay their domain below it, where a reader still
