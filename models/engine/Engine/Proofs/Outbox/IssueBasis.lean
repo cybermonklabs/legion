@@ -19,60 +19,77 @@ theorem RowAdvance.trans {a b c : Issue} (ab : RowAdvance a b) (bc : RowAdvance 
   · exact Or.inr (by rwa [← sameBC])
   · exact Or.inr (Nat.lt_trans newerAB newerBC)
 
-private theorem issueTableUnchanged {s t : World} (same : t.dispatch.issues = s.dispatch.issues) : IssueBasisFrame s t :=
-  fun i old found => ⟨old, (congrFun same i).trans found, Or.inl rfl⟩
+private def IssueClockFrame (s t : World) : Prop :=
+  ∀ i old, s.dispatch.issues i = some old →
+    ∃ new, t.dispatch.issues i = some new ∧ RowAdvance old new ∧ old.row.basis.epoch ≤ new.row.basis.epoch
+
+private theorem IssueClockFrame.revisions {s t : World} (frame : IssueClockFrame s t) : IssueBasisFrame s t := by
+  intro i old found
+  obtain ⟨new, stored, revision, _⟩ := frame i old found
+  exact ⟨new, stored, revision⟩
+
+private theorem issueTableUnchanged {s t : World} (same : t.dispatch.issues = s.dispatch.issues) : IssueClockFrame s t :=
+  fun i old found => ⟨old, (congrFun same i).trans found, Or.inl rfl, Nat.le_refl _⟩
 
 private theorem issuePutAdvances {s t : World} {i : IssueId} {before after : Issue}
     (found : s.dispatch.issues i = some before)
     (putRow : t.dispatch.issues = put s.dispatch.issues i (some after))
-    (advances : RowAdvance before after) : IssueBasisFrame s t := by
+    (advances : RowAdvance before after)
+    (epoch : before.row.basis.epoch ≤ after.row.basis.epoch := by
+      first | exact Nat.le_refl _ | exact Nat.le_succ _) : IssueClockFrame s t := by
   intro j old stored
   rw [putRow]
   by_cases owns : j = i
   · subst j
     have equal := Option.some.inj (found.symm.trans stored)
     subst old
-    exact ⟨after, by simp [put], advances⟩
-  · exact ⟨old, by simpa only [put, ite_eq_right owns] using stored, Or.inl rfl⟩
+    exact ⟨after, by simp [put], advances, epoch⟩
+  · exact ⟨old, by simpa only [put, ite_eq_right owns] using stored, Or.inl rfl, Nat.le_refl _⟩
 
 private theorem issueCreateKeepsOtherRows {s t : World} {i : IssueId} {after : Issue}
     (absent : s.dispatch.issues i = none)
-    (putRow : t.dispatch.issues = put s.dispatch.issues i (some after)) : IssueBasisFrame s t := by
+    (putRow : t.dispatch.issues = put s.dispatch.issues i (some after)) : IssueClockFrame s t := by
   intro j old stored
   have other : j ≠ i := by
     rintro rfl
     rw [absent] at stored
     cases stored
-  exact ⟨old, by rwa [putRow, put, ite_eq_right other], Or.inl rfl⟩
+  exact ⟨old, by rwa [putRow, put, ite_eq_right other], Or.inl rfl, Nat.le_refl _⟩
 
 private theorem grantAdvancesRow {row after : V3.IssueRow} {read : V3.Basis} {grant : V3.Grant}
     (granted : V3.grantAdmission row read true = some (after, grant)) :
-    row.basis.revision < after.basis.revision := by
+    row.basis.revision < after.basis.revision ∧ row.basis.epoch ≤ after.basis.epoch := by
   unfold V3.grantAdmission at granted
   split at granted
   · cases granted
-    exact Nat.lt_succ_self _
+    exact ⟨Nat.lt_succ_self _, Nat.le_refl _⟩
   · cases granted
 
-theorem stopFamilyAdvancesBasis (s : World) (key : EscalationKey) (row : Issue) (actor : StopActor)
-    (parent : s.dispatch.issues key.issue = some row) : IssueBasisFrame s (s.stopFamily key row actor) := by
+private theorem stopFamilyAdvancesClocks (s : World) (key : EscalationKey) (row : Issue) (actor : StopActor)
+    (parent : s.dispatch.issues key.issue = some row) : IssueClockFrame s (s.stopFamily key row actor) := by
   intro i old found
   by_cases root : i = key.issue
   · subst i
     have equal := Option.some.inj (parent.symm.trans found)
     subst old
-    exact ⟨row.withStop key actor, by simp [World.stopFamily, put], Or.inr (Nat.lt_succ_self _)⟩
+    exact ⟨row.withStop key actor, by simp [World.stopFamily, put], Or.inr (Nat.lt_succ_self _), Nat.le_succ _⟩
   · by_cases affected : s.stopDescendant key.issue i
     · by_cases done : old.row.status = .done
-      · exact ⟨old, by simp [World.stopFamily, put, root, affected, found, done], Or.inl rfl⟩
+      · exact ⟨old, by simp [World.stopFamily, put, root, affected, found, done], Or.inl rfl, Nat.le_refl _⟩
       · exact ⟨old.withStop (old.key i) actor, by simp [World.stopFamily, put, root, affected, found, done],
-          Or.inr (Nat.lt_succ_self _)⟩
-    · exact ⟨old, by simp [World.stopFamily, put, root, affected, found], Or.inl rfl⟩
+          Or.inr (Nat.lt_succ_self _), Nat.le_succ _⟩
+    · exact ⟨old, by simp [World.stopFamily, put, root, affected, found], Or.inl rfl, Nat.le_refl _⟩
 
-theorem worldStepAdvancesBasis {s t : World} {p e} (move : Move s p e t) : IssueBasisFrame s t := by
+theorem stopFamilyAdvancesBasis (s : World) (key : EscalationKey) (row : Issue) (actor : StopActor)
+    (parent : s.dispatch.issues key.issue = some row) : IssueBasisFrame s (s.stopFamily key row actor) :=
+  (stopFamilyAdvancesClocks s key row actor parent).revisions
+
+private theorem worldStepAdvancesClocks {s t : World} {p e} (move : Move s p e t) : IssueClockFrame s t := by
   cases move <;> try exact issueTableUnchanged rfl
   case create => exact issueCreateKeepsOtherRows (by assumption) rfl
-  case admit => exact issuePutAdvances (by assumption) rfl (Or.inr (grantAdvancesRow (by assumption)))
+  case admit =>
+    have clocks := grantAdvancesRow ‹V3.grantAdmission _ _ true = some _›
+    exact issuePutAdvances (by assumption) rfl (Or.inr clocks.1) clocks.2
   case resume => exact issuePutAdvances (by assumption) rfl (Or.inr (Nat.lt_succ_self _))
   case reparent => exact issuePutAdvances (by assumption) rfl (Or.inr (Nat.lt_succ_self _))
   case recordBasis =>
@@ -82,45 +99,49 @@ theorem worldStepAdvancesBasis {s t : World} {p e} (move : Move s p e t) : Issue
   case stop =>
     expose_names
     have seen : s.dispatch.issues key.issue = some x := by rw [epoch]; exact current
-    exact stopFamilyAdvancesBasis s key x actor seen
+    exact stopFamilyAdvancesClocks s key x actor seen
   case fenceMode =>
     expose_names
     exact issuePutAdvances found rfl (Or.inl rfl)
 
+theorem worldStepAdvancesBasis {s t : World} {p e} (move : Move s p e t) : IssueBasisFrame s t :=
+  (worldStepAdvancesClocks move).revisions
+
 private theorem engineStepAdvancesBasis {s t : V7.State} {p e} (move : V7.Step s p e t) :
-    IssueBasisFrame s.world t.world := by
+    IssueClockFrame s.world t.world := by
   cases move <;> try exact issueTableUnchanged rfl
-  case engine => exact worldStepAdvancesBasis (by assumption)
+  case engine => exact worldStepAdvancesClocks (by assumption)
   case stopForChild =>
     expose_names
-    exact stopFamilyAdvancesBasis _ _ _ _ found
+    exact stopFamilyAdvancesClocks _ _ _ _ found
 
 private theorem admissionStepAdvancesBasis {s t : Admission.State} {p e}
-    (move : Admission.Step s p e t) (allowed : Fleet.allowAdmission e) : IssueBasisFrame s.world t.world := by
+    (move : Admission.Step s p e t) (allowed : Fleet.allowAdmission e) : IssueClockFrame s.world t.world := by
   cases move <;> try exact issueTableUnchanged rfl
-  case stopWaiting => exact stopFamilyAdvancesBasis _ _ _ _ (by assumption)
+  case stopWaiting => exact stopFamilyAdvancesClocks _ _ _ _ (by assumption)
   case answer =>
     unfold Admission.State.answer
     split <;> try exact issueTableUnchanged rfl
     split <;> try exact issueTableUnchanged rfl
     split <;> try exact issueTableUnchanged rfl
-    exact issuePutAdvances (by assumption) rfl (Or.inr (grantAdvancesRow (by assumption)))
+    have clocks := grantAdvancesRow ‹V3.grantAdmission _ _ true = some _›
+    exact issuePutAdvances (by assumption) rfl (Or.inr clocks.1) clocks.2
   all_goals exact allowed.elim
 
 private theorem terminalCommitAdvancesBasis {s t : World} {req : TerminalRequest} (commit : TerminalCommit req s t) :
-    IssueBasisFrame s t := by
+    IssueClockFrame s t := by
   cases commit
   case close => exact issuePutAdvances (by assumption) rfl (Or.inr (Nat.lt_succ_self _))
-  case stop => exact stopFamilyAdvancesBasis _ _ _ _ (by assumption)
+  case stop => exact stopFamilyAdvancesClocks _ _ _ _ (by assumption)
 
 private theorem fleetStepAdvancesBasis {s t : Fleet.State} {p e} (move : Fleet.Step s p e t) :
-    IssueBasisFrame s.engine.world t.engine.world := by
+    IssueClockFrame s.engine.world t.engine.world := by
   cases move <;> try exact issueTableUnchanged rfl
   case engine => exact engineStepAdvancesBasis (by assumption)
   case admission => exact admissionStepAdvancesBasis (by assumption) (by assumption)
   case work =>
     cases ‹WorkStep _ _ _ _› <;> try exact issueTableUnchanged rfl
-    case execute => exact worldStepAdvancesBasis (by assumption)
+    case execute => exact worldStepAdvancesClocks (by assumption)
     all_goals expose_names; exact (show False from allowed).elim
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> try exact issueTableUnchanged rfl
@@ -128,24 +149,24 @@ private theorem fleetStepAdvancesBasis {s t : Fleet.State} {p e} (move : Fleet.S
     all_goals expose_names; exact (show False from allowed).elim
 
 private theorem timedStepAdvancesBasis {s t : TimedFleet.State} {p event} (move : TimedFleet.Step s p event t) :
-    IssueBasisFrame (NativeDrain.world s) (NativeDrain.world t) :=
+    IssueClockFrame (NativeDrain.world s) (NativeDrain.world t) :=
   fleetStepAdvancesBasis (TimedFleet.projectsFleet move)
 
 private theorem observedBasis {s t : TimedFleet.State} {event}
     (move : AdmissionControls.DispatchObservation s event t) :
-    IssueBasisFrame (NativeDrain.world s) (NativeDrain.world t) := by
+    IssueClockFrame (NativeDrain.world s) (NativeDrain.world t) := by
   cases move <;> try exact issueTableUnchanged rfl
   exact issuePutAdvances (by assumption) rfl (Or.inr (Nat.lt_succ_self _))
 
 private theorem readyBasis {s : TimedFleet.State} {id ticket w}
     (ready : Move (NativeDrain.world s) .daemon (.receiveRunning id) w) :
-    IssueBasisFrame (NativeDrain.world s) (NativeDrain.world (NativeTiming.acceptReady s id ticket w)) := by
+    IssueClockFrame (NativeDrain.world s) (NativeDrain.world (NativeTiming.acceptReady s id ticket w)) := by
   cases ready
   unfold NativeTiming.acceptReady
   split <;> exact issueTableUnchanged rfl
 
 private theorem trainBasis {flag s t f next p e} (move : NativeFinalization.StepWith flag s f p e t next) :
-    IssueBasisFrame (NativeDrain.world f) (NativeDrain.world next) := by
+    IssueClockFrame (NativeDrain.world f) (NativeDrain.world next) := by
   cases move <;> try exact issueTableUnchanged rfl
   case select =>
     expose_names
@@ -168,7 +189,7 @@ private theorem trainBasis {flag s t f next p e} (move : NativeFinalization.Step
 
 private theorem attachedBasis (f : TimedFleet.State) (issue : IssueId) (next : OpaqueModeDrain.State)
     (old : OpaqueModeDrain.State) (observes : RuleRunner.observeMode f issue old) :
-    IssueBasisFrame (NativeDrain.world f) (NativeDrain.world (RuleRunner.reflectMode f issue next)) := by
+    IssueClockFrame (NativeDrain.world f) (NativeDrain.world (RuleRunner.reflectMode f issue next)) := by
   obtain ⟨row, found, _, _⟩ := observes
   change (NativeDrain.world f).dispatch.issues issue = some row at found
   apply issuePutAdvances (after := { row with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next })
@@ -179,15 +200,15 @@ private theorem attachedBasis (f : TimedFleet.State) (issue : IssueId) (next : O
 
 private theorem drainBasis {s t : NativeDrain.State} {f g p e owner}
     (move : NativeDrain.Step s f p e t g) (scopedIssue : e.cutoverIssue = some owner) :
-    IssueBasisFrame (NativeDrain.world f) (NativeDrain.world g) := by
+    IssueClockFrame (NativeDrain.world f) (NativeDrain.world g) := by
   cases move <;> try exact issueTableUnchanged rfl
   case fleet => cases scopedIssue
   all_goals
     expose_names
     exact issuePutAdvances found rfl (Or.inl rfl)
 
-theorem nativeStepAdvancesBasis {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
-    IssueBasisFrame (world s) (world t) := by
+private theorem nativeStepAdvancesClocks {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
+    IssueClockFrame (world s) (world t) := by
   cases move <;> try exact issueTableUnchanged rfl
   case fleet => exact timedStepAdvancesBasis (Audit.originalStep (by assumption))
   case mode => exact attachedBasis _ _ _ _ (by assumption)
@@ -238,13 +259,37 @@ theorem nativeStepAdvancesBasis {s t : RuleRunner.State} {p e} (move : RuleRunne
     · exact timedStepAdvancesBasis (Audit.originalStep publish)
     · exact issueTableUnchanged rfl
 
-theorem stepAdvancesBasis (r : Runner Original) (n : Nat) : IssueBasisFrame (world (r.state n)) (world (r.state (n+1))) := by
+theorem nativeStepAdvancesBasis {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
+    IssueBasisFrame (world s) (world t) :=
+  (nativeStepAdvancesClocks move).revisions
+
+private theorem stepAdvancesClocks (r : Runner Original) (n : Nat) : IssueClockFrame (world (r.state n)) (world (r.state (n+1))) := by
   cases sender : r.senderEvent n with
   | some action => rw [((r.senderMoveAt n action).mp sender).2.1]; exact issueTableUnchanged rfl
   | none =>
     have actual := r.valid n
     rw [sender] at actual
-    exact nativeStepAdvancesBasis (by simpa only [Runner.policy, ite_self] using actual.1)
+    exact nativeStepAdvancesClocks (by simpa only [Runner.policy, ite_self] using actual.1)
+
+theorem stepAdvancesBasis (r : Runner Original) (n : Nat) : IssueBasisFrame (world (r.state n)) (world (r.state (n+1))) :=
+  (stepAdvancesClocks r n).revisions
+
+/-- Later cuts retain the issue row and never reuse an older run epoch.
+This is distinct from the mode epoch and the issue revision. -/
+theorem issueRunEpochAdvances (r : Runner Original) (n i : Nat) (x : Issue)
+    (found : (world (r.state n)).dispatch.issues i = some x) :
+    ∀ m ≥ n, ∃ y, (world (r.state m)).dispatch.issues i = some y ∧ x.row.basis.epoch ≤ y.row.basis.epoch := by
+  intro m later
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => exact ⟨x, found, Nat.le_refl _⟩
+  | succ k prior =>
+    obtain ⟨y, known, first⟩ := prior
+    obtain ⟨z, stored, _, next⟩ := stepAdvancesClocks r (n+k) i y known
+    exact ⟨z, stored, Nat.le_trans first next⟩
+
+#print axioms issueRunEpochAdvances
 
 theorem issueBasisAdvances (r : Runner Original) (n i : Nat) (x : Issue)
     (found : (world (r.state n)).dispatch.issues i = some x) :
