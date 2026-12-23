@@ -13,25 +13,16 @@ import type { SessionSettingsView } from "./conversation";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import type { SwitchRequest } from "./use-session-switch";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** What the page passes the row: the pickers' props, and the words of the switch status the
- *  lines under the row show, which quote no reply here. */
 type Props = ComponentProps<typeof SessionSettings> & { status: string | undefined };
 
 afterEach(cleanup);
 
-/** The models a session lists, in its own order: two providers interleaved, and a custom
- *  provider's id holding an `@` and a trailing `:<level>`, which a pick must hand on unchanged. */
 const MODELS = ["anthropic/model-a", "openai/model-c", "anthropic/model-b", "custom/model@v2:high"];
 
-/** The view the page passes for a session whose settings frame reports model-a at thinking `auto`
- *  and that runs `/model` and `/effort` from Dispatch (INFRA-195), unless `settings` and `view`
- *  say otherwise. */
 function reportedView(
   settings: Partial<Omit<AgentStreamSettingsReported, "kind" | "reported" | "seq" | "v">> = {},
   view: Partial<
@@ -60,16 +51,11 @@ function reportedView(
   };
 }
 
-/** What a test does to the rendered header: what the pickers handed on, and new props, as the
- *  page passes them when a switch starts or ends or the session reports a new value. */
 interface Header {
   onPick: Mock<(request: SwitchRequest) => void>;
   update: (props: Partial<Omit<Props, "onPick">>) => void;
 }
 
-/** The row's settings as the page renders them - the pickers, and the switch's lines under the
- *  row (`SessionSwitchLines`) - for a session reporting `reportedView()` with no switch
- *  pending, unless `props` say otherwise. */
 function renderSettings(props: Partial<Omit<Props, "onPick">> = {}): Header {
   const onPick = mock((_request: SwitchRequest) => {});
   let current: Props = {
@@ -102,30 +88,22 @@ function picker(name: "Model" | "Thinking level"): HTMLSelectElement {
   return screen.getByRole("combobox", { name }) as HTMLSelectElement;
 }
 
-/** Whether a pending switch holds the picker: `aria-disabled`, so it keeps focus and its keys. */
 function held(select: HTMLSelectElement): boolean {
   return select.getAttribute("aria-disabled") === "true";
 }
 
-/** A step from the select's own key: browsers dispatch `change` in the task of the key that
- *  stepped the closed select, which is what tells it from a pick. */
 function stepWithKey(select: HTMLSelectElement, value: string): void {
-  // The browser dispatches `change` in the task of the key that stepped the closed select, and
-  // that one task is what tells a step from a pick: user-event's `selectOptions` is a pointer's
   // pick, and its keyboard and its pick are separate interactions with a task between them.
   fireEvent.keyDown(select, { key: "ArrowDown" });
   fireEvent.change(select, { target: { value } });
 }
 
-// The header shows the model and thinking level the session reports now (INFRA-195), and offers
-// a native picker for each where the session runs `/model` and `/effort` from Dispatch.
 test("the header shows the session's reported model and thinking level, with a picker for each", () => {
   const header = renderSettings();
 
   const model = picker("Model");
   expect(model.value).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  // One group per provider, in the order the session first lists each, models in its order.
   expect(
     [...model.querySelectorAll("optgroup")].map((group) => [
       group.label,
@@ -147,8 +125,6 @@ test("the header shows the session's reported model and thinking level, with a p
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument();
 
-  // A change made anywhere else (the terminal, a fallback) shows with no turn run: here a fallback
-  // model the session does not list, and a model whose thinking runs at its default.
   header.update({
     view: reportedView({
       model: "openai/fallback",
@@ -169,7 +145,6 @@ test("the header shows the session's reported model and thinking level, with a p
   expect(header.onPick).not.toHaveBeenCalled();
 });
 
-// A session that reports less, or cannot switch from Dispatch, says why in the header.
 test("a session that cannot switch here shows what it reports, no picker, and why", () => {
   renderSettings({
     view: reportedView(
@@ -206,10 +181,6 @@ test("a session that cannot switch here shows what it reports, no picker, and wh
   expect(screen.queryByRole("combobox", { name: "Model" })).not.toBeInTheDocument();
 });
 
-// A keyboard reader passes a model to reach the next one: the picker's arrows only move its
-// choice, Enter picks once the choice reached, and leaving the picker, or the session reporting
-// a new value, drops a choice not taken - the header never shows an unreported value once not
-// being stepped.
 test("a header picker's arrows pick nothing, Enter picks once, and leaving drops the step", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -222,16 +193,13 @@ test("a header picker's arrows pick nothing, Enter picks once, and leaving drops
     expect(picker("Model").value).toBe("anthropic/model-b");
     await tick(20);
     expect(header.onPick).not.toHaveBeenCalled();
-    // The shown value stays the reported one.
     expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
 
-    // Leaving the picker without Enter puts it back on the reported model.
     // user-event has no form for leaving a control: its `tab` would move focus somewhere else.
     fireEvent.blur(picker("Model"));
     expect(picker("Model").value).toBe("anthropic/model-a");
     expect(header.onPick).not.toHaveBeenCalled();
 
-    // A new reported value drops a step taken from the old one.
     stepWithKey(picker("Thinking level"), "low");
     expect(picker("Thinking level").value).toBe("low");
     header.update({
@@ -240,23 +208,17 @@ test("a header picker's arrows pick nothing, Enter picks once, and leaving drops
     expect(picker("Thinking level").value).toBe("high");
     expect(header.onPick).not.toHaveBeenCalled();
 
-    // Enter picks the stepped choice, once, the id exactly as the session listed it.
     stepWithKey(picker("Model"), "custom/model@v2:high");
-    // Enter reaches the focused element, and a click on a closed select focuses it and picks
-    // nothing: the select's handlers are its change, its keys and its blur.
     await user.click(picker("Model"));
     await user.keyboard("{Enter}");
     expect(header.onPick).toHaveBeenCalledWith({ kind: "model", value: "custom/model@v2:high" });
     expect(header.onPick).toHaveBeenCalledTimes(1);
-    // The picker shows the reported model again until the session reports the switch.
     expect(picker("Model").value).toBe("anthropic/model-a");
   } finally {
     realClock();
   }
 });
 
-// A change no key on the select made - the pointer's, or a pick in the native popup - is a pick
-// made, and picks at once.
 test("a header picker's pointer change picks at once", async () => {
   const user = userEvent.setup();
   const header = renderSettings();
@@ -267,9 +229,6 @@ test("a header picker's pointer change picks at once", async () => {
   expect(picker("Thinking level").value).toBe("auto");
 });
 
-// While a switch waits a held picker keeps focus - `aria-disabled`, never `disabled` - but no
-// pick on it picks: a pointer's pick snaps back to the reported value, and Enter on a step leaves
-// the step a step until the picker is left.
 test("a held picker keeps focus and its keys, and no pick on it picks", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -296,15 +255,12 @@ test("a held picker keeps focus and its keys, and no pick on it picks", async ()
     fireEvent.blur(picker("Thinking level"));
     expect(picker("Thinking level").value).toBe("auto");
     expect(header.onPick).not.toHaveBeenCalled();
-    // Nothing the session has not reported shows.
     expect(picker("Model").value).toBe("anthropic/model-a");
   } finally {
     realClock();
   }
 });
 
-// A held picker keeps focus and its keys still step, so a keyboard reader can choose while a
-// switch waits; Enter then picks nothing until the switch ends, and after it picks the step once.
 test("a held picker's steps survive the switch, and Enter after it ends picks the step once", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -333,7 +289,6 @@ test("a held picker's steps survive the switch, and Enter after it ends picks th
     expect(picker("Thinking level").value).toBe("high");
     expect(header.onPick).toHaveBeenCalledTimes(1);
 
-    // The picker still holds focus from the step above, so Enter reaches it.
     await user.keyboard("{Enter}");
     expect(header.onPick).toHaveBeenLastCalledWith({ kind: "thinking", value: "high" });
     expect(header.onPick).toHaveBeenCalledTimes(2);
@@ -346,10 +301,6 @@ test("a held picker's steps survive the switch, and Enter after it ends picks th
   }
 });
 
-// The line is a paragraph of the page, in no link or button, so the session's reply - a stored
-// message - is drawn by the renderer inline, as that message: its formatting is drawn and a link
-// in it is a working link (R6). Read as the projection, the line would be plain words with no
-// link; drawn as the characters the message stores, it would keep the asterisks.
 test("the line draws the session's reply through the renderer, with a working link", async () => {
   await warmMarkdownRenderer();
   const view = renderWithQueries(
@@ -379,8 +330,6 @@ test("the line draws the session's reply through the renderer, with a working li
   }
 });
 
-// A step taken while held survives the switch's end only where its picker's value did not move:
-// a new value the session reported for that picker drops the step, and the other picker's stays.
 test("a held picker's step gives way to a new value the session reports for that picker", async () => {
   const user = userEvent.setup();
   const header = renderSettings({ pending: true });
