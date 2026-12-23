@@ -391,9 +391,10 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 
 // authGitHubComplete completes a link: the relay document's same-origin POST of the code and the
 // state, at the origin the link started at, which the origin guard holds to that origin with an
-// Authorization header or without one (enforceCookieOrigin). Every answer the handler writes
-// clears the flow cookie, so a flow completes or fails once in its browser; the origin guard's 403
-// ORIGIN_REFUSED runs before the handler and clears nothing. In order, it proves:
+// Authorization header or without one (enforceCookieOrigin). Every answer of the completion clears
+// the flow cookie (clearingGitHubLinkFlow, before the write's attempts), so a flow completes or
+// fails once in its browser; the origin guard's 403 ORIGIN_REFUSED runs before it and clears
+// nothing. In order, it proves:
 //
 //   - the request's verified browser principal, as the start reads it (browserPrincipal): 403
 //     BROWSER_SIGN_IN_REQUIRED for an Authorization header or a person with no verified
@@ -420,13 +421,13 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 // and GitHub not answering, or answering with no token or account, is 502 GITHUB_LINK_FAILED; a
 // token no connection keeps is revoked at GitHub. A write whose COMMIT answered an error that the
 // database then neither confirms nor refuses is 500 GITHUB_LINK_OUTCOME_UNKNOWN, and its token is
-// kept, since the connection may hold it. A server whose link is unconfigured, or that
-// keeps no connections, answers 503 GITHUB_LINK_UNCONFIGURED. A completed link answers 200
-// {"ok": true}, which the relay document follows to Settings. Every answer the handler writes sends
-// Cache-Control: no-store and Referrer-Policy: no-referrer, and none carries a token.
+// kept, since the connection may hold it. A store write that conflicts with another transaction on
+// every attempt is the attempt runner's 503 WRITE_CONFLICT, having exchanged no code; the flow ends
+// with it, as with every answer, so the person starts the link again in Settings. A server whose
+// link is unconfigured, or that keeps no connections, answers 503 GITHUB_LINK_UNCONFIGURED. A
+// completed link answers 200 {"ok": true}, which the relay document follows to Settings. Every
+// answer sends Cache-Control: no-store and Referrer-Policy: no-referrer, and none carries a token.
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
-	setNoStoreNoReferrer(w.Header())
-	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
@@ -515,6 +516,21 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// clearingGitHubLinkFlow sets on the outer writer, before the write's attempts
+// (background.WrapWriteMount), what every answer of the link's completion carries:
+// Cache-Control: no-store, Referrer-Policy: no-referrer and the flow cookie's deletion. Each
+// attempt's held answer starts as a copy of the outer writer's headers, so the completion's own
+// answers keep them, and so does the attempt runner's 503 WRITE_CONFLICT, which it writes on the
+// outer writer once every attempt conflicted. It runs inside the origin guard, whose 403 sets none
+// of them.
+func (r *router) clearingGitHubLinkFlow(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		setNoStoreNoReferrer(w.Header())
+		http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
+		next(w, req)
+	}
 }
 
 // githubLinkInFlight is the flow req's browser carries in its flow cookie, where the cookie and

@@ -655,7 +655,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
 	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(),
-		r.resolveWriteMountPrincipal(background.WrapWriteMount(http.MethodPost, githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))))
+		r.resolveWriteMountPrincipal(r.clearingGitHubLinkFlow(background.WrapWriteMount(http.MethodPost, githubLinkCompleteRoute.Pattern(), r.authGitHubComplete))))))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(),
 		background.WrapWriteMount(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports)))

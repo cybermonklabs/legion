@@ -177,6 +177,38 @@ func TestABrowserMountsOwnConflictRunsTheMountAgain(t *testing.T) {
 	})
 }
 
+// A link completion whose take of its flow conflicts on every attempt is the attempt runner's 503
+// WRITE_CONFLICT after the third, having exchanged no code, and that answer still ends the flow in
+// its browser, as every answer of the completion does: it deletes the flow cookie and sends
+// Cache-Control: no-store and Referrer-Policy: no-referrer, which the completion sets on the outer
+// writer before its attempts (clearingGitHubLinkFlow). The relay page cannot send the code again,
+// so a flow left live would hold its PKCE verifier and pending row for nothing.
+func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
+	t.Parallel()
+	attempts := &mountAttempts{path: githubLinkCompletePath, conflict: func(int) bool { return true }}
+	rig := newLinkCompletionRigOn(t, &linkGitHub{}, nil, attempts.before)
+	flow := rig.startAt(t, linkOrigin, rig.cookies)
+	response := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
+	if code := errorCodeOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.WriteConflict.Name() {
+		t.Fatalf("the completion: %d %s, want 503 %s", response.Code, response.Body.String(), apicode.WriteConflict.Name())
+	}
+	if got := attempts.ran(); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("the completion ran attempts %v, want 1, 2 and 3", got)
+	}
+	if cookie := flowCookieOf(response); cookie == nil || cookie.MaxAge >= 0 {
+		t.Errorf("the completion's flow cookie is %+v, want its deletion", cookie)
+	}
+	if got := response.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control is %q, want no-store", got)
+	}
+	if got := response.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy is %q, want no-referrer", got)
+	}
+	if exchanges := rig.github.seen(http.MethodPost, "/login/oauth/access_token"); len(exchanges) != 0 {
+		t.Errorf("codes exchanged: %d, want none", len(exchanges))
+	}
+}
+
 // A link completion whose form cannot be read, its body ending in a read error, is answered its
 // own refusal, 400 GITHUB_LINK_PARAMS_INVALID for the form it could not read, with the headers it
 // set before the read: the flow cookie's deletion, Cache-Control: no-store and Referrer-Policy:
