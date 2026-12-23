@@ -84,7 +84,7 @@ def fixture_labels(graph, packages, notices):
     return catalogs, relevant
 
 
-def build_outputs(bazel, config, targets):
+def build_outputs(bazel, config, targets, notices):
     print(f"Building Bazel fixtures: {', '.join(targets)}", file=sys.stderr)
     subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
                    stdout=sys.stderr, check=False)
@@ -98,7 +98,8 @@ def build_outputs(bazel, config, targets):
     info = subprocess.check_output([*bazel, "info"], text=True)
     locations = dict(line.split(": ", 1) for line in info.splitlines() if ": " in line)
     if not locations.get("execution_root") or not locations.get("output_base"):
-        raise OSError("Bazel did not report its execution root and output base.")
+        notices.append("Bazel did not report an execution root and output base. The Job runs without those fixtures.")
+        return {}, None
     execroot = Path(locations["execution_root"])
     output_base = Path(locations["output_base"]).resolve(strict=True)
     by_label = {}
@@ -194,7 +195,7 @@ def prepare(directory, config, daemon_helper):
             flags.append("--config=race")
         try:
             bazel = os.environ.get("BAZEL", "bazel")
-            paths, root = build_outputs([bazel, "--batch"], flags, targets)
+            paths, root = build_outputs([bazel, "--batch"], flags, targets, notices)
         except (OSError, subprocess.CalledProcessError) as error:
             print(error, file=sys.stderr)
             notices.append("Bazel could not locate the built fixtures. The fixture steps run without them.")

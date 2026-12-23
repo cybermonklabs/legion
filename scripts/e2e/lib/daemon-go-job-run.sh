@@ -202,46 +202,53 @@ daemon_go_module_downloads() {
 
 daemon_go_setup_error() {
   local directory=$1 message=$2
-  printf '%s\n' "$message" | tee "$directory/notice" >&2
-  : >"$directory/setup_failed"
+  printf '%s\n' "$message" >&2
+  if [ -d "$directory" ]; then
+    printf '%s\n' "$message" >"$directory/notice"
+    : >"$directory/setup_failed"
+  fi
+}
+
+daemon_go_comparison() {
+  local config=$1 directory=$2 ref base
+  if ! ref=$(jq -er '.ref // ""' "$config"); then
+    daemon_go_setup_error "$directory" "The Job could not read the tested commit from $config."
+    return 3
+  fi
+  # Every Bazel command receives these values; the Go commands do not.
+  if [ -n "${LEGION_BASE_SHA:-}" ] || [ -z "$ref" ]; then
+    if [[ -v LEGION_BASE_SHA ]]; then comparison_env+=("LEGION_BASE_SHA=$LEGION_BASE_SHA"); fi
+    if [[ -v CI_COMPARISON_KIND ]]; then comparison_env+=("CI_COMPARISON_KIND=$CI_COMPARISON_KIND"); fi
+    return 0
+  fi
+  if ! base=$(git merge-base "$ref" refs/remotes/origin/main); then
+    base=''
+    comparison_notice="The Job could not find a change base in the tested checkout's history."
+  fi
+  if [ -n "$base" ] && [ "$base" != "$ref" ]; then
+    comparison_env=("LEGION_BASE_SHA=$base")
+  else
+    comparison_env=(CI_COMPARISON_KIND=none)
+  fi
 }
 
 daemon_go_fixtures() {
-  local directory=$1 config=$2 daemon_helper=${3:-}
+  local directory=$1 config=$2 daemon_helper=$3
+  shift 3
   local limit=${DAEMON_GO_FIXTURE_SECONDS:-1260} status=0
-  local ref base comparison_notice=''
-  mkdir -p "$directory" || return
-  ref=$(jq -r '.ref // empty' "$config") || return 3
-  # The change-base repository must see the same environment in every Bazel command in this Job.
-  if [ -n "$ref" ] && [ -z "${LEGION_BASE_SHA:-}" ]; then
-    if ! base=$(git merge-base "$ref" refs/remotes/origin/main); then
-      base=''
-      comparison_notice="The Job could not find a change base in the tested checkout's history."
-    fi
-    if [ -n "$base" ] && [ "$base" != "$ref" ]; then
-      unset CI_COMPARISON_KIND
-      export LEGION_BASE_SHA="$base"
-    else
-      unset LEGION_BASE_SHA
-      export CI_COMPARISON_KIND=none
-    fi
-  fi
-  timeout --signal=INT --kill-after=10s "$limit" env -u OUTPUT -u INPUT \
+  timeout --signal=INT --kill-after=10s "$limit" env -u OUTPUT -u INPUT "$@" \
     python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
     "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2 || status=$?
   if [ "$status" -ne 0 ]; then
     if [ "$status" -eq 124 ]; then
-      daemon_go_setup_error "$directory" "The Job did not run Go tests. Fixture preparation exceeded its $limit-second limit in $directory."
+      daemon_go_setup_error "$directory" "The Job did not run Go tests. Fixture preparation exceeded its $limit-second limit."
     elif [ "$status" -eq 137 ]; then
       daemon_go_setup_error "$directory" "The fixture builder was killed (time or memory limit). The Job did not run Go tests."
     else
-      daemon_go_setup_error "$directory" "The Job could not prepare fixtures or read test selection. See the fixture output above."
+      daemon_go_setup_error "$directory" "The fixture builder exited with an error before test selection was ready. See its output above."
     fi
     cat "$directory/notice" >>"$directory/stderr"
     return 3
-  fi
-  if [ -n "$comparison_notice" ]; then
-    printf '%s\n' "$comparison_notice" >>"$directory/notice"
   fi
   cat "$directory/notice" >>"$directory/stderr"
 }
@@ -252,16 +259,37 @@ daemon_go_select_tests() {
     --select "$routes" <<<"$names"
 }
 
+daemon_go_report_setup_errors() {
+  local out=$1 fixture_notice=$2 n row name result where stopped=''
+  for n in "${setup_failed_steps[@]}"; do
+    stopped+="${stopped:+, }step $n"
+  done
+  printf 'The Job has no test verdict. Steps stopped by a setup error: %s.\n' "$stopped" >&2
+  for n in "${setup_failed_steps[@]}"; do
+    cat "$out/artifacts/step-$n.setup_failed" >&2
+  done
+  if [ -n "$fixture_notice" ]; then printf '%s\n' "$fixture_notice" >&2; fi
+  for row in "${verdict_rows[@]}"; do
+    IFS=$'\t' read -r n name result where <<<"$row"
+    printf 'Step %s: %s %s in %s\n' "$n" "$name" "$result" "$where" >&2
+  done
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
-  local -a setup_failed_steps=()
-  local fixtures_dir=$scratch/fixtures
+  local -a setup_failed_steps=() comparison_env=()
+  local fixtures_dir=$scratch/fixtures comparison_notice=''
   local -a fixture_env=()
   local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
-  mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats"
+  if ! mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats" "$fixtures_dir"; then
+    daemon_go_setup_error "$fixtures_dir" "The Job could not create its setup directories."
+    return 3
+  fi
+  daemon_go_comparison "$config" "$fixtures_dir" || return 3
+  unset LEGION_BASE_SHA CI_COMPARISON_KIND
   local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
   local cache_baseline=$scratch/module-downloads-before
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
@@ -341,7 +369,10 @@ daemon_go_main() {
   : >"$actual_skips"
   : >"$database_checks"
   : >"$actual_ci_only"
-  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || return 3
+  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" "${comparison_env[@]}" || return 3
+  if [ -n "$comparison_notice" ]; then
+    printf '%s\n' "$comparison_notice" | tee -a "$fixtures_dir/notice" >>"$fixtures_dir/stderr"
+  fi
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
@@ -395,10 +426,14 @@ daemon_go_main() {
     local route=$fixtures_dir/$n.routes selection_error=$scratch/selection.stderr
     if ! selection=$(daemon_go_select_tests "$route" "$names" 2>"$selection_error"); then
       {
-        printf 'Step %s stopped: the Job could not read the test selection at %s.\n' "$n" "$route"
+        printf 'Step %s stopped: the Job could not use the test selection at %s.\n' "$n" "$route"
         cat "$selection_error"
       } >"$out/artifacts/step-$n.setup_failed"
       setup_failed_steps+=("$n")
+      jq -c '.setup_failed = true' <<<"$step" >>"$actual_steps"
+      step_codes+=(null)
+      echo null >>"$database_checks"
+      echo '{}' >>"$actual_ci_only"
       continue
     fi
     ci_only=$(jq -c '.ci_only' <<<"$selection")
@@ -442,7 +477,7 @@ daemon_go_main() {
       ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
       count_skips=false
       if [ "$whole" = true ]; then check_mode=whole; fi
-      python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
+      env "${comparison_env[@]}" python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
         <<<"$runnable_names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
     else
       echo null >>"$database_checks"
@@ -461,23 +496,12 @@ daemon_go_main() {
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  if [ "${#setup_failed_steps[@]}" -ne 0 ]; then
-    printf 'The Job has no test verdict. Steps with a setup error: %s.\n' "${setup_failed_steps[*]}" >&2
-    for n in "${setup_failed_steps[@]}"; do
-      cat "$out/artifacts/step-$n.setup_failed" >&2
-    done
-    for row in "${verdict_rows[@]}"; do
-      IFS=$'\t' read -r n name result where <<<"$row"
-      printf 'Step %s: %s %s in %s\n' "$n" "$name" "$result" "$where" >&2
-    done
-    for n in "${setup_failed_steps[@]}"; do
-      gcloud storage cp "$out/artifacts/step-$n.setup_failed" "$destination/step-$n.setup_failed" || return 3
-    done
-    return 3
-  fi
   local status_json fixture_notice=''
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
   [ ! -f "$fixtures_dir/notice" ] || fixture_notice=$(<"$fixtures_dir/notice")
+  if [ "${#setup_failed_steps[@]}" -ne 0 ]; then
+    daemon_go_report_setup_errors "$out" "$fixture_notice"
+  fi
   jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
     --arg fixture_notice "$fixture_notice" \
     --slurpfile checks "$database_checks" \
@@ -516,6 +540,7 @@ daemon_go_main() {
   fi
   tar -C "$out" -cf "$out/artifacts.tar" artifacts
   gcloud storage cp "$out/artifacts.tar" "$destination/artifacts.tar"
+  [ "${#setup_failed_steps[@]}" -eq 0 ] || return 3
   printf '%s\n' "${verdict_rows[@]}" > "$out/verdict.tsv"
   gcloud storage cp "$out/verdict.tsv" "$destination/verdict.tsv"
 }
