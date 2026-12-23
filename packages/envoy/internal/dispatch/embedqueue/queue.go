@@ -208,6 +208,10 @@ func (row pendingRow) key() pendingKey { return pendingKey{row.kind, row.id, row
 
 var errQueueGateOff = errors.New("the embedding queue gate is off")
 
+// errIdentityInactive ends a hold whose process's embedder identity is no longer the active one:
+// batchReady refuses every batch of such a process, so keeping the hold would embed nothing.
+var errIdentityInactive = errors.New("this process's embedder identity is no longer the active one")
+
 func (d Deps) batchReady(ctx context.Context) (bool, error) {
 	gate, err := upkeep.ReadGate(ctx, d.Store.Pool)
 	if err != nil || !gate.On {

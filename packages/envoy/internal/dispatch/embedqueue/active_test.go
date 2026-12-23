@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -198,6 +200,58 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 	if got := vectorsByModel(t, database); got[configuredIdentity] != 2 || len(got) != 1 {
 		t.Errorf("vectors after the restart = %v, want 2 of %q", got, configuredIdentity)
 	}
+}
+
+// A holder of the embedding queue's hold whose identity stops being active ends its hold, and a
+// live process of the active identity takes it and embeds. Here the holder's server process lapses
+// from the registry while its Run loop keeps the hold renewed, as a process whose heartbeats fail
+// does, and the other process then makes its own identity active.
+func TestAHolderWhoseIdentityIsNoLongerActiveLeavesTheHold(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	activateTestQueue(t, database)
+	first := liveProcess(t, database, configuredIdentity, 2*time.Minute)
+	liveProcess(t, database, foreignIdentity, time.Minute)
+	liveHolder := func(ctx context.Context) (uuid.UUID, error) {
+		var holder uuid.UUID
+		err := database.Pool.QueryRow(ctx, `select holder from duty_holds where name = $1 and expires_at > now()`, HoldName).Scan(&holder)
+		return holder, err
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer cancel()
+	formerDeps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity), Leases: storetest.RawLeases(t, database.Pool)}
+	running.Go(func() { Run(ctx, formerDeps) })
+	var former uuid.UUID
+	testwait.Eventually(t, "the first process to take the queue's hold", func() bool {
+		holder, err := liveHolder(t.Context())
+		former = holder
+		return err == nil
+	})
+
+	embedded := make(chan string, 1)
+	successor := &oneTextEmbedder{call: func(text string) ([][]float32, error) {
+		if holder, err := liveHolder(ctx); err != nil || holder == former {
+			return nil, fmt.Errorf("embedded under the former holder's hold %v: %v", holder, err)
+		}
+		embedded <- text
+		return fakeVectors(1), nil
+	}}
+	successorDeps := Deps{Store: second, Embedder: successor, Leases: storetest.RawLeases(t, second.Pool)}
+	running.Go(func() { Run(ctx, successorDeps) })
+
+	expireProcess(t, database, first)
+	testwait.Eventually(t, "the second process's identity to become active", func() bool {
+		return activeIdentityRow(t, database) == foreignIdentity
+	})
+	queueTestWindow(t, database, "succeeded#1", "Waiting for the active identity")
+	if got := testwait.Receive(t, "the second process to embed under a hold of its own", embedded); got != "Waiting for the active identity" {
+		t.Fatalf("the second process embedded %q", got)
+	}
+	testwait.Eventually(t, "the second process's vector to be stored", func() bool { return pendingCount(t, database) == 0 })
 }
 
 // Two processes whose places differ reserve against the one embeddings_rate_limit row, each with

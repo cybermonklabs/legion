@@ -40,7 +40,7 @@ func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
 
 // Run starts once the process's registry admission completes, which can be before the process
 // begins serving. It scans and repairs coverage under the active identity's hold, and stops both
-// when the hold or fleet gate is lost.
+// when the hold or fleet gate is lost or its embedder identity is no longer the active one.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
@@ -69,7 +69,8 @@ func Run(ctx context.Context, deps Deps) {
 				}
 			}
 		}
-		if err != nil && ctx.Err() == nil && !errors.Is(err, duty.ErrHoldLost) && !errors.Is(err, errQueueGateOff) {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, duty.ErrHoldLost) && !errors.Is(err, errQueueGateOff) &&
+			!errors.Is(err, errIdentityInactive) {
 			slog.Warn("dispatch embedqueue: hold or gate check failed", "error", err)
 		}
 		if deps.clock().Sleep(ctx, gateInterval) != nil {
@@ -115,6 +116,20 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 				}
 				if !gate.On {
 					cancel(errQueueGateOff)
+					return
+				}
+				// The active identity can move while this process holds: its heartbeats can fail
+				// and drop it out of processes.Live while its hold renews on its own connection, and
+				// a live process of another identity then makes that identity active and waits for
+				// the hold.
+				own := deps.Embedder.Identity()
+				active, err := activeIdentity(ctx, deps.Leases, own)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				if active != own {
+					cancel(errIdentityInactive)
 					return
 				}
 			}
