@@ -15,7 +15,9 @@ private def repeatRules : Rules := { fleet := .renudgesAfterRetention }
 private def source (merge : OpaqueMerge.State) : State := {
   merge
   mode := OpaqueModeDrain.initial .a2
-  native := { limits := some limits, workerSources := ({} : WorkerDueSource.State).record (7, 0) key 9
+  native := {
+    limits := some limits
+    workerSources := ({} : WorkerDueSource.State).record (7, 0) key 9
     drain := ({} : NativeDrain.State).setRows 0 {
       effects := put (fun _ => none) (.start, 4) (some ⟨4, .start, .a2, 0⟩) } }
   fleet := {
