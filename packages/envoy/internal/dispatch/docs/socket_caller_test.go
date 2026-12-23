@@ -71,7 +71,7 @@ func (c *countedLogins) Login(r *http.Request) (string, error) {
 // refused with the docs package's own 401, as text/plain with nosniff, naming the process
 // ProcessName reports.
 //
-// Controls: a requestCaller that asks the identity before it reads the handed caller registers bob
+// Controls: a resolveSocketCaller that asks the identity before it reads the handed caller registers bob
 // rather than the handed caller and counts a lookup; one that asks and then takes the handed caller
 // still counts a lookup. An authorize that admits every caller writable opens the session
 // read-write and fails the first case; one that admits no handed caller writable fails the second.

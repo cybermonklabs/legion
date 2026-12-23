@@ -63,7 +63,7 @@ func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
 // and its store wait is still its insert's. The probe refuses to start, naming what is missing, on
 // a Postgres that keeps no commit times (track_commit_timestamp off), and on one without
 // commit-trigger.sql's doc_updates trigger, so the editors report the durable latency as not
-// measured, with that reason. Needs LEGION_TEST_PG_DSN (loopTestPG). On a server with the setting
+// measured, with that reason. The fixture provisions its database from LEGION_TEST_PG_DSN. With the setting
 // off only the refusal runs, and the test then skips, naming the setting, or fails where the target
 // requires its Postgres tests (LOADTEST_PG_TESTS=required, loadtest_postgres_test). Control: read
 // the doc_updates row's own xmin in durableProbeQuery, and marker 2's store wait reads about 200 ms.

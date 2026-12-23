@@ -387,7 +387,7 @@ func TestADocumentSocketResolvesOnlyItsSupportedBearer(t *testing.T) {
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
 	rig.createSpec(t)
 	writer := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "a writer", []string{model.ScopePerson}).Token
-	reader := readOnlyPersonalTokens(t, rig.tokens)[1].token
+	reader := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "read-only socket", []string{model.ScopeRead, model.ScopePerson}).Token
 	serviceAccount := rig.serviceTokens.mint(t, serviceTokenAudience)
 	door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
 	header := func(token string) http.Header {
@@ -431,8 +431,10 @@ func TestADocumentSocketResolvesOnlyItsSupportedBearer(t *testing.T) {
 		t.Errorf("the document sockets asked the service-account verifier %d times, want none", verified)
 	}
 
+	// A fresh token makes the comparator exercise SQL instead of the process cache.
+	control := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "HTTP lookup control", []string{model.ScopePerson}).Token
 	api := rig.statements.count()
-	for _, authorization := range []string{"Bearer " + writer, "Bearer " + serviceAccount} {
+	for _, authorization := range []string{"Bearer " + control, "Bearer " + serviceAccount} {
 		if whoami := rig.serve(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, authorization, "")); whoami.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/whoami on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
 		}

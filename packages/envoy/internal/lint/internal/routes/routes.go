@@ -85,6 +85,7 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveState":        "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
 		"WritesContent":       "that it writes a document's content, which the delete-count check and its tests read",
+		"Sight":               "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":     "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
@@ -124,6 +125,7 @@ var Unmodelled = map[string]map[string]string{
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
+		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }

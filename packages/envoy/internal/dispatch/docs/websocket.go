@@ -17,7 +17,7 @@ import (
 
 // connectionState is one document socket as its admission (ServeHTTP) found it and ygo's
 // authorization of the same request (authorize) registered it: the caller, taken once
-// (requestCaller), and the admission's one read of the document's issue, which authorize takes
+// (resolveSocketCaller), and the admission's one read of the document's issue, which authorize takes
 // rather than resolving or reading either again; then the room, the connection id the service gave
 // the connection, and whether authorize registered it, which tells the socket's end whether its
 // place under the connection cap is the connection's count to forget (removeConnection) or a
@@ -1101,7 +1101,8 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 // has ended, and nil while that context is live. Dispatch ends the context only to close the
 // socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
 // schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
-// cancels it with errCredentialExpired once the credential the socket was admitted with expires.
+// cancels it with errCredentialExpired once the credential the socket was admitted with expires,
+// or once a check of it has no answer within the check's bound.
 // whileCallerResolves cancels it with no cause once that credential stops resolving for any other
 // reason, such as a logout, so context.Cause returns context.Canceled, which has no CloseCode.
 // Each of these closes decides that the page writes nothing more, so an update that arrives after

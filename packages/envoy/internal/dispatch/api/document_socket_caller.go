@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,7 +18,7 @@ import (
 // that presents a person's own token as its bearer - resolved once, as every route resolves its
 // caller (optionalActor): the sign-in, or the credential the Authorization header presents, which
 // a sign-in cookie beside it never replaces. It is the one admission of a page: the identity read
-// (pageLogin), the document socket's upgrade (admitDocumentSocket) and heartbeat
+// (pageLogin), the document socket's upgrade (seenDocumentSocket) and credential check
 // (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
 // read it, so a cookie and a bearer get the same answer on each, and every route whose path names
 // a document holds it to the projects that credential reads (withinSeenDocument).
@@ -57,17 +56,6 @@ func (page pageCaller) person() model.Actor {
 	return personActor(page.caller, page.caller.Credential.Session)
 }
 
-// readsDocument answers whether page's credential reads the project of the document id names now
-// (callerReads). A document of no project, an agent's conversation file, and an id no document has
-// are the document service's to answer.
-func (s *server) readsDocument(ctx context.Context, page pageCaller, id string) (bool, error) {
-	project, _, err := artifactProject(asof.WithoutCut(ctx), s.deps.Store.Pool, id)
-	if err != nil || project == "" {
-		return err == nil, err
-	}
-	return s.callerReads(ctx, page.caller, project)
-}
-
 // pageLogin is the person GET /auth/whoami answers (Background.PageLogin), and whether r's
 // credential is the browser's sign-in, whose verified principal the routes package reads. A
 // refusal is written: a sign-in that does not resolve as the /auth routes refuse it
@@ -98,20 +86,9 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) (login string
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
 // documentSocketStillResolves is what a document socket's heartbeat asks (whileCallerResolves):
-// whether the page's admission still admits the socket as it admitted it. The credential is
-// resolved again (pageCallerOf) and held to the scopes and the read-only mark that admitted it,
-// since a person can narrow their token in place (PATCH /api/v1/me/agent-tokens/{id}): one that
-// changed closes the socket, and the page's reconnect is admitted, or refused, as the token now
-// stands. A broker-issued token is the exception: its proof is spent, so the broker is asked only
-// whether it still holds the token live (callerStillResolves), and the credential that admitted
-// the socket stands for it, since the broker fixes a token's scopes and list for its whole life.
-// A broker token with no recorded admission therefore has no credential to stand for it and is
-// refused (errSocketNotAdmitted). The heartbeat starts only once the admission has recorded what
-// admitted it (whileCallerResolves), however long the admission takes, so a heartbeat finds none
-// only through a defect. Then the credential must still read the project of the room's document
-// (readsDocument). A revoked credential, and a person taken off a private project's list or whose
-// project is made private, close the socket at the next heartbeat, as a sign-in that no longer
-// resolves does: with no close frame.
+// whether the selected credential still admits the socket. Personal bearers are resolved again
+// and compared with the admission's scopes and read-only flag. The broker checks liveness without
+// spending the proof again. No other credential can keep the socket open.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	var held *socketAdmission
 	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
@@ -121,19 +98,22 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		default:
 		}
 	}
-	var page pageCaller
 	if _, presented := ciphertoken.Presented(r); presented {
-		if err := s.brokerTokenHeartbeat(r); err != nil {
+		if err := s.brokerTokenCheck(r); err != nil {
 			return err
 		}
 		if held == nil {
 			return errSocketNotAdmitted
 		}
-		page = held.page
+		return nil
 	} else if !presentsAuthorization(r) {
-		return s.signInStillReadsRoom(r)
+		_, err := s.signInLogin(r)
+		return err
 	} else {
-		resolved, err := s.pageCallerOf(r)
+		// The limited-token gate resolved the upgrade's bearer once. A later check must
+		// use the process cache (which revocation invalidates), not that request's answer.
+		check := r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil))
+		resolved, err := s.pageCallerOf(check)
 		if err != nil {
 			return err
 		}
@@ -143,15 +123,6 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		if admissionOf(resolved).credential != held.credential {
 			return errSocketCredentialChanged
 		}
-		page = resolved
-	}
-	room := r.PathValue("room")
-	reads, err := s.readsDocument(r.Context(), page, room)
-	if err != nil {
-		return err
-	}
-	if !reads {
-		return errorf(apicode.ArtifactNotFound, "the credential this document socket was admitted with no longer reads the project of document %s", room)
 	}
 	return nil
 }
@@ -165,11 +136,8 @@ var errSocketCredentialChanged = errors.New("the token this document socket was 
 // (documentSocketStillResolves).
 var errSocketNotAdmitted = errors.New("no admission of this document socket records the broker token it presented")
 
-// socketAdmission is what admitted a document socket, which its heartbeat holds it to
-// (documentSocketStillResolves): the page's credential, and its scopes and read-only mark as
-// admittedCredential records them.
+// socketAdmission records the scopes and read-only authority that admitted a socket.
 type socketAdmission struct {
-	page       pageCaller
 	credential admittedCredential
 }
 
@@ -184,13 +152,13 @@ type admittedCredential struct {
 func admissionOf(page pageCaller) *socketAdmission {
 	scopes := slices.Clone(page.caller.Credential.Scopes)
 	slices.Sort(scopes)
-	return &socketAdmission{page: page, credential: admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}}
+	return &socketAdmission{credential: admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}}
 }
 
 type socketAdmissionKey struct{}
 
 // socketAdmissionRecord is where a document socket's admission records what admitted it
-// (admitDocumentSocket): admitted, written once, and then recorded closed. The socket's heartbeat
+// (seenDocumentSocket): admitted, written once, and then recorded closed. The credential check
 // starts only once recorded is closed (whileCallerResolves), so it never judges a socket whose
 // admission is still being decided, and it reads admitted only after the write.
 type socketAdmissionRecord struct {

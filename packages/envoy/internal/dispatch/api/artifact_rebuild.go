@@ -64,6 +64,9 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.pauseContentWrite(r.Context(), artifact.ID)
+	if input.Markdown != nil {
+		r = s.withDocumentWriter(r)
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

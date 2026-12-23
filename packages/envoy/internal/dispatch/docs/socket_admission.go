@@ -640,7 +640,7 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 // room read-only whatever its page may do (schemaFleet.admits): what it sends before the answer to
 // its token, which is its admission (authorizeSchemaVersion), is not applied to the room, and a
 // page that never sends a token stays read-only. It registers the connection as the caller
-// ServeHTTP took (requestCaller) - a person, or the session a broker-issued token names - and
+// ServeHTTP took (resolveSocketCaller) - a person, or the session a broker-issued token names - and
 // takes the issue read ServeHTTP made, so it resolves and reads neither again. The
 // connection is counted already: ServeHTTP took its place under the connection cap
 // (reserveConnection) before it loaded anything, so registering it counts nothing more, and no cap

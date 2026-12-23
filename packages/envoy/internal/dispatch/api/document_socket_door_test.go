@@ -192,6 +192,10 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 		broker.Says(token, liveNamedToken(caller.jkt))
 		return token
 	}
+	withBadParameter := func(door socketDoor) socketDoor {
+		door.url += "?schema_version=%00"
+		return door
+	}
 
 	for _, row := range []struct {
 		name string
@@ -206,6 +210,12 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	}{
 		{name: "no credential", door: door, headers: alone(http.Header{}),
 			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "no credential and an unstorable parameter", door: withBadParameter(door), headers: alone(http.Header{}),
+			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an ended cookie and an unstorable parameter", door: withBadParameter(door), headers: alone(ended),
+			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "a lapsed cookie and an unstorable parameter", door: withBadParameter(pooledDoor), headers: alone(lapsed),
+			status: http.StatusServiceUnavailable, code: "SIGNIN_UNAVAILABLE"},
 		{name: "a cookie whose session ended", door: door, headers: alone(ended),
 			status: http.StatusUnauthorized, code: "NO_IDENTITY"},
 		{name: "a cookie whose lapsed confirmation the issuer cannot renew", door: pooledDoor, headers: alone(lapsed),

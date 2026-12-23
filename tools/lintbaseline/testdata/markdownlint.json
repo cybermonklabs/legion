@@ -1,0 +1,14 @@
+[
+  {
+    "fileName": "sample.md",
+    "lineNumber": 3,
+    "ruleNames": ["MD001", "heading-increment"],
+    "ruleDescription": "Heading levels should only increment by one level at a time",
+    "ruleInformation": "https://github.com/DavidAnson/markdownlint/blob/v0.42.2/doc/md001.md",
+    "errorDetail": "Expected: h2; Actual: h3",
+    "errorContext": null,
+    "errorRange": null,
+    "fixInfo": null,
+    "severity": "error"
+  }
+]

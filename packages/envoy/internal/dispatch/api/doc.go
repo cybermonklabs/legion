@@ -178,6 +178,8 @@
 // With no presented header the socket uses the sign-in cookie or, with IAP, the upgrade's
 // assertion. An inaccessible project answers like a nonexistent document. The heartbeat
 // rechecks the credential that opened the socket and its access to the document's project.
+// Separate bounded checks re-read the credential and its current project visibility. A
+// restricted member cannot open a document socket until its relay is filtered for that viewer.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -279,6 +281,9 @@
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
+// A broker-issued token's socket also closes with 4001 and reason credential expired when its
+// check has no broker answer one CredentialCheck past the verifier's kept answer
+// (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.

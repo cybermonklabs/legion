@@ -401,7 +401,8 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
-		rig := newAgentBearerRig(t, fake)
+		const projectInterval = 15 * time.Second
+		rig := newAgentBearerRigWithCheck(t, fake, projectInterval)
 		token := rig.mint(t, "the agent's page", "person")
 		caller := ciphertokentest.NewCaller(t)
 		const broker = "a-broker-token-acting-for-the-owner"
@@ -410,35 +411,65 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		sockets := []struct {
 			name   string
 			header http.Header
+			scope  string
 			peer   *documentPeer
 		}{
-			{"the cookie's socket", cookieHeader(rig.owner), nil},
-			{"the bearer's socket", bearerHeader(token.Token), nil},
-			{"the broker token's socket", brokerSocketHeader(t, caller, broker, rig.artifactID), nil},
+			{"the cookie's socket", cookieHeader(rig.owner), "read-write", nil},
+			{"the bearer's socket", bearerHeader(token.Token), "read-write", nil},
+			{"the broker token's socket", brokerSocketHeader(t, caller, broker, rig.artifactID), "readonly", nil},
 		}
 		for index, socket := range sockets {
 			peer, scope := rig.openDocument(t, socket.header)
-			if scope != "read-write" {
-				t.Fatalf("%s answered %q, want read-write", socket.name, scope)
+			if scope != socket.scope {
+				t.Fatalf("%s answered %q, want %s", socket.name, scope, socket.scope)
 			}
 			rig.roomState(t, peer)
 			sockets[index].peer = peer
 		}
-		// The third heartbeat armed for each proves each found its person reading the project at
-		// the first (the Revoke row says why).
-		first := opened.Add(agentBearerHeartbeat)
-		awaitArmed(t, fake, first, len(sockets))
-		fake.Set(first)
-		awaitArmed(t, fake, first.Add(agentBearerHeartbeat), len(sockets))
-		fake.Set(first.Add(agentBearerHeartbeat))
-		next := first.Add(2 * agentBearerHeartbeat)
-		awaitArmed(t, fake, next, len(sockets))
-
-		// The loss is read at the next heartbeat, so an edit a socket sends
-		// between the loss and that heartbeat is applied; the edits sent once the heartbeat has
-		// closed the sockets are not.
+		// Isolate the project read's timing from the regular credential checks. The broker
+		// still checks earlier at the end of each kept answer; wait for each new deadline
+		// after its answer before moving the clock again. Its in-flight deadline is later
+		// than the next kept answer, so it cannot be mistaken for an armed check.
+		due := opened.Add(projectInterval)
 		rig.giveProjectAway(t)
-		closeByTheNextHeartbeat(t, fake, next, sockets[0].peer.Ended, sockets[1].peer.Ended, sockets[2].peer.Ended)
+		awaitCheck := func(at time.Time, count int) {
+			end := time.Now().Add(5 * time.Second)
+			testwait.Until(t, "the sockets to arm their next check", func() ([]time.Time, bool) {
+				for _, socket := range sockets {
+					select {
+					case <-socket.peer.Ended:
+						t.Fatalf("%s closed before the project read was due", socket.name)
+					default:
+					}
+				}
+				armed := fake.Armed()
+				if time.Now().After(end) {
+					t.Fatalf("only %d of %d checks armed at %s, all timers: %v", armedAt(armed, at), count, at, armed)
+				}
+				return armed, armedAt(armed, at) >= count
+			})
+		}
+		for at := opened.Add(ciphertoken.AffirmativeCacheTTL); at.Before(due); at = at.Add(ciphertoken.AffirmativeCacheTTL) {
+			awaitCheck(at, 1)
+			fake.Set(at)
+		}
+		awaitCheck(due, len(sockets))
+		for _, socket := range sockets {
+			rig.roomState(t, socket.peer)
+		}
+		fake.Set(due)
+		deadline, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		for _, socket := range sockets {
+			select {
+			case <-socket.peer.Ended:
+			case <-deadline.Done():
+				t.Errorf("%s stayed open after its first project read was due", socket.name)
+			}
+		}
+		if t.Failed() {
+			return
+		}
 		for _, socket := range sockets {
 			// The socket is closed, so the write may fail; what counts is that nothing of it is
 			// applied.
@@ -460,7 +491,7 @@ const (
 	agentBearerOrigin = "http://dispatch.test"
 	// agentBearerHeartbeat is how often a socket resolves its caller again on a rig whose server
 	// clock the row moves; no other timer of the server is armed at its multiples.
-	agentBearerHeartbeat = 7 * time.Second
+	agentBearerHeartbeat = time.Second
 	// agentBearerProject is the project the owner creates, public until a row gives it away
 	// (giveProjectAway), and agentBearerPrivate the private project the other person owns
 	// (privateDocument).
@@ -490,6 +521,11 @@ type agentBearerRig struct {
 // fakes no one moves.
 func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	t.Helper()
+	return newAgentBearerRigWithCheck(t, fake, agentBearerHeartbeat)
+}
+
+func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.Duration) *agentBearerRig {
+	t.Helper()
 	database := storetest.Open(t)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", agentBearerOrigin+"/auth/callback")
@@ -503,6 +539,10 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	if err := os.WriteFile(accountToken, []byte("dispatch-account-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var now func() time.Time
+	if fake != nil {
+		now = fake.Now
+	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
@@ -511,6 +551,7 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 		Address:   auth.ForwardedAddress,
 		// What cmd/dispatch's brokerTokenVerifier passes.
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
+		Now: now,
 	})
 	if err != nil {
 		t.Fatalf("build the broker token verifier: %v", err)
@@ -535,7 +576,7 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	ctx.apiDeps.Logger = slog.New(slog.NewTextHandler(logged, nil))
 	if fake != nil {
 		ctx.apiDeps.Clock = fake
-		ctx.apiDeps.StreamHeartbeat = agentBearerHeartbeat
+		ctx.apiDeps.CredentialCheck = check
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
 	}
