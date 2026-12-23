@@ -740,13 +740,16 @@ private theorem joinedFixtureLabel (merge : OpaqueMerge.State) (n : Nat) :
     rw [p.joinOwnerAtTail t rfl rfl rfl k, p.joinEventAtTail t rfl rfl rfl k,
       p.joinSenderEventAtTail t rfl rfl rfl k]
     change FixtureLabel (phaseOwner (k % 5)) (phaseEvent (windows merge (k / 5)) (k % 5)) none
-    generalize k % 5 = phase
+    have small : k % 5 < 5 := Nat.mod_lt k (by decide)
+    generalize k % 5 = phase at small ⊢
     rcases phase with _ | _ | _ | _ | other
     · exact .crash
     · exact .reconnect _
     · exact .tick
     · exact .disconnect
-    · exact .boot
+    · cases other with
+      | zero => exact .boot
+      | succ n => omega
 
 private def entryFor : RuleRunner.Event → Option Input
   | .gap (.fleet (.base (.engine (.engine (.create i))))) =>
