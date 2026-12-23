@@ -22,23 +22,9 @@ private theorem workCommitFinishes {duty : DispatchDuty} {s t : World}
     cases act
     expose_names
     exact ⟨r, ⟨r.key, now, deadline⟩, by simp [put], by simp [put], rfl⟩
-  | commit issue number =>
+  | commit obligation decision =>
     cases act
-    expose_names
-    unfold V3.writeWork at check
-    split at check
-    · split at check
-      · have updated := Option.some.inj check
-        subst record
-        exact ⟨d.work, by simp [put]⟩
-      · split at check
-        · have preserved := Option.some.inj check
-          subst record
-          rename_i old stored _
-          refine ⟨old, ?_⟩
-          simpa using stored
-        · cases check
-    · cases check
+    exact ⟨by assumption, by simp [put]⟩
 
 private structure ReplyFrame (s t : Fleet.State) (grantLabel workLabel : Nat → Prop) : Prop where
   grantSticks : ∀ id res, s.grants id = some res → t.grants id = some res
@@ -92,6 +78,18 @@ private theorem workReplyFrame {s : Fleet.State} {t : WorkState} {p a}
     refine ⟨fun _ _ h => h, ?_, fun _ _ _ h => Or.inl h, fun _ _ _ h => Or.inl h⟩
     intro id duty known
     exact putFresh known (by assumption)
+  case rejectDecision =>
+    expose_names
+    refine ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ _ h => Or.inl h, ?_⟩
+    intro asked payload known openReq
+    by_cases same : asked = transport
+    · change s.work.requests asked = some payload at known
+      rw [same, fresh] at known
+      cases known
+    · apply Or.inl
+      change put s.workReplies transport (some .preconditionFailed) asked = none
+      rw [put, ite_eq_right same]
+      exact openReq
   all_goals
     expose_names
     refine ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ _ h => Or.inl h, ?_⟩
@@ -103,8 +101,8 @@ private theorem workReplyFrame {s : Fleet.State} {t : WorkState} {p a}
       first
       | exact Or.inr ⟨rfl, .committed, by simp [Fleet.State.applyWork, put], workCommitFinishes commit⟩
       | exact Or.inr ⟨rfl, .committed, by simp [Fleet.State.applyWork, put], completed⟩
-      | exact Or.inr ⟨rfl, .preconditionFailed, by simp [Fleet.State.applyWork, put], ⟨notReady, notCommitted⟩⟩
-    · exact Or.inl (by simpa [Fleet.State.applyWork, Fleet.State.work, put, same] using openReq)
+      | exact Or.inr ⟨rfl, .preconditionFailed, by simp [Fleet.State.applyWork, WorkState.refuse, put], ⟨notReady, notCommitted⟩⟩
+    · exact Or.inl (by simpa [Fleet.State.applyWork, WorkState.refuse, Fleet.State.work, put, same] using openReq)
 
 private theorem fleetReplyFrame {s t : Fleet.State} {p a} (step : Fleet.Step s p a t) :
     ReplyFrame s t (fun id => a = .admission (.reply id)) (fun id => a = .work (.answer id)) := by
@@ -312,9 +310,12 @@ private theorem replyTimedStep {s t : RuleRunner.State} {part event label}
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, obs⟩
       · exact step
       · exact (replyObservationImpossible kind obs).elim
-  · cases move
-    cases ‹GapControls.Step _ _ _ _ _›
-    assumption
+    | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+  · cases move with
+    | gap =>
+      cases ‹GapControls.Step _ _ _ _ _›
+      assumption
+    | gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem selectedReplyTimed (r : Runner Original) (n : Nat) {label : TimedFleet.Event}
     (kind : ReplyLabel label) (seen : Seen r n label) :
@@ -337,7 +338,7 @@ private theorem grantHandlerWrites {s t : Fleet.State} {p id}
 private theorem workHandlerWrites {s t : Fleet.State} {p id}
     (move : Fleet.Step s p (.work (.answer id)) t) : t.workReplies id ≠ none := by
   cases move
-  cases ‹WorkStep _ _ _ _› <;> simp [Fleet.State.applyWork, put]
+  cases ‹WorkStep _ _ _ _› <;> simp [Fleet.State.applyWork, WorkState.refuse, put]
 
 theorem selectedGrantReplyWrites (r : Runner Original) (n id : Nat) (seen : Seen r n (grantAnswer id)) :
     (fleet (r.state (n + 1))).grantReplies id ≠ none :=
