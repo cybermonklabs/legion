@@ -92,6 +92,15 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
 		}
+	}
+	// The plan is made right after the probe, which leaves its error to it, and its refusal is
+	// answered where the write plans, after a close's refusals. Any other error has aborted the
+	// read-only transaction, so it is answered now.
+	_, planErr := planBoardMove(ctx, q, call)
+	if _, failure := deferredRefusal(planErr); failure != nil {
+		return nil, failure
+	}
+	if read.closes {
 		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
 			return nil, err
 		}
@@ -101,8 +110,8 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			}
 		}
 	}
-	if _, err := planBoardMove(ctx, q, call); err != nil {
-		return nil, err
+	if planErr != nil {
+		return nil, planErr
 	}
 	if read.waits.provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren {
 		project, _, err := issueProject(ctx, q, key)
@@ -166,6 +175,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
+	// Made right after patchLabelsOf, which leaves the cap to it, and answered where the write
+	// sets the row's labels, after the refusals below.
+	mergeRefusal := patchLabelsMergeRefusal(call, read, before)
 	plan := issueWritePlanOfPatch(call, read, before)
 	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen)
 	if err != nil {
@@ -190,8 +202,8 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
-	if err := patchLabelsMergeRefusal(call, read, before); err != nil {
-		return nil, err
+	if mergeRefusal != nil {
+		return nil, mergeRefusal
 	}
 	var documents *ruleAtCall
 	if closing || reopening {

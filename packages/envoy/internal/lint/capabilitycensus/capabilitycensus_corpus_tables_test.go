@@ -29,14 +29,16 @@ type corpusTable struct {
 	noStatus        map[string]string
 	serveHTTP       map[corpusSite]string
 	// carryHelpers name each carry helper, translations judgeStep's admitted translations, each
-	// with the later call it leaves its dropped error to, and guard its named guard, joins the named
-	// errors.Join uses, and results the named second-result and struct-result sites, each by site
-	// and with its reason, and translations and results with the code they pin.
-	carryHelpers map[string]string
+	// with the later call it leaves its dropped error to and the code of each function its Holds
+	// pins, and guard its named guard, joins the named errors.Join uses, results the named
+	// second-result and struct-result sites, and rewrites the named defer statements, each by site,
+	// each with its reason and, but guard, with the code it pins.
+	carryHelpers map[string]corpusResult
 	translations map[corpusSite]corpusTranslation
 	guard        map[corpusSite]string
-	joins        map[corpusSite]string
+	joins        map[corpusSite]corpusResult
 	results      map[corpusSite]corpusResult
+	rewrites     map[corpusSite]corpusResult
 	// docsReads and outboundReads name the reads of docs.Service and of outbound clients;
 	// valueMethods the methods the writes walk does not enter where it reaches them through a value
 	// alone; depsFields each func-typed Deps field that only main stores, with its
@@ -47,9 +49,9 @@ type corpusTable struct {
 	depsFields    map[string]string
 	calls         map[corpusSite]corpusCall
 	// contexts name each module function on a judge's walk that returns a context.Context it
-	// derived with a cause or a value, and seams each func-typed field or variable that only a test
-	// file stores, each with its reason.
-	contexts map[string]string
+	// derived with a cause or a value, with its reason and the code it pins, and seams each
+	// func-typed field or variable that only a test file stores, with its reason.
+	contexts map[string]corpusResult
 	seams    map[string]string
 	// resultOnlyFuncs name the standard-library functions whose only output is their result, which
 	// are no leave site; resultOnly the standard-library packages, and the functions or a
@@ -220,13 +222,16 @@ type corpusSite struct {
 }
 
 // corpusTranslation is a translation: its reason, the later call it leaves its dropped error to,
-// and the hash of its function's code it pins.
+// the hash of its function's code it pins, and the hash of each other function's code its Holds
+// pins, by name.
 type corpusTranslation struct {
 	reason, later, code string
+	holds               map[string]string
 }
 
-// corpusResult is a named result: how the judge carries it, and the hash of its function's code
-// it pins.
+// corpusResult is an entry of a carry table that pins its function's code: its reason (how the
+// judge carries a named result, or why a helper, a join, a context or a defer statement holds), and
+// the hash of the code it pins.
 type corpusResult struct {
 	reason, code string
 }
@@ -352,8 +357,9 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
-		contexts: map[string]string{
-			"api.callerContext": "it adds the caller's name, a plain string, which carries no refusal",
+		contexts: map[string]corpusResult{
+			"api.callerContext":      {reason: "it adds the caller's name, a plain string, which carries no refusal", code: "f042034d2ec1e6f7"},
+			"api.movedCallerContext": {reason: "it adds the caller's name, a plain string, which carries no refusal", code: "0123456789abcdef"},
 		},
 		walk: map[string]corpusStop{
 			"api.notifyWatchers": {kind: corpusDrops,
@@ -363,9 +369,16 @@ var corpusTables = map[string]corpusTable{
 			"api.watchNotice.notify": {kind: corpusDrops,
 				reason: "the write drops it at watchNotice.notify too: a refusal of the watch rule is only logged, and the write goes on"},
 		},
-		carryHelpers: map[string]string{
-			"api.claimAtCall": "it names the claim rule at-call where the claim cannot be read, and answers any other error as it stands",
-			"api.ownerAtCall": "it answers the owner rule's error as it stands",
+		carryHelpers: map[string]corpusResult{
+			"api.claimAtCall": {reason: "it names the claim rule at-call where the claim cannot be read, and answers any other error as it stands", code: "c5b8f4abbd51afcc"},
+			"api.ownerAtCall": {reason: "it answers the owner rule's error as it stands", code: "870572156ee7836d"},
+			"api.movedAtCall": {reason: "it answers the error it is handed as it stands", code: "0123456789abcdef"},
+		},
+		joins: map[corpusSite]corpusResult{
+			{"api.movedJoinedClaim", "errors.Join", 1}: {reason: "errStepUnplanned carries no code, so the join answers the claim rule's", code: "0123456789abcdef"},
+		},
+		rewrites: map[corpusSite]corpusResult{
+			{"api.recoveredClaim", "(func() literal)", 1}: {reason: "the deferred literal sets the result only where the rule panicked", code: "0123456789abcdef"},
 		},
 		translations: map[corpusSite]corpusTranslation{
 			{"api.laterProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
@@ -383,7 +396,40 @@ var corpusTables = map[string]corpusTable{
 			{"api.laterDroppedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterDroppedPlanMove, which the judge runs next",
 				later: "api.laterDroppedPlanMove", code: "29404301fb8d2ea5"},
 			{"api.laterHeldProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
-				later: "api.laterPlanMove", code: "9cccdc5116ba03ca"},
+				later: "api.laterPlanMove", code: "9cccdc5116ba03ca", holds: map[string]string{"api.laterHeldJudged": "0da7269b2cc9cdbe"}},
+			{"api.heldBetweenProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "66320396410f4b37"},
+			{"api.heldAddressedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "85379509c82f7644"},
+			{"api.heldFieldProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to heldMovePlan, which the judge runs next",
+				later: "api.heldMovePlan", code: "e122e2d169e65d93"},
+			{"api.heldProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next and " +
+				"holds to the write's position", later: "api.laterPlanMove", code: "263d2be967e61919", holds: map[string]string{
+				"api.heldJudged": "1c866997189a41b5", "api.heldWrite": "6e7b8857442daa25", "api.heldEarlierRefusal": "24e9c40b86668f26",
+				"api.heldDeeperRefusal": "ac52c32edff64c79"}},
+			{"api.heldFailureProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next " +
+				"and holds to the write's position", later: "api.laterPlanMove", code: "5d814683324e1338", holds: map[string]string{
+				"api.heldFailureJudged": "a85c85cbcf234efa", "api.heldFailureWrite": "148ee0c85c5f547c", "api.heldEarlierRefusal": "24e9c40b86668f26",
+				"api.heldDeeperRefusal": "ac52c32edff64c79"}},
+			{"api.heldPinProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next " +
+				"and holds to the write's position", later: "api.laterPlanMove", code: "1082905680b61b1c", holds: map[string]string{
+				"api.heldPinJudged": "74d9654b4203d8c5", "api.heldPinWrite": "752a0cb10a8a6001", "api.heldEarlierRefusal": "0123456789abcdef",
+				"api.heldDeeperRefusal": "ac52c32edff64c79"}},
+			{"api.heldDeeperProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next " +
+				"and holds to the write's position", later: "api.laterPlanMove", code: "eba6db3c5e3214f2", holds: map[string]string{
+				"api.heldDeeperJudged": "74d4f14b8029bb42", "api.heldDeeperWrite": "c61ffea0e83e33ad", "api.heldEarlierRefusal": "24e9c40b86668f26",
+				"api.heldDeeperRefusal": "0123456789abcdef"}},
+			{"api.heldEarlyProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next " +
+				"and holds to the write's position", later: "api.laterPlanMove", code: "f6ce27b54c453a94", holds: map[string]string{
+				"api.heldEarlyJudged": "54bde6d1d5d2bd0d"}},
+			{"api.heldReassignedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterDroppedPlanMove, which the " +
+				"judge runs next", later: "api.laterDroppedPlanMove", code: "7f812b26990619c5"},
+			{"api.heldUnreturnedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterDroppedPlanMove, which the " +
+				"judge runs next", later: "api.laterDroppedPlanMove", code: "7f74679b8f229ab5"},
+			{"api.heldBranchProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterDroppedPlanMove, which the " +
+				"judge runs next", later: "api.laterDroppedPlanMove", code: "f5812e024b53b83d"},
+			{"api.heldAllowedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterDroppedPlanMove, which the " +
+				"judge runs next", later: "api.laterDroppedPlanMove", code: "47a1e738d888b7ca"},
 			{"api.labelsOfMerge", "api.labelsCapRefusal", 1}: {reason: "the cap only decides here whether the merge is written; the judge refuses it later, through labelsMergeRefused",
 				later: "api.labelsMergeRefused", code: "b20dfb2c46f6fa95"},
 			{"api.pinnedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make answers no refusal of the probe; a move that is not between equal neighbours has none",
@@ -395,6 +441,7 @@ var corpusTables = map[string]corpusTable{
 		},
 		atCalls: map[corpusSite][]string{
 			{"api.claimAtCall", "ruleAtCallOf", 1}:               {"api.claimRefusal"},
+			{"api.askedAtCall", "ruleAtCallOf", 1}:               {"api.askedAboveRefusal"},
 			{"api.server.judgeHeldAtCall", "ruleAtCallOf", 1}:    {"api.heldClaimRefusal"},
 			{"api.server.judgeDroppedAtCall", "ruleAtCallOf", 1}: {"api.droppedAnchorRefusal"},
 		},

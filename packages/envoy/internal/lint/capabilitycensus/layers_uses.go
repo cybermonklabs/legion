@@ -197,17 +197,22 @@ func (r *reader) passesReceiver(fn *node, c *call) bool {
 
 // varWrite is a place that writes a variable, and the value it assigns: nil where the place assigns
 // no one value of its own (a step by ++ or --, the taking of its address, a range's, one of
-// several results, a declaration with no value). defines marks the variable's declaration, and
-// addressed the taking of its address, through which a callee can write it.
+// several results, a declaration with no value, a write through it). defines marks the variable's
+// declaration, addressed the taking of its address, through which a callee can write it, and
+// through a write of what the variable holds rather than of the variable: a field, an element or
+// a pointee it names, assigned, stepped, ranged into or its address taken, and a method of it with
+// a pointer receiver, where the variable is no pointer.
 type varWrite struct {
 	at        token.Pos
 	value     ast.Expr
 	defines   bool
 	addressed bool
+	through   bool
 }
 
 // varWrites is each place fn's body, its literals' among them, writes variable, a parameter or a
-// local of fn: an assignment, a step, a range into it, a declaration, or the taking of its address.
+// local of fn: an assignment, a step, a range into it, a declaration, the taking of its address,
+// or a write through it (varWrite.through).
 func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 	info := r.pass.TypesInfo
 	names := func(expression ast.Expr) bool {
@@ -215,18 +220,28 @@ func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 		return ok && info.ObjectOf(ident) == variable
 	}
 	var writes []varWrite
+	written := func(at token.Pos, target ast.Expr, write varWrite) {
+		switch {
+		case target == nil:
+		case names(target):
+			write.at = at
+			writes = append(writes, write)
+		case r.holdsPart(target, variable):
+			writes = append(writes, varWrite{at: at, through: true})
+		}
+	}
 	ast.Inspect(fn.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.AssignStmt:
 			for index, target := range x.Lhs {
-				if !names(target) {
-					continue
+				write := varWrite{}
+				if ident, ok := ast.Unparen(target).(*ast.Ident); ok {
+					write.defines = info.Defs[ident] == variable
 				}
-				write := varWrite{at: x.Pos(), defines: info.Defs[ast.Unparen(target).(*ast.Ident)] == variable}
 				if len(x.Lhs) == len(x.Rhs) && (x.Tok == token.ASSIGN || x.Tok == token.DEFINE) {
 					write.value = x.Rhs[index]
 				}
-				writes = append(writes, write)
+				written(x.Pos(), target, write)
 			}
 		case *ast.ValueSpec:
 			for index, name := range x.Names {
@@ -240,16 +255,17 @@ func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 				writes = append(writes, write)
 			}
 		case *ast.UnaryExpr:
-			if x.Op == token.AND && names(x.X) {
-				writes = append(writes, varWrite{at: x.Pos(), addressed: true})
+			if x.Op == token.AND {
+				written(x.Pos(), x.X, varWrite{addressed: true})
 			}
 		case *ast.IncDecStmt:
-			if names(x.X) {
-				writes = append(writes, varWrite{at: x.Pos()})
-			}
+			written(x.Pos(), x.X, varWrite{})
 		case *ast.RangeStmt:
-			if x.Key != nil && names(x.Key) || x.Value != nil && names(x.Value) {
-				writes = append(writes, varWrite{at: x.Pos(), defines: x.Tok == token.DEFINE})
+			written(x.Pos(), x.Key, varWrite{defines: x.Tok == token.DEFINE})
+			written(x.Pos(), x.Value, varWrite{defines: x.Tok == token.DEFINE})
+		case *ast.SelectorExpr:
+			if names(x.X) && pointerMethod(info, x) {
+				writes = append(writes, varWrite{at: x.Pos(), through: true})
 			}
 		}
 		return true
@@ -257,10 +273,50 @@ func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 	return writes
 }
 
-// assigned reports whether fn writes variable other than by its declaration or by taking its
-// address.
+// holdsPart reports whether target names a field, an element or a pointee of what variable holds:
+// a selection of a field, an index or a dereference whose operand is variable, or such a part of
+// it, in turn.
+func (r *reader) holdsPart(target ast.Expr, variable *types.Var) bool {
+	info := r.pass.TypesInfo
+	for part := false; ; part = true {
+		switch x := ast.Unparen(target).(type) {
+		case *ast.Ident:
+			return part && info.ObjectOf(x) == variable
+		case *ast.SelectorExpr:
+			if selection := info.Selections[x]; selection == nil || selection.Kind() != types.FieldVal {
+				return false
+			}
+			target = x.X
+		case *ast.IndexExpr:
+			target = x.X
+		case *ast.StarExpr:
+			target = x.X
+		default:
+			return false
+		}
+	}
+}
+
+// pointerMethod reports whether selector names a method with a pointer receiver of a value that is
+// no pointer, whose call takes the value's address.
+func pointerMethod(info *types.Info, selector *ast.SelectorExpr) bool {
+	selection := info.Selections[selector]
+	if selection == nil || selection.Kind() != types.MethodVal {
+		return false
+	}
+	method, ok := selection.Obj().(*types.Func)
+	if !ok {
+		return false
+	}
+	_, pointerReceiver := method.Signature().Recv().Type().(*types.Pointer)
+	_, pointerValue := selection.Recv().Underlying().(*types.Pointer)
+	return pointerReceiver && !pointerValue
+}
+
+// assigned reports whether fn writes variable itself other than by its declaration or by taking
+// its address.
 func (r *reader) assigned(fn *node, variable *types.Var) bool {
-	return slices.ContainsFunc(r.varWrites(fn, variable), func(write varWrite) bool { return !write.defines && !write.addressed })
+	return slices.ContainsFunc(r.varWrites(fn, variable), func(write varWrite) bool { return !write.defines && !write.addressed && !write.through })
 }
 
 // namesLayer reports whether value, a value fn assigns a parameter each of its callers passes the
