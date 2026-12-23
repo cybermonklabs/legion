@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type plannedStep struct {
@@ -228,15 +227,16 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if route.Sight != sightPath || s.heldByTheHiddenTargetCheck(route) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	refusal, err := sightRowRefusal(ctx, q, step.route, step.path, sightRead{
-		signIn: caller.human,
-		viewer: func() (model.Viewer, bool, error) { return caller.viewer, true, nil },
-		adminReaches: func(viewer model.Viewer) bool {
-			return adminReachesCaller(viewer, caller.actor, caller.human, step.path.PathValue("key"), s.deps.Admins)
-		},
-		accessAccount: func() bool { return s.accessAccountActor(caller.actor) },
-		rowViewer:     func(model.Viewer) (model.Viewer, error) { return caller.rowViewer(ctx, q) },
-	})
+	if sightLeavesToTheHandler(route, caller.human) || sightServesUnread(route, caller.viewer,
+		route.AdminsReach && adminReachesCaller(caller.viewer, caller.actor, caller.human, step.path.PathValue("key"), s.deps.Admins),
+		route.AccessAccountsReach && s.accessAccountActor(caller.actor)) {
+		return layerJudgement{marked: ctx}, nil
+	}
+	viewer, err := caller.rowViewer(ctx, q)
+	if err != nil {
+		return layerJudgement{}, err
+	}
+	refusal, err := sightRowRefusal(ctx, q, route, step.path, viewer)
 	return layerJudgement{marked: ctx, unreadable: refusal != nil}, err
 }
 
