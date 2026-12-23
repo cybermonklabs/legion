@@ -4,7 +4,7 @@ import Engine.NativeDrainControls
 namespace Engine.V7.Proofs.R12b2
 
 open Engine.V6 Contracts TimedFleet
-open RuleRunner (grantLaunchState grantLaunchStep)
+open RuleRunner (grantLaunchState grantLaunchStep grantLaunchOwner grantLaunchEvent)
 
 private def parent : EscalationKey := ⟨0, 0⟩
 private def child : EscalationKey := ⟨1, 0⟩
