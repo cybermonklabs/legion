@@ -52,25 +52,65 @@ const wtobWB54Header = "Dispatch-Token-Expires"
 // token is the one the request's Authorization presented, whatever credential kind the harness
 // sent it under (an approval's personal token rides in the request's own headers), and its expiry
 // is B's row of it, read by the token's hash as the request was sent (identifierSentRequest.Token).
-// The header on W, two lines or another time fails naming WB-54, and so does a token whose row was
-// not read; on an answer to a request whose Authorization presents no personal token it stays a
-// difference no entry names.
+// A replay of a key W kept carries it too, since W's kept headers hold none to copy over the
+// gate's (api/request_keys.go:1500 at B ccd91893). B's request_keys row of the case's key keeps the
+// same line with the answer (wtobWB54StoredRule), except a refused write's, which WB-11b and
+// wtobKeptAnswerRow judge whole (wtobWB54StoredLine). The header on W, two lines or another time
+// fails naming WB-54, and so does a token whose row was not read; on an answer to a request whose
+// Authorization presents no personal token the header and its kept copy stay a difference no entry
+// names.
 func wtobWB54Answer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if _, named := c.B.Header[wtobWB54Header]; !named {
+	_, named := c.B.Header[wtobWB54Header]
+	key, _, b, keyed := wtobKeyRows(c)
+	bHeaders, _ := b["headers"].(map[string]any)
+	_, stored := bHeaders[wtobWB54Header]
+	stored = stored && keyed && c.Shape != wtobShapeRefusedWrite
+	if !named && !stored {
 		return nil
 	}
 	token := c.Request.Token
 	if token.Unread != "" {
-		return fmt.Errorf("WB-54: B's answer names a token expiry, and B's row of the token the request presented was not read: %s", token.Unread)
+		return fmt.Errorf("WB-54: B names a token expiry, and B's row of the token the request presented was not read: %s", token.Unread)
 	}
 	if token.Expires == "" {
 		return nil
 	}
-	want, err := time.Parse(time.RFC3339Nano, token.Expires)
-	if err != nil {
-		return fmt.Errorf("WB-54: B's row of the request's token expires %q, which is no RFC 3339 time", token.Expires)
+	if named {
+		want, err := time.Parse(time.RFC3339Nano, token.Expires)
+		if err != nil {
+			return fmt.Errorf("WB-54: B's row of the request's token expires %q, which is no RFC 3339 time", token.Expires)
+		}
+		out.Answer = append(out.Answer, wtobWB54Rule(want, token.Expires))
 	}
-	out.Answer = append(out.Answer, wtobWB54Rule(want, token.Expires))
+	if stored {
+		out.Paths = append(out.Paths, wtobWB54StoredRule(wtobKeyPath(key, "headers"), token.Expires))
+	}
+	return nil
+}
+
+// wtobWB54StoredRule holds the Dispatch-Token-Expires that B's request_keys row at at keeps with
+// its answer to one line, expires, where W's row keeps none, and hands on B's headers without it.
+// The keyed layer keeps a clone of the writer's headers, which the gate named the expiry on before
+// the keyed layer ran (keyedAnswer.Header and settleRequestKey, api/request_keys.go:2030-2034,1763,
+// 1780-1782; the gate outside the keyed layer, api/server.go:1590 and :1479 at B ccd91893).
+func wtobWB54StoredRule(at, expires string) identifierWToBPathRule {
+	rule := wtobRule("WB-54")
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		newLeft, newRight, err := wtobStoredHeaders("WB-54", left, right, map[string][]string{wtobWB54Header: {expires}}, res, at)
+		return newLeft, newRight, false, err
+	}
+	return identifierWToBPathRule{At: at, Rule: rule}
+}
+
+// wtobWB54StoredLine holds value, the Dispatch-Token-Expires a kept row stores, to one line: the
+// expiry of B's row of the token the request presented (identifierSentRequest.Token).
+func wtobWB54StoredLine(value any, token identifierPresentedToken) error {
+	if token.Unread != "" {
+		return fmt.Errorf("WB-54: a kept row stores a token expiry, and B's row of the token the request presented was not read: %s", token.Unread)
+	}
+	if lines, _ := wtobFxStrings(value); token.Expires == "" || !slices.Equal(lines, []string{token.Expires}) {
+		return fmt.Errorf("WB-54: the kept row stores %s %q, where the token the request presented expires %q", wtobWB54Header, lines, token.Expires)
+	}
 	return nil
 }
 
@@ -98,7 +138,37 @@ func wtobWB54Rule(want time.Time, wantText string) identifierCompatibilityRule {
 	return rule
 }
 
-func wtobWB54Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+// wtobWB54Observation holds the Dispatch-Token-Expires each request_keys row of B's R4 tables keeps
+// to the expiry of B's row of the token presented by the request that wrote the row: the answer of
+// B's observation sent under the row's idempotency key (identifierSentRequest.Token). A row whose
+// key no answer of B's sent, or under which two tokens were presented, or whose token's row was not
+// read, fails naming WB-54; a row whose request presented no personal token keeps the header a
+// difference.
+func wtobWB54Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobR4KeyRows(c, func(table string, _, bRow r4TableRow) error {
+		headers, _ := bRow.Columns["headers"].(map[string]any)
+		if _, stored := headers[wtobWB54Header]; !stored {
+			return nil
+		}
+		key := wtobR4RowIdempotencyKey(bRow)
+		var tokens []identifierPresentedToken
+		for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
+			if sent := c.B.Answers[name].Sent; sent != nil && key != "" && sent.IdempotencyKey == key && !slices.Contains(tokens, sent.Token) {
+				tokens = append(tokens, sent.Token)
+			}
+		}
+		switch {
+		case len(tokens) != 1:
+			return fmt.Errorf("WB-54: B's R4 row %s of %s keeps a token expiry, and B's answers presented %d tokens under its key, where one must be", bRow.Key, table, len(tokens))
+		case tokens[0].Unread != "":
+			return fmt.Errorf("WB-54: B's row of the token presented under R4 row %s's key was not read: %s", bRow.Key, tokens[0].Unread)
+		case tokens[0].Expires == "":
+			return nil
+		}
+		out.Paths = append(out.Paths, wtobWB54StoredRule(r4TableLocation(table, bRow.Key, "headers").canonicalPath(), tokens[0].Expires))
+		return nil
+	})
+}
 
 // ---- WB-55: B' token answers and rows carry expires_at ----
 
