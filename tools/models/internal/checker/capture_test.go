@@ -56,15 +56,10 @@ func TestCaptureReportsADeadlineThatPassedBeforeTheStart(t *testing.T) {
 	})
 }
 
-// waitedFor is a shell that runs its first argument as a child, waits for it, and prints from /proc
-// the clock ticks of CPU the kernel charged to the shell itself and to the children it waited for.
 const waitedFor = `sh -c "$1"; read -r s < /proc/$$/stat; set -- $s; echo $((${14} + ${15})) $((${16} + ${17}))`
 
-// spinFiveTicks spins until the kernel has charged it five clock ticks of CPU, however fast the
-// host is.
 const spinFiveTicks = `while :; do read -r s < /proc/$$/stat; set -- $s; [ $((${14} + ${15})) -ge 5 ] && exit; done`
 
-// clockTick is the unit of the CPU times /proc gives.
 func clockTick(t *testing.T) time.Duration {
 	t.Helper()
 	hz, err := exec.Command("getconf", "CLK_TCK").Output()
@@ -87,8 +82,6 @@ func TestCaptureCountsTheCPUOfTheChildrenWaitedFor(t *testing.T) {
 	if _, err := fmt.Sscan(out.Text, &own, &children); err != nil || out.Incomplete() || out.CPU == nil || children < 5 {
 		t.Fatalf("checker: %+v (%v)", out, err)
 	}
-	// /proc rounds down, and the shell did next to nothing after it read its own ticks, so alone it
-	// used less than own+2 of them; with its child it used at least own+5.
 	if alone := time.Duration(own+2) * tick; *out.CPU <= alone {
 		t.Fatalf("cpu %v, no more than the %v the shell alone could have used; /proc: own %d, children %d ticks", *out.CPU, alone, own, children)
 	}
@@ -230,8 +223,6 @@ func acceptCaptureHolder(t *testing.T, listener *net.TCPListener) net.Conn {
 func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
 	listener, exe := captureHolder(t)
 
-	// The checker exits, but its descendant retains stdout and stderr until we close the
-	// connection after Capture returns. The test checks the result, not how fast it arrives.
 	result := make(chan Output, 1)
 	go func() {
 		result <- Capture(t.Context(), Command{

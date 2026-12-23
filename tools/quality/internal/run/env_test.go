@@ -70,7 +70,6 @@ func TestNewEnvResolvesTheRevisionsAndSetsTheDeadline(t *testing.T) {
 	}
 }
 
-// classOf is env.Classes for one path.
 func classOf(t *testing.T, env Env, side, path string) string {
 	t.Helper()
 	got, err := env.Classes(side, []string{path})
@@ -105,7 +104,6 @@ func TestHeadSideReadsTheHeadCommitNotTheWorkTree(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{".gitattributes": "x quality-class=shell\n", "x": "echo\n"})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	head := testgit.Commit(t, repo, map[string]string{".gitattributes": "x quality-class=sql\n", ".tool.json": "{\"head\": true}\n"}, nil, "reclassify")
-	// The work tree is moved off the head: other attributes and another configuration copy.
 	testgit.Write(t, repo, map[string]string{".gitattributes": "x quality-class=markdown\n", ".tool.json": "{\"worktree\": true}\n"})
 	env, err := NewEnv(context.Background(), repo, base, head, t.TempDir(), t.TempDir())
 	if err != nil {
@@ -137,7 +135,6 @@ func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
 	repo := testgit.Init(t, files)
 	baseSHA := testgit.Git(t, repo, "rev-parse", "HEAD")
 	headSHA := testgit.Commit(t, repo, head, nil, "head")
-	// batch is one call of census.ClassifyAt: its source ("" is the work tree) and path count.
 	type batch struct {
 		source string
 		paths  int
@@ -168,13 +165,10 @@ func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
 	}
 	row := Execute(context.Background(), tool, env, changes)
 	requireStatus(t, row, StatusRan)
-	// One batch of the five changed files at each side, then one of the two paths that only the
-	// findings name at each side. Each side reads its own commit's attributes.
 	want := []batch{{baseSHA, 5}, {headSHA, 5}, {baseSHA, 2}, {headSHA, 2}}
 	if !reflect.DeepEqual(batches, want) {
 		t.Fatalf("classify batches = %+v, want %+v", batches, want)
 	}
-	// A second tool over the same change asks git nothing more.
 	before := len(batches)
 	Execute(context.Background(), shellTool(), env, changes)
 	if classOf(t, env, "head", "a.sh") != "shell" || len(batches) != before {
@@ -310,7 +304,6 @@ func TestConfigurationReadCancellationNamesTheReportCause(t *testing.T) {
 	}
 	tool := fakeRyl(t)
 	changes := []gitx.Change{{Status: 'M', Path: "a.yaml"}}
-	// Selection has already read these classes when the report reaches configuration.
 	if _, _, _, err := Select(tool, env, changes); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +466,6 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 	}()
 	t.Cleanup(func() {
 		cancel(nil)
-		// Join before t.Setenv restores PATH, so every git the row starts is the wrapper.
 		select {
 		case <-finished:
 		case <-time.After(10 * time.Second):

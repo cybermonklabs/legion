@@ -11,7 +11,6 @@ import (
 
 func signalContext() (context.Context, context.CancelFunc) {
 	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	// A CLI started under nohup must keep the inherited ignored hangup disposition.
 	if !signal.Ignored(syscall.SIGHUP) {
 		signals = append(signals, syscall.SIGHUP)
 	}

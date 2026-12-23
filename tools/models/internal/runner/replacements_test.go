@@ -39,7 +39,6 @@ func TestActualNestedModelCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Use the actual branch command and its committed manifest, not a program standing in for it.
 	catalog, err := manifest.Load(t.Context(), source)
 	if err != nil {
 		t.Fatalf("source catalog control: %v", err)
@@ -48,7 +47,6 @@ func TestActualNestedModelCommand(t *testing.T) {
 		t.Fatal("nested command control needs a multi-model manifest")
 	}
 	models := catalog.Models()
-	// The nested command below selects this model by id, so the tree is its own.
 	i := slices.IndexFunc(models, func(model manifest.Model) bool { return model.ID == "fixture" })
 	if i < 0 {
 		t.Fatalf("the committed manifest has no model fixture: %v", models)

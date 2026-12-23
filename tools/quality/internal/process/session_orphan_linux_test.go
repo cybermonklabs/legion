@@ -50,8 +50,6 @@ func TestCancellationStopsAReparentedMemberWhateverTheProcessCount(t *testing.T)
 		t.Fatalf("want a same-session descendant in another group; parent %+v, child %+v", parent, child)
 	}
 	processtest.WaitReparented(t, child, parent)
-	// The proc root shows this process, the session's members, and an unrelated entry that
-	// sorts first. Its stat FIFO cannot reach EOF while this test holds it open.
 	for _, pid := range []int{os.Getpid(), parent.PID, child.PID} {
 		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(proc, strconv.Itoa(pid))); err != nil {
 			t.Fatal(err)
@@ -76,9 +74,7 @@ func TestCancellationStopsAReparentedMemberWhateverTheProcessCount(t *testing.T)
 	cancel()
 	select {
 	case err := <-ran:
-		ran <- err // for the row's cleanup, which waits for the command's return
-		// Run returns the context's error alone only when its cleanup succeeded (process.go).
-		// Errorf, not Fatalf, so a failing cleanup still shows the member it left below.
+		ran <- err
 		if err != context.Canceled { //nolint:errorlint // a joined cleanup error must fail here
 			t.Errorf("command returned %v, want context.Canceled alone", err)
 		}

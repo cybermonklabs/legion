@@ -84,10 +84,6 @@ type fakeDocker struct {
 	removal  string
 }
 
-// fakeDockerWrapper answers every rm in /bin/sh builtins: the product gives an rm the cleanup wait
-// its caller chose, and an exec of this Go test binary can take longer than that on a loaded
-// machine, so an rm that waited for one would end at the product's deadline whatever the rm was
-// meant to do.
 const fakeDockerWrapper = `#!/bin/sh
 if [ "$1" = rm ]; then
 	printf '%s\0' "$@" >"$QUALITY_DOCKER_REMOVAL"
@@ -132,17 +128,12 @@ func (f *fakeDocker) close() {
 	}
 }
 
-// wait accepts the fake docker run's connection and reads its command with no deadline, since the
-// connection comes from a start of this Go test binary, which load can stretch past any fixed
-// bound. It fails the row if its Docker call returns (done) before the connection comes: no
-// connection follows then.
 func (f *fakeDocker) wait(t *testing.T, done <-chan error) []string {
 	t.Helper()
 	type accepted struct {
 		conn net.Conn
 		err  error
 	}
-	// The accept runs beside the wait for done; close ends a leftover one with the listener.
 	result := make(chan accepted, 1)
 	go func() {
 		conn, err := f.listener.Accept()
@@ -169,7 +160,6 @@ func (f *fakeDocker) wait(t *testing.T, done <-chan error) []string {
 	return args
 }
 
-// ownedName is the --name a Docker run was given: the one identity its cancellation removes.
 func ownedName(t *testing.T, args []string) string {
 	t.Helper()
 	i := slices.Index(args, "--name")
@@ -213,7 +203,6 @@ func startDockerCall(t *testing.T, call func(context.Context) error) (context.Ca
 	}()
 	t.Cleanup(func() {
 		cancel()
-		// Join before t.Setenv restores PATH, so even a failed test's removal uses its fake CLI.
 		select {
 		case <-finished:
 		case <-time.After(10 * time.Second):

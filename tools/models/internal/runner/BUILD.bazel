@@ -65,7 +65,6 @@ go_test(
         "tlc_test.go",
         "workspace_test.go",
     ],
-    # Every test but the nested model command, which runner_nested_command_test runs.
     args = [
         "-test.skip",
         anchored(["TestActualNestedModelCommand"]),
@@ -85,8 +84,6 @@ go_test(
     ],
 )
 
-# The host Go commands list the replay's packages and build the real nested command from
-# the sources the runner copied, rather than from the live checkout.
 # keep
 go_srcs(
     name = "nested_models_go_srcs",
@@ -100,8 +97,6 @@ go_srcs(
     deps = ["//packages/envoy/modelreplay/fixturelock:fixturelock_test"],
 )
 
-# The declared Go SDK runs offline. The nested command validates the complete
-# manifest before selecting the fixture, so the other models' paths are inputs too.
 # keep
 go_test_part(
     name = "runner_nested_command_test",

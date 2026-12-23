@@ -116,8 +116,6 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 		})
 	}
 
-	// The branch is at B and main has commits after it, so H is an ancestor of U: git commit
-	// would drop H from a merge's parents unless the merge state asks for both.
 	t.Run("H an ancestor of U", func(t *testing.T) {
 		for _, withMove := range []bool{true, false} {
 			name := "over a move"
@@ -195,9 +193,6 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 		t.Fatalf("the child's new file is not at %s/child.go", newDir)
 	}
 
-	// main moves lib/a to lib/b, then lib/b to lib/c, the second map's ID the earlier one. The
-	// parent's carry merge brings both maps at once, and the child, which adds a caller of
-	// lib/a, carries over it with the maps in main's order.
 	t.Run("two dependent maps that one carry merge brings", func(t *testing.T) {
 		dir := testrepo.Init(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", "lib/a/x.go": "package a\n\n// X is a value.\nconst X = 1\n"})
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -611,7 +606,6 @@ exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 	}
 }
 
-// bridgeDirs are the names of the entries of dir that a bridge's temporary directory has.
 func bridgeDirs(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
