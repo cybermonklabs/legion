@@ -2,6 +2,7 @@ go packages/envoy/internal/dispatch/api ^TestAVerdictIsStoredUnderTheAttestedTas
 go packages/envoy/internal/dispatch/api ^TestALaterVerdictIsPublishedUnderEveryEarlierPullRequest$ packages/envoy/internal/dispatch/api/pull_request_attestations_test.go
 go packages/envoy/internal/dispatch/api ^TestAnAttestationRefusesAnInvalidPullRequest$ packages/envoy/internal/dispatch/api/pull_request_attestations_test.go
 go packages/envoy/internal/dispatch/api ^TestV2RouteTour$ packages/envoy/internal/dispatch/api/routes_v2_tour_steps_test.go
+go packages/envoy/internal/dispatch/api ^TestV2RouteTourRefusalsAreListedOnTheirOperations$ packages/envoy/internal/dispatch/api/routes_v2_tour_steps_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestANamedAttestationOrdersWritesByAttemptThenEntry$ packages/envoy/internal/dispatch/workflowstore/pull_request_attestations_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAnEarlierDispatchListsNoAttestationThatNamesAPullRequest$ packages/envoy/internal/dispatch/workflowstore/pull_request_attestations_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAnAttestationKeyAppendsItsPullRequest$ packages/envoy/internal/dispatch/workflowstore/pull_request_attestations_test.go
