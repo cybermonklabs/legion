@@ -183,6 +183,10 @@ const (
 	genChecks = "GitHub reported on head h2: unit success"
 )
 
+// genHour is an hour of core.Time, the window a one-hour count of a lost worker's points would read
+// (lostWindowKept): the generator's points fall on both sides of it.
+const genHour core.Time = 60 * 60 * 1000
+
 var (
 	genHeads     = []string{"h1", "h2", "h3", genHexA, genHexB, genHexC}
 	genBodies    = []string{`{"head":"h2"}`, `{"verdict":"pass"}`, `{"note":"é"}`, `{"note":"日本"}`}
@@ -424,9 +428,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
-// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
-// stream of its own too.
+// the settle's, the hand-off's, the held completion's, the requests' and the merged gate's, each on a
+// stream of its own, and the tasks of each start but the requests' and the merged gate's given their
+// own pull requests and on-main facts (pullDraws) on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -434,6 +438,7 @@ func seedRuns(seed uint64) []seedRun {
 	settleStart, settleEvents := generateSettle(seed)
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
+	requestStart, requestEvents := generateRequests(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
@@ -441,11 +446,158 @@ func seedRuns(seed uint64) []seedRun {
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	runs = append(runs, seedRun{"merged gate", gateStart, gateEvents})
+	runs = append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
 	for _, run := range runs[1:] {
 		distinctTaskIDs(run.family, run.start)
 	}
 	return runs
+}
+
+// generateRequests draws, on a stream of its own, task a on the default line at a place, each step
+// before it and its own entered once, with by chance: its pull request merged to main, the tree
+// lingering, the issue out of the workflow, its step's entry raised since, that entry owed, its
+// start held for a busy agent (fresh or not), task a held before its retro, and the open run the
+// architect's move back is fenced on. The events are moves back, retries and lost workers, each
+// drawn whole: its role, its claim, the phase and the place it names, its entry, generation and run.
+// A second stream of its own draws task a's own step never entered (a store from before runs) or
+// entered at entry 0, the points the core keeps of the ends of its worker's sessions at the run its
+// step stands on, some within the hour before the events and some older, with by chance a point of
+// another run, each lost worker's limit, 0 to 3, most of them of the claim and role of task a's
+// step, so that a lost worker is owed again under its limit, stopped at its limit by its run's
+// earlier points, and stopped where only the points older than the hour reach it; and an open
+// child of the issue, with moves back by task a's own worker to the phase of an earlier place, so
+// that a retry and a move back hold their start for the children.
+func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6539))
+	lost := rand.New(rand.NewPCG(seed, 6546))
+	line := genDefaultLine(false)
+	at := int64(1 + r.IntN(len(line)))
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{{ID: "a", Line: line, At: at, State: workflow.TaskRunning}}}
+	// own is 0 where task a's own step was never entered, 1 where its run there is of entry 0.
+	own := lost.IntN(8)
+	for p := int64(1); p <= at; p++ {
+		entry := int64(1)
+		if line[p-1].Role == workflow.Implementer && p > 2 {
+			entry = 2
+		}
+		switch {
+		case p < at || own > 1:
+			s.Runs = append(s.Runs, caseRun("a", p, line[p-1].Role, entry))
+		case own == 1:
+			s.Runs = append(s.Runs, caseRun("a", p, line[p-1].Role, 0))
+		}
+	}
+	switch r.IntN(8) {
+	case 0:
+		s.Tasks[0].PullState = workflow.PullRequestMerged
+	case 1:
+		s.Lingers = true
+	case 2:
+		s.OutOfWorkflow = true
+	case 3:
+		s.Tasks[0].State = workflow.TaskHeldForChildren
+	case 4:
+		s.Tasks[0].State = workflow.TaskPassed
+	}
+	role := line[at-1].Role
+	if r.IntN(3) == 0 && own > 1 {
+		s.Runs = append(s.Runs, caseRun("a", at, role, 3))
+	}
+	var stands int64
+	for _, u := range s.Runs {
+		if u.Place == at && u.Role == role {
+			stands = max(stands, u.Entry)
+		}
+	}
+	if stands > 0 {
+		agos := []core.Time{0, 1000, genHour - 15, genHour - 1, genHour, genHour + 1000, 3 * genHour}
+		var drawn []core.Time
+		for range lost.IntN(4) {
+			drawn = append(drawn, agos[lost.IntN(len(agos))])
+		}
+		slices.SortFunc(drawn, func(a, b core.Time) int { return cmp.Compare(b, a) })
+		for i, ago := range drawn {
+			s.LostWorkers = append(s.LostWorkers, workflow.LostWorker{Claim: line[at-1].Claim, Task: "a", Place: at,
+				Entry: stands, At: 200 - ago, N: int64(i + 1)})
+		}
+		if lost.IntN(4) == 0 {
+			other := workflow.LostWorker{Claim: line[at-1].Claim, Task: "a", Place: at, Entry: stands - 1, At: 190, N: 1}
+			if lost.IntN(2) == 0 {
+				other.Claim, other.Entry = genClaim("other"), stands
+			}
+			s.LostWorkers = append(s.LostWorkers, other)
+		}
+	}
+	if lost.IntN(4) == 0 {
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-11", Status: "backlog"}}
+	}
+	if r.IntN(3) == 0 {
+		s.Owed = []workflow.Owed{{Effect: 4, Claim: line[at-1].Claim, Task: "a", Place: at, Role: role, Entry: 1}}
+	}
+	if r.IntN(3) == 0 && s.Tasks[0].State == workflow.TaskRunning {
+		start := workflow.Owe{Claim: line[at-1].Claim, Role: role, Task: "a", Place: at, Phase: line[at-1].Phase,
+			Fresh: r.IntN(2) == 0}
+		s.Tasks[0].Wait = workflow.WaitAgent
+		s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: at, Role: role, Claim: start.Claim,
+			ClaimAgent: start.Claim, Since: 120, Episode: core.EffectID(r.IntN(2) * 7), Start: start}}
+	}
+	if r.IntN(2) == 0 {
+		s.OpenStep = workflow.StepEntry{Task: "a", Kind: "step", Place: at, Starts: 1}
+	}
+	s.LastEffect = 7
+	roles := []string{workflow.Planner, workflow.Implementer, workflow.Tester, workflow.Reviewer, workflow.Merger, workflow.Architect}
+	phases := []workflow.Phase{workflow.Planning, workflow.Implementing, workflow.Testing, workflow.Reviewing, workflow.StepPhase, ""}
+	var events []workflow.Event
+	for i := range 1 + r.IntN(3) {
+		when := core.Time(200 + 10*i)
+		pick := roles[r.IntN(len(roles))]
+		if r.IntN(2) == 0 {
+			pick = role
+		}
+		claim := genClaim(pick)
+		if r.IntN(4) == 0 {
+			claim = genClaim("other")
+		}
+		switch r.IntN(3) {
+		case 0:
+			b := workflow.Backward{Task: "a", Role: pick, To: phases[r.IntN(len(phases))], Reason: genSummaries[r.IntN(len(genSummaries))],
+				By: claim, Entry: int64(r.IntN(4))}
+			if r.IntN(3) == 0 {
+				b.Task = ""
+			}
+			if r.IntN(3) == 0 {
+				b.ReturnTo = int64(r.IntN(len(line) + 1))
+			}
+			if pick == workflow.Architect {
+				b.Generation = int64(r.IntN(4))
+				if r.IntN(2) == 0 {
+					b.Run = s.OpenStep
+				}
+			}
+			if at > 1 && lost.IntN(3) == 0 {
+				b.Task, b.Role, b.By, b.To, b.Entry, b.ReturnTo = "a", role, line[at-1].Claim, line[lost.IntN(int(at)-1)].Phase, 0, 0
+			}
+			events = append(events, workflow.NewBackward(when, b))
+		case 1:
+			rt := workflow.Retry{Role: pick, Fresh: r.IntN(2) == 0, Reason: genSummaries[r.IntN(len(genSummaries))]}
+			if r.IntN(2) == 0 {
+				rt.Claim = claim
+			}
+			if r.IntN(3) == 0 {
+				rt.Task = "a"
+			}
+			events = append(events, workflow.NewRetry(when, rt))
+		default:
+			w := workflow.WorkerLost{Claim: line[r.IntN(len(line))].Claim, Role: pick, Limit: lost.Int64N(4)}
+			if lost.IntN(3) != 0 {
+				w.Claim, w.Role = line[at-1].Claim, role
+			}
+			events = append(events, workflow.NewWorkerLost(when, w))
+		}
+	}
+	return s, events
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -938,11 +1090,6 @@ func (g *stepGen) start() workflow.State {
 	if r.IntN(10) == 0 {
 		g.s.Issue = "legion"
 	}
-	for _, role := range []string{genAuditor, genCritic} {
-		if r.IntN(2) == 0 {
-			g.s.PlanRoles = append(g.s.PlanRoles, role)
-		}
-	}
 	g.at = g.epoch()
 	g.held = r.IntN(4) == 0
 	var tasks []workflow.Task
@@ -1299,10 +1446,6 @@ func (g *stepGen) reviewDecisions() {
 // reviewStepLine is an implementation, then a step of the plan's type review, then a check.
 func (g *stepGen) reviewStepLine() []workflow.LineStep {
 	role := g.pick(genAuditor, genCritic)
-	if !slices.Contains(g.s.PlanRoles, role) && g.r.IntN(2) == 0 {
-		g.s.PlanRoles = append(g.s.PlanRoles, role)
-		slices.Sort(g.s.PlanRoles)
-	}
 	if g.r.IntN(2) == 0 {
 		g.s.PullRequest.Head = g.pick(genHexA, genHexB, genHexC)
 		if g.s.PullRequest.MergeForward.Head != "" {
@@ -2310,13 +2453,20 @@ var stepRules = []string{
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
+	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
+	"refuse HELD_FOR_CHILDREN",
+	"retry enters a step no run entered", "fresh retry enters a step no run entered",
+	"lost worker owed again under its limit", "lost worker stopped at its limit by its run's earlier points",
+	"lost worker stopped at its limit, its points older than the hour counted",
+	"retry holds its start for open children", "move back held for open children names its reason",
+	"move back held for open children posts no reason",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
-	"effect read_forward",
+	"effect carry_defects", "effect post", "effect read_forward",
 	"notice phase-finished", "notice pull-request-missing",
-	"notice review-stuck", "notice retro-held", "notice awaiting-children",
+	"notice review-stuck", "notice retro-held", "notice awaiting-children", "notice worker-restarts-stopped",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
 	"open start", "close started", "agent available of a ready waiter",
 	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
@@ -2361,6 +2511,7 @@ var stepRules = []string{
 	"settle before a relaunch keeps the owed start of the run it starts again",
 	"settle before a relaunch at another role withdraws the run's owed start",
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+	"reported run at its entry", "reported run of its claim's highest entry", "reported run of no claim",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2452,6 +2603,9 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				}
 			}
 		}
+		if branch, ran := reportedRunReached(before, e, effects); ran {
+			seen[branch] = true
+		}
 		switch {
 		case e.Kind == workflow.EventAgentAvailable && slices.ContainsFunc(effects, isStartedClose):
 			seen["agent available of a ready waiter"] = true
@@ -2470,6 +2624,60 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 		for _, f := range effects {
 			if t, ok := genTask(before.Tasks, f.Step.Task); ok && f.Kind == workflow.EffectTakeMerge && workflow.WaitsAtMergeGate(t) {
 				seen["the merged gate takes the merge"] = true
+			}
+		}
+		// awaitChildren's effect of a retry or a move back: the move's own reason on its owe, and a move
+		// back's notice words as the cause; a move back held for children posts no reason.
+		if i := slices.IndexFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren }); i >= 0 {
+			switch held := effects[i]; e.Kind {
+			case workflow.EventRetry:
+				seen["retry holds its start for open children"] = true
+			case workflow.EventBackward:
+				if e.Backward.Reason != "" && held.Owe.Reason == e.Backward.Reason && strings.HasPrefix(held.Notice.Why, "moved back to ") {
+					seen["move back held for open children names its reason"] = true
+				}
+				if !slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectPost }) {
+					seen["move back held for open children posts no reason"] = true
+				}
+			}
+		}
+		// retryJudge's enter: only the entry of a step no run entered owes a task on a retry.
+		if e.Kind == workflow.EventRetry {
+			for _, f := range effects {
+				if f.Kind == workflow.EffectOweTask && f.Owe.Fresh {
+					seen["fresh retry enters a step no run entered"] = true
+				} else if f.Kind == workflow.EffectOweTask {
+					seen["retry enters a step no run entered"] = true
+				}
+			}
+		}
+		// workerLostJudge's bound: the point a re-owe or a stop keeps is the last, and every point of its run
+		// before it counts, whenever it fell; within is those of the hour before it, all a one-hour window
+		// would count.
+		if e.Kind == workflow.EventWorkerLost && len(after.LostWorkers) > len(before.LostWorkers) {
+			p := after.LostWorkers[len(after.LostWorkers)-1]
+			var counted, within int64
+			for _, q := range before.LostWorkers {
+				if q.Claim == p.Claim && q.Task == p.Task && q.Place == p.Place && q.Entry == p.Entry {
+					counted++
+					if q.At <= p.At && q.At > p.At-genHour {
+						within++
+					}
+				}
+			}
+			limit := e.WorkerLost.Limit
+			switch {
+			case slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeRestartsStopped
+			}):
+				if counted > 0 {
+					seen["lost worker stopped at its limit by its run's earlier points"] = true
+				}
+				if within+1 < limit {
+					seen["lost worker stopped at its limit, its points older than the hour counted"] = true
+				}
+			case limit > 0:
+				seen["lost worker owed again under its limit"] = true
 			}
 		}
 		// agentAvailable's re-entry checks: a ready waiter's agent frees while a child of the issue is
@@ -2839,6 +3047,61 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 	}
 }
 
+// reportedRunReached is the branch of the workflow core's reportedRun that a report ran on before, and
+// whether it ran: a report the step refused nothing for ran rule 9 and so reportedRun, since every
+// return before rule 9 (a stale generation, an architect, no scope, a passed task, another worker, a
+// superseded run, rule 8) refuses it. A refused report is not counted, whatever it would have read.
+func reportedRunReached(before workflow.State, e workflow.Event, effects []workflow.Effect) (string, bool) {
+	if e.Kind != workflow.EventReport || slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectRefuse }) {
+		return "", false
+	}
+	return reportedRunBranch(before, e.Report), true
+}
+
+// reportedRunBranch is the branch of the workflow core's reportedRun that a report reads on before:
+// its run at its entry (the first run of its claim and role at an entry above 0), else its claim's run
+// of the highest entry, else none; a report that names no claim reads none at once. The Lean copy
+// keeps reportedRun's two-step form where Go reads the first branch through runAtEntry, so the
+// comparison holds them equal only on the branches the seeds reach.
+func reportedRunBranch(before workflow.State, r workflow.Report) string {
+	if r.Claim == "" {
+		return "reported run of no claim"
+	}
+	if r.Entry > 0 && slices.ContainsFunc(before.Runs, func(run workflow.Run) bool {
+		return run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry
+	}) {
+		return "reported run at its entry"
+	}
+	if slices.ContainsFunc(before.Runs, func(run workflow.Run) bool { return run.Claim == r.Claim }) {
+		return "reported run of its claim's highest entry"
+	}
+	return "reported run of none of its claim"
+}
+
+// A report refused before rule 9 never runs reportedRun, so the comparison's branch count leaves it
+// out: a stale-generation report whose claim, role and entry match c's tester run is refused
+// HANDOFF_STALE_GENERATION and counts no branch. The control is the same report with no refusal among
+// its effects, which counts its run at its entry.
+func TestARefusedReportCountsNoReportedRunBranch(t *testing.T) {
+	t.Parallel()
+	s := caseAttesting()
+	r := caseReport("tester-stale", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+	r.Task, r.Generation, r.Serving = "c", 2, 2
+	e := workflow.NewReport(200, r)
+	_, effects := workflow.Step(s, e)
+	if !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+		return f.Kind == workflow.EffectRefuse && f.Refuse.Code == "HANDOFF_STALE_GENERATION"
+	}) {
+		t.Fatalf("the stale-generation report answered %+v; want it refused HANDOFF_STALE_GENERATION", effects)
+	}
+	if branch, ran := reportedRunReached(s, e, effects); ran {
+		t.Fatalf("the refused report counted the branch %q; want none", branch)
+	}
+	if branch, ran := reportedRunReached(s, e, nil); !ran || branch != "reported run at its entry" {
+		t.Fatalf("the same report with no refusal counted %q, %t; want its run at its entry", branch, ran)
+	}
+}
+
 func genRowOf(rows []workflow.Row, row workflow.Row) (workflow.Row, bool) {
 	for _, o := range rows {
 		if o.Task == row.Task && o.Place == row.Place && o.Role == row.Role {
@@ -3107,6 +3370,299 @@ func caseAttesting() workflow.State {
 	}
 }
 
+func sharedReturnCase(joined, verdict string, failed []string) (workflow.State, workflow.Report) {
+	s := caseAttesting()
+	s.Tasks, s.Runs, s.Rows = s.Tasks[:3], s.Runs[:3], nil
+	s.Tasks[0].State, s.Tasks[0].Pass = workflow.TaskRunning, 1
+	s.Runs = slices.Insert(s.Runs, 1, workflow.Run{Task: "a", Place: 1, Role: workflow.Implementer,
+		Claim: "LEG-7/impl-a", Entry: 3, MovedBack: true, Given: true})
+	s.Tasks[2].JoinedHead = "c1"
+	s.Tasks[2].JoinedInputs = []workflow.Input{{Key: "a", Head: joined}, {Key: "b", Head: "b1"}}
+	r := caseReport("c-pass", workflow.Tester, 1, verdict, "tests pass", caseTestBody)
+	r.Task, r.Commit, r.Record, r.FailedTasks = "c", "c1", "rec-c", failed
+	r.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1",
+		Inputs: s.Tasks[2].JoinedInputs}
+	return s, r
+}
+
+func TestSharedReturnAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name, joined, verdict, claim, workHead, readWork, refusal string
+		failed                                                    []string
+		noRecordedReport, tellDependent                           bool
+	}{
+		{name: "failure_of_rework_head", joined: "a1", verdict: workflow.VerdictFail, failed: []string{"a"}},
+		{name: "failure_of_another_head", joined: "a0", verdict: workflow.VerdictFail, failed: []string{"a"}, refusal: "ATTESTATION_INPUT_RUNNING"},
+		{name: "pass_of_rework_head", joined: "a1", verdict: workflow.VerdictPass, refusal: "ATTESTATION_INPUT_RUNNING"},
+		{name: "use_open_run_claim", joined: "a1", verdict: workflow.VerdictFail, failed: []string{"a"}, claim: "LEG-7/active-a"},
+		{name: "share_without_recorded_report", joined: "a1", verdict: workflow.VerdictFail, failed: []string{"a"}, noRecordedReport: true},
+		{name: "keep_work_head_read_by_attester", joined: "a1", verdict: workflow.VerdictFail, failed: []string{"a"}, workHead: "w1", readWork: "w1"},
+		{name: "omit_work_head_not_read_by_attester", joined: "a1", verdict: workflow.VerdictFail, failed: []string{"a"}, workHead: "w2"},
+		{name: "tell_failed_head_before_sharing", joined: "a1", verdict: workflow.VerdictFail, failed: []string{"a"}, tellDependent: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, r := sharedReturnCase(c.joined, c.verdict, c.failed)
+			claim := s.Tasks[0].Line[0].Claim
+			if c.claim != "" {
+				claim = c.claim
+				s.OpenRuns = []workflow.OpenRun{
+					{Generation: 2, Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/old-a"},
+					{Generation: 3, Task: "a", Place: 1, Role: workflow.Implementer, Claim: claim},
+				}
+			}
+			if c.noRecordedReport {
+				r.Record, r.Version = "", 0
+			}
+			if c.tellDependent {
+				dependent := caseAttesting()
+				s.Tasks, s.Runs = append(s.Tasks, dependent.Tasks[3]), append(s.Runs, dependent.Runs[3])
+			}
+			if c.workHead != "" {
+				s.Tasks[0].JoinedHead = c.workHead
+			}
+			if c.readWork != "" {
+				s.Tasks[2].JoinedInputs = append(s.Tasks[2].JoinedInputs, workflow.Input{Key: "work:a", Head: c.readWork})
+				r.Read.Inputs = s.Tasks[2].JoinedInputs
+			}
+			event := workflow.NewReport(200, r)
+			next, effects := workflow.Step(s, event)
+			switch {
+			case c.refusal != "":
+				wantKinds(t, c.name, effects, workflow.EffectRefuse)
+				if effects[0].Refuse.Code != c.refusal {
+					t.Fatalf("refused %q, want %q", effects[0].Refuse.Code, c.refusal)
+				}
+			default:
+				if next.Tasks[0].Pass != 1 || next.Tasks[0].At != 1 || next.Tasks[2].Wait != workflow.WaitAttestation {
+					t.Fatalf("the failure did not keep the existing return: %+v", next.Tasks)
+				}
+				if c.noRecordedReport {
+					wantKinds(t, c.name, effects, workflow.EffectEndStep)
+					break
+				}
+				shareIndex := 0
+				if c.tellDependent {
+					wantKinds(t, c.name, effects, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectEndStep)
+					if got := effects[0].Tell; got.Task != "d" || got.Claim != "LEG-7/impl-d" {
+						t.Fatalf("failed head told to %+v, want d's worker", got)
+					}
+					shareIndex = 1
+				} else {
+					wantKinds(t, c.name, effects, workflow.EffectLateReview, workflow.EffectEndStep)
+				}
+				want := workflow.LateReview{Claim: claim, Role: workflow.Implementer, Task: "a", Reviewed: "c",
+					Report: workflow.Handoff{Word: "test", Version: r.Version, Role: r.Role, Session: r.Session,
+						Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body, Record: r.Record},
+					ReworkHead: "a1", ReworkPlace: 1}
+				if got := effects[shareIndex].Late; got != want {
+					t.Fatalf("shared return = %+v, want %+v", got, want)
+				}
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event}, nil); err != nil || d != nil {
+				t.Fatalf("shared return comparison: difference %v, error %v", d, err)
+			}
+		})
+	}
+}
+
+func TestLateSharedReturnAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name, source string
+		version      int64
+		reworkHead   string
+		reworkPlace  int64
+	}{
+		{name: "review_of_current_rework", source: "a1", version: 1, reworkHead: "a1", reworkPlace: 1},
+		{name: "review_of_another_head", source: "a0", version: 1},
+		{name: "review_without_recorded_report", source: "a1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := sharedReturnCase("a1", workflow.VerdictFail, []string{"a"})
+			s.MovedAt = 150
+			reviewer := genClaim(workflow.Reviewer)
+			s.Tasks[2].Wait = workflow.WaitAttestation
+			s.Tasks[2].Needs = []string{"a"}
+			s.Tasks[2].JoinedInputs = s.Tasks[2].JoinedInputs[:1]
+			s.Tasks[2].Line = []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer, Attests: true}}
+			s.Tasks = slices.Delete(s.Tasks, 1, 2)
+			s.Runs[1].Entry = 2
+			s.Runs = append(s.Runs[:2], caseRun("c", 1, workflow.Reviewer, 1))
+			s.Evidence = []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+				SourceHead: c.source, ReadHead: "c1", Verdict: workflow.VerdictFail}}
+			s.Rows = []workflow.Row{{Task: "c", Place: 1, Role: workflow.Reviewer,
+				Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}}}
+			r := caseReport("c-review-late", workflow.Reviewer, 1, "", "reviewed", caseReviewBody)
+			r.Task, r.Commit, r.Record, r.Version = "c", "c1", "rec-c-review", c.version
+			event := workflow.NewReport(200, r)
+			next, effects := workflow.Step(s, event)
+			if next.Tasks[0].Pass != 1 || next.Tasks[0].At != 1 || next.Tasks[1].Wait != workflow.WaitAttestation {
+				t.Fatalf("the late review moved a task: %+v", next.Tasks)
+			}
+			if c.version == 0 {
+				wantKinds(t, c.name, effects, workflow.EffectReportStep)
+			} else {
+				wantKinds(t, c.name, effects, workflow.EffectLateReview, workflow.EffectReportStep)
+				want := workflow.LateReview{Claim: "LEG-7/impl-a", Role: workflow.Implementer, Task: "a", Reviewed: "c",
+					Report: workflow.Handoff{Word: "review", Version: c.version, Role: r.Role, Session: r.Session,
+						Head: r.Commit, Summary: r.Summary, Body: r.Body, Record: r.Record},
+					ReviewHead: "c1", ReviewBody: "fix a", ReworkHead: c.reworkHead, ReworkPlace: c.reworkPlace}
+				if got := effects[0].Late; got != want {
+					t.Fatalf("late shared return = %+v, want %+v", got, want)
+				}
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event}, nil); err != nil || d != nil {
+				t.Fatalf("late review comparison: difference %v, error %v", d, err)
+			}
+		})
+	}
+}
+
+func TestSharedReturnReviewRoundAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, tc := range []struct {
+		name     string
+		failed   []string
+		arrange  func(*workflow.State)
+		claim    string
+		place    int64
+		bVerdict string
+		bWait    string
+		returnsB bool
+	}{
+		{
+			name: "routes_to_last_implementation_from_planner", failed: []string{"a"},
+			claim: "LEG-7/active-a", place: 2, bVerdict: workflow.VerdictPass,
+			arrange: func(s *workflow.State) {
+				planner := genClaim(workflow.Planner)
+				a := &s.Tasks[0]
+				a.Line = slices.Insert(a.Line, 0, workflow.LineStep{Phase: workflow.Planning, Role: workflow.Planner, Claim: planner})
+				s.Runs[0].Place, s.Runs[1].Place = 2, 2
+				s.Runs[1].Claim = "LEG-7/active-a"
+				s.Runs = slices.Insert(s.Runs, 0, workflow.Run{Task: "a", Place: 1, Role: workflow.Planner,
+					Claim: planner, Entry: 1, Given: true, MovedBack: true})
+				s.OpenRuns = []workflow.OpenRun{
+					{Generation: 3, Task: "a", Place: 1, Role: workflow.Planner, Claim: planner, Entry: 1},
+					{Generation: 3, Task: "a", Place: 2, Role: workflow.Implementer, Claim: "LEG-7/active-a", Entry: 3},
+				}
+			},
+		},
+		{
+			// The same failure returns b in the next case. The verifying task stops
+			// that new return, but does not stop sharing with a.
+			name: "shares_while_unrelated_task_verifies", failed: []string{"a", "b"},
+			claim: "LEG-7/impl-a", place: 1, bVerdict: workflow.VerdictFail, bWait: workflow.WaitVerifying,
+			arrange: func(s *workflow.State) {
+				s.Tasks = append(s.Tasks, workflow.Task{ID: "d", At: 2, State: workflow.TaskVerifying,
+					Line: []workflow.LineStep{
+						{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/impl-d", Implements: true},
+						{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+					}, PassedHead: "d1", JoinedHead: "d1", PullState: workflow.PullRequestMerged, PullHead: "d1"})
+			},
+		},
+		{
+			name: "shares_a_then_returns_b", failed: []string{"a", "b"},
+			claim: "LEG-7/impl-a", place: 1, bVerdict: workflow.VerdictFail, returnsB: true,
+		},
+		{
+			name: "shares_held_rework_without_restarting", failed: []string{"a"},
+			claim: "LEG-7/impl-a", place: 1, bVerdict: workflow.VerdictPass,
+			arrange: func(s *workflow.State) {
+				// A failed claim holds the step in place; its returned run is still open.
+				s.Tasks[0].State = workflow.TaskHeld
+				s.OpenRuns = []workflow.OpenRun{
+					{Generation: 3, Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 3},
+				}
+			},
+		},
+		{
+			name: "skips_unnamed_reworking_input", failed: []string{"a"},
+			claim: "LEG-7/impl-a", place: 1,
+			arrange: func(s *workflow.State) {
+				s.Tasks[1].State, s.Tasks[1].Pass = workflow.TaskRunning, 1
+				s.Runs = slices.Insert(s.Runs, 3, workflow.Run{Task: "b", Place: 1, Role: workflow.Implementer,
+					Claim: "LEG-7/impl-b", Entry: 4, Given: true, MovedBack: true})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, r := sharedReturnCase("a1", workflow.VerdictFail, tc.failed)
+			s.Tasks[1].PullState, s.Tasks[1].PullHead = workflow.PullRequestOpen, "b1"
+			if tc.arrange != nil {
+				tc.arrange(&s)
+			}
+			r.Key, r.Summary, r.Body = "c-fail", "tests fail", `{"head":"c1","verdict":"fail"}`
+			event := workflow.NewReport(200, r)
+			next, effects := workflow.Step(s, event)
+
+			wantB := s.Tasks[1]
+			wantB.Wait = tc.bWait
+			if tc.returnsB {
+				wantKinds(t, tc.name, effects, workflow.EffectLateReview, workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				wantB.State, wantB.Pass = workflow.TaskRunning, 1
+				owe, open := effects[1].Owe, effects[2].Open
+				wantFailed := workflow.FailedInput{Task: "c", Place: 1, Input: "b", Head: "b1"}
+				if owe.Task != "b" || owe.Place != 1 || owe.Role != workflow.Implementer || owe.Claim != "LEG-7/impl-b" ||
+					owe.Entry != 4 || !owe.MovedBack || !reflect.DeepEqual(owe.Failed, wantFailed) {
+					t.Fatalf("return for b = %+v, want b's implementer owed a return for b1", owe)
+				}
+				if open.Kind != workflow.ObligationStep || open.Subject != "LEG-7/b/1/implementer/4" || open.Episode != int64(effects[1].ID) {
+					t.Fatalf("return opens %+v, want the obligation for b's owed run", open)
+				}
+			} else {
+				wantKinds(t, tc.name, effects, workflow.EffectLateReview, workflow.EffectEndStep)
+				if !slices.Equal(next.Runs, s.Runs) || !slices.Equal(next.OpenRuns, s.OpenRuns) || len(next.Owed) != 0 {
+					t.Fatalf("sharing changed the runs or owed a start: %+v, %+v, %+v", next.Runs, next.OpenRuns, next.Owed)
+				}
+			}
+
+			if !reflect.DeepEqual(next.Tasks[0], s.Tasks[0]) || !reflect.DeepEqual(next.Tasks[1], wantB) {
+				t.Fatalf("after sharing, a = %+v and b = %+v; want a unchanged and b = %+v", next.Tasks[0], next.Tasks[1], wantB)
+			}
+			if tc.bWait == workflow.WaitVerifying && !reflect.DeepEqual(next.Tasks[3], s.Tasks[3]) {
+				t.Fatalf("the unrelated verifying task changed: %+v", next.Tasks[3])
+			}
+			if c := next.Tasks[2]; c.State != workflow.TaskRunning || c.At != 1 || c.Pass != 0 || c.Wait != workflow.WaitAttestation {
+				t.Fatalf("attester did not stay at its attestation wait: %+v", c)
+			}
+			if want := []workflow.Applied{{Key: r.Key, Report: r.Body}}; !slices.Equal(next.Applied, want) {
+				t.Fatalf("applied reports = %+v, want %+v", next.Applied, want)
+			}
+			wantEvidence := []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+				SourceHead: "a1", ReadHead: "c1", Verdict: workflow.VerdictFail, Report: r.Record}}
+			if tc.bVerdict != "" {
+				wantEvidence = append(wantEvidence, workflow.Attestation{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: "b1", ReadHead: "c1", Verdict: tc.bVerdict, Report: r.Record})
+			}
+			if !slices.Equal(next.Evidence, wantEvidence) {
+				t.Fatalf("evidence = %+v, want %+v", next.Evidence, wantEvidence)
+			}
+			wantShare := workflow.LateReview{Claim: tc.claim, Role: workflow.Implementer, Task: "a", Reviewed: "c",
+				Report: workflow.Handoff{Word: "test", Version: r.Version, Role: r.Role, Session: r.Session,
+					Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body, Record: r.Record},
+				ReworkHead: "a1", ReworkPlace: tc.place}
+			if got := effects[0].Late; got != wantShare {
+				t.Fatalf("shared return = %+v, want %+v", got, wantShare)
+			}
+			wantEnd := workflow.StepRecord{Task: "c", Place: 1, Role: workflow.Tester, Claim: r.Claim, Entry: 1,
+				Result: workflow.ResultFailed, Record: r.Record, Commit: "c1"}
+			if got := effects[len(effects)-1].Step; got != wantEnd {
+				t.Fatalf("test run ends as %+v, want %+v", got, wantEnd)
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event}, nil); err != nil || d != nil {
+				t.Fatalf("shared return comparison: difference %v, error %v", d, err)
+			}
+		})
+	}
+}
+
 // caseVerifying is task a merged, its issue waiting in verifying for the merger's completion, the
 // merger's task of its first entry still owed.
 func caseVerifying() workflow.State {
@@ -3178,6 +3734,9 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 }
 
 func stepCases() []stepCase {
+	retryWithChild := childOpenAt3()
+	retryWithChild.RunningAgentsKnown = true
+	retryWithChild.RunningAgents = []workflow.AgentOccupant{{Task: "a", Place: 3, Agent: "x", ClaimAgent: "t"}}
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
 	// The tester of entry 1 was still at work when the issue moved back to implementing; the
@@ -4156,6 +4715,33 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// The copy's Faults/ReportReadAtStanding.lean refutes_without_route: a stands at its second testing place,
+			// and the state holds no run of entry 1, the tester's first run of place 1, which step 1's run of entry 2
+			// hides. The route resolved the tester's pass of entry 1 to place 1 (Place). Rule 9a refuses it
+			// HANDOFF_NOT_CURRENT_STEP, unspent. A Go that reads it at the place of its run at its entry finds none,
+			// reads it at place 2 with the claim's newest run as its own, and ends a.
+			name:   "route_resolved_earlier_step_refused",
+			start:  routedEarlierTesting(),
+			events: []workflow.Event{workflow.NewReport(200, routedTesterPass(1, 1))},
+			check:  refusedNotCurrentStep,
+		},
+		{
+			// Its control: the tester's pass of entry 3, which the route resolved to place 2, where a stands, ends a.
+			name:   "route_resolved_earlier_step_control",
+			start:  routedEarlierTesting(),
+			events: []workflow.Event{workflow.NewReport(200, routedTesterPass(3, 2))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectRefuse {
+						t.Fatalf("the pass of the place a stands at was refused %s: %s", f.Refuse.Code, f.Refuse.Words)
+					}
+				}
+				if a := states[0].Tasks[0]; a.State != workflow.TaskDone || a.At != 2 {
+					t.Fatalf("the tester's pass left a %s at %d, want it done at 2", a.State, a.At)
+				}
+			},
+		},
+		{
 			// The copy's no_run_role_cleared: a tester, no role of a's line, passes a on a
 			// claim that runs no run. A Go that reads current by phase alone takes it.
 			name:   "no_run_role_report_refused",
@@ -4581,6 +5167,136 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		// step_s6_test.go's TestStepWorkerLostStopsAtItsLimit: its two stops (the copy's S6Cases.worker_lost_stops
+		// and worker_lost_stops_hours_later) and its control (S6Cases.worker_lost_reowes_other_step).
+		lostTesterStops("worker_lost_stops_at_its_limit", 2000, 1000),
+		lostTesterStops("worker_lost_stops_hours_later", 3*genHour, genHour+1000),
+		{
+			// The control: the same end with the earlier points kept of the claim's run of another step, place 2,
+			// owes the entry again, with its open, since each run of a step counts from none, and keeps the end as
+			// the first point of its own run.
+			name:   "worker_lost_reowes_other_step",
+			start:  lostTesterAt(2, 2000, 1000),
+			events: []workflow.Event{lostTesterThird()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the end whose earlier points are of another step's run", effects[0], workflow.EffectOweEntry,
+					workflow.EffectOpen)
+				if want := append(lostTesterAt(2, 2000, 1000).LostWorkers, lostTesterPoint(1, 3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+					t.Errorf("the end whose earlier points are of another step's run kept %+v, want %+v", states[0].LostWorkers, want)
+				}
+			},
+		},
+		{
+			// The second control, at one place (S6Cases.worker_lost_reowes_other_entry): the earlier points are of
+			// the tester's run of entry 1 and the end is of its run of entry 2, which a move entered again, so the
+			// end owes that entry again, with its open, and keeps it as the first point of entry 2's run. A count
+			// that drops the entry from a point's key stops this end instead.
+			name:   "worker_lost_reowes_other_entry",
+			start:  lostTesterReentered(),
+			events: []workflow.Event{lostTesterThird()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the end of the run entered again", effects[0], workflow.EffectOweEntry, workflow.EffectOpen)
+				if o := effects[0][0].Owe; o.Entry != 2 || o.Place != 3 {
+					t.Errorf("the end of the run entered again owed %+v, want entry 2 at place 3", o)
+				}
+				if want := append(lostTesterReentered().LostWorkers, lostTesterEntryPoint(1, 2, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+					t.Errorf("the end of the run entered again kept %+v, want %+v", states[0].LostWorkers, want)
+				}
+			},
+		},
+		{
+			// A fenced refusal leaves its fact unspent (Refusal.Unspent): the architect's move back read
+			// generation 4 while the issue stands at 3, so the same request is judged again.
+			name:   "backward_fenced_unspent",
+			start:  s6Witness(3),
+			events: []workflow.Event{staleArchitectBack()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the architect's move back on a stale generation", effects[0], workflow.EffectRefuse)
+				if f := effects[0][0].Refuse; f.Code != "BACKWARD_STALE_GENERATION" || !f.Unspent {
+					t.Errorf("the architect's move back on a stale generation was refused %+v, want BACKWARD_STALE_GENERATION, unspent", f)
+				}
+			},
+		},
+		{
+			// An ordinary refusal spends its fact: the tester's move back that names no phase.
+			name:   "backward_refused_spent",
+			start:  s6Witness(3),
+			events: []workflow.Event{workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Tester, Reason: "r", By: "t", Entry: 1})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the tester's move back that names no phase", effects[0], workflow.EffectRefuse)
+				if f := effects[0][0].Refuse; f.Code == "" || f.Unspent {
+					t.Errorf("the tester's move back that names no phase was refused %+v, want a refusal that spends its fact", f)
+				}
+			},
+		},
+		{
+			// The third fence: a tester's move back sent by a claim that does not work the step (the step's
+			// worker is t) leaves its fact unspent, so the same request is judged again.
+			name:  "backward_not_the_worker_unspent",
+			start: s6Witness(3),
+			events: []workflow.Event{workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Tester,
+				To: workflow.Implementing, Reason: "the head fails", By: "x", Entry: 1})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the move back by a claim that does not work the step", effects[0], workflow.EffectRefuse)
+				if f := effects[0][0].Refuse; f.Code != "BACKWARD_REFUSED" || !f.Unspent {
+					t.Errorf("the move back by a claim that does not work the step was refused %+v, want BACKWARD_REFUSED, unspent", f)
+				}
+			},
+		},
+		retryEntersUnentered(false),
+		retryEntersUnentered(true),
+		{
+			// S6Cases.retry_awaits_children: the tester's retry of its step while an open child holds the issue
+			// holds the start for the children: the await_children effect carries the retry's reason as its owe's
+			// and as the cause, and the task awaits its children.
+			name:   "retry_awaits_children",
+			start:  retryWithChild,
+			events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again"})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the retry while a child is open", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice)
+				if f := effects[0][0]; f.Owe.Reason != "again" || f.Notice.Why != "again" || f.Owe.Place != 3 {
+					t.Errorf("the retry's await_children = %+v, want the retry's reason as its owe's and its cause at place 3", f)
+				}
+				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 3 {
+					t.Errorf("the retry left task a %s at %d, want awaiting its children at 3", a.State, a.At)
+				}
+				if got := states[0].RunningAgents; len(got) != 0 {
+					t.Errorf("retry held by a child still occupies its tester's agent: %+v", got)
+				}
+			},
+		},
+		{
+			// S6Cases.moved_back_held_names_reason: the tester's move back to implementing while an open child
+			// holds the issue holds the start there for the children: the await_children effect carries the
+			// move's own reason as its owe's and the move's notice words as the cause.
+			name:   "move_back_held_names_its_reason",
+			start:  childOpenAt3(),
+			events: []workflow.Event{childHeldBack()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) == 0 {
+					t.Fatal("the move back while a child is open emitted nothing, want its start held for the children")
+				}
+				if f := effects[0][0]; f.Kind != workflow.EffectAwaitChildren || f.Owe.Reason != "the head fails" ||
+					f.Notice.Why != "moved back to implementing by the tester: the head fails" || !f.Owe.MovedBack || f.Owe.Place != 2 {
+					t.Errorf("the held move back's first effect = %+v, want await_children of place 2 moved back, its owe "+
+						"the move's reason and its cause the move's notice words", f)
+				}
+				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 2 {
+					t.Errorf("the move back left task a %s at %d, want awaiting its children at 2", a.State, a.At)
+				}
+			},
+		},
+		{
+			// S6Cases.moved_back_held_posts_nothing: the same move back posts no reason, where the move with no
+			// child open (tester_moves_back) posts it.
+			name:   "move_back_held_posts_no_reason",
+			start:  childOpenAt3(),
+			events: []workflow.Event{childHeldBack()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the held move back", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice,
+					workflow.EffectEndStep)
+			},
+		},
 		{
 			// The copy's Witnesses/SettleAgain.lean wAs and Faults/FinishOwed.lean: the issue's own pull request's
 			// event moves w to passed; the settle's pass moves u to passed, so t's attestation is complete. The
@@ -4795,6 +5511,135 @@ func settleFixpointLeft(step, task int, state workflow.TaskState, wait string) f
 			t.Fatalf("the settle left %s %s, wait %q; want %s, wait %q", x.ID, x.State, x.Wait, state, wait)
 		}
 	}
+}
+
+// s6Witness is the copy's Witness.at_ (step_s6_test.go's s6At): task a running at place on the line
+// planner, implementer, tester, reviewer, retro, merger, each step before it and its own entered once;
+// its pull request open at h2, GitHub's merge state of it clean.
+func s6Witness(place int64) workflow.State {
+	line := []workflow.LineStep{
+		{Phase: workflow.Planning, Role: workflow.Planner, Claim: "p"},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t"},
+		{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v"},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: "i"},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"},
+	}
+	runs := make([]workflow.Run, 0, len(line))
+	for i, step := range line[:min(int(place), len(line))] {
+		entry := int64(1)
+		if i == 4 {
+			entry = 2
+		}
+		runs = append(runs, workflow.Run{Task: "a", Place: int64(i + 1), Role: step.Role, Claim: step.Claim, Entry: entry, Given: true})
+	}
+	return workflow.State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", MergeState: "clean"},
+		Tasks:       []workflow.Task{{ID: "a", Line: line, At: place, State: workflow.TaskRunning}}, Runs: runs}
+}
+
+// lostTesterPoint is the nth point the core keeps of the tester's lost sessions at entry 1 of task a's
+// step at place, ago before 5 hours, the time of lostTesterThird.
+func lostTesterPoint(n, place int64, ago core.Time) workflow.LostWorker {
+	return workflow.LostWorker{Claim: "t", Task: "a", Place: place, Entry: 1, At: 5*genHour - ago, N: n}
+}
+
+// lostTesterAt is task a at its tester's step keeping two points of the tester's lost sessions at
+// place, firstAgo and secondAgo before the third.
+func lostTesterAt(place int64, firstAgo, secondAgo core.Time) workflow.State {
+	s := s6Witness(3)
+	s.LostWorkers = []workflow.LostWorker{lostTesterPoint(1, place, firstAgo), lostTesterPoint(2, place, secondAgo)}
+	return s
+}
+
+// lostTesterEntryPoint is the nth point the core keeps of the tester's lost sessions at entry of task
+// a's step 3, ago before 5 hours.
+func lostTesterEntryPoint(n, entry int64, ago core.Time) workflow.LostWorker {
+	return workflow.LostWorker{Claim: "t", Task: "a", Place: 3, Entry: entry, At: 5*genHour - ago, N: n}
+}
+
+// lostTesterReentered is task a at its tester's step, which a move entered again (the tester's run of
+// entry 2), keeping two points of the tester's lost sessions at the entry before it.
+func lostTesterReentered() workflow.State {
+	s := s6Witness(3)
+	s.Runs = append(slices.Clone(s.Runs), workflow.Run{Task: "a", Place: 3, Role: workflow.Tester, Claim: "t", Entry: 2, Given: true})
+	s.LostWorkers = []workflow.LostWorker{lostTesterEntryPoint(1, 1, 2000), lostTesterEntryPoint(2, 1, 1000)}
+	return s
+}
+
+// lostTesterThird is the third end of the tester's session, at 5 hours, under the limit 3.
+func lostTesterThird() workflow.Event {
+	return workflow.NewWorkerLost(5*genHour, workflow.WorkerLost{Claim: "t", Role: workflow.Tester, Limit: 3})
+}
+
+// lostTesterStops is the third end of the tester's session at its step's run, the other two firstAgo
+// and secondAgo before it: under the limit 3 it owes the entry no more, whenever the others fell; it tells
+// the issue's architect that the restarts stopped, and keeps the third point.
+func lostTesterStops(name string, firstAgo, secondAgo core.Time) stepCase {
+	return stepCase{
+		name:   name,
+		start:  lostTesterAt(3, firstAgo, secondAgo),
+		events: []workflow.Event{lostTesterThird()},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			wantKinds(t, "the third end", effects[0], workflow.EffectNotice)
+			if n := effects[0][0].Notice; n.Kind != workflow.NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" ||
+				n.Place != 3 {
+				t.Fatalf("the third end told %+v, want the architect's worker-restarts-stopped notice of task a at 3", n)
+			}
+			if want := append(lostTesterAt(3, firstAgo, secondAgo).LostWorkers, lostTesterPoint(3, 3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+				t.Errorf("the third end kept %+v, want %+v", states[0].LostWorkers, want)
+			}
+		},
+	}
+}
+
+// retryEntersUnentered is step_s6_test.go's TestStepRetryOfAStepNoRunEnteredOwesItsStart at fresh (the
+// copy's S6Cases.retry_enters_unentered): the retry of task a's tester's step, which no run entered,
+// owes the step's start as a move's entry does, at a new entry 1, fresh as the retry asks, with its
+// open, and the tester's run of entry 1 entered.
+func retryEntersUnentered(fresh bool) stepCase {
+	s := s6Witness(3)
+	s.Runs = s.Runs[:2]
+	name := "retry_enters_unentered"
+	if fresh {
+		name += "_fresh"
+	}
+	return stepCase{
+		name:   name,
+		start:  s,
+		events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again", Fresh: fresh})},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			wantKinds(t, "the retry of a step no run entered", effects[0], workflow.EffectOweTask, workflow.EffectOpen)
+			if o := effects[0][0].Owe; o.Entry != 1 || o.Fresh != fresh || o.Role != workflow.Tester || o.Place != 3 {
+				t.Errorf("the retry owes %+v, want the tester's step 3 at a new entry 1, fresh %t", o, fresh)
+			}
+			if !slices.ContainsFunc(states[0].Runs, func(u workflow.Run) bool {
+				return u.Task == "a" && u.Place == 3 && u.Role == workflow.Tester && u.Entry == 1
+			}) {
+				t.Errorf("the retry left the runs %+v, want the tester's run of entry 1 at place 3 entered", states[0].Runs)
+			}
+		},
+	}
+}
+
+// childOpenAt3 is task a at its tester's step, place 3, while the Dispatch child L-11 of the issue is
+// open.
+func childOpenAt3() workflow.State {
+	s := s6Witness(3)
+	s.OpenChildren = []workflow.OpenChild{{Key: "L-11", Status: "backlog"}}
+	return s
+}
+
+// childHeldBack is the tester's move back of task a to implementing, with its reason.
+func childHeldBack() workflow.Event {
+	return workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Tester, To: workflow.Implementing,
+		Reason: "the head fails", By: "t", Entry: 1})
+}
+
+// staleArchitectBack is the architect's move back of task a to implementing, read at generation 4.
+func staleArchitectBack() workflow.Event {
+	return workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Architect, To: workflow.Implementing,
+		Reason: "the head fails", Generation: 4})
 }
 
 // pullRequestOwnRowCases are the copy's Faults.PullRequestOwnRow states, which no generated line
@@ -5100,7 +5945,7 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 }
 
 // lostRoleStale is Faults/OweLeavesPlace.lean's stale: a at its testing place 3 again, the tester's start owed there
-// at entry 2 refused (its role or model gone, #10082 design row 3, so no run of entry 2), the tester's run of entry 1
+// at entry 2 refused for an unlisted model (so no run of entry 2), the tester's run of entry 1
 // still in the record.
 func lostRoleStale() workflow.State {
 	s := caseAt(3, false)
@@ -5187,6 +6032,24 @@ func testedOnceAt2() workflow.State {
 		Runs: []workflow.Run{caseRun("a", 1, workflow.Tester, 1), caseRun("a", 2, "qa", 1)},
 		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Commit: "h2",
 			Verdict: workflow.VerdictPass, Completed: 90}}}
+}
+
+// routedEarlierTesting is task a at place 2 of `tester tester`, the tester's run of place 1 started again at entry 2, so
+// the state holds no run of entry 1, and its run of place 2 at entry 3.
+func routedEarlierTesting() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)}}}},
+		Runs: []workflow.Run{caseRun("a", 1, workflow.Tester, 2), caseRun("a", 2, workflow.Tester, 3)}}
+}
+
+// routedTesterPass is the tester's pass on a of entry, which the route resolved to place.
+func routedTesterPass(entry, place int64) workflow.Report {
+	r := caseReport("tester-routed", workflow.Tester, entry, workflow.VerdictPass, "tests pass", caseTestBody)
+	r.Place = place
+	return r
 }
 
 // otherOnlyAt is task a at place at of its one testing step, the role other's, with that role's run of entry 1: the
@@ -5779,6 +6642,36 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 	})
 }
 
+func TestStaleEntryOweAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	const claim = "LEG-7/linter"
+	lint := workflow.LineStep{Role: "linter", Claim: claim, Phase: workflow.StepPhase}
+	checked := workflow.Run{Task: "m", Place: 2, Role: "linter", Claim: claim, Entry: 2, Given: true}
+	start := workflow.State{Issue: "LEG-7", Generation: 3, Tasks: []workflow.Task{
+		{ID: "m", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{{Role: "checker", Phase: workflow.StepPhase}, lint}},
+		{ID: "t", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{{Role: "checker", Phase: workflow.StepPhase}}},
+	}, Runs: []workflow.Run{
+		checked, {Task: "t", Place: 2, Role: "linter", Claim: claim, Entry: 1, Given: true},
+	}, Owed: []workflow.Owed{{Effect: 1, Task: "m", Place: 2, Role: "linter", Claim: claim, Entry: 2}}, LastEffect: 1}
+	event := workflow.NewReport(200, workflow.Report{Key: "old-lint", Task: "t", Role: "linter", Claim: claim,
+		Serving: 3, Generation: 3, Entry: 1})
+	d, err := compareWithLean(leancopy.Copy, goWorkflow, start, []workflow.Event{event},
+		func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+			wantKinds(t, "stale entry", effects, workflow.EffectOweEntry, workflow.EffectRefuse)
+			owe := effects[0].Owe
+			if owe.Task != "m" || owe.Place != 2 || owe.Phase != workflow.StepPhase || !owe.Resent {
+				t.Fatalf("both cores owe %+v; want m:2 phase %q resent", owe, workflow.StepPhase)
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d != nil {
+		t.Fatal(d)
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
@@ -5808,8 +6701,12 @@ func TestStepAgreesWithLean(t *testing.T) {
 		seen, hits := map[string]bool{}, map[string]int{}
 		witness := reached(seen, hits)
 		seeds, events := 0, 0
+		branches := map[string]int{}
 		agreed := func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
 			events++
+			if branch, ran := reportedRunReached(before, e, effects); ran {
+				branches[branch]++
+			}
 			witness(before, e, after, effects)
 		}
 		began := time.Now()
@@ -5847,6 +6744,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 			})
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
+		t.Logf("reportedRun branches the compared reports reached: %v", branches)
 		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
 		// fixed-seed test).
 		t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
@@ -5872,7 +6770,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 // any seed-<n> file a finding of the run targets added (cores.bzl): the first seed from stepSeedBase of
 // each of genShapes, in its order, so the fuzzer starts from every shape and spends its time on new
 // inputs, the fixed seeds being TestStepAgreesWithLean's.
-var fuzzSeeds = []uint64{6534, 6532, 6533, 6539, 6563, 6555, 6540, 6544}
+var fuzzSeeds = []uint64{6547, 6537, 6535, 6533, 6532, 6555, 6540, 6539}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
 	requireLean(f)
@@ -6022,6 +6920,76 @@ func runEndSkipsSecond(s workflow.State, e workflow.Event) (workflow.State, []wo
 	return next, effects
 }
 
+// lostPointsDropped is the Go step judging a lost worker as though the core kept no point of it, as the
+// copy would judge one whose state reached it without its points: where the run's earlier points reach
+// the limit, it owes the entry again where Go tells the architect that the restarts stopped.
+func lostPointsDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind == workflow.EventWorkerLost {
+		s.LostWorkers = nil
+	}
+	return workflow.Step(s, e)
+}
+
+// lostWindowKept is the Go step counting only the points of a lost worker's run that fell within the
+// hour before its end, and keeping the points as Go keeps them: where the points older than the hour
+// reach the limit, it owes the entry again where Go stops.
+func lostWindowKept(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind != workflow.EventWorkerLost {
+		return workflow.Step(s, e)
+	}
+	kept, _ := workflow.Step(s, e)
+	windowed := s
+	windowed.LostWorkers = slices.DeleteFunc(slices.Clone(s.LostWorkers), func(q workflow.LostWorker) bool {
+		return q.At > e.At || q.At <= e.At-genHour
+	})
+	next, effects := workflow.Step(windowed, e)
+	next.LostWorkers = kept.LostWorkers
+	return next, effects
+}
+
+// lostEntryIgnored is the Go step counting a lost worker's points by claim, task and place alone, the
+// entry dropped from a point's key, and keeping the points as Go keeps them: where the points of an
+// earlier run of the same step reach the limit, it stops where Go owes the entry again.
+func lostEntryIgnored(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind != workflow.EventWorkerLost {
+		return workflow.Step(s, e)
+	}
+	kept, _ := workflow.Step(s, e)
+	keyed := s
+	keyed.LostWorkers = slices.Clone(s.LostWorkers)
+	for i := range keyed.LostWorkers {
+		keyed.LostWorkers[i].Entry = keyed.Runs[len(keyed.Runs)-1].Entry
+	}
+	next, effects := workflow.Step(keyed, e)
+	next.LostWorkers = kept.LostWorkers
+	return next, effects
+}
+
+// heldReasonAsCause is the Go step whose await_children effect carries the wait's cause as its owe's
+// reason, where Go carries the move's own reason there and the cause as its notice's words.
+func heldReasonAsCause(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectAwaitChildren {
+			effects[i].Owe.Reason = effects[i].Notice.Why
+		}
+	}
+	return next, effects
+}
+
+// heldMovePosts is the Go step posting a move back's reason where the move holds its start for the
+// issue's open children, which Go posts only where the move enters the start.
+func heldMovePosts(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if e.Kind != workflow.EventBackward || !slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren }) {
+		return next, effects
+	}
+	next.LastEffect++
+	return next, append(slices.Clone(effects), workflow.Effect{ID: next.LastEffect, Kind: workflow.EffectPost,
+		Message: workflow.Message{Role: e.Backward.Role, Body: e.Backward.Reason}})
+}
+
 // gen0Start is LEGION's settle_gen0_test.go: task a at its one testing step, with two open runs of
 // that place of the issue's generation 0.
 func gen0Start() workflow.State {
@@ -6147,8 +7115,7 @@ func emptyForNil(s workflow.State, e workflow.Event) (workflow.State, []workflow
 	next, effects := workflow.Step(s, e)
 	next.Tasks, next.Runs, next.Applied, next.Owed = nonNil(next.Tasks), nonNil(next.Runs), nonNil(next.Applied), nonNil(next.Owed)
 	next.Receipts, next.Evidence, next.Told, next.Linked = nonNil(next.Receipts), nonNil(next.Evidence), nonNil(next.Told), nonNil(next.Linked)
-	next.PlanRoles, next.OpenChildren, next.Beneath, next.Resting = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath),
-		nonNil(next.Resting)
+	next.OpenChildren, next.Beneath, next.Resting = nonNil(next.OpenChildren), nonNil(next.Beneath), nonNil(next.Resting)
 	next.Entries, next.AgentWaiters, next.RunningAgents = nonNil(next.Entries), nonNil(next.AgentWaiters), nonNil(next.RunningAgents)
 	next.Tasks = slices.Clone(next.Tasks)
 	for i := range next.Tasks {
@@ -6181,6 +7148,11 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	resentCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "stale_entry_resent_without_open" })]
 	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
 	busyCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "busy_agent_holds_start" })]
+	stopCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_at_its_limit" })]
+	hoursCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_hours_later" })]
+	heldCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "move_back_held_names_its_reason" })]
+	entryCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_reowes_other_entry" })]
+	fencedCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "backward_fenced_unspent" })]
 	available := []workflow.Event{workflow.NewAgentAvailable(300, 3)}
 	for _, c := range []struct {
 		name   string
@@ -6204,6 +7176,12 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_from_agent_wait", leancopy.Copy, fromAgentWaitDropped, agentWaitStart(), available, 0, "effects[1].Owe.FromAgentWait"},
 		{"go_started_waiter_kept", leancopy.Copy, startedWaiterKept, agentWaitStart(), available, 0, "State.AgentWaiters[0]"},
 		{"go_run_end_skips_second", leancopy.Copy, runEndSkipsSecond, gen0Start(), settleStart, 0, "State.LastEffect"},
+		{"go_lost_points_dropped", leancopy.Copy, lostPointsDropped, stopCase.start, stopCase.events, 0, "State.Owed[0]"},
+		{"go_lost_window_kept", leancopy.Copy, lostWindowKept, hoursCase.start, hoursCase.events, 0, "State.Owed[0]"},
+		{"go_lost_entry_ignored", leancopy.Copy, lostEntryIgnored, entryCase.start, entryCase.events, 0, "State.Owed[0]"},
+		{"go_held_reason_as_cause", leancopy.Copy, heldReasonAsCause, heldCase.start, heldCase.events, 0, "effects[0].Owe.Reason"},
+		{"go_held_move_posts", leancopy.Copy, heldMovePosts, heldCase.start, heldCase.events, 0, "State.LastEffect"},
+		{"lean_unspent_dropped", leancopy.FaultUnspentDropped, goWorkflow, fencedCase.start, fencedCase.events, 0, "effects[0].Refuse.Unspent"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

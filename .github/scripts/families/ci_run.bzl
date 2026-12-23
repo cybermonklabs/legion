@@ -9,6 +9,20 @@ Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets().""
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
+CI_LEG_TEST_DATA = [
+    "base-tool.sh",
+    "ci-leg.sh",
+    "dispatch-browser-runtime-inputs.sh",
+    "leg-evidence.sh",
+    "leg-failed-targets.sh",
+    "test-lib.sh",
+    "//packages/dispatch:browser_target_rows_reader",
+    "//tools:bazelci_testdata_leg",
+    "//tools/bazelci/cmd/bazel-cache",
+]
+
+CI_LEG_TEST_ENV = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"}
+
 def ci_run_targets():
     """Declares the targets."""
     # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
@@ -26,19 +40,12 @@ def ci_run_targets():
     tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
-        data = [
-            "ci-leg.sh",
-            "dispatch-browser-runtime-inputs.sh",
+        data = CI_LEG_TEST_DATA + [
             "fetch-main-history.sh",
-            "leg-evidence.sh",
-            "leg-failed-targets.sh",
-            "test-lib.sh",
-            "//tools:bazelci_testdata_leg",
-            "//tools/bazelci/cmd/bazel-cache",
             "//:.github/workflows/ci.yaml",
         ],
-        tools = ["pyyaml"],
-        env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["bun", "pyyaml"],
+        env = CI_LEG_TEST_ENV,
     )
 
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
@@ -150,10 +157,16 @@ def ci_run_targets():
         src = "named-go-test.test.sh",
         data = [
             "named-go-test.sh",
+            "go_build_tags.py",
+            "go_name_lists.py",
             "test-lib.sh",
             "workflow_expressions.py",
             "//:.github/workflows/e2e.yaml",
+            "//bazel:bazel_patterns.py",
+            "//packages/envoy/scripts:database-skips.sh",
+            "//scripts/e2e/lib:daemon-go-job-envoy.py",
             "//scripts/e2e/lib:daemon-go-job-run.sh",
+            "//scripts/e2e/lib:daemon-go-skip-report.jq",
         ],
         tools = [
             "jq",
@@ -280,9 +293,8 @@ def ci_run_targets():
 
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
-    # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
-    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list. It reads
-    # ci.yaml with the declared PyYAML.
+    # remote). Its verdict-name case reads the merge bot's verdict names for the split and one-job
+    # workflows and the split runtime stand-in's job list. It reads the workflows with PyYAML.
     tool_harness_test(
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
@@ -292,8 +304,9 @@ def ci_run_targets():
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
             "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
-            "//packages/envoy/cmd/merge-bot-check:staging.go",
+            "//packages/envoy/internal/contracts:ci_ok.go",
             "//packages/envoy/internal/dispatch/mergebot:ready.go",
+            "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
         ],
         tools = ["pyyaml"],
     )
@@ -305,8 +318,8 @@ def ci_run_targets():
     # or, on a named or release dispatch, fails the run, the jobs each route starts with each test
     # job at its most legs (targets.py's JOBS), the steps an empty leg runs, every step and
     # composite-action step a merge group runs that the merge bot's staging push runs too, each step
-    # that push runs, the runner's own included, placed as setup (mergebot's stagingSetupSteps) or as
-    # work, and the gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
+    # that push or the captured one-job workflow's push runs, including runner steps, placed as setup
+    # or work, and the gate's outputs through ci.yaml's wiring with a stand-in for GitHub.
     # It reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "ci_route_test",
@@ -327,6 +340,7 @@ def ci_run_targets():
             "//.github/actions:tree",
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
+            "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
         ],
         tools = ["pyyaml"],
     )
