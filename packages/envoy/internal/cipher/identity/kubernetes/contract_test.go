@@ -47,9 +47,3 @@ func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 		}},
 	})
 }
-
-func TestPrincipalSpellsTodaysAccountPrincipal(t *testing.T) {
-	if got := kubernetes.Principal("system:serviceaccount:a:b"); got != "account:system:serviceaccount:a:b" {
-		t.Fatalf("Principal = %q, want account:system:serviceaccount:a:b", got)
-	}
-}

@@ -70,8 +70,6 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open = %v, want the boot to take it", err)
 				}
-				// Each kind of service has a verifier of its own, so the auth service can answer
-				// every connection the entries name.
 				for _, service := range c.services {
 					var served bool
 					for _, verifier := range b.Registry.Callers(identity.UseNATS) {

@@ -61,7 +61,6 @@ func TestEachSignInStatusWriterTouchesOnlyItsOwnFact(t *testing.T) {
 		LastDecisionAt: &decided,
 	})
 
-	// One later check: its own two columns move and nothing else does.
 	rechecked := time.Now().Truncate(time.Microsecond)
 	if err := st.RecordClientCheck(ctx, string(oidc.ClientCheckIssuerUnreachable), rechecked); err != nil {
 		t.Fatalf("RecordClientCheck again: %v", err)
@@ -93,7 +92,6 @@ func TestSignInStatusHoldsOneRowAndOnlyOne(t *testing.T) {
 	if rows != 1 {
 		t.Fatalf("signin_status holds %d rows after six writes, want 1", rows)
 	}
-	// A second row cannot be inserted at all: the key admits one value, and that value is taken.
 	if _, err := st.Pool.Exec(ctx, `insert into signin_status (only_row) values (true)`); !store.IsUniqueViolation(err) {
 		t.Fatalf("a second row with the same key = %v, want a unique violation", err)
 	}

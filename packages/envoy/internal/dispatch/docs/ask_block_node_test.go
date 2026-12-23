@@ -54,8 +54,6 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	if blockType != "ask" || nodeKind != refs.BlockNodeKind || address == "" {
 		t.Fatalf("the ask block's row is type %q naming node (%q, %q), want an ask naming a %s node", blockType, nodeKind, address, refs.BlockNodeKind)
 	}
-	// The text the pass indexed last is the answered block, so the node below is the node of a
-	// block whose markdown says `state="answered"`.
 	var indexed string
 	if err := database.Pool.QueryRow(ctx, `
 		select text from document_block_texts
@@ -101,9 +99,6 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 			t.Errorf("the census reads a difference of kind %s at %s: %s", kind.Kind, difference.At, difference.Cause)
 		}
 	}
-	// The fixture is one document, so the census as a whole refuses on the kinds it checked no
-	// row of (graphcensus.StoreReport.Refused); what this holds it to is the block kind, which
-	// must have checked rows and read no difference in either direction.
 	blocks := censusOfBlocks(t, census)
 	if census.Differences() != 0 || blocks.RowDifferences != 0 || blocks.NodeDifferences != 0 || blocks.Rows == 0 || blocks.Nodes == 0 {
 		t.Fatalf("the census read %d difference(s), %d and %d of them of blocks, over %d block row(s) and %d block node(s), want zero differences over the ask's blocks",
@@ -160,8 +155,6 @@ func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing
 	}
 }
 
-// requireNoCensusDifference fails t on every difference the census reads in each of kinds, which
-// must each have checked a row, and logs the census.
 func requireNoCensusDifference(t *testing.T, census *graphcensus.StoreReport, kinds ...string) {
 	t.Helper()
 	var printed strings.Builder
