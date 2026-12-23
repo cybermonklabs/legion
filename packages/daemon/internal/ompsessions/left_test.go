@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -55,6 +56,8 @@ const (
 // a line the test's own statement wrote, and for the client's Append to wait for the row the admin
 // holds.
 const leftBound = 10 * time.Second
+
+const leftShards = 3
 
 // leftServerPort is each owned PostgreSQL server's port, which names its unix socket in its directory:
 // .s.PGSQL.5432.
@@ -702,6 +705,7 @@ func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
 type leftRun struct {
 	name     string
 	pooled   bool
+	shard    int
 	server   leftServer
 	noRights string
 	// admin is the test's superuser on the cases' database, directly, and watcher a second such
@@ -1467,10 +1471,12 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 
 // The client holds under each setting another client can leave on a server connection of the
 // session database's pool, on PostgreSQL 16.16 and 18.7 directly and through PgBouncer 1.25.2
-// in transaction mode. Each run starts its own servers from pinned trees (leftRun.start), so the
-// four runs go side by side. Each run has one case for each entry of LeftSettings the server has,
+// in transaction mode. Each run starts its own servers from pinned trees (leftRun.start): the
+// direct run and the pooled run of each version are each split into leftShards runs, which take
+// every leftShards-th of its cases, so the runs go side by side. The cases of the runs of a version
+// are one for each entry of LeftSettings the server has,
 // role and each temporary table included, which the server's own parameters of context user
-// must not outgrow (userSettings). The pooled run leaves out the six parameters PgBouncer resets
+// must not outgrow (userSettings). The pooled runs leave out the six parameters PgBouncer resets
 // for each client (poolerResets). Each case leaves
 // its entry with the entry's session-level statement on the server connection the client then gets
 // and runs the client's operations on it (operate): Written with the tables missing, in whose
@@ -1480,7 +1486,8 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // multi-byte character. It wants each condition to hold, each named when it fails: operations,
 // data, temp, app, isolation and pid (leftConditions); the statement_timeout case alone accepts the
 // client's move to a new connection after the server refused its opening, its first included
-// (acceptsMove, firstOpeningFails, entryCase). Each run's fixed cases are an empty search_path, one
+// (acceptsMove, firstOpeningFails, entryCase). The first run of each split also takes the fixed
+// cases: an empty search_path, one
 // server connection the client cannot repair, four in a row directly or a pool of four with three
 // through PgBouncer, and the database's read-only default (fixedCases); and each run's count of
 // cases must be its entries plus its fixed cases.
@@ -1501,37 +1508,74 @@ func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 	}
 }
 
-// runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on fixture: the direct run and the
-// pooled run side by side, each on its own server (leftRun.start), with the class and its cases;
-// and once both have ended, in a cleanup of t, their counts and the summary. A cleanup fails with
+// runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on fixture: the direct runs and the
+// pooled runs side by side, each on its own server (leftRun.start), with the class and its cases;
+// and once all have ended, in a cleanup of t, their counts and the summary. A cleanup fails with
 // Errorf alone: a FailNow there would end t before testing reports it.
 func runLeftSettings(t *testing.T, fixture postgresFixture) {
-	direct, pooled := &leftRun{name: "direct"}, &leftRun{name: "pooled", pooled: true}
+	var runs []*leftRun
+	for _, pooled := range []bool{false, true} {
+		for shard := range leftShards {
+			name := "direct"
+			if pooled {
+				name = "pooled"
+			}
+			runs = append(runs, &leftRun{name: fmt.Sprintf("%s-%d", name, shard+1), pooled: pooled, shard: shard})
+		}
+	}
 	t.Cleanup(func() {
-		for _, r := range []*leftRun{direct, pooled} {
+		var direct, pooled leftRun
+		for _, r := range runs {
 			if want := r.entries + r.fixed; r.cases != want {
 				t.Errorf("the %s run ran %d cases, want %d: %d entries the server has and %d fixed cases", r.name, r.cases, want, r.entries, r.fixed)
 			}
+			total := &direct
+			if r.pooled {
+				total = &pooled
+			}
+			total.cases, total.failed, total.skipped = total.cases+r.cases, total.failed+r.failed, total.skipped+r.skipped
+			total.statements, total.other = total.statements+r.statements, total.other+r.other
+			total.postgres, total.pgbouncer = cmp.Or(total.postgres, r.postgres), cmp.Or(total.pgbouncer, r.pgbouncer)
 		}
 		t.Logf("left-setting summary postgresql=%s pgbouncer=%s direct cases=%d failed=%d skipped=%d statements=%d other-name=%d "+
 			"pooled cases=%d failed=%d skipped=%d statements=%d other-name=%d", cmp.Or(direct.postgres, pooled.postgres), pooled.pgbouncer,
 			direct.cases, direct.failed, direct.skipped, direct.statements, direct.other,
 			pooled.cases, pooled.failed, pooled.skipped, pooled.statements, pooled.other)
 	})
-	for _, r := range []*leftRun{direct, pooled} {
-		t.Run(r.name, func(t *testing.T) {
+	for _, kind := range []string{"direct", "pooled"} {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			has, timed := r.start(t, fixture)
-			cases, lacks, resets := leftCases(has, timed, r.pooled)
-			fixed := r.fixedCases()
-			r.entries, r.fixed = len(cases), len(fixed)
-			for _, name := range lacks {
-				t.Logf("left-setting server lacks %s", name)
+			var shards sync.WaitGroup
+			for _, r := range runs {
+				if r.pooled != (kind == "pooled") {
+					continue
+				}
+				shards.Go(func() {
+					t.Run(strconv.Itoa(r.shard+1), func(t *testing.T) {
+						has, timed := r.start(t, fixture)
+						all, lacks, resets := leftCases(has, timed, r.pooled)
+						var cases []leftCase
+						for i, c := range all {
+							if i%leftShards == r.shard {
+								cases = append(cases, c)
+							}
+						}
+						var fixed []leftFixed
+						if r.shard == 0 {
+							fixed = r.fixedCases()
+						}
+						r.entries, r.fixed = len(cases), len(fixed)
+						for _, name := range lacks {
+							t.Logf("left-setting server lacks %s", name)
+						}
+						for _, name := range resets {
+							t.Logf("left-setting pooler resets %s", name)
+						}
+						r.run(t, cases, fixed)
+					})
+				})
 			}
-			for _, name := range resets {
-				t.Logf("left-setting pooler resets %s", name)
-			}
-			r.run(t, cases, fixed)
+			shards.Wait()
 		})
 	}
 }
