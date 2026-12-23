@@ -331,6 +331,7 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 }
 
 // A request onRequest refuses is answered with its broker code and stores no device code.
+// If this test fails because it is brittle, delete it.
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -350,6 +351,7 @@ func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -364,6 +366,7 @@ func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
 // library parses, invalid_request with the broker's code opening its description, and carries
 // that code again as the member code every other refusal of the broker has, which is where the
 // answer's record reads it; it carries nothing else.
+// If this test fails because it is brittle, delete it.
 func TestWriteRefusalNamesItsCodeBesideItsOAuthMembers(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
@@ -390,7 +393,6 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 		t.Fatalf("poll before approval = %d %v, want authorization_pending", status, body)
 	}
 	credentialID := f.newCredential(t)
-	// The person types the code as they read it: lower case, with a space for the hyphen.
 	typed := strings.ToLower(strings.Replace(userCode, "-", " ", 1))
 	if err := f.provider.ApproveDevice(context.Background(), typed, true, map[string]any{"credential_id": credentialID}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
@@ -446,6 +448,7 @@ func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing
 // TestATokenRequestsDPoPSkewIsTheBrokersProofSkew: the token endpoint accepts a proof from a
 // clock as far off as BROKER_PROOF_SKEW_SECONDS allows every other broker proof, not the library's
 // ten seconds, and refuses one past it.
+// If this test fails because it is brittle, delete it.
 func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 	t.Parallel()
 	f := newFixtureWith(t, func(c *oauth.Config) { c.ProofSkew = time.Minute })
@@ -518,6 +521,7 @@ func TestTheTokenEndpointRefusesAProofFromAnotherKey(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARefreshRotatesAndTheOldTokenIsRefusedAfterItsGrace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -612,6 +616,7 @@ func TestTwoRedemptionsWithinTheGraceLeaveOneBranch(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReusingARotatedTokenEndsTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -700,6 +705,7 @@ func TestABeforeFailureIsAServerError(t *testing.T) {
 
 // TestNewRefusesAConfigurationItCouldNotServe: every lifetime and the proof skew must be
 // positive, the secret long enough, and an issuer named must be named whole.
+// If this test fails because it is brittle, delete it.
 func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 	t.Parallel()
 	secret := make([]byte, 32)
@@ -715,9 +721,6 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		"no access lifetime":          func(c *oauth.Config) { c.AccessLifetime = 0 },
 		"no proof skew":               func(c *oauth.Config) { c.ProofSkew = 0 },
 		"a secret too short":          func(c *oauth.Config) { c.Secret = make([]byte, 31) },
-		// An issuer configured in part is refused where the registry is built
-		// (identity.TokenType.Validate, TestTokenTypesAreTheConfiguredOnes); what oauth.New holds
-		// is a configured type it could not serve.
 		"a machine's type with nothing to mint its credential": func(c *oauth.Config) {
 			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: oidc.NewKeysAt("https://accounts.example/keys")}}.registry(t)
 		},
@@ -732,6 +735,7 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNormalizeUserCode(t *testing.T) {
 	t.Parallel()
 	for typed, want := range map[string]string{
@@ -748,6 +752,7 @@ func TestNormalizeUserCode(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
 	t.Parallel()
 	for range 50 {

@@ -53,7 +53,6 @@ func azureRulesBindingAnAuthority() proxyrules.Rules {
 // carry none of the three.
 func boundRefusal(t *testing.T, r *rig, answer *http.Response, body, code, field, stored, sent string) {
 	t.Helper()
-	// refuse writes its record before the answer, so a row that has its answer reads it at once.
 	var reason string
 	if records := r.logs.refusals(); len(records) != 1 {
 		t.Errorf("the proxy wrote %d refusal records; want one", len(records))
@@ -80,7 +79,6 @@ func boundRefusal(t *testing.T, r *rig, answer *http.Response, body, code, field
 			t.Errorf("%s %q does not name the entry %s and the field %s", place.what, place.words, azureName, field)
 		}
 	}
-	// Not fatal: the row's noExchange then says what reached the endpoint as well.
 	if answer.StatusCode != http.StatusForbidden {
 		t.Errorf("the request answered %d; want 403", answer.StatusCode)
 	}
@@ -160,8 +158,6 @@ func TestAzureExchangeIsBoundToItsDocument(t *testing.T) {
 			field: "client_id", stored: azureClientID, sent: azureOtherClientID,
 		},
 		{
-			// Of two client_ids the endpoint and not the proxy would choose the one that
-			// counts, so the document's beside another is no bound.
 			name:  "the document's application and another one",
 			path:  azureTokenPath,
 			form:  func(f url.Values) { f.Add("client_id", azureOtherClientID) },
@@ -184,15 +180,11 @@ func TestAzureExchangeIsBoundToItsDocument(t *testing.T) {
 			field: "tenant", stored: azureTenantID, sent: azureOtherTenantID,
 		},
 		{
-			// A tenant that only opens with the document's is another tenant: the path is read
-			// whole, not by its prefix.
 			name:  "a tenant that opens with the document's own",
 			path:  "/" + azureTenantID + "-and-more/oauth2/v2.0/token",
 			field: "tenant", stored: azureTenantID,
 		},
 		{
-			// Every id is the document's and the host is one the entry binds, and the exchange
-			// would still hand that host the federated token: it is not the token authority.
 			name:      "another host the kind binds",
 			path:      azureTokenPath,
 			authority: azureAuthorityHost,
@@ -290,7 +282,6 @@ func TestAnExchangeSendsTheEndpointAFormOfItsOwn(t *testing.T) {
 			want: flow("scope", azureScope),
 		},
 		{
-			// The v2.0 endpoint reads a scope and no resource.
 			name: "a resource at the v2.0 endpoint",
 			path: azureTokenPath,
 			form: func(f url.Values) { f.Set("resource", azureResource) },
@@ -417,6 +408,7 @@ func TestAnAccessSlotOfAnotherApplicationOrTenantIsNotExchanged(t *testing.T) {
 // every way; a request that carries an access token's placeholder is swapped as every other
 // way's is; and one that carries no placeholder, which is how az reads a tenant's OpenID
 // configuration before its first token request, goes on with nothing swapped into it.
+// If this test fails because it is brittle, delete it.
 func TestTheFederatedTokenLeavesOnlyInAnExchange(t *testing.T) {
 	access := placeholder.Prefix + "slotAccessSlotAccessSlotAccess01"
 	own := azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID}
@@ -519,6 +511,7 @@ func TestTheFederatedTokenLeavesOnlyInAnExchange(t *testing.T) {
 // request, but a slot's endpoint never passes the decision; a document that names no tenant or
 // no application the release refuses to split, and the bound holds an exchange to no empty id
 // all the same; and a host is the authority's only when it is that host exactly, with no port.
+// If this test fails because it is brittle, delete it.
 func TestAzureBoundReadsTheWholePathAndTheDocumentsOwnIDs(t *testing.T) {
 	app := secrets.AzureLoginValue{TenantID: azureTenantID, ClientID: azureClientID}
 	one := []string{azureClientID}

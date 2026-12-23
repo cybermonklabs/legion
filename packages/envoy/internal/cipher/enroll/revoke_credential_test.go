@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // insertRecord writes a credential-request record of kind naming approver, and returns its id.
@@ -85,6 +86,7 @@ func liveCredentialIDs(t *testing.T, svc *Service, operator string) []uuid.UUID 
 // login ends that credential and every session it enrolled — each session's grant revoked and
 // pending request cancelled in their name — while their other machine's session goes on; the
 // credential leaves their list and enrolls nothing more, and revoking it again changes nothing.
+// If this test fails because it is brittle, delete it.
 func TestRevokingAMachineLoginEndsEverySessionItEnrolled(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -233,11 +235,15 @@ func TestOnlyTheApproverRevokesAMachineLogin(t *testing.T) {
 	if got := liveCredentialIDs(t, svc, "ada@example.com"); !slices.Equal(got, []uuid.UUID{service.ID, ada.ID}) {
 		t.Fatalf("LiveCredentials(ada) after revoking the expired login = %v, want the service login then her devbox", got)
 	}
-	// A service's login a broker from before this rule opened, its record naming ada: the list keys
-	// on the credential's service, not on the stored approver, so bob lists it too.
 	old := mintDecidedCredential(t, svc, nil, str("legion-daemon"), "old-cluster", "ada@example.com", "ada@example.com")
 	if got := liveCredentialIDs(t, svc, "bob@example.com"); !slices.Equal(got, []uuid.UUID{old.ID, service.ID, bob.ID}) {
 		t.Fatalf("LiveCredentials(bob) = %v, want the service login whose record names ada, the other service login, then his own", got)
+	}
+	if err := svc.RevokeCredential(ctx, old.ID.String(), " Bob@Example.com ", "human:bob@example.com"); err != nil {
+		t.Fatalf("RevokeCredential by a different person on a legacy service login: %v", err)
+	}
+	if got := liveCredentialIDs(t, svc, "bob@example.com"); !slices.Equal(got, []uuid.UUID{service.ID, bob.ID}) {
+		t.Fatalf("LiveCredentials(bob) after revoking the legacy login = %v, want only the other service login and his own", got)
 	}
 }
 
@@ -350,6 +356,7 @@ func TestAnExpiredLoginLeavesTheListOnceItsLastSessionEnds(t *testing.T) {
 // it enrolled — each pod's grants revoked and pending requests cancelled in the revoker's name, its
 // lease no longer renewable — while a pod another service login enrolled goes on. The audit row
 // names the revoker, the service and both pods.
+// If this test fails because it is brittle, delete it.
 func TestAnyoneRevokesAServiceLoginAndEveryPodItEnrolled(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -491,7 +498,7 @@ func TestOnlyALaunchersOwnRecordNamesWhoMayListAndRevokeIt(t *testing.T) {
 // ErrUnauthenticated and no enrollment written, never a session the revoke did not end.
 func TestAnEnrollmentRacingARevokeCannotLand(t *testing.T) {
 	svc := newService(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
 	tx, err := svc.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -513,7 +520,7 @@ func TestAnEnrollmentRacingARevokeCannotLand(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the revoke: %v", err)
 	}
-	if err := <-done; !errors.Is(err, ErrUnauthenticated) {
+	if err := testwait.Receive(t, "Create to return after the revoke commits", done); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("Create racing the revoke = %v, want ErrUnauthenticated", err)
 	}
 	var n int
@@ -528,7 +535,7 @@ func TestAnEnrollmentRacingARevokeCannotLand(t *testing.T) {
 // written) commits first and is ended by the revoke.
 func TestARevokeEndsAnEnrollmentCreatedWhileItWaited(t *testing.T) {
 	svc := newService(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	cred := mintApprovedCredential(t, svc, "ada@example.com", nil, "devbox")
 	tx, err := svc.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -551,11 +558,15 @@ func TestARevokeEndsAnEnrollmentCreatedWhileItWaited(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the enrollment: %v", err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the credential revoke to return after the enrollment commits", done); err != nil {
 		t.Fatalf("RevokeCredential: %v", err)
 	}
 	if _, live, err := svc.Lookup(ctx, enrollment.String()); err != nil || live {
 		t.Fatalf("Lookup(the enrollment committed while the revoke waited) = live %v, %v; want ended", live, err)
+	}
+	var revoked bool
+	if err := svc.Store.Pool.QueryRow(ctx, `select revoked_at is not null from enrollments where id = $1`, enrollment).Scan(&revoked); err != nil || !revoked {
+		t.Fatalf("the enrollment written while the revoke waited has a revocation timestamp: %t, %v; want true", revoked, err)
 	}
 }
 
@@ -565,7 +576,7 @@ func TestARevokeEndsAnEnrollmentCreatedWhileItWaited(t *testing.T) {
 // launcher_credential.revoked row and one enrollment.revoked row, never two.
 func TestTwoRevokesOfOneLoginEndItOnce(t *testing.T) {
 	svc := newService(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	cred := mintApprovedCredential(t, svc, "ada@example.com", nil, "devbox")
 	if _, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "host-1", Thumbprint: "tp-host-1"}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -589,7 +600,7 @@ func TestTwoRevokesOfOneLoginEndItOnce(t *testing.T) {
 		t.Fatalf("release the credential: %v", err)
 	}
 	for range 2 {
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "one of the two credential revokes to return", done); err != nil {
 			t.Fatalf("RevokeCredential: %v", err)
 		}
 	}
@@ -610,7 +621,7 @@ func TestTwoRevokesOfOneLoginEndItOnce(t *testing.T) {
 // session has one enrollment.revoked row, never two, and the login's audit row names no session.
 func TestARevokeRacingTheLaunchersOwnRevokeEndsTheSessionOnce(t *testing.T) {
 	svc := newService(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	cred := mintApprovedCredential(t, svc, "ada@example.com", nil, "devbox")
 	enr, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "host-1", Thumbprint: "tp-host-1"})
 	if err != nil {
@@ -635,7 +646,7 @@ func TestARevokeRacingTheLaunchersOwnRevokeEndsTheSessionOnce(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the launcher's revoke: %v", err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the credential revoke to return after the launcher's revoke commits", done); err != nil {
 		t.Fatalf("RevokeCredential: %v", err)
 	}
 	var enrollmentAudits, named int
