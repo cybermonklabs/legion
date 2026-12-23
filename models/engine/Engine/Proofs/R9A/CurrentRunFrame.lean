@@ -5,67 +5,71 @@ namespace Engine.V7.Contracts.Proofs.R9A
 open Engine.V6 TimedFleet
 
 private def CurrentRows (before after : Table IssueId Issue) : Prop :=
-  ∀ i old, before i = some old → old.active →
-    ∃ row, after i = some row ∧ (row.row.basis.epoch = old.row.basis.epoch → row.active)
+  ∀ i old, before i = some old →
+    ∃ row, after i = some row ∧ old.row.basis.epoch ≤ row.row.basis.epoch ∧
+      (old.active → row.row.basis.epoch = old.row.basis.epoch → row.active)
 
 private theorem sameRows (rows : Table IssueId Issue) : CurrentRows rows rows :=
-  fun _ old found live => ⟨old, found, fun _ => live⟩
+  fun _ old found => ⟨old, found, Nat.le_refl _, fun live _ => live⟩
 
 private theorem freshRow {rows : Table IssueId Issue} {i : IssueId} {row : Issue}
     (new : rows i = none) : CurrentRows rows (put rows i (some row)) := by
-  intro issue old found active
+  intro issue old found
   by_cases same : issue = i
   · subst issue
     rw [new] at found
     cases found
-  · exact ⟨old, by simpa [put, same] using found, fun _ => active⟩
+  · exact ⟨old, by simpa [put, same] using found, Nat.le_refl _, fun live _ => live⟩
 
 private theorem editRow {rows : Table IssueId Issue} {i : IssueId} {original row : Issue}
     (known : rows i = some original)
+    (nondecreasing : original.row.basis.epoch ≤ row.row.basis.epoch)
     (preserve : original.active → row.row.basis.epoch = original.row.basis.epoch → row.active) :
     CurrentRows rows (put rows i (some row)) := by
-  intro issue old found active
+  intro issue old found
   by_cases same : issue = i
   · subst issue
     have exactRow := Option.some.inj (found.symm.trans known)
     subst old
-    exact ⟨row, by simp [put], preserve active⟩
-  · exact ⟨old, by simpa [put, same] using found, fun _ => active⟩
+    exact ⟨row, by simp [put], nondecreasing, preserve⟩
+  · exact ⟨old, by simpa [put, same] using found, Nat.le_refl _, fun live _ => live⟩
 
 private theorem editedStatus {rows : Table IssueId Issue} {i : IssueId} {original row : Issue}
-    (known : rows i = some original) (same : row.row.status = original.row.status) :
+    (known : rows i = some original) (same : row.row.status = original.row.status)
+    (epoch : row.row.basis.epoch = original.row.basis.epoch) :
     CurrentRows rows (put rows i (some row)) :=
-  editRow known (fun live _ => by simpa only [Issue.active, same] using live)
+  editRow known (Nat.le_of_eq epoch.symm) (fun live _ => by simpa only [Issue.active, same] using live)
 
 private theorem grantedRowActive {original row : V3.IssueRow} {basis : V3.Basis} {grant : V3.Grant}
-    (granted : V3.grantAdmission original basis true = some (row, grant)) : ({ row := row } : Issue).active := by
+    (granted : V3.grantAdmission original basis true = some (row, grant)) :
+    original.basis.epoch ≤ row.basis.epoch ∧ ({ row := row } : Issue).active := by
   unfold V3.grantAdmission at granted
   split at granted
   · have exactRow : original.edit .in_progress false = row := congrArg Prod.fst (Option.some.inj granted)
     rw [← exactRow]
-    exact Or.inl rfl
+    exact ⟨Nat.le_refl _, Or.inl rfl⟩
   · cases granted
 
 private theorem stopRows (s : World) (key : EscalationKey) (root : Issue) (actor : StopActor)
     (known : s.dispatch.issues key.issue = some root) :
     CurrentRows s.dispatch.issues (s.stopFamily key root actor).dispatch.issues := by
-  intro i old present live
+  intro i old present
   by_cases same : i = key.issue
   · subst i
     have exactRow := Option.some.inj (present.symm.trans known)
     subst old
-    refine ⟨root.withStop key actor, by simp [World.stopFamily, put], ?_⟩
-    intro impossible
+    refine ⟨root.withStop key actor, by simp [World.stopFamily, put], Nat.le_succ _, ?_⟩
+    intro _ impossible
     change root.row.basis.epoch + 1 = root.row.basis.epoch at impossible
     omega
   · by_cases child : s.stopDescendant key.issue i = true
     · by_cases closed : old.row.status = .done
-      · exact ⟨old, by simp [World.stopFamily, put, same, child, present, closed], fun _ => live⟩
-      · refine ⟨old.withStop (old.key i) actor, by simp [World.stopFamily, put, same, child, present, closed], ?_⟩
-        intro impossible
+      · exact ⟨old, by simp [World.stopFamily, put, same, child, present, closed], Nat.le_refl _, fun live _ => live⟩
+      · refine ⟨old.withStop (old.key i) actor, by simp [World.stopFamily, put, same, child, present, closed], Nat.le_succ _, ?_⟩
+        intro _ impossible
         change old.row.basis.epoch + 1 = old.row.basis.epoch at impossible
         omega
-    · exact ⟨old, by simp [World.stopFamily, put, same, child, present], fun _ => live⟩
+    · exact ⟨old, by simp [World.stopFamily, put, same, child, present], Nat.le_refl _, fun live _ => live⟩
 
 private theorem moveCurrent {s t : World} {p e} (move : Move s p e t) :
     CurrentRows s.dispatch.issues t.dispatch.issues := by
@@ -73,22 +77,23 @@ private theorem moveCurrent {s t : World} {p e} (move : Move s p e t) :
   case create => exact freshRow (by assumption)
   case admit =>
     expose_names
-    exact editRow current (fun _ _ => grantedRowActive committed)
+    obtain ⟨later, active⟩ := grantedRowActive committed
+    exact editRow current later (fun _ _ => active)
   case resume =>
     expose_names
-    exact editRow found (fun live _ => by simp [Issue.active, stopped] at live)
-  case reparent => expose_names; exact editedStatus found rfl
-  case recordBasis => expose_names; exact editedStatus existing rfl
+    exact editRow found (Nat.le_refl _) (fun live _ => by simp [Issue.active, stopped] at live)
+  case reparent => expose_names; exact editedStatus found rfl rfl
+  case recordBasis => expose_names; exact editedStatus existing rfl rfl
   case close =>
     expose_names
-    refine editRow current (fun _ impossible => ?_)
+    refine editRow current (Nat.le_succ _) (fun _ impossible => ?_)
     change x.row.basis.epoch + 1 = x.row.basis.epoch at impossible
     omega
   case stop =>
     expose_names
     have scope : key.issue = i := congrArg EscalationKey.issue epoch
     exact stopRows s key x actor (by simpa only [scope] using current)
-  case fenceMode => expose_names; exact editedStatus found rfl
+  case fenceMode => expose_names; exact editedStatus found rfl rfl
 
 private theorem admissionAnswerCurrent (s : Admission.State) (r : Admission.Reservation) :
     CurrentRows s.world.dispatch.issues (s.answer r).2.dispatch.issues := by
@@ -98,7 +103,8 @@ private theorem admissionAnswerCurrent (s : Admission.State) (r : Admission.Rese
   · split
     · split
       · exact sameRows _
-      · exact editRow (by assumption) (fun _ _ => grantedRowActive (by assumption))
+      · exact editRow (by assumption) (grantedRowActive (by assumption)).1
+          (fun _ _ => (grantedRowActive (by assumption)).2)
     · exact sameRows _
 
 private theorem fleetCurrent {s t : Fleet.State} {p e} (move : Fleet.Step s p e t) :
@@ -133,7 +139,7 @@ private theorem observedCurrent {s t : TimedFleet.State} {e} (move : AdmissionCo
   cases move <;> try exact sameRows _
   case directWorking =>
     expose_names
-    exact editRow found (fun _ _ => Or.inl rfl)
+    exact editRow found (Nat.le_refl _) (fun _ _ => Or.inl rfl)
 
 private theorem finalizationCurrent {flag s t f next p event}
     (move : NativeFinalization.StepWith flag s f p event t next) :
@@ -141,18 +147,18 @@ private theorem finalizationCurrent {flag s t f next p event}
   cases move <;> try exact sameRows _
   case select =>
     expose_names
-    exact editedStatus found rfl
+    exact editedStatus found rfl rfl
   case observeOpen =>
     expose_names
     unfold NativeFinalization.observeOpenFleet
-    split <;> first | exact sameRows _ | exact editedStatus found rfl
+    split <;> first | exact sameRows _ | exact editedStatus found rfl rfl
   case approve =>
     expose_names
-    exact editedStatus found rfl
+    exact editedStatus found rfl rfl
   case record =>
     expose_names
     unfold NativeFinalization.recordFleet
-    split <;> first | exact sameRows _ | exact editedStatus found rfl
+    split <;> first | exact sameRows _ | exact editedStatus found rfl rfl
 
 private theorem nativeCurrent {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
     CurrentRows (world s).dispatch.issues (world t).dispatch.issues := by
@@ -178,7 +184,7 @@ private theorem nativeCurrent {s t : RuleRunner.State} {p e} (move : RuleRunner.
     change CurrentRows _ (put _ issue (((world s).dispatch.issues issue).map _))
     have found : (world s).dispatch.issues issue = some row := stored
     rw [found]
-    exact editedStatus found rfl
+    exact editedStatus found rfl rfl
   case acceptReady =>
     cases ‹Move _ .daemon (.receiveRunning _) _›
     unfold NativeTiming.acceptReady
@@ -198,7 +204,7 @@ private theorem nativeCurrent {s t : RuleRunner.State} {p e} (move : RuleRunner.
     | skip
     all_goals
       expose_names
-      exact editedStatus found rfl
+      exact editedStatus found rfl rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameRows _
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
@@ -212,7 +218,7 @@ private theorem nativeCurrent {s t : RuleRunner.State} {p e} (move : RuleRunner.
     case delivery => contradiction
     case check =>
       expose_names
-      exact editedStatus found rfl
+      exact editedStatus found rfl rfl
     case finalized =>
       expose_names
       have preserves := finalizationCurrent recorded
@@ -239,9 +245,9 @@ theorem currentOrIssueReplacement (r : Runner Original) (n : Nat) (key : Escalat
     (current : (timed (r.state n)).current key) :
     (timed (r.state (n + 1))).current key ∨ IssueReplaced r (n + 1) key := by
   obtain ⟨old, found, original, live⟩ := current
-  obtain ⟨row, after, stays⟩ := currentRowsAt r n key.issue old found live
+  obtain ⟨row, after, _, stays⟩ := currentRowsAt r n key.issue old found
   by_cases same : key = row.key key.issue
-  · exact Or.inl ⟨row, after, same, stays (congrArg EscalationKey.epoch (same.symm.trans original))⟩
+  · exact Or.inl ⟨row, after, same, stays live (congrArg EscalationKey.epoch (same.symm.trans original))⟩
   · exact Or.inr ⟨row, after, Or.inr (Or.inr same)⟩
 
 theorem noReplacementKeepsCurrent (r : Runner Original) (n : Nat) (key : EscalationKey)
@@ -254,6 +260,23 @@ theorem noReplacementKeepsCurrent (r : Runner Original) (n : Nat) (key : Escalat
   | zero => exact current
   | succ d prior => exact (currentOrIssueReplacement r (n + d) key prior).resolve_right (notReplaced _ (by omega))
 
+/-- An issue row never vanishes or moves backwards after an authorized
+stop. This includes descendant rows changed by a family stop. -/
+theorem issueRunEpochNeverDecreases (r : Runner Original) (n issue : Nat) (old : Issue)
+    (found : (world (r.state n)).dispatch.issues issue = some old) :
+    ∀ m ≥ n, ∃ row, (world (r.state m)).dispatch.issues issue = some row ∧
+      old.row.basis.epoch ≤ row.row.basis.epoch := by
+  intro m later
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction d with
+  | zero => exact ⟨old, found, Nat.le_refl _⟩
+  | succ d prior =>
+    obtain ⟨row, known, earlier⟩ := prior
+    obtain ⟨next, recorded, larger, _⟩ := currentRowsAt r (n + d) issue row known
+    exact ⟨next, recorded, Nat.le_trans earlier larger⟩
+
+#print axioms issueRunEpochNeverDecreases
 #print axioms currentOrIssueReplacement
 #print axioms noReplacementKeepsCurrent
 

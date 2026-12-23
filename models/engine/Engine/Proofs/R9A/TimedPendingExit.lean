@@ -8,9 +8,14 @@ private theorem regularIgnoresPending {s : TimedFleet.State} {e : Fleet.Action} 
     (allowed : TimedFleet.regular e) (guard : s.baseGuard e) (pending : s.pending id ticket) : ¬ fleetTouch id e := by
   cases e with
   | engine action =>
-    cases action <;> try contradiction <;> try exact (fun h => h)
+    cases action <;> try exact (fun h => h)
+    case failedAttempt => exact False.elim (show False from allowed)
+    case retryArchitect => exact False.elim (show False from allowed)
+    case workerIntent => exact False.elim (show False from allowed)
     case engine e =>
-      cases e <;> try contradiction <;> try exact (fun h => h)
+      cases e <;> try exact (fun h => h)
+      case intent => exact False.elim (show False from allowed)
+      case receiveRunning => exact False.elim (show False from allowed)
       case attemptEnded other =>
         intro exactId
         change other = id at exactId
@@ -41,6 +46,7 @@ theorem timedPendingOrExit {s t : TimedFleet.State} {p e id ticket} (step : Time
       (move : Fleet.Step s.fleet p event next) (untouched : ¬ fleetTouch id event) :
       next.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ :=
     (fleetFramesAttempt move untouched).trans before.2.2
+  cases step <;> try exact Or.inl before
   case base =>
     expose_names
     simp only [TimedFleet.State.pending, TimedFleet.afterBaseFleet,
