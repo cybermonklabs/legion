@@ -348,7 +348,7 @@ type workflowRuntime struct {
 	// whether a run of the recovery has begun with that bound passed (recoverRepositories), after
 	// which the refresher no longer cuts its wait to it.
 	// recheckAfter is the refresher's wait before it runs a job of its own (refreshRepositories),
-	// time.After when nil; a test sees each wait through it.
+	// a timer of refreshClock (refresherClock) when nil; a test sees each wait through it.
 	repositories         *repositories
 	installs             appauth.Installations
 	followMu             sync.Mutex
@@ -363,6 +363,7 @@ type workflowRuntime struct {
 	recoveryHeldSince    time.Time
 	recoveryBoundChecked bool
 	recheckAfter         func(time.Duration) <-chan time.Time
+	refreshClock         legionclock.Clock
 	// listedWritesOwed is each recorded issue a listing left out of admission because the read of
 	// its event log for the write of its listed status failed on Dispatch's side
 	// (listedWriteLeftOut), with what the retry after the boot owes it (listedWriteOwed), under
