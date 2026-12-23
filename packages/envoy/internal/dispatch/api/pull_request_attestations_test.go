@@ -68,72 +68,92 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 	createTestProject(t, handler, "LEG")
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix[1:], func(t *testing.T) {
-			issue := createAttestationIssue(t, handler, "Task a's passed head")
 			head, other := hexOf("c"), hexOf("d")
-			seedExec(t, db, "pull requests with stored heads", `
-				insert into pull_request_heads (repo, number, head_sha, state, issue_key)
-				values ('acme/widgets', 12, $2, 'open', $1), ('acme/widgets', 13, $3, 'open', $1),
-					('acme/gadgets', 12, $3, 'open', $1)
-				on conflict (repo, number) do update set issue_key = excluded.issue_key
-			`, issue, head, other)
-			write := func(t *testing.T, pair, readHead string, attempt int) model.AttestationRecord {
+			setup := func(t *testing.T) (func(string, string, int) model.AttestationRecord, func(string, int, string), func() []model.AttestationRecord) {
 				t.Helper()
-				body := attestationBody(daemonSessionOf("LEG"), uuid.NewString(), "pass")
-				body["read_head"], body["source_head"], body["attempt"] = readHead, readHead, attempt
-				response := namedAttestation(t, handler, prefix, issue, pair, body)
-				if response.Code == http.StatusNotFound {
-					stored := listedAttestations(t, handler, prefix, issue)
-					t.Logf("older route response: %d; stored attestation count: %d", response.Code, len(stored))
-					if len(stored) != 0 {
-						t.Fatalf("missing route stored %d records", len(stored))
+				issue := createAttestationIssue(t, handler, t.Name())
+				seedExec(t, db, "pull requests with stored heads", `
+					insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+					values ('acme/widgets', 12, $2, 'open', $1), ('acme/widgets', 13, $3, 'open', $1),
+						('acme/gadgets', 12, $3, 'open', $1)
+					on conflict (repo, number) do update set issue_key = excluded.issue_key
+				`, issue, head, other)
+				rows := func() []model.AttestationRecord {
+					t.Helper()
+					return listedAttestations(t, handler, prefix, issue)
+				}
+				write := func(pair, readHead string, attempt int) model.AttestationRecord {
+					t.Helper()
+					body := attestationBody(daemonSessionOf("LEG"), uuid.NewString(), "pass")
+					body["read_head"], body["source_head"], body["attempt"] = readHead, readHead, attempt
+					response := namedAttestation(t, handler, prefix, issue, pair, body)
+					if response.Code == http.StatusNotFound {
+						stored := rows()
+						t.Logf("older route response: %d; stored attestation count: %d", response.Code, len(stored))
+						if len(stored) != 0 {
+							t.Fatalf("missing route stored %d records", len(stored))
+						}
+					}
+					return requireAttestationResponse(t, response)
+				}
+				check := func(repo string, number int, wantHead string) {
+					t.Helper()
+					rows := rows()
+					row := attestationsByNumber(t, rows, repo, number)
+					if row.ReadHead != wantHead || row.Verdict != "pass" {
+						t.Fatalf("%s #%d reads %s at %s, want pass at %s", repo, number, row.Verdict, row.ReadHead, wantHead)
+					}
+					stored, err := workflowstore.IssueAttestations(context.Background(), db.Pool, issue)
+					if err != nil || len(stored) != len(rows) {
+						t.Fatalf("store read: %v (%d records), want %d records", err, len(stored), len(rows))
+					}
+					for i := range rows {
+						if !reflect.DeepEqual(stored[i].Record(), rows[i]) {
+							t.Fatalf("store record %d differs from GET", i)
+						}
 					}
 				}
-				return requireAttestationResponse(t, response)
+				return write, check, rows
 			}
-			check := func(t *testing.T, repo string, number int, wantHead string) {
-				t.Helper()
-				rows := listedAttestations(t, handler, prefix, issue)
-				row := attestationsByNumber(t, rows, repo, number)
-				if row.ReadHead != wantHead || row.Verdict != "pass" {
-					t.Fatalf("%s #%d reads %s at %s, want pass at %s", repo, number, row.Verdict, row.ReadHead, wantHead)
-				}
-				stored, err := workflowstore.IssueAttestations(context.Background(), db.Pool, issue)
-				if err != nil || len(stored) != len(rows) {
-					t.Fatalf("store read: %v (%d records), want %d records", err, len(stored), len(rows))
-				}
-				for i := range rows {
-					if !reflect.DeepEqual(stored[i].Record(), rows[i]) {
-						t.Fatalf("store record %d differs from GET", i)
-					}
-				}
-			}
-			if !t.Run("own-pull-request", func(t *testing.T) {
-				row := write(t, "acme/widgets/12", head, 1)
+			t.Run("own-pull-request", func(t *testing.T) {
+				write, check, _ := setup(t)
+				row := write("acme/widgets/12", head, 1)
 				if row.Repo == nil || *row.Repo != "acme/widgets" || row.PullRequest == nil || *row.PullRequest != 12 || row.ReadHead != head {
 					t.Fatalf("write lost the task's pull request or passed head: %s", asJSON(t, row))
 				}
-				check(t, "acme/widgets", 12, head)
-			}) {
-				return
-			}
+				check("acme/widgets", 12, head)
+			})
 			t.Run("another-pull-request", func(t *testing.T) {
-				write(t, "acme/widgets/13", other, 2)
-				check(t, "acme/widgets", 12, head)
-				check(t, "acme/widgets", 13, other)
+				write, check, _ := setup(t)
+				write("acme/widgets/12", head, 1)
+				write("acme/widgets/13", other, 2)
+				check("acme/widgets", 12, head)
+				check("acme/widgets", 13, other)
 			})
 			t.Run("another-repository", func(t *testing.T) {
-				write(t, "acme/gadgets/12", other, 3)
-				check(t, "acme/widgets", 12, head)
-				check(t, "acme/gadgets", 12, other)
+				write, check, _ := setup(t)
+				write("acme/widgets/12", head, 1)
+				write("acme/gadgets/12", other, 3)
+				check("acme/widgets", 12, head)
+				check("acme/gadgets", 12, other)
 			})
 			t.Run("case", func(t *testing.T) {
-				write(t, "AcMe/WidGets/12", other, 4)
-				check(t, "acme/widgets", 12, other)
+				write, check, rows := setup(t)
+				write("acme/widgets/12", head, 1)
+				write("AcMe/WidGets/12", other, 4)
+				check("acme/widgets", 12, other)
+				if got := rows(); len(got) != 1 {
+					t.Fatalf("mixed-case write created another record: %s", asJSON(t, got))
+				}
 			})
 			t.Run("no-pull-request", func(t *testing.T) {
-				write(t, "", head, 5)
-				check(t, "", 0, head)
-				rows := listedAttestations(t, handler, prefix, issue)
+				write, check, read := setup(t)
+				write("acme/widgets/12", head, 1)
+				write("acme/widgets/13", other, 2)
+				write("acme/gadgets/12", other, 3)
+				write("", head, 5)
+				check("", 0, head)
+				rows := read()
 				if len(rows) != 4 || rows[0].Repo != nil || rows[0].PullRequest != nil {
 					t.Fatalf("unnamed record must precede three named records: %s", asJSON(t, rows))
 				}
@@ -149,8 +169,9 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 				}
 			})
 			t.Run("unknown-pull-request", func(t *testing.T) {
-				write(t, "acme/widgets/99", head, 6)
-				check(t, "acme/widgets", 99, head)
+				write, check, _ := setup(t)
+				write("acme/widgets/99", head, 6)
+				check("acme/widgets", 99, head)
 			})
 		})
 	}
@@ -181,119 +202,223 @@ func TestALaterVerdictIsPublishedUnderEveryEarlierPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "LEG")
-	const prefix = "/api/v2"
-	type fact struct {
-		number, attempt, entry int
-		verdict, head          string
-	}
-	a := func(n int, v string) fact { return fact{12, n, 1, v, hexOf("a")} }
-	b := func(n int, v string) fact { return fact{13, n, 1, v, hexOf("b")} }
-	u := func(n int, v string) fact { return fact{0, n, 1, v, hexOf("c")} }
-	const p, f, r = "pass", "fail", "read"
-	same := b(5, p)
-	same.head = hexOf("a")
-	for _, tc := range []struct {
-		name    string
-		writes  []fact
-		wantA   []int
-		absentA bool
-	}{
-		{"revoke", []fact{a(3, p), b(5, f)}, []int{0, 1}, false},
-		{"read", []fact{a(3, p), b(5, r)}, []int{0, 1}, false},
-		{"unnamed", []fact{a(3, p), b(4, p), u(5, f)}, []int{0, 0, 2}, false},
-		{"unnamed/revoked", []fact{u(3, p), b(5, f)}, []int{-1, -1}, false},
-		{"older", []fact{a(3, p), {13, 3, 0, f, hexOf("b")}}, []int{0, 0}, false},
-		{"reversed", []fact{b(5, f), a(3, p), a(6, p)}, []int{-1, 0, 2}, false},
-		{"same-commit", []fact{a(2, f), same}, []int{0, 0}, false},
-		{"same-commit/no-source", []fact{same}, []int{-1}, true},
-		{"equal-pass-first", []fact{a(4, p), b(4, f)}, []int{0, 1}, false},
-		{"equal-fail-first", []fact{b(4, f), a(4, p)}, []int{-1, 0}, false},
-		{"equal-own", []fact{a(4, f), a(4, p)}, []int{0, 1}, false},
-		{"equal-three", []fact{b(4, f), a(4, f), a(4, p)}, []int{-1, 0, 0}, false},
-		{"equal-three-reversed", []fact{b(4, f), a(4, p), a(4, f)}, []int{-1, 0, 0}, false},
-		{"correction-withdraws", []fact{a(4, p), b(4, f), b(4, p)}, []int{0, 1, 0}, false},
-		{"correction-withdraws/reversed", []fact{b(4, f), b(4, p), a(4, p)}, []int{-1, -1, 2}, false},
-		{"correction-withdraws/older-run", []fact{a(4, p), b(4, f), b(7, p), b(4, p)}, []int{0, 1, 1, 0}, false},
-		{"new-run-keeps", []fact{b(5, f), b(7, p), a(3, p), a(5, p), a(6, p)}, []int{-1, -1, 0, 0, 4}, false},
-		{"delayed-older-fail", []fact{b(5, f), b(5, p), b(3, f), a(2, p), a(4, p)}, []int{-1, -1, -1, 2, 4}, false},
-		{"legacy-fail", []fact{u(5, f), a(3, p), a(6, p)}, []int{-1, 0, 2}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issue := createAttestationIssue(t, handler, tc.name)
-			var steps []string
-			pairs := map[int]string{12: "acme/widgets/12", 13: "acme/widgets/13"}
-			for i, write := range tc.writes {
-				steps = append(steps, uuid.NewString())
-				body := attestationBody(daemonSessionOf("LEG"), steps[i], write.verdict)
-				body["entry"], body["attempt"], body["read_head"], body["source_head"] = write.entry, write.attempt, write.head, write.head
-				if tc.name == "correction-withdraws/older-run" && i == 3 {
-					installAttestationWakeProbe(t, db)
-				}
-				requireAttestationResponse(t, namedAttestation(t, handler, prefix, issue, pairs[write.number], body))
-				if tc.name == "legacy-fail" && i == 0 {
-					removeAttestationRuns(t, db.Pool, issue)
-				}
-				rows := listedAttestations(t, handler, prefix, issue)
-				if tc.name == "unnamed/revoked" && i == 1 {
-					if got := attestationsByNumber(t, rows, "", 0); got.Step != steps[i] || got.Verdict != f {
-						t.Fatalf("the named failure did not revoke the unnamed pass: %s", asJSON(t, got))
-					}
-				}
-				if tc.name == "equal-three" && i == 2 {
-					var distinct int
-					err := db.Pool.QueryRow(t.Context(), `
-						select count(distinct attributes->>'pull_request') from workflow_nodes
-						where kind = 'attestation_run' and attributes->>'issue' = $1
-					`, issue).Scan(&distinct)
-					if err != nil || distinct != 2 {
-						t.Fatalf("the equal run must keep both source nodes: got %d, error %v", distinct, err)
-					}
-				}
-				if tc.name == "correction-withdraws/older-run" && i == 3 {
-					if got := attestationsByNumber(t, rows, "acme/widgets", 13); got.Step != steps[2] {
-						t.Fatalf("correcting a prior run changed B's current fact: %s", asJSON(t, got))
-					}
-					var count int
-					var kind, key string
-					err := db.Pool.QueryRow(t.Context(), `
-						select count(*), coalesce(min(kind), ''), coalesce(min(issue), '') from test_attestation_wakes
-					`).Scan(&count, &kind, &key)
-					if err != nil || count != 1 || kind != "attestation_run" || key != issue {
-						t.Errorf("correcting B's prior run woke %d nodes of kind %q for issue %q: %v", count, kind, key, err)
-					}
-				}
-				j := tc.wantA[i]
-				if j < 0 {
-					for _, row := range rows {
-						if row.PullRequest != nil && *row.PullRequest == 12 {
-							t.Fatalf("write %d created a record for source A", i)
-						}
-					}
-					if tc.absentA && len(rows) != 1 {
-						t.Fatalf("write %d produced %d records, want one", i, len(rows))
-					}
-					continue
-				}
-				row := attestationsByNumber(t, rows, "acme/widgets", 12)
-				want := tc.writes[j]
-				if row.Verdict != want.verdict || row.ReadHead != want.head || row.SourceHead != want.head || row.Step != steps[j] || row.Attempt != int64(want.attempt) || row.Entry != int64(want.entry) || row.Writer.ID != "legion-daemon:LEG" || row.WrittenAt.IsZero() {
-					t.Fatalf("after write %d, A reads %+v; want write %d's %s at %s", i, row, j, want.verdict, want.head)
-				}
-				if tc.name == "unnamed" && i == 2 {
-					if b := attestationsByNumber(t, rows, "acme/widgets", 13); b.Step != steps[j] {
-						t.Fatalf("B did not take the unnamed fail: %s", asJSON(t, b))
-					}
-					if u := attestationsByNumber(t, rows, "", 0); u.Step != steps[j] {
-						t.Fatalf("unnamed fact differs: %s", asJSON(t, u))
-					}
-				}
-				if tc.name == "same-commit" && i == 1 || tc.name == "revoke" && i == 1 {
-					if b := attestationsByNumber(t, rows, "acme/widgets", 13); b.Step != steps[i] {
-						t.Fatalf("B did not keep its fact: %s", asJSON(t, b))
-					}
-				}
-			}
+	const a, b, unnamed = 12, 13, 0
+	const pass, fail, read = "pass", "fail", "read"
+	runCase := func(t *testing.T, name string, test func(attestationScenario)) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			test(attestationScenario{t, handler, createAttestationIssue(t, handler, name)})
 		})
+	}
+	run := func(name string, test func(attestationScenario)) {
+		runCase(t, name, test)
+	}
+
+	run("revoke", func(s attestationScenario) {
+		s.require(a, s.write(a, 3, pass))
+		failure := s.write(b, 5, fail)
+		s.require(a, failure)
+		s.require(b, failure)
+	})
+	run("read", func(s attestationScenario) {
+		s.require(a, s.write(a, 3, pass))
+		s.require(a, s.write(b, 5, read))
+	})
+	run("unnamed", func(s attestationScenario) {
+		first := s.write(a, 3, pass)
+		s.require(a, first)
+		s.write(b, 4, pass)
+		s.require(a, first)
+		failure := s.write(unnamed, 5, fail)
+		s.require(a, failure)
+		s.require(b, failure)
+		s.require(unnamed, failure)
+	})
+	run("unnamed/revoked", func(s attestationScenario) {
+		s.require(unnamed, s.write(unnamed, 3, pass))
+		s.requireAbsent(a)
+		s.require(unnamed, s.write(b, 5, fail))
+		s.requireAbsent(a)
+	})
+	run("older", func(s attestationScenario) {
+		first := s.write(a, 3, pass)
+		s.require(a, first)
+		s.writeAt(b, 3, 0, fail, hexOf("b"))
+		s.require(a, first)
+	})
+	run("reversed", func(s attestationScenario) {
+		failure := s.write(b, 5, fail)
+		s.requireAbsent(a)
+		s.write(a, 3, pass)
+		s.require(a, failure)
+		s.require(a, s.write(a, 6, pass))
+	})
+	run("same-commit", func(s attestationScenario) {
+		failure := s.write(a, 2, fail)
+		s.require(a, failure)
+		s.require(b, s.writeAt(b, 5, 1, pass, hexOf("a")))
+		s.require(a, failure)
+	})
+	run("same-commit/no-source", func(s attestationScenario) {
+		s.require(b, s.writeAt(b, 5, 1, pass, hexOf("a")))
+		if rows := s.rows(); len(rows) != 1 {
+			s.t.Fatalf("passing B created a record for another source: %s", asJSON(s.t, rows))
+		}
+	})
+	run("equal-pass-first", func(s attestationScenario) {
+		s.require(a, s.write(a, 4, pass))
+		s.require(a, s.write(b, 4, fail))
+	})
+	run("equal-fail-first", func(s attestationScenario) {
+		failure := s.write(b, 4, fail)
+		s.requireAbsent(a)
+		s.write(a, 4, pass)
+		s.require(a, failure)
+	})
+	run("equal-own", func(s attestationScenario) {
+		s.require(a, s.write(a, 4, fail))
+		s.require(a, s.write(a, 4, pass))
+	})
+	run("equal-three", func(s attestationScenario) {
+		failure := s.write(b, 4, fail)
+		s.requireAbsent(a)
+		s.write(a, 4, fail)
+		s.require(a, failure)
+		s.write(a, 4, pass)
+		s.require(a, failure)
+		var distinct int
+		err := db.Pool.QueryRow(s.t.Context(), `
+			select count(distinct attributes->>'pull_request') from workflow_nodes
+			where kind = 'attestation_run' and attributes->>'issue' = $1
+		`, s.issue).Scan(&distinct)
+		if err != nil || distinct != 2 {
+			s.t.Fatalf("the equal run must keep both source nodes: got %d, error %v", distinct, err)
+		}
+	})
+	run("equal-three-reversed", func(s attestationScenario) {
+		failure := s.write(b, 4, fail)
+		s.requireAbsent(a)
+		s.write(a, 4, pass)
+		s.require(a, failure)
+		s.write(a, 4, fail)
+		s.require(a, failure)
+	})
+	t.Run("correction-withdraws", func(t *testing.T) {
+		runCase(t, "pass-first", func(s attestationScenario) {
+			first := s.write(a, 4, pass)
+			s.require(a, first)
+			s.require(a, s.write(b, 4, fail))
+			s.write(b, 4, pass)
+			s.require(a, first)
+		})
+		runCase(t, "reversed", func(s attestationScenario) {
+			s.write(b, 4, fail)
+			s.requireAbsent(a)
+			s.write(b, 4, pass)
+			s.requireAbsent(a)
+			s.require(a, s.write(a, 4, pass))
+		})
+		runCase(t, "older-run", func(s attestationScenario) {
+			first := s.write(a, 4, pass)
+			s.require(a, first)
+			failure := s.write(b, 4, fail)
+			s.require(a, failure)
+			newer := s.write(b, 7, pass)
+			s.require(a, failure)
+			installAttestationWakeProbe(s.t, db)
+			s.write(b, 4, pass)
+			s.require(b, newer)
+			var count int
+			var kind, key string
+			err := db.Pool.QueryRow(s.t.Context(), `
+			select count(*), coalesce(min(kind), ''), coalesce(min(issue), '') from test_attestation_wakes
+		`).Scan(&count, &kind, &key)
+			if err != nil || count != 1 || kind != "attestation_run" || key != s.issue {
+				s.t.Errorf("correcting B's prior run woke %d nodes of kind %q for issue %q: %v", count, kind, key, err)
+			}
+			s.require(a, first)
+		})
+	})
+	run("new-run-keeps", func(s attestationScenario) {
+		failure := s.write(b, 5, fail)
+		s.requireAbsent(a)
+		s.write(b, 7, pass)
+		s.requireAbsent(a)
+		s.write(a, 3, pass)
+		s.require(a, failure)
+		s.write(a, 5, pass)
+		s.require(a, failure)
+		s.require(a, s.write(a, 6, pass))
+	})
+	run("delayed-older-fail", func(s attestationScenario) {
+		s.write(b, 5, fail)
+		s.requireAbsent(a)
+		s.write(b, 5, pass)
+		s.requireAbsent(a)
+		failure := s.write(b, 3, fail)
+		s.requireAbsent(a)
+		s.write(a, 2, pass)
+		s.require(a, failure)
+		s.require(a, s.write(a, 4, pass))
+	})
+	run("legacy-fail", func(s attestationScenario) {
+		failure := s.write(unnamed, 5, fail)
+		removeAttestationRuns(s.t, db.Pool, s.issue)
+		s.requireAbsent(a)
+		s.write(a, 3, pass)
+		s.require(a, failure)
+		s.require(a, s.write(a, 6, pass))
+	})
+}
+
+type attestationScenario struct {
+	t       *testing.T
+	handler http.Handler
+	issue   string
+}
+
+func (s attestationScenario) rows() []model.AttestationRecord {
+	s.t.Helper()
+	return listedAttestations(s.t, s.handler, "/api/v2", s.issue)
+}
+
+func (s attestationScenario) write(number int, attempt int64, verdict string) model.AttestationRecord {
+	s.t.Helper()
+	digit := map[int]string{12: "a", 13: "b", 0: "c"}[number]
+	return s.writeAt(number, attempt, 1, verdict, hexOf(digit))
+}
+
+func (s attestationScenario) writeAt(number int, attempt, entry int64, verdict, head string) model.AttestationRecord {
+	s.t.Helper()
+	pair := map[int]string{12: "acme/widgets/12", 13: "acme/widgets/13"}[number]
+	step := uuid.NewString()
+	body := attestationBody(daemonSessionOf("LEG"), step, verdict)
+	body["entry"], body["attempt"], body["read_head"], body["source_head"] = entry, attempt, head, head
+	requireAttestationResponse(s.t, namedAttestation(s.t, s.handler, "/api/v2", s.issue, pair, body))
+	return model.AttestationRecord{Step: step, Attempt: attempt, Entry: entry, Verdict: verdict, ReadHead: head, SourceHead: head}
+}
+
+func (s attestationScenario) require(number int, want model.AttestationRecord) {
+	s.t.Helper()
+	repo := "acme/widgets"
+	if number == 0 {
+		repo = ""
+	}
+	row := attestationsByNumber(s.t, s.rows(), repo, number)
+	if row.Verdict != want.Verdict || row.ReadHead != want.ReadHead || row.SourceHead != want.SourceHead ||
+		row.Step != want.Step || row.Attempt != want.Attempt || row.Entry != want.Entry ||
+		row.Writer.ID != "legion-daemon:LEG" || row.WrittenAt.IsZero() {
+		s.t.Fatalf("source %d reads %s; want step %s, attempt %d entry %d, %s at %s",
+			number, asJSON(s.t, row), want.Step, want.Attempt, want.Entry, want.Verdict, want.ReadHead)
+	}
+}
+
+func (s attestationScenario) requireAbsent(number int) {
+	s.t.Helper()
+	for _, row := range s.rows() {
+		if row.PullRequest != nil && *row.PullRequest == number {
+			s.t.Fatalf("source %d has an attestation without writing one: %s", number, asJSON(s.t, row))
+		}
 	}
 }
 
