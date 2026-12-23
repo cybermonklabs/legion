@@ -267,30 +267,6 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	}
 }
 
-// The re-admission's own clear of the held start, read where it is written (readmit's non-orphan
-// branch): a root whose record still stands in awaiting_children when its todo re-admits it — a
-// row no departure of this release leaves, since the leave writes the phase done and takes the
-// held start with it — starts its new generation at admitted with nothing held, rather than
-// failing the record's shape, which refuses a held start beside any other phase.
-func TestAReadmissionClearsTheHeldStart(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	until := fixedNow.Add(time.Hour)
-	spWaiting(t, pool, spParent, phase.Testing, "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", acHeldReason, func(issue *record.Issue) {
-		issue.Status, issue.LingerUntil, issue.LastDispatchSeq = "backlog", &until, 1
-	})
-
-	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engineStub{})
-
-	got := issue(t, pool, spParent)
-	if got.Generation != 2 || got.Phase != phase.Admitted || got.ChildrenWait != nil {
-		t.Fatalf("the re-admitted root = generation %d, phase %s, held start %+v; want generation 2 at admitted holding nothing",
-			got.Generation, got.Phase, got.ChildrenWait)
-	}
-}
-
 // A daemon restart between the move into awaiting_children and the return changes nothing
 // (dispatch://INFRA-3320 R13): the held start is the issue row's own (record.Issue.ChildrenWait),
 // not anything the daemon holds in memory. An admission and an engine built anew over the same
@@ -335,4 +311,28 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 // sameHeldStart says whether a and b are one held start, its moment compared as an instant.
 func sameHeldStart(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
+}
+
+// The re-admission's own clear of the held start, read where it is written (readmit's non-orphan
+// branch): a root whose record still stands in awaiting_children when its todo re-admits it — a
+// row no departure of this release leaves, since the leave writes the phase done and takes the
+// held start with it — starts its new generation at admitted with nothing held, rather than
+// failing the record's shape, which refuses a held start beside any other phase.
+func TestAReadmissionClearsTheHeldStart(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	until := fixedNow.Add(time.Hour)
+	spWaiting(t, pool, spParent, phase.Testing, "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", acHeldReason, func(issue *record.Issue) {
+		issue.Status, issue.LingerUntil, issue.LastDispatchSeq = "backlog", &until, 1
+	})
+
+	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engineStub{})
+
+	got := issue(t, pool, spParent)
+	if got.Generation != 2 || got.Phase != phase.Admitted || got.ChildrenWait != nil {
+		t.Fatalf("the re-admitted root = generation %d, phase %s, held start %+v; want generation 2 at admitted holding nothing",
+			got.Generation, got.Phase, got.ChildrenWait)
+	}
 }
