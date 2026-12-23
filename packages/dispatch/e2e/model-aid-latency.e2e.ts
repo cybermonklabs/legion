@@ -251,7 +251,9 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     const seeded = await seedRecord();
     if (!OWN_MODEL) {
       const rule = defineRule(WORDS, MEANING, [(await definingBlockLink(seeded)).link]);
-      await setModelRules([{ ...rule, reply: { ...rule.reply, delayMs: STAND_IN_DELAY_MS } }]);
+      await setModelRules([
+        { ...rule, reply: { ...rule.reply, chunkMs: PIECE_MS, delayMs: STAND_IN_DELAY_MS } },
+      ]);
       await forgetModelRequests();
     }
     const hand = await openSurface(page, "reading pane", seeded);
@@ -260,6 +262,11 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     await armPress(page, undefined, DEFINE_WATCH);
     await page.keyboard.press("d");
     const press = await pressEnded(page, PRESS_LIMIT_MS);
+    if (!OWN_MODEL && press.outcome === "shown") {
+      expect(press.wordsAt, "the meaning appears before the completed reply").toBeLessThan(
+        press.wholeAt
+      );
+    }
     await page.keyboard.press("Escape");
     return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, DEFINE_PROMPT) };
   });
