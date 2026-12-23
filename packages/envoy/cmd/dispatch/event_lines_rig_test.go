@@ -58,7 +58,7 @@ func eventLinesCommand() cmdtest.Command {
 	}}
 }
 
-// The roles of the twelve role routes, one each but the deleted comment's, which is the row
+// The roles of the fourteen role routes, one each but the deleted comment's, which is the row
 // route's own issue and so its role, and the sessions that hold them.
 const (
 	heldRole         = "evl-held"
@@ -68,7 +68,9 @@ const (
 	echoRole         = "evl-echo"
 	invalidRole      = "-evl-invalid"
 	droppedRole      = "evl-dropped"
+	skippedRole      = "evl-skipped"
 	blockedRole      = "evl-blocked"
+	behindRole       = "evl-behind"
 	rowRole          = "evl-row"
 	twinRole         = "evl-twin"
 	releasedRole     = "evl-released"
@@ -190,10 +192,30 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
 		rig.process.waitForLog(t, time.Minute, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	rig.run.held = watch.answered()
+	// A ClickHouse read the test saw answered by the bound has its line stamped once Dispatch has
+	// that answer, which can be after the bound, so the mark waits for those lines. The requests
+	// are read once the mark is taken, so a read answered after the bound whose line falls before
+	// the mark is among them.
+	bound := time.Now()
+	answered := 0
+	for _, request := range watch.answered(bound) {
+		if request.caller == clickHouseReadCaller && request.required {
+			answered++
+		}
+	}
+	testwait.Holds(eventLinesCopyBound, testwait.Poll, func() bool {
+		lines := 0
+		for _, line := range notFoundOf(rig.keptLines(t)) {
+			if line.fields["caller"] == clickHouseReadCaller {
+				lines++
+			}
+		}
+		return lines >= answered
+	})
 	// Dispatch's log reaches standard error at once and its event lines through the Log's queue, so
 	// a line written before the bound log can reach the copy after it.
 	rig.run.mark("10014", rig.linesBefore(t, time.Now()))
+	rig.run.held = watch.answered(bound)
 
 	rig.publisher = bustest.Client(t, natsURL)
 	conn := bustest.Connect(t, natsURL)
@@ -230,7 +252,7 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 	r.project = uniqueProjectKey(t, "EVL")
 	r.process.createProject(t, r.project, "Event lines")
 	for _, role := range []string{heldRole, unclaimedRole, unackedRole, unresponsiveRole, echoRole, invalidRole,
-		droppedRole, blockedRole, rowRole, twinRole, releasedRole} {
+		droppedRole, skippedRole, blockedRole, behindRole, rowRole, twinRole, releasedRole} {
 		key, _ := r.process.createIssueIn(t, r.project, "Routed to "+role, "The issue routed to "+role+".")
 		r.issues[role] = key
 	}
@@ -246,7 +268,7 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 		r.issues[twinRole], fmt.Sprintf(`{"kind":"session","id":%q}`, twinClaimant)); err != nil {
 		t.Fatalf("claim the twin route's issue for %s: %v", twinClaimant, err)
 	}
-	for _, role := range []string{heldRole, unackedRole, echoRole, droppedRole, blockedRole, rowRole, twinRole, releasedRole} {
+	for _, role := range []string{heldRole, unackedRole, echoRole, droppedRole, skippedRole, blockedRole, behindRole, rowRole, twinRole, releasedRole} {
 		r.hold(t, role, holderOf(role))
 	}
 }
@@ -411,11 +433,24 @@ func (r *eventLinesRig) comment(t *testing.T, key, body string, targets ...strin
 	return commentID, r.eventOf(t, "comment.created", commentID)
 }
 
+// olderBuildMention is one mention of a comment olderBuildComment writes: its target, the session
+// its lookup named, "" for one that went unanswered, and whether its sender delivered it there.
+type olderBuildMention struct {
+	target, session string
+	sent            bool
+}
+
 // olderBuildComment writes a comment of the test's login on issue key with body, mentioning each
-// of targets, as a build before delivery intents committed it, in one transaction: the comment,
-// each mention and its attempt 1, pending, claimed now and naming no session, and its
-// comment.created event, with no delivery intent. It answers the comment's id and its event's id.
-func (r *eventLinesRig) olderBuildComment(t *testing.T, key, body string, targets ...string) (commentID, eventID string) {
+// of mentions, as a build before delivery intents committed it, in one transaction: the comment;
+// each mention, naming the session its lookup named; its attempt 1 as its sender left it, claimed
+// now, naming that session, sent there or still pending; and its comment.created event, whose
+// payload suppresses the issue's route where a mention's target is that route (routeSuppression
+// in internal/dispatch/api). It writes no delivery intent: this build's API commits one for each
+// mention, and the batch drops a route for a mention, holds a forward back in the event's list
+// while its holder's mention is being sent (destination.waiting), holds a copy as a
+// comment_fallback_copies row and waits for an unnamed mention only on an event that has none
+// (destinations.hasIntents). It answers the comment's id and its event's id.
+func (r *eventLinesRig) olderBuildComment(t *testing.T, key, body string, mentions ...olderBuildMention) (commentID, eventID string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	author := model.Actor{Kind: "user", ID: dispatchTestLogin}
@@ -428,31 +463,43 @@ func (r *eventLinesRig) olderBuildComment(t *testing.T, key, body string, target
 		t.Fatalf("begin the older build's comment: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var route *string
+	if err := tx.QueryRow(ctx, `select route from issues where key = $1`, key).Scan(&route); err != nil {
+		t.Fatalf("read the route of %s: %v", key, err)
+	}
 	if err := tx.QueryRow(ctx, `
 		insert into comments (issue_key, author, body) values ($1, $2, $3) returning id::text
 	`, key, encoded, body).Scan(&commentID); err != nil {
 		t.Fatalf("write the older build's comment on %s: %v", key, err)
 	}
-	mentions := make([]model.Mention, 0, len(targets))
-	for _, target := range targets {
-		mentions = append(mentions, model.Mention{Target: target, Delivery: "steer"})
-		if _, err := tx.Exec(ctx, `
-			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-		`, commentID, target); err != nil {
-			t.Fatalf("write the mention of %s: %v", target, err)
+	payload := model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: &key, Author: author, Body: body}}
+	for _, mention := range mentions {
+		var session *string
+		if mention.session != "" {
+			session = &mention.session
+		}
+		state := "pending"
+		if mention.sent {
+			state = "sent"
+		}
+		payload.Mentions = append(payload.Mentions, model.Mention{Target: mention.target, Delivery: "steer", SessionID: session})
+		if route != nil && *route == mention.target {
+			payload.SuppressRoute, payload.SuppressedRoute, payload.SuppressedRouteSessionID = true, *route, session
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
-			values ($1, $2, 1, 'steer', 'pending', now())
-		`, commentID, target); err != nil {
-			t.Fatalf("write the attempt of the mention of %s: %v", target, err)
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', $3)
+		`, commentID, mention.target, session); err != nil {
+			t.Fatalf("write the mention of %s: %v", mention.target, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
+			values ($1, $2, 1, 'steer', $3, $4, now())
+		`, commentID, mention.target, session, state); err != nil {
+			t.Fatalf("write the attempt of the mention of %s: %v", mention.target, err)
 		}
 	}
 	event, err := events.NewBroker().Append(ctx, tx, model.Event{
-		IssueKey: &key, Type: "comment.created", Actor: author,
-		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: commentID, IssueKey: &key, Author: author, Body: body, Mentions: mentions,
-		}},
+		IssueKey: &key, Type: "comment.created", Actor: author, Payload: payload,
 	})
 	if err != nil {
 		t.Fatalf("append the comment.created event of %s: %v", commentID, err)
@@ -631,15 +678,15 @@ func (l *eventLinesListener) takes(session string) {
 	l.taken[session] = true
 }
 
-// consumerInfoAnswers is what a test's connection saw of the CONSUMER.INFO requests of the held
-// durables and their answers: the reply subject of each request, in the order the requests of each
-// durable came, when each request reached the connection, and each answer that carries 10014, by
-// its subject.
+// consumerInfoAnswers is what a test's connection saw of the CONSUMER.INFO requests of the
+// durables it watches and their answers: the reply subject of each request, in the order the
+// requests of each durable came, when each request reached the connection, and when each answer
+// that carries 10014 did, by its subject.
 type consumerInfoAnswers struct {
-	mu       sync.Mutex
-	requests map[string][]string
-	seen     map[string]time.Time
-	answers  map[string]int
+	mu         sync.Mutex
+	requests   map[string][]string
+	seen       map[string]time.Time
+	answeredAt map[string]time.Time
 }
 
 // heldLookups is how many CONSUMER.INFO requests a held durable's first attempt makes on a fresh
@@ -648,27 +695,33 @@ type consumerInfoAnswers struct {
 // (bus.refusalReads.AddConsumer), which answers 10014 too and has its line there.
 const heldLookups = 2
 
-// The callers whose 10014 lines answer a held durable's lookups and its create's read, and the CI
+// The callers whose 10014 lines answer a held durable's lookups and its create's read, the CI
 // intake's read of its durable (bus.DispatchCIDurable), which on a fresh server finds none once
-// before the intake creates it.
+// before the intake creates it, and the read of ClickHouse's durable (bus.ClickHouseDurable) that
+// each pass of Dispatch's github_rate messages makes on its own clock, which finds none on the
+// rig's server, which has no ClickHouse.
 const (
-	heldLookupCaller = "heldDurable.consumerInfo"
-	heldCreateCaller = "refusalReads.AddConsumer"
-	ciReadCaller     = "Client.CIConsumerInfo"
+	heldLookupCaller     = "heldDurable.consumerInfo"
+	heldCreateCaller     = "refusalReads.AddConsumer"
+	ciReadCaller         = "Client.CIConsumerInfo"
+	clickHouseReadCaller = "Client.ClickHouseDurableReads"
 )
 
 // watchConsumerInfoAnswers watches, on the server at url, every CONSUMER.INFO request of the three
-// held durables of Dispatch's and of its CI durable, and every answer that carries the error code
-// 10014.
+// held durables of Dispatch's, of its CI durable and of ClickHouse's durable, and every answer that
+// carries the error code 10014.
 func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 	t.Helper()
-	watch := &consumerInfoAnswers{requests: map[string][]string{}, seen: map[string]time.Time{}, answers: map[string]int{}}
+	watch := &consumerInfoAnswers{requests: map[string][]string{}, seen: map[string]time.Time{}, answeredAt: map[string]time.Time{}}
 	conn := testnats.Connect(t, url)
-	held := map[string]bool{bus.DispatchDeliveryDurable: true, bus.DispatchJobDurable: true, bus.DispatchLegionStateDurable: true, bus.DispatchCIDurable: true}
+	watched := map[string]bool{
+		bus.DispatchDeliveryDurable: true, bus.DispatchJobDurable: true, bus.DispatchLegionStateDurable: true,
+		bus.DispatchCIDurable: true, bus.ClickHouseDurable: true,
+	}
 	if _, err := conn.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+".*", func(msg *natsgo.Msg) {
 		seen := time.Now()
 		durable := msg.Subject[strings.LastIndex(msg.Subject, ".")+1:]
-		if held[durable] && msg.Reply != "" {
+		if watched[durable] && msg.Reply != "" {
 			watch.mu.Lock()
 			watch.requests[durable] = append(watch.requests[durable], msg.Reply)
 			watch.seen[msg.Reply] = seen
@@ -679,8 +732,11 @@ func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 	}
 	if _, err := conn.Subscribe(">", func(msg *natsgo.Msg) {
 		if bytes.Contains(msg.Data, []byte(`"err_code":10014`)) {
+			seen := time.Now()
 			watch.mu.Lock()
-			watch.answers[msg.Subject]++
+			if _, ok := watch.answeredAt[msg.Subject]; !ok {
+				watch.answeredAt[msg.Subject] = seen
+			}
 			watch.mu.Unlock()
 		}
 	}); err != nil {
@@ -692,47 +748,56 @@ func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 	return watch
 }
 
-// consumerInfoRequest is one of a held durable's first heldLookups+1 CONSUMER.INFO requests that
-// the wire carried a 10014 answer to: its durable, its place among that durable's requests, the
-// caller whose line answers it, and the window its line falls in. Dispatch writes the line once the
-// answer came and before it sends the durable's next request, so the line is stamped before that
-// next request reached the test's connection, and after the durable's request before it did: not
-// after the request itself, which the test's connection can see after Dispatch has its answer. A
-// zero bound is none.
+// consumerInfoRequest is a CONSUMER.INFO request that the wire carried a 10014 answer to, one of a
+// held durable's first heldLookups+1, the CI durable's or ClickHouse's durable's: its durable, its
+// place among that durable's requests, the caller whose line answers it, the end of the window its
+// line falls in, and whether the check requires that line. Dispatch writes the line once the answer
+// came and before it sends the durable's next request, so the line is stamped before that next
+// request reached the test's connection. The window has no start: the test's connection can see a
+// request, the durable's request before it among them, after Dispatch wrote the line of the one
+// that followed. A zero end is none.
 type consumerInfoRequest struct {
-	durable       string
-	index         int
-	caller        string
-	after, before time.Time
+	durable  string
+	index    int
+	caller   string
+	before   time.Time
+	required bool
 }
 
 // holds reports whether a line stamped at stamp falls in the request's window.
 func (h consumerInfoRequest) holds(stamp time.Time) bool {
-	return (h.after.IsZero() || stamp.After(h.after)) && (h.before.IsZero() || stamp.Before(h.before))
+	return h.before.IsZero() || stamp.Before(h.before)
 }
 
-// answered is each held durable's first heldLookups+1 CONSUMER.INFO requests, and the CI durable's,
-// that got an answer carrying 10014, in the order of the durables' names and then of their
-// requests.
-func (w *consumerInfoAnswers) answered() []consumerInfoRequest {
+// answered is each held durable's first heldLookups+1 CONSUMER.INFO requests, the CI durable's and
+// ClickHouse's durable's, that got an answer carrying 10014, in the order of the durables' names
+// and then of their requests. The check requires a line for each of the held durables' and the CI
+// durable's, which come before the held durables are bound, and for each of ClickHouse's durable's
+// that the test saw answered before bound: one answered after it may have its line before the
+// 10014 mark or after it.
+func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var held []consumerInfoRequest
 	for _, durable := range slices.Sorted(maps.Keys(w.requests)) {
 		replies := w.requests[durable]
-		for i, reply := range replies[:min(heldLookups+1, len(replies))] {
-			if w.answers[reply] == 0 {
+		first := replies
+		if durable != bus.ClickHouseDurable {
+			first = replies[:min(heldLookups+1, len(replies))]
+		}
+		for i, reply := range first {
+			at, ok := w.answeredAt[reply]
+			if !ok {
 				continue
 			}
-			request := consumerInfoRequest{durable: durable, index: i, caller: heldLookupCaller}
+			request := consumerInfoRequest{durable: durable, index: i, caller: heldLookupCaller, required: true}
 			switch {
 			case durable == bus.DispatchCIDurable:
 				request.caller = ciReadCaller
+			case durable == bus.ClickHouseDurable:
+				request.caller, request.required = clickHouseReadCaller, at.Before(bound)
 			case i == heldLookups:
 				request.caller = heldCreateCaller
-			}
-			if i > 0 {
-				request.after = w.seen[replies[i-1]]
 			}
 			if i+1 < len(replies) {
 				request.before = w.seen[replies[i+1]]
