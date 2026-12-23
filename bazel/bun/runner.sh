@@ -94,11 +94,19 @@ shift
 
 setup_step="the copy of the declared files"
 setup_watch=
+stop_setup_watch() {
+  if [ -n "$setup_watch" ]; then
+    kill "$setup_watch" 2>/dev/null || :
+    wait "$setup_watch" 2>/dev/null || :
+    setup_watch=
+  fi
+}
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   if ! [[ $LEGION_DEADLINE_END =~ ^[1-9][0-9]*$ ]]; then
     echo "runner.sh: LEGION_DEADLINE_END '$LEGION_DEADLINE_END' is no whole number of epoch seconds" >&2
     exit 2
   fi
+  trap stop_setup_watch EXIT
   # deadline.sh sends TERM 5 s after LEGION_DEADLINE_END, and Bazel's own timer, which started
   # before deadline.sh, ends at about the same moment: the setup stops early enough that this
   # runner's exit and the stop of the target's servers fit before both.
@@ -118,6 +126,7 @@ if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   trap setup_overran USR1
   (
     sleeper=
+    watch_pid=$BASHPID
     trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; exit 0' TERM
     left=$((setup_end - $(date +%s)))
     sleep "$((left > 0 ? left : 0))" &
@@ -127,7 +136,7 @@ if [ -n "${LEGION_DEADLINE_END:-}" ]; then
     # the step's status: no fallback of the step starts.
     kill -USR1 $$
     # shellcheck disable=SC2046 # one process id a word
-    kill -TERM $(descendants $$ "$BASHPID") 2>/dev/null || :
+    kill -TERM $(descendants $$ "$watch_pid") 2>/dev/null || :
   ) &
   setup_watch=$!
 fi
@@ -252,7 +261,7 @@ setup_step="the runner's environment"
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
 TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
-trap 'rm -rf -- "$TMPDIR"' EXIT
+trap 'stop_setup_watch; rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
 export BUN_INSTALL_CACHE_DIR="$TEST_TMPDIR/bun-cache"
@@ -274,8 +283,7 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
 if [ -n "$setup_watch" ]; then
-  kill "$setup_watch" 2>/dev/null || :
-  wait "$setup_watch" 2>/dev/null || :
+  stop_setup_watch
   trap - USR1
 fi
 
