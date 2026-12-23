@@ -3,8 +3,12 @@
 `pod-airlock.sh` drives the path a pod's gh calls take through the secrets broker, on the broker's local stack with the stand-in GitHub answering GitHub's own names.
 
 It starts `packages/envoy/scripts/dev-airlock.sh` with `DEV_AIRLOCK_PROXIED_GITHUB=1`, `DEV_AIRLOCK_EPHEMERAL_PORTS=1` and `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s`.
-Two brokers sit behind one API front and one proxy front. The `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on an unprivileged port at 127.0.0.7.
-The brokers still check CONNECT and Host on port 443. Only the final dial uses the stand's assigned port. The direct clients read the same address from `stands.json` and pin it with `curl --connect-to` and Git's `http.curloptResolve`. They trust the stand's CA for that call only.
+Two brokers sit behind one API front and one proxy front.
+The `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on an unprivileged port at 127.0.0.7.
+The brokers still check CONNECT and Host on port 443.
+Only the final dial uses the stand's assigned port.
+The direct clients read the same address from `stands.json` and pin it with `curl --connect-to` and Git's `http.curloptResolve`.
+They trust the stand's CA for that call only.
 
 The stack's `POD_GITHUB_WRITE` profile is a pod's own GitHub profile, as `GITHUB_WRITE` is a deployment's:
 a value token of `GITHUB_WRITE`'s permissions on the owner `acme`, asked for by the service the pod session enrols as.
@@ -35,9 +39,11 @@ It exits 3 if the stack cannot start.
 
 ## Where it runs
 
-Run `bazel test //scripts:pod_airlock_test` on Linux. Bazel supplies the six broker programs, gh, jq, psql and a PostgreSQL service.
+Run `bazel test //scripts:pod_airlock_test` on Linux.
+Bazel supplies the six broker programs, gh, jq, psql and a PostgreSQL service.
 
-The kernel assigns the stands' listening ports. No process needs permission to bind port 443, `sudo`, `unshare` or a system-wide certificate update.
+The kernel assigns the stands' listening ports.
+No process needs permission to bind port 443, `sudo`, `unshare` or a system-wide certificate update.
 
 ## Evidence
 
