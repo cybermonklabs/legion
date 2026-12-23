@@ -74,6 +74,9 @@ type tourStep struct {
 	// (ruling A), nor the snippet read's {owner}/{repo}, whose answer tells no reader which
 	// repositories projects name.
 	Missing []tourMissing
+	// UndeclaredMemberRefusal is the code a strict request returns for an extra body member.
+	// Leave it empty when the route ignores extra members.
+	UndeclaredMemberRefusal apicode.Code
 	// NoCredential is the 401 code the route answers a request with no credential, where it is
 	// not the identity layer's NO_IDENTITY; empty where it is.
 	NoCredential apicode.Code
@@ -323,7 +326,16 @@ func TestV2RouteTour(t *testing.T) {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
-				if response := tour.send(t, route, request, ""); response.Code != step.Status {
+				response := tour.send(t, route, request, "")
+				if !step.UndeclaredMemberRefusal.IsZero() {
+					if response.Code != http.StatusBadRequest || responseCode(t, response) != step.UndeclaredMemberRefusal.Name() ||
+						!strings.Contains(response.Body.String(), "zz_undeclared") {
+						t.Fatalf("with an undeclared member: answered %d %s, want 400 %s naming zz_undeclared",
+							response.Code, response.Body.String(), step.UndeclaredMemberRefusal.Name())
+					}
+					return
+				}
+				if response.Code != step.Status {
 					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
 						response.Code, response.Body.String(), step.Status)
 				}

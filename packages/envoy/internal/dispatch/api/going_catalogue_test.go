@@ -123,8 +123,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	// the reason it gives the settle none. Keep it here; never give it a row.
 	"POST /api/v1/issues/{key}/nodes/{id}/state",
 	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
-	"POST /api/v1/issues/{key}/results/dry-run",
 	"POST /api/v1/issues/{key}/result-carries/dry-run",
+	"POST /api/v1/issues/{key}/results/dry-run",
 	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
 	// write stores on its event, which no agent's command makes.
 	"POST /api/v1/issues/{key}/status-writes",

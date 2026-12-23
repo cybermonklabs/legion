@@ -170,9 +170,14 @@ func TestDelegationPolicyInventory(t *testing.T) {
 					refusedV2++
 				}
 				if route.Method == http.MethodPost && route.storesNothing {
-					if name != "POST /api/v1/credential-requests/machine-lookup" && name != "POST /api/v2/machine-login-lookups" &&
-						name != "POST /api/v2/projects/{key}/legion-outages" {
-						t.Fatalf("%s stores nothing and is refused, but it is no machine-login lookup or Legion outage", name)
+					switch name {
+					case "POST /api/v1/credential-requests/machine-lookup",
+						"POST /api/v2/machine-login-lookups",
+						"POST /api/v2/projects/{key}/legion-outages",
+						"POST /api/v1/issues/{key}/result-carries/dry-run",
+						"POST /api/v2/issues/{key}/result-carries/dry-run":
+					default:
+						t.Fatalf("%s stores nothing and is refused, but has no explicit refusal in the inventory", name)
 					}
 					refusedComputations++
 				}
@@ -195,7 +200,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		walked++
 	}
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted ||
-		operations != 12 || computations != 12 || refusedComputations != 3 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
+		operations != 12 || computations != 12 || refusedComputations != 5 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
 		t.Fatalf("inventory walked=%d mounted=%d operations=%d computations=%d refused computations=%d reads=%d writing GETs=%d forbidden v2=%d",
 			walked, mounted, operations, computations, refusedComputations, reads, writingGETs, refusedV2)
 	}
