@@ -179,6 +179,67 @@ theorem firstWorkerDispatchFromBoot (merge : OpaqueMerge.State) :
 
 #print axioms firstWorkerDispatchFromBoot
 
+private def redelivers : Rules := { fleet := .redeliversWorkerFirstTurn }
+
+private def replayBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := runningState merge
+  { s with native := s.native.ingest s.fleet.now (.ready 7) }
+
+private def replayDiscarded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := replayBuffered merge
+  { s with native := { s.native with pendingInput := none } }
+
+private def replayApplied (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := replayBuffered merge
+  { s with fleet := NativeTiming.mapDaemon s.fleet fun d => { d with workerOutbox := turn :: d.workerOutbox }
+    native := { s.native with pendingInput := none } }
+
+private theorem discardsDuplicate (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (replayBuffered merge) .daemon (.discardReady 7) (replayDiscarded merge) := by
+  have closed : ¬ Original.readyPermitted (replayBuffered merge) 7 := by
+    rintro ⟨start, next, pending, _⟩
+    have impossible : some (.running 0) = (none : Option StartResult) := pending.2.1
+    cases impossible
+  have notDeferred : ¬ ∃ frame, Original.deferReady (replayBuffered merge) 7 frame := by
+    rintro ⟨frame, _, _, _, _, valid, _⟩
+    have impossible : some (.running 0) = (none : Option StartResult) := valid.1.2.1
+    cases impossible
+  exact .discardReady _ 7 rfl closed notDeferred
+
+private theorem repeatsDuplicate (merge : OpaqueMerge.State) :
+    RuleRunner.Step redelivers (replayBuffered merge) .daemon (.redeliverReady 7) (replayApplied merge) := by
+  apply RuleRunner.Step.redeliverReady _ _ turn rfl rfl
+  exact ⟨rfl, rfl, rfl, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, rfl⟩,
+    (by decide : OpaqueModeDrain.Process.running ≠ .crashed), rfl, rfl, rfl, rfl, rfl,
+    ticket, 0, rfl, rfl, rfl, rfl,
+    ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩, Nat.lt_succ_self 0⟩
+
+/-- The actual booted worker trace reaches a committed action, emits its first
+turn, then receives a genuine second copy of the same runtime ready. Only the
+selected mutant emits the same durable action a second time. -/
+theorem bootedRepeatDispatchFork (merge : OpaqueMerge.State) :
+    ∃ firstIn firstOut secondIn good bad : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) firstIn ∧
+      (world firstIn).dispatch.decided 9 = some workRequest ∧
+      RuleRunner.Step Original firstIn .daemon (.acceptReady 7) firstOut ∧
+      RuleRunner.Step Original firstOut .daemon (.ingress (.ready 7)) secondIn ∧
+      RuleRunner.Step redelivers firstOut .daemon (.ingress (.ready 7)) secondIn ∧
+      RuleRunner.Step Original secondIn .daemon (.discardReady 7) good ∧
+      RuleRunner.Step redelivers secondIn .daemon (.redeliverReady 7) bad ∧
+      (world firstIn).workerDispatchAt (world firstOut) 0 workKey ∧
+      ¬ (world secondIn).workerDispatchAt (world good) 0 workKey ∧
+      (world secondIn).workerDispatchAt (world bad) 0 workKey := by
+  refine ⟨buffered merge, runningState merge, replayBuffered merge, replayDiscarded merge, replayApplied merge,
+    ?_, rfl, accepts merge, .ingress _ _ rfl, .ingress _ _ rfl, discardsDuplicate merge, repeatsDuplicate merge,
+    ⟨turn, rfl, rfl, rfl⟩, ?_, ⟨turn, rfl, rfl, rfl⟩⟩
+  · obtain ⟨prefix, _, _⟩ := committedWorkFromBoot merge
+    exact .next (.next (.next prefix (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl)
+  · rintro ⟨_, _, _, double⟩
+    have impossible : (1 : Nat) = 2 := congrArg List.length double
+    cases impossible
+
+#print axioms bootedRepeatDispatchFork
+
 #print axioms runningWorkerFromBoot
 
 end Engine.V7.Proofs.R12b2.WorkerLaunch
