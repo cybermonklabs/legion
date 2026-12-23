@@ -45,8 +45,11 @@ type Log interface {
 	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
 	// live.
 	Acquire(ctx context.Context, sid uuid.UUID, owner string) (epoch int64, err error)
-	// Renew extends a live lease of epoch; ErrFenced once it expired or was taken.
-	Renew(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// Lease is how long a lease lasts from its acquire or renewal, by the database's clock.
+	Lease() time.Duration
+	// Renew extends each of held's leases that is still live, in one transaction, and answers the
+	// sessions of those it did not renew: run out, released, taken under a newer epoch, or gone.
+	Renew(ctx context.Context, held ...Held) (fenced []uuid.UUID, err error)
 	// Release ends a lease of epoch, so another driver can take it at once; ErrFenced once it
 	// expired or was taken.
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error

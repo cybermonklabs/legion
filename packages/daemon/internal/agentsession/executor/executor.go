@@ -200,8 +200,16 @@ type callKey struct {
 	call    string
 }
 
+// session is what the executor keeps of a session while a command or a follower uses it: the
+// lock that runs one command at a time, and the newest epoch read from the session's epoch file.
+// users counts the uses sessionEntry began and release has not ended, under Executor.mu; the
+// last release forgets the entry, so the executor's memory follows the sessions in use, not every
+// session it ever served.
 type session struct {
 	mu     sync.Mutex
+	e      *Executor
+	sid    uuid.UUID
+	users  int
 	loaded bool
 	newest int64
 }
@@ -392,22 +400,40 @@ func (e *Executor) resume() error {
 	return nil
 }
 
-// session locks and answers the session's state; the caller unlocks it.
+// session locks and answers the session's state; the caller ends its use with unlock.
 func (e *Executor) session(sid uuid.UUID) *session {
 	s := e.sessionEntry(sid)
 	s.mu.Lock()
 	return s
 }
 
+// sessionEntry answers the session's state and begins a use of it, which release ends.
 func (e *Executor) sessionEntry(sid uuid.UUID) *session {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	s := e.sessions[sid]
 	if s == nil {
-		s = &session{}
+		s = &session{e: e, sid: sid}
 		e.sessions[sid] = s
 	}
-	e.mu.Unlock()
+	s.users++
 	return s
+}
+
+// unlock unlocks a session locked through session or lockFollowerSession and ends that use.
+func (s *session) unlock() {
+	s.mu.Unlock()
+	s.release()
+}
+
+// release ends a use sessionEntry began; the last one forgets the session, whose newest epoch
+// the next use reads again from its epoch file.
+func (s *session) release() {
+	s.e.mu.Lock()
+	defer s.e.mu.Unlock()
+	if s.users--; s.users == 0 && s.e.sessions[s.sid] == s {
+		delete(s.e.sessions, s.sid)
+	}
 }
 
 // observe refuses epoch when the session has seen a newer one, and otherwise keeps it as the
@@ -463,7 +489,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		defer e.cfg.Activity(-1)
 	}
 	s := e.session(r.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
@@ -717,7 +743,7 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 		defer e.cfg.Activity(-1)
 	}
 	s := e.session(k.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
@@ -814,7 +840,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	}
 	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return out, err
 	}

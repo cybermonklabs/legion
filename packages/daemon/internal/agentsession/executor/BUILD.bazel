@@ -82,6 +82,7 @@ go_test(
     name = "executor_core_test",
     size = "small",
     srcs = [
+        "bounded_test.go",
         "directory_test.go",
         "executor_test.go",
         "follow_test.go",

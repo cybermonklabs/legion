@@ -156,7 +156,7 @@ func TestClosingExecutorDoesNotWaitForAFollowersCommandSlot(t *testing.T) {
 	// A Run holds the session command slot. Its orphaned follower must not
 	// keep Close waiting for that other command to return.
 	slot := r.e.session(r.sid)
-	defer slot.mu.Unlock()
+	defer slot.unlock()
 	const call = "orphaned"
 	path := recordPath(r.dir, r.sid, call)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

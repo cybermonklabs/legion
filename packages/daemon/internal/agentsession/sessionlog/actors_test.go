@@ -753,7 +753,7 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	if next := acquire(t, l, child, "new-driver"); next <= old {
 		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
 	}
-	if err := l.Renew(ctx, child, old); !errors.Is(err, ErrFenced) {
+	if err := renewOne(ctx, l, child, old); !errors.Is(err, ErrFenced) {
 		t.Fatalf("the old driver's lease renewal: %v, want ErrFenced", err)
 	}
 

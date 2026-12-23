@@ -265,8 +265,8 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return r.db.expire(r.ctx, r.sid, prev.LeaseEpoch)
 	case "driverFenced":
 		_, dr := driver()
-		if err := r.db.log.Renew(r.ctx, r.sid, dr.Epoch); !errors.Is(err, sessionlog.ErrFenced) {
-			return fmt.Errorf("a renewal of the lost epoch %d answered %v, want ErrFenced", dr.Epoch, err)
+		if fenced, err := r.db.log.Renew(r.ctx, sessionlog.Held{Session: r.sid, Epoch: dr.Epoch}); err != nil || len(fenced) != 1 {
+			return fmt.Errorf("a renewal of the lost epoch %d answered %v, %v, want it fenced", dr.Epoch, fenced, err)
 		}
 		return nil
 	case "driverCrash":

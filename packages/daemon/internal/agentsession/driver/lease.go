@@ -2,7 +2,6 @@ package driver
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 
@@ -11,9 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// lease is a held session lease and the goroutine that renews it. ctx ends when the lease is lost
-// or let go, so a model call, an executor command or a write under it stops; lost closes only when
-// it is lost. renewed coalesces successful renewals because one read sees the current registry.
+// lease is a held session lease. ctx ends when the lease is lost or let go, so a model call, an
+// executor command or a write under it stops; lost closes only when it is lost. renewed coalesces
+// successful renewals because one read sees the current registry.
 type lease struct {
 	sid     uuid.UUID
 	epoch   int64
@@ -22,55 +21,152 @@ type lease struct {
 	lost    chan struct{}
 	renewed chan struct{}
 	once    sync.Once
-	done    chan struct{}
+	r       *renewer
+	// last is when a renewal of the lease last landed, or when it was taken. Only the renewer
+	// reads it once the lease is registered.
+	last time.Time
 }
 
-// hold renews the lease of epoch every Renew. A renewal the log refuses (the lease expired or was
-// taken) loses it at once; a renewal that fails otherwise loses it once Stop has passed since the
-// last one that landed, or since the lease was taken.
+// renewer is the one goroutine of a driver that renews every lease it holds, in one
+// sessionlog.Log.Renew per interval: a driver that holds many sessions pays one transaction a
+// renewal, not one per session. It runs while the driver holds a lease.
+type renewer struct {
+	mu      sync.Mutex
+	held    map[*lease]struct{}
+	running bool
+	// left wakes the renewer when a lease ends, so a driver that let go of every lease stops
+	// renewing at once rather than at its next interval.
+	left chan struct{}
+}
+
+// hold registers the lease of epoch with the driver's renewer, which renews it every Renew. A
+// renewal the log refuses (the lease expired, was released or taken) loses it at once; a lease
+// that Stop finds without a renewal since the last one that landed, or since it was taken, is lost
+// then, whether or not a renewal is under way.
 func (d *Driver) hold(parent context.Context, sid uuid.UUID, epoch int64) *lease {
 	ctx, stop := context.WithCancel(parent)
 	l := &lease{
 		sid: sid, epoch: epoch, ctx: ctx, stop: stop,
-		lost: make(chan struct{}), renewed: make(chan struct{}, 1), done: make(chan struct{}),
+		lost: make(chan struct{}), renewed: make(chan struct{}, 1), last: d.cfg.Clock.Now(), r: &d.renewer,
 	}
-	go d.renew(l)
+	r := &d.renewer
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.held == nil {
+		r.held, r.left = map[*lease]struct{}{}, make(chan struct{}, 1)
+	}
+	r.held[l] = struct{}{}
+	if !r.running {
+		r.running = true
+		d.wg.Add(1)
+		go d.renew()
+	}
 	return l
 }
 
-func (d *Driver) renew(l *lease) {
-	defer close(l.done)
-	c := d.cfg.Clock
-	last := c.Now()
+// renew renews the held leases every Renew, and wakes as well at the earliest Stop a lease reaches
+// without a renewal, to lose it then rather than at the next interval. It returns once the driver
+// holds no lease.
+func (d *Driver) renew() {
+	defer d.wg.Done()
+	c, r := d.cfg.Clock, &d.renewer
+	due := c.Now().Add(d.cfg.Renew)
 	for {
-		wait := c.NewTimer(d.cfg.Renew)
-		select {
-		case <-l.ctx.Done():
-			wait.Stop()
+		r.mu.Lock()
+		if len(r.held) == 0 {
+			r.running = false
+			r.mu.Unlock()
 			return
-		case <-wait.C():
 		}
-		deadline := last.Add(d.cfg.Stop)
-		renewCtx, cancel := c.WithDeadline(l.ctx, deadline)
-		err := d.cfg.Log.Renew(renewCtx, l.sid, l.epoch)
-		cancel()
-		switch {
-		case err == nil:
-			last = c.Now()
+		wake := due
+		for l := range r.held {
+			wake = earliest(wake, l.last.Add(d.cfg.Stop))
+		}
+		r.mu.Unlock()
+		if wait := wake.Sub(c.Now()); wait > 0 {
+			timer := c.NewTimer(wait)
 			select {
-			case l.renewed <- struct{}{}:
-			default:
+			case <-timer.C():
+			case <-r.left:
+				timer.Stop()
+				continue
 			}
-		case l.ctx.Err() != nil:
-			return
-		case errors.Is(err, sessionlog.ErrFenced), errors.Is(err, sessionlog.ErrNoSession), !c.Now().Before(deadline):
-			d.cfg.Logger.Warn("driver: lease lost", "session", l.sid, "epoch", l.epoch, "since_renewal", c.Now().Sub(last).Round(time.Millisecond), "error", err)
+		}
+		now := c.Now()
+		var batch []*lease
+		r.mu.Lock()
+		for l := range r.held {
+			switch {
+			case l.ctx.Err() != nil:
+				delete(r.held, l)
+			case !now.Before(l.last.Add(d.cfg.Stop)):
+				delete(r.held, l)
+				d.cfg.Logger.Warn("driver: lease lost: no renewal landed within Stop", "session", l.sid, "epoch", l.epoch,
+					"since_renewal", now.Sub(l.last).Round(time.Millisecond))
+				l.lose()
+			case !now.Before(due):
+				batch = append(batch, l)
+			}
+		}
+		r.mu.Unlock()
+		if now.Before(due) {
+			continue
+		}
+		due = now.Add(d.cfg.Renew)
+		d.renewBatch(batch)
+	}
+}
+
+// renewBatch renews batch in one Renew, bounded by the earliest Stop among its leases.
+func (d *Driver) renewBatch(batch []*lease) {
+	if len(batch) == 0 {
+		return
+	}
+	c := d.cfg.Clock
+	held := make([]sessionlog.Held, len(batch))
+	deadline := batch[0].last.Add(d.cfg.Stop)
+	for i, l := range batch {
+		held[i] = sessionlog.Held{Session: l.sid, Epoch: l.epoch}
+		deadline = earliest(deadline, l.last.Add(d.cfg.Stop))
+	}
+	ctx, cancel := c.WithDeadline(context.Background(), deadline)
+	fenced, err := d.cfg.Log.Renew(ctx, held...)
+	cancel()
+	if err != nil {
+		d.cfg.Logger.Warn("driver: renewal failed; trying again", "leases", len(batch), "error", err)
+		return
+	}
+	refused := make(map[uuid.UUID]bool, len(fenced))
+	for _, sid := range fenced {
+		refused[sid] = true
+	}
+	now := c.Now()
+	r := &d.renewer
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, l := range batch {
+		if _, held := r.held[l]; !held {
+			continue
+		}
+		if refused[l.sid] {
+			delete(r.held, l)
+			d.cfg.Logger.Warn("driver: lease lost: the log refused its renewal", "session", l.sid, "epoch", l.epoch)
 			l.lose()
-			return
+			continue
+		}
+		l.last = now
+		select {
+		case l.renewed <- struct{}{}:
 		default:
-			d.cfg.Logger.Warn("driver: renewal failed; trying again", "session", l.sid, "epoch", l.epoch, "error", err)
 		}
 	}
+}
+
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // lose marks the lease lost and ends its context.
@@ -88,8 +184,14 @@ func (l *lease) isLost() bool {
 	}
 }
 
-// end stops the renewals and waits for the renewing goroutine.
+// end stops the lease's work and its renewals.
 func (l *lease) end() {
 	l.stop()
-	<-l.done
+	l.r.mu.Lock()
+	delete(l.r.held, l)
+	l.r.mu.Unlock()
+	select {
+	case l.r.left <- struct{}{}:
+	default:
+	}
 }

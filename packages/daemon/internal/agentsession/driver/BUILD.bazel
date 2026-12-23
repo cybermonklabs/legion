@@ -76,6 +76,7 @@ go_test(
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/testbuild",

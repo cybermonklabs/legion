@@ -3,7 +3,11 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -154,8 +159,7 @@ func TestACompiledInCallPastItsDeadlineIsATimeoutResult(t *testing.T) {
 // keeps every call it read for the lease holds c1 after the checkpoint that covered it.
 func TestACheckpointLetsTheDriverForgetTheCallsItCovered(t *testing.T) {
 	t.Parallel()
-	d, err := New(Config{Log: struct{ sessionlog.Log }{}, Owner: "unit", Agents: func(string) ([]byte, string, error) { return nil, "", nil },
-		Executor: func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor }})
+	d, err := unitDriver(Config{Log: renewLog{lease: sessionlog.DefaultLease}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,5 +199,115 @@ func TestACheckpointLetsTheDriverForgetTheCallsItCovered(t *testing.T) {
 	feed(15, event.KindCheckpoint, event.Checkpoint{Method: event.MethodShake, CoversToSeq: 11, CoreState: core.EncodeState(s.state)})
 	if kept() != 3 {
 		t.Fatalf("after a checkpoint below the open c2 the driver keeps %v, %v, %v; want c2's", s.planned, s.replyCalls, s.startedOn)
+	}
+}
+
+// renewLog is a log of which a driver needs only the lease's length and its renewals: each Renew
+// sends what it was given on calls and answers renew's error, renewing every lease when nil.
+type renewLog struct {
+	sessionlog.Log
+	lease time.Duration
+	calls chan []sessionlog.Held
+	err   error
+}
+
+func (l renewLog) Lease() time.Duration { return l.lease }
+
+func (l renewLog) Renew(_ context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
+	l.calls <- held
+	return nil, l.err
+}
+
+// awaitWake waits until the fake clock holds a timer due at at: the renewer's wait.
+func awaitWake(t *testing.T, clk *clocktest.Fake, at time.Time) {
+	t.Helper()
+	testwait.Eventually(t, "the renewer to wait until "+at.Format(time.TimeOnly), func() bool {
+		return slices.ContainsFunc(clk.Armed(), at.Equal)
+	})
+}
+
+// unitDriver is a driver of cfg with the fields New requires that a unit test does not use.
+func unitDriver(cfg Config) (*Driver, error) {
+	cfg.Owner = "unit"
+	cfg.Agents = func(string) ([]byte, string, error) { return nil, "", nil }
+	cfg.Executor = func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor }
+	return New(cfg)
+}
+
+// A driver renews every lease it holds in one Renew per interval, not one transaction per session.
+// Control: a renewer that sends each lease in a Renew of its own makes three calls of one lease.
+func TestADriverRenewsEveryLeaseInOneCall(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(time.Now())
+	log := renewLog{lease: 30 * time.Second, calls: make(chan []sessionlog.Held, 16)}
+	d, err := unitDriver(Config{Log: log, Clock: clk, Renew: 5 * time.Second, Stop: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := clk.Now()
+	want := map[uuid.UUID]int64{}
+	for epoch := range int64(3) {
+		sid := uuid.New()
+		want[sid] = epoch + 1
+		defer d.hold(t.Context(), sid, epoch+1).end()
+	}
+	for round := range 2 {
+		awaitWake(t, clk, start.Add(time.Duration(round+1)*5*time.Second))
+		clk.Advance(5 * time.Second)
+		held := testwait.Receive(t, "a renewal", log.calls)
+		got := map[uuid.UUID]int64{}
+		for _, h := range held {
+			got[h.Session] = h.Epoch
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("renewal %d carried %v, want every held lease %v in one call", round+1, held, want)
+		}
+		select {
+		case more := <-log.calls:
+			t.Fatalf("renewal %d made another call, of %v", round+1, more)
+		default:
+		}
+	}
+}
+
+// A lease whose renewals keep failing is lost when Stop has passed since its last renewal, even
+// when Stop falls between two renewals: the renewer wakes at that Stop. Control: a renewer that
+// looks again only at its next interval loses the lease at 25 s, 3 s after its Stop of 22 s.
+func TestALeaseIsLostAtItsStopBetweenRenewals(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(time.Now())
+	log := renewLog{lease: 30 * time.Second, calls: make(chan []sessionlog.Held, 16), err: errors.New("the database is out of reach")}
+	d, err := unitDriver(Config{Log: log, Clock: clk, Renew: 5 * time.Second, Stop: 22 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := clk.Now()
+	l := d.hold(t.Context(), uuid.New(), 1)
+	defer l.end()
+	for round := range 4 {
+		awaitWake(t, clk, start.Add(time.Duration(round+1)*5*time.Second))
+		clk.Advance(5 * time.Second)
+		testwait.Receive(t, "a failed renewal", log.calls)
+	}
+	awaitWake(t, clk, start.Add(22*time.Second))
+	if l.isLost() {
+		t.Fatal("the lease was lost at 20 s, before its Stop of 22 s")
+	}
+	clk.Advance(2 * time.Second)
+	testwait.Receive(t, "the lease to be lost at its Stop", l.lost)
+}
+
+// New refuses a Stop at or past the log's lease: a driver that stops after its lease ran out
+// would act under a lease another driver can take.
+func TestNewRefusesAStopPastTheLease(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []time.Duration{30 * time.Second, 40 * time.Second} {
+		if _, err := unitDriver(Config{Log: renewLog{lease: 30 * time.Second}, Stop: stop}); err == nil ||
+			!strings.Contains(err.Error(), "must be shorter than the log's lease") {
+			t.Errorf("New with Stop %s and a 30 s lease answered %v, want a refusal", stop, err)
+		}
+	}
+	if _, err := unitDriver(Config{Log: renewLog{lease: 30 * time.Second}, Stop: 29 * time.Second}); err != nil {
+		t.Errorf("New with Stop 29 s and a 30 s lease: %v", err)
 	}
 }

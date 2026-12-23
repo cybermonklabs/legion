@@ -187,6 +187,7 @@ type Driver struct {
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
 	wg       sync.WaitGroup
+	renewer  renewer
 }
 
 // entry's wake fields are protected by Driver.mu. The loop compares them with the events it
@@ -219,6 +220,10 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	}
 	if cfg.Stop <= cfg.Renew {
 		return nil, fmt.Errorf("driver: Stop (%s) must be longer than Renew (%s)", cfg.Stop, cfg.Renew)
+	}
+	// A driver that stops after its lease ran out would act under a lease another driver can take.
+	if lease := cfg.Log.Lease(); cfg.Stop >= lease {
+		return nil, fmt.Errorf("driver: Stop (%s) must be shorter than the log's lease (%s)", cfg.Stop, lease)
 	}
 	if cfg.ModelTime <= 0 {
 		cfg.ModelTime = DefaultModelTime

@@ -176,7 +176,7 @@ func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, erro
 			return lookDone, e.ctx.Err()
 		}
 		err := e.markLost(sid, call)
-		s.mu.Unlock()
+		s.unlock()
 		if err != nil {
 			return lookWait, &recordError{err}
 		}
@@ -201,6 +201,7 @@ func (e *Executor) lockFollowerSession(sid uuid.UUID) *session {
 		for {
 			select {
 			case <-e.ctx.Done():
+				s.release()
 				return nil
 			case <-tick.C:
 				if s.mu.TryLock() {
@@ -211,7 +212,7 @@ func (e *Executor) lockFollowerSession(sid uuid.UUID) *session {
 	}
 locked:
 	if e.ctx.Err() != nil {
-		s.mu.Unlock()
+		s.unlock()
 		return nil
 	}
 	return s
@@ -224,7 +225,7 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	if s == nil {
 		return e.ctx.Err()
 	}
-	defer s.mu.Unlock()
+	defer s.unlock()
 	path := recordPath(e.cfg.Dir, sid, call)
 	rec, err := toolwrap.ReadRecord(path)
 	if err != nil || rec == nil || rec.State != toolwrap.StateRunning || toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
@@ -391,7 +392,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if s == nil {
 		return o.e.ctx.Err()
 	}
-	defer s.mu.Unlock()
+	defer s.unlock()
 	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
 		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))

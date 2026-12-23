@@ -129,14 +129,18 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 	}
 }
 
-// kick moves the streams of sid, or every stream for uuid.Nil.
+// kick moves the streams of sid, or every stream for uuid.Nil. A notice of one session reaches
+// that session's streams alone, at the cost of one map lookup, however many sessions stream.
 func (g *Gateway) kick(sid uuid.UUID) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for sessionID, streams := range g.streams {
-		if sid != uuid.Nil && sessionID != sid {
-			continue
+	if sid != uuid.Nil {
+		for s := range g.streams[sid] {
+			s.kickNow()
 		}
+		return
+	}
+	for _, streams := range g.streams {
 		for s := range streams {
 			s.kickNow()
 		}

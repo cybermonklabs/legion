@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1018,7 +1019,7 @@ func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T)
 		}
 		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"echo run >> %s; sleep 2.5; printf finished"}`, runs)}), nil
 	}
-	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	r.start("paused", pausedClock)
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
@@ -1270,7 +1271,7 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 		}
 		return calls(toolCall{"call_1", "bash", `{"command":"sleep 60"}`}), nil
 	}
-	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	r.start("paused", pausedClock)
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
@@ -2305,7 +2306,7 @@ func TestAResumedDriverStopsATurnLeftOverItsCostLimit(t *testing.T) {
 			_, stop := r.start("first", func(c *Config) {
 				c.CompactAt, c.CostLimit = 1, limit
 				// The fenced write, not lease renewal, must discover the loss of the lease.
-				c.Renew, c.Stop = time.Hour, 2*time.Hour
+				pausedClock(c)
 				fenced := event.KindCancelApplied
 				if loss == "after_cancel" {
 					fenced = event.KindTurnEnded
@@ -3341,11 +3342,17 @@ type stalledRenewals struct {
 	failing *atomic.Bool
 }
 
-func (l stalledRenewals) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	if epoch == l.epoch && l.failing.Load() {
-		return errors.New("the database is out of reach")
+func (l stalledRenewals) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
+	if l.failing.Load() && slices.ContainsFunc(held, func(h sessionlog.Held) bool { return h.Epoch == l.epoch }) {
+		return nil, errors.New("the database is out of reach")
 	}
-	return l.PG.Renew(ctx, sid, epoch)
+	return l.PG.Renew(ctx, held...)
+}
+
+// pausedClock gives a driver a clock that never moves, as a paused process sees time: it neither
+// renews its leases nor stops for want of a renewal, so only the log's fence finds a lease it lost.
+func pausedClock(c *Config) {
+	c.Clock, c.Renew, c.Stop = clocktest.New(time.Now()), 100*time.Millisecond, 500*time.Millisecond
 }
 
 // A driver whose renewals fail stops after Stop without one: it lets the session go while the tool
@@ -3410,7 +3417,7 @@ func TestReplyActsOnlyAfterCommit(t *testing.T) {
 	r.start("reply-audit", func(c *Config) {
 		c.Log = log
 		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
-		c.Renew, c.Stop = time.Minute, 2*time.Minute
+		pausedClock(c)
 	})
 	r.send(sid, "reply-audit", "run the command")
 	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the model reply to wait inside its commit", func() bool {
@@ -3500,7 +3507,7 @@ func TestDriverPlacedCallWaitsForFencedStart(t *testing.T) {
 			}
 			d, _ := r.start("driver-tool-audit", func(c *Config) {
 				c.Log = log
-				c.Renew, c.Stop = time.Minute, 2*time.Minute
+				pausedClock(c)
 			})
 			r.send(sid, "driver-tool-audit", "run the driver tool")
 			testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the fenced start to wait in COMMIT", func() bool {

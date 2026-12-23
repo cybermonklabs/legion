@@ -6,13 +6,37 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"runtime"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
+
+// An idle stream holds no buffer of live events: a gateway with many idle streams holds memory
+// for what it has to send, not liveBuffer slots each. Not parallel: it reads the process's heap.
+// Control: a stream that makes its live buffer up front holds about 56 KiB, 56 MiB for 1,000.
+func TestIdleStreamsHoldNoLiveBuffer(t *testing.T) {
+	heap := func() int64 {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := heap()
+	streams := make([]*stream, 1000)
+	for i := range streams {
+		streams[i] = newStream(nil, uuid.New(), 1)
+	}
+	if grew := heap() - before; grew > 8<<20 {
+		t.Fatalf("1,000 idle streams hold %d KiB, want under 8 MiB", grew>>10)
+	}
+	runtime.KeepAlive(streams)
+}
 
 // stoppingLog is a log whose commit notices the test stops.
 type stoppingLog struct {
