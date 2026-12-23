@@ -620,8 +620,8 @@ var ErrEndsNotAtHead = errors.New("the comparison's ends do not end at its head"
 // Page 1's total fixes them, so once page 1 has answered the walk asks pages 2 to the last by their
 // numbers, never by GitHub's next-page links, width of them (at least 1) under way at once, each as
 // one before it ends, and lays their commits out in page order. Whole means every commit
-// total_commits counts: past GitHub's 10,000-commit cap that is the newest 10,000 of the AheadBy
-// commits, and only the caller can tell, from the ComparisonHead.
+// total_commits counts: past GitHub's 10,000-commit cap that is the first 10,000 of GitHub's walk
+// of the AheadBy commits from head, and only the caller can tell, from the ComparisonHead.
 //
 // afterFirst, where it is not nil, runs once page 1 is decoded and before any other page is asked
 // for, with what page 1 says of the comparison and the pages the walk will still read, and an error

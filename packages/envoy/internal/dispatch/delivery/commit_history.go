@@ -35,12 +35,12 @@ const historyCaller = accesslog.HistoryCaller
 var errHistoryTooLong = githubapp.PageLimitError((maxHistoryCommits + comparePageSize - 1) / comparePageSize)
 
 // githubCommitCap is where GitHub stops counting a history: a pull request's `commits` and a
-// comparison's `total_commits` answer at most 10,000, and the comparison lists the newest 10,000 by
-// committer date (`gh api repos/cybermonklabs/legion/pulls/12291` answered `commits: 10000` for a
-// branch 10,844 commits ahead of its base). The comparison's `ahead_by` keeps the true count, and a
-// history at the cap is whole only through the process's load of it, which reads the commits the
-// comparison left out (CommitHistories.historyAtCap, readPastCap); one whose `ahead_by` counts no
-// history is refused (errNoCountPastCap).
+// comparison's `total_commits` answer at most 10,000, and the comparison lists the first 10,000
+// commits of its walk from the head (`gh api repos/cybermonklabs/legion/pulls/12291` answered
+// `commits: 10000` for a branch 10,844 commits ahead of its base). The comparison's `ahead_by`
+// keeps the true count, and a history at the cap is whole only through the process's load of it,
+// which reads the commits the comparison left out (CommitHistories.historyAtCap, readPastCap);
+// one whose `ahead_by` counts no history is refused (errNoCountPastCap).
 const githubCommitCap = 10_000
 
 // errCommitListIncomplete is what a commitListIncompleteError unwraps to.
@@ -181,12 +181,6 @@ const commitHistoryMemoFloor = 64 << 20
 // maxHistoryCommits, or that holds 256 messages at GitHub's 65,536-character cut, passes it.
 const commitHistoryReadBytes = 16 << 20
 
-// historyProgressBytes bounds what the memo keeps of the unfinished loads of one history
-// (historyProgress): twice commitHistoryReadBytes, since a kept page holds each commit's parents
-// and date beside its message, and a load's comparisons can list a commit more than once. A page
-// past it is not kept, and the next load asks GitHub for it again.
-const historyProgressBytes = 2 * commitHistoryReadBytes
-
 // commitHistoryEntryBytes is what one kept history costs beside its messages (its key, the map's
 // slot and the list's element), and commitMessageHeaderBytes what each message costs beside its
 // bytes, its string header.
@@ -203,7 +197,7 @@ const (
 // the histories it keeps what each unfinished load of one read of GitHub's answers
 // (historyProgress), and for CommitPullSettledFor each load's failure that is not the end of its
 // deadline (holdPastCap), keyed as a history is. It keeps no history past its bound on one history
-// (commitHistoryReadBytes) and no progress past its own (historyProgressBytes), and drops the entry
+// (commitHistoryReadBytes) and no progress past twice that (progressBound), and drops the entry
 // it kept longest ago first, history or progress, once it holds more than its bound. A nil memo
 // keeps and holds nothing.
 type CommitHistories struct {
@@ -214,8 +208,10 @@ type CommitHistories struct {
 	size      int64
 	bound     int64
 	readBound int64
-	// progressBound is what m keeps of the loads of one history, twice readBound
-	// (historyProgressBytes).
+	// progressBound is what m keeps of the loads of one history (historyProgress): twice readBound,
+	// since a kept page holds each commit's parents and date beside its message, and a load's
+	// comparisons can list a commit more than once. A page past it is not kept, and the next load
+	// asks GitHub for it again.
 	progressBound int64
 	// loads is each load under way or waiting for its turn, turnTaken whether a load holds the
 	// turn, and turns the loads waiting for it, first in first out (takeTurn).

@@ -211,7 +211,7 @@ var _ = declareRoute(routeDecl{
 		"credit that rests on a list of the pull request's commits that GitHub cut short. On a Dispatch that " +
 		"reads GitHub, a read at the present time can read such a pull request again to prove its " +
 		"credit. A pull request GitHub counts at its 10,000-commit cap is read by the Dispatch process's own " +
-		"load of its history: a writer's read starts it, every read of that history in that process waits " +
+		"load of its history: a writer's read starts it, every results read of that history in that process waits " +
 		"on it within its own deadline, and the load, what it read and a hold of its failure live in that " +
 		"process alone. A read-only caller's read starts none. " +
 		"A credit still unproven reads not known: the head stays a basis, each recorded result placed " +

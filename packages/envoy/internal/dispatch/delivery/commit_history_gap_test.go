@@ -1211,7 +1211,7 @@ func (s sleepUntilEnd) Sleep(ctx context.Context, _ time.Duration) error {
 // holds nothing, whether the deadline ends a gap comparison's page under way or the wait before the
 // retry of its first query of dates, which GitHub answered 502, which is the load's end and not
 // GitHub's answer; so does one whose window's pages pass the memo's 16 MiB bound on one history,
-// which its progress may hold twice of (historyProgressBytes). The next writer's read starts a load
+// which its progress may hold twice of (progressBound). The next writer's read starts a load
 // that asks GitHub only for the rest and reads the history whole, so GitHub answers each page and
 // date of it once. Its controls are a load that keeps nothing, a load that holds a failure met
 // after its deadline ended, and progress held to the bound on one history.
