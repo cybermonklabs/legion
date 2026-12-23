@@ -3,7 +3,8 @@ body: |-
   `envoy-catchup`'s inherited read tells a predecessor's retention gap with a gap item in place of
   the next copy where that copy is not for the reading session, judges each gap by the missing
   copy's sequence and time, and its tail check answers yes while such a copy stands above the
-  session's progress through the predecessor.
+  session's progress through the predecessor. A gap waiting at a marker waits for the next copy of
+  its own mailbox.
 time: 2026-12-23T09:15:00Z
 custom:
     Issue: INFRA-8632
