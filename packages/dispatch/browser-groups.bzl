@@ -150,7 +150,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/code-line-replace.e2e.ts",
             "e2e/inbox-cli.e2e.ts",
             "e2e/references.e2e.ts",
-            "e2e/whole-text-input.e2e.ts",
         ],
     },
     {
@@ -347,9 +346,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/asked-of-cli.e2e.ts",
-            "e2e/scroll-box-names.e2e.ts",
-            "e2e/search-tiers.e2e.ts",
-            "e2e/selection-bar-place.e2e.ts",
         ],
     },
     {
@@ -625,9 +621,6 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/judged-grant.e2e.ts",
             "e2e/steps.e2e.ts",
-            "e2e/task-comment-drawing.e2e.ts",
-            "e2e/task-form.e2e.ts",
-            "e2e/tester-askback-remount-probe.e2e.ts",
         ],
     },
     {
@@ -683,6 +676,48 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/phone.e2e.ts",
             "e2e/refetch-budget.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/task-comment-drawing.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/task-form.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/tester-askback-remount-probe.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/whole-text-input.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/scroll-box-names.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/search-tiers.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/selection-bar-place.e2e.ts",
         ],
     },
 ]
