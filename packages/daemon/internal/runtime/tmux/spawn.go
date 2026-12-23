@@ -65,6 +65,8 @@ func windowKey(spec runtime.SpawnSpec) string {
 // spec's Env and as a secret's pointer. A controller pane is told controllerOwned in place of the
 // tree, the issue, the issue key it stamps and the workspace.
 var runtimeOwned = map[string]bool{
+	runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
+	runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true,
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
 	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
@@ -387,6 +389,7 @@ func (r *Runtime) paneStateDir() string {
 func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile) []string {
 	var pairs []string
 	add := func(name, value string) { pairs = append(pairs, "-e", name+"="+value) }
+	runtime.SessionVariables(spec.Session, add)
 	controller := spec.Role == claim.RoleController
 	if controller {
 		add("LEGION_CONTROLLER", "1")
@@ -645,6 +648,20 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
+	var workDir string
+	if spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != "" {
+		work, err := r.sessionWork.Resolve(ctx, &spec)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		workDir, err = r.workspaceDir(spec)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		if err := r.sessionWork.Compose(ctx, &spec, work, workDir); err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	}
 	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -660,9 +677,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	}
-	workDir, err := r.workspaceDir(spec)
-	if err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	if workDir == "" {
+		workDir, err = r.workspaceDir(spec)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
 	}
 	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {

@@ -149,7 +149,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	} else if err := validateClaimShape(spec, refuse); err != nil {
 		return err
 	}
-	if len(spec.Prompt.RolePromptPaths) == 0 {
+	if len(spec.Prompt.RolePromptPaths) == 0 && spec.Session.Mode != "a2" && spec.Session.RuntimeHandle == "" {
 		return refuse("no role prompt")
 	}
 	for _, instruction := range spec.Prompt.VariantInstructions {

@@ -1156,6 +1156,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.DispatchTokenFile != nil {
 		cfg.DispatchTokenFile = underConfig(*file.DispatchTokenFile, configDir)
 	}
+	if file.DispatchRuntimeTokenFile != nil {
+		cfg.DispatchRuntimeTokenFile = underConfig(*file.DispatchRuntimeTokenFile, configDir)
+	}
 	workflowConfigured := file.DispatchURL != nil || file.DispatchTokenFile != nil || file.Projects != nil || file.GitHubApps != nil
 	if workflowConfigured && file.Projects == nil {
 		return errors.New("projects must declare at least one project")

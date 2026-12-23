@@ -161,6 +161,8 @@ func newPaneIdentity(spec runtime.SpawnSpec, byID string) (paneIdentity, error) 
 	}
 	identity := paneIdentity{key: key, registration: paneRegistration{Thumbprint: thumbprint, Generation: int64(spec.Generation)}}
 	switch {
+	case spec.ResumeSessionFile == "" && spec.Session.SessionID != "":
+		identity.registration.Session, identity.fresh = spec.Session.SessionID, true
 	case spec.ResumeSessionFile == "":
 		id, err := uuid.NewV7()
 		if err != nil {

@@ -65,7 +65,8 @@ type Options struct {
 	Project string
 	// StateDir is the daemon's state directory: the secrets, the claims' gh bundles and the
 	// workspaces live under it.
-	StateDir string
+	StateDir    string
+	SessionWork runtime.SessionWork
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
 	StreamAddress string
@@ -229,6 +230,7 @@ type Options struct {
 type Runtime struct {
 	socket           string
 	stateDir         string
+	sessionWork      runtime.SessionWork
 	streamAddress    string
 	daemonURL        string
 	envoyURL         string
@@ -455,6 +457,7 @@ func New(opts Options) (*Runtime, error) {
 	r := &Runtime{
 		socket:                  "legion-" + opts.Project,
 		stateDir:                opts.StateDir,
+		sessionWork:             opts.SessionWork,
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,

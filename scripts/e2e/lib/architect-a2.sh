@@ -6,7 +6,7 @@ architect_a2_instructions() {
 
 Work only on the test issue and the branch Legion or your brief names. Make only the change the issue specifies.
 
-For the implementer's checkout, use the issue's branch as `ref`, and `legion/<issue-key>.overlay` as `base`. The fixture puts its role overlay only on that separate base. The implementer still opens its pull request against `main`.
+Architect: before you request the implementer, fetch the fixture base into the shared clone with `git fetch --no-tags origin refs/heads/legion/<issue-key>.overlay:refs/remotes/origin/legion/<issue-key>.overlay`. Use the issue's branch as `ref` and `legion/<issue-key>.overlay` as `base`. The implementer opens its pull request against `main`; the separate base only supplies role instructions.
 Architect: use task ID `build`. It has one planned step, the implementer. The implementer may begin once you request the session, but its brief must tell it to wait to report until `$LEGION_E2E_RUN/architect-a2-implementer-release` exists. Include `e1-implementer-handle-proof` in the brief so the driver can identify the handle on the session transcript. Open the PR through the implementer, not from your pane. Once its report passes, bind the pull request. Request one retro and one merger. Pass the pull request to the merger and give it the exact head and base. Set the merger brief to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the after-merge result.
 
 The driver releases the check after observing your verified close refused twice: once with the bound PR open (before requesting the merger), and once after Dispatch records the merge while the check is still pending. After each attempt, if the check is still pending, declare a wait for new owed items. Complete every opened owed item and close only when Dispatch says the basis holds.
@@ -48,6 +48,7 @@ architect_a2_setup() {
     -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' -X PUT --data "$request" \
     "$dispatch_base/api/v2/repositories/$repo/protected-bases")
   [[ $status == 2* ]] || fail "could not set main as the protected base (HTTP $status, protected-bases.json)"
+  bun "$root/scripts/e2e/lib/architect-a2-credentials.ts" "$work" "$project"
 }
 
 architect_a2_overlay() {
@@ -145,6 +146,13 @@ EOF
   runner watch --until-role architect --timeout 600 >/dev/null
   until_true 600 "the architect to open one implementer handle" architect_a2_open_handle
   handle=$(<"$run_dir/implementer-handle")
+  write_legion_config "$work/legion-daemon-identity.yaml" "$work/architect-a2-daemon-credential"
+  if "$kit/legion" runtime resolve --config "$work/legion-daemon-identity.yaml" --handle "$handle" \
+      >"$run_dir/runtime-daemon-identity.txt" 2>&1; then
+    fail "Dispatch let the daemon identity resolve a runtime handle"
+  fi
+  grep -Fq 'Dispatch returned HTTP 403' "$run_dir/runtime-daemon-identity.txt" ||
+    fail "the daemon identity control failed before Dispatch refused the handle"
   "$kit/legion" runtime resolve --config "$work/legion.yaml" --handle "$handle" >"$run_dir/runtime-resolve.txt"
   grep -Fq e1-implementer-handle-proof "$run_dir/runtime-resolve.txt" || fail "resolved prompt lost the implementer brief"
   grep -Fq "$repo" "$run_dir/runtime-resolve.txt" || fail "resolved handle lost its checkout repository"

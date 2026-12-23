@@ -490,13 +490,17 @@ write_role_apps() {
 }
 
 write_legion_config() {
+  local out=${1:-"$work/legion.yaml"} runtime_token_file=${2:-}
+  if [ -z "$runtime_token_file" ] && [ "$scenario" = architect-a2 ]; then
+    runtime_token_file=$work/architect-a2-runtime-credential
+  fi
   local -a pane_env=()
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
-    scratch_legion_config
+    scratch_legion_config "$runtime_token_file"
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
-  } >"$work/legion.yaml"
+  } >"$out"
 }
 
 start_daemon() {

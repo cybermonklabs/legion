@@ -30,8 +30,10 @@ var repositoryRoleModes = map[string]RepositoryRoleMode{"overlay": Overlay, "rep
 // RepositoryRole is a repository's role file as a launch composes it: its mode, and its text
 // without its front matter, "" for no file.
 type RepositoryRole struct {
-	Mode RepositoryRoleMode
-	Text string
+	Mode  RepositoryRoleMode
+	Text  string
+	Type  string
+	Model string
 }
 
 // frontMatterFence is the line that opens a file's YAML front matter, on its first line, and the
@@ -43,7 +45,7 @@ const frontMatterFence = "---"
 // role's, in Overlay. Front matter is the YAML mapping between that line and the next line of
 // `---`, and the text after it is the role's, with the blank lines it opens with dropped: the
 // model reads no front matter. The mapping's `mode` is overlay or replace, and a mapping that names
-// no mode is Overlay; its other keys say nothing to Legion. A `mode` of any other value, front
+// no mode is Overlay; `type` and `model` name the role's launch defaults. A `mode` of any other value, front
 // matter that no line closes, and front matter that is no YAML mapping are each refused, naming
 // what is wrong, so that no launch reads a file as other than its writer meant.
 func ParseRepositoryRole(file string) (RepositoryRole, error) {
@@ -59,6 +61,18 @@ func ParseRepositoryRole(file string) (RepositoryRole, error) {
 		return RepositoryRole{}, fmt.Errorf("its front matter is no YAML mapping: %w", err)
 	}
 	role := RepositoryRole{Text: strings.TrimLeft(*body, "\r\n")}
+	for _, field := range [...]struct {
+		name string
+		dest *string
+	}{{"type", &role.Type}, {"model", &role.Model}} {
+		if raw, found := fields[field.name]; found {
+			word, ok := raw.(string)
+			if !ok || strings.TrimSpace(word) == "" {
+				return RepositoryRole{}, fmt.Errorf("its front matter's %s must be a nonempty string", field.name)
+			}
+			*field.dest = word
+		}
+	}
 	named, held := fields["mode"]
 	if !held {
 		return role, nil

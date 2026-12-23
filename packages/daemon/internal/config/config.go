@@ -267,8 +267,9 @@ type Config struct {
 
 	// Stage 3's workflow dependencies. DispatchTokenFile remains a pointer here: boot reads the
 	// bearer only after every local configuration refusal has passed.
-	DispatchURL       string
-	DispatchTokenFile string
+	DispatchURL              string
+	DispatchTokenFile        string
+	DispatchRuntimeTokenFile string
 	// DispatchTokenBroker is `dispatch_token_broker`: the daemon's Dispatch credential is its own
 	// machine identity, traded at the secrets broker, and never the bearer DispatchTokenFile names.
 	// Under `runtime: kubernetes` DispatchTokenFile is "" whenever this is true, and the setting
@@ -615,6 +616,7 @@ type fileConfig struct {
 	NatsDaemonServiceTokenFile *string
 	DispatchURL                *string
 	DispatchTokenFile          *string
+	DispatchRuntimeTokenFile   *string
 	// DispatchTokenBroker is `dispatch_token_broker`, nil when the file leaves it out, and
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool
