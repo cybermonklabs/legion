@@ -1,7 +1,10 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { DISPATCH_TIMING_ID_HEADER } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_TIMING_HEADER,
+  DISPATCH_TIMING_ID_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { act } from "@testing-library/react";
 import { createElement, Fragment } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -18,6 +21,7 @@ import { AskCompletionCard } from "../features/ask-body/AskCompletionCard";
 import { moveTheBox } from "../features/doc/readers-place";
 import { MarkdownBody } from "../features/refs/MarkdownBody";
 import * as markdownEngine from "../features/refs/markdown-engine";
+import { buildIssuePath } from "../features/refs/page-routes";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
 import { BrowserDraws, type Draw } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
@@ -132,6 +136,236 @@ test("the RUM callback drops errors whole and strips credentials, queries and fr
     url: "wss://example.test/ws",
   });
   expect(scrubRumEvent({ type: "error" } as RumEvent, 0, resourceContext(0))).toBeFalse();
+});
+
+test.each([
+  "previous answer in the form",
+  "completion present before the request",
+  "wrong ask in the response",
+  "wrong ask in the DOM",
+  "different timestamp for the same ask",
+  "matching completion outside Conversation",
+  "new completion after editing an answer",
+])("a named answer joins only the fresh completion (%s)", async (other) => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOnTimingMarks();
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  const originalURL = location.href;
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const conversation = document.createElement("section");
+  conversation.id = "issue-conversation-panel";
+  const margin = document.createElement("aside");
+  main.append(conversation, margin);
+  document.body.append(main);
+  const id = "00000000-0000-4000-8000-000000000021";
+  const otherId = "00000000-0000-4000-8000-000000000022";
+  const at = "2026-09-10T00:01:00Z";
+  const form = document.createElement("form");
+  form.dataset.askAnswerForm = id;
+  if (other === "previous answer in the form") form.dataset.askAnswerAt = at;
+  if (other === "new completion after editing an answer") {
+    form.dataset.askAnswerAt = "2026-09-10T00:00:00Z";
+  }
+  const button = document.createElement("button");
+  form.append(button);
+  conversation.append(form);
+  const result = document.createElement("p");
+  result.dataset.askAnswerAt =
+    other === "different timestamp for the same ask" ? "2026-09-10T00:01:00.000Z" : at;
+  result.dataset.askAnswerResult = other === "wrong ask in the DOM" ? otherId : id;
+  result.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+  const baseline = other === "completion present before the request" ? result.cloneNode() : null;
+  if (baseline !== null) conversation.append(baseline);
+  const issueKey = "EXAMPLE-1";
+  const path = buildIssuePath({ key: issueKey, kind: "conversation" });
+  const answer = Promise.withResolvers<Response>();
+  const client = createApiClient((_path, init) => {
+    expect(new Headers(init?.headers).get(DISPATCH_TIMING_HEADER)).toBe("1");
+    return answer.promise;
+  });
+  try {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+    registerNamedWrite(
+      "answer",
+      beginNamedPress(
+        "dispatch.issue.answer",
+        { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
+        issueKey
+      )
+    );
+    const pending = client.answerAsk(
+      id,
+      { expected_edited_at: null, selected: [], text: "Fixture" },
+      { key: "answer" }
+    );
+    if (baseline !== null) conversation.removeChild(baseline);
+    const host = other === "matching completion outside Conversation" ? margin : conversation;
+    host.append(result);
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    answer.resolve(
+      Response.json(
+        {
+          answer: { at },
+          id: other === "wrong ask in the response" ? otherId : id,
+          state: "answered",
+        },
+        { headers: { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" } }
+      )
+    );
+    await pending;
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    if (other === "new completion after editing an answer") {
+      expect(mark).toHaveBeenCalledTimes(1);
+      expect(mark).toHaveBeenCalledWith(
+        "dispatch.issue.answer",
+        expect.objectContaining({ request_id: "6b8adbc8-9422-4055-9250-4d858c646d17" })
+      );
+    } else {
+      expect(mark).not.toHaveBeenCalled();
+    }
+  } finally {
+    identifyBrowserUser(undefined);
+    main.remove();
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
+const commentCases = (
+  [
+    ["issue page", "", "main"],
+    ["artifact margin", "/artifacts/notes-md", "desktop"],
+    ["Spec margin", "/spec", "desktop"],
+    ["phone Review sheet", "/artifacts/notes-md", "review"],
+    ["phone Thread dialog", "/artifacts/notes-md", "thread"],
+  ] as const
+).flatMap(
+  ([surface, suffix, place]) =>
+    [
+      [surface, "response-first", suffix, place],
+      [surface, "live-first", suffix, place],
+    ] as const
+);
+
+test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suffix, place) => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOnTimingMarks();
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  const originalURL = location.href;
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const margin = document.createElement("aside");
+  margin.dataset.marginSheet = "";
+  margin.style.position = "fixed";
+  margin.style.overflowY = "auto";
+  const phone = place === "review" || place === "thread";
+  margin.getBoundingClientRect = () => new DOMRect(0, phone ? 200 : 0, 100, 100);
+  document.body.append(main, margin);
+  const dialog = document.createElement("section");
+  dialog.setAttribute("role", "dialog");
+  dialog.style.position = "fixed";
+  const scroller = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  scroller.getBoundingClientRect = () => new DOMRect(0, 50, 100, 100);
+  if (place === "thread") {
+    dialog.append(scroller);
+    margin.append(dialog);
+  }
+  const surface = place === "thread" ? scroller : place === "main" ? main : margin;
+  const top = place === "review" ? 225 : 75;
+  const button = document.createElement("button");
+  surface.append(button);
+  const draw = (id: string, at = top) => {
+    const row = document.createElement("p");
+    row.dataset.issueCommentResult = id;
+    row.getBoundingClientRect = () => new DOMRect(0, at, 20, 20);
+    surface.append(row);
+    return row;
+  };
+  const frames = async () => {
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+  };
+  const issueKey = "EXAMPLE-1";
+  const path = `/issues/${issueKey}${suffix}`;
+  const id = "00000000-0000-4000-8000-000000000021";
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  try {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+    registerNamedWrite(
+      "comment",
+      beginNamedPress(
+        "dispatch.issue.comment",
+        { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
+        issueKey
+      )
+    );
+    const answer = Promise.withResolvers<Response>();
+    const pending = createApiClient(() => answer.promise).createComment(
+      issueKey,
+      { body: "Fixture" },
+      { key: "comment" }
+    );
+    const response = Response.json(
+      { id },
+      { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 }
+    );
+    const liveFirst = order === "live-first";
+    if (!liveFirst) {
+      answer.resolve(response);
+      await pending;
+    }
+    draw("00000000-0000-4000-8000-000000000022");
+    await frames();
+    expect(mark).not.toHaveBeenCalled();
+    if (phone) {
+      const clipped = draw(id, 175);
+      await frames();
+      expect(mark).not.toHaveBeenCalled();
+      clipped.remove();
+    }
+    draw(id);
+    await frames();
+    if (liveFirst) {
+      expect(mark).not.toHaveBeenCalled();
+      answer.resolve(response);
+      await pending;
+      await frames();
+    }
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith(
+      "dispatch.issue.comment",
+      expect.objectContaining({
+        render_source: "frame_bound",
+        request_id: timingId,
+        request_route: "/api/v1/issues/{key}/comments",
+      })
+    );
+  } finally {
+    identifyBrowserUser(undefined);
+    main.remove();
+    margin.remove();
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
 });
 
 test.each([
