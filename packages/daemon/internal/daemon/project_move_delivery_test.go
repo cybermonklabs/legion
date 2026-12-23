@@ -37,7 +37,9 @@ func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
 	key := idleRigKey(m.silent.key, string(m.silent.role))
 	idleRigEventually(t, "the outbox holding the start the claim behind its entry is owed", func() bool {
 		starts, _ := rd.starts.seen()
-		return len(starts[key]) > 0
+		rows := m.rig.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)
+		return len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
+			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
 	})
 }
 
@@ -127,8 +129,8 @@ func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
 	session := r.api.claim(token).Session
 	listener := notify.New(r.listener.url, "")
 	idleRigEventually(t, "the clean pod's restarted session to take its role", func() bool {
-		holder, _, err := listener.RoleHolder(t.Context(), string(token))
-		return err == nil && holder != "" && holder == session
+		holder, state, err := listener.RoleHolder(t.Context(), string(token))
+		return err == nil && holder != "" && holder == session && state == notify.StateLive
 	})
 }
 
@@ -171,6 +173,12 @@ func (m *projectMove) checkRoleMessage(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
 	role := string(m.clean.role)
+	token := r.token(m.clean)
+	m.awaitMovedRole(t, token)
+	// The held-row assertion ran before the listener had a holder. Now this
+	// stand-in's session has its role, so elapse its first-turn wait as for the notice.
+	m.noticeReady.Store(&token)
+	defer m.noticeReady.Store(nil)
 	// The session holds its role now; make its delayed row eligible for the normal sweep.
 	idleRigEventually(t, "the role message's row leaving the outbox", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindRoleMessage, "body", moveRoleMessageBody)

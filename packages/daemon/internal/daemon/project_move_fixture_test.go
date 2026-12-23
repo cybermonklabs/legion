@@ -77,6 +77,7 @@ type projectMove struct {
 
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
+	t.Setenv("LEGION_TEST_MOVE_FAST_POLL", "1")
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
 	var noticeReady atomic.Pointer[claim.Token]

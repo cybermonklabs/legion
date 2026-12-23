@@ -587,8 +587,11 @@ filegroup(
 # keep
 go_binary(
     name = "legion_test_nonetwork",
+    testonly = True,
+    srcs = ["move_fixture.go"],
     basename = "legion",
     embed = [":legion_lib"],
+    gotags = ["legion_move_fixture"],
     race = "off",
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",

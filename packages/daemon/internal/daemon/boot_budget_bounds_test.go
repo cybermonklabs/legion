@@ -493,9 +493,10 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 // of its own on each call. The second call meets that budget's deadline, the boot fails, and the
 // subtest fails with run's error, a deadline that names the second call (`put claim <token>: …`
 // for a restore write); a call with no bound of its own fails its report.
-//
-//nolint:paralleltest // each subtest holds each of its calls to end inside its own bound, with seconds to spare (18 s of 28 s, 3 s of 5 s), margins of real time that the load of the package's parallel tests could take. Its subtests run beside each other while it holds those tests back: each boots a daemon of its own, on a database, a port and a state directory of its own, and spends most of its time in the holds.
 func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
+	// Each subtest owns its runtime, database, port, and locks. The holds
+	// exercise the real deadlines without holding unrelated tests back.
+	t.Parallel()
 	t.Run("two suspensions", func(t *testing.T) {
 		t.Parallel()
 		hold := bootTimeout * 3 / 5

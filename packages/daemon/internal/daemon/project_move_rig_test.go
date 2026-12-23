@@ -107,7 +107,7 @@ func compileLegion(binary string) (time.Duration, error) {
 	}
 	module := filepath.Join(pkg, "..", "..")
 	started := time.Now()
-	build := exec.Command("go", "build", "-ldflags", leakguardtest.NoNetworkLinked, "-o", binary, "./cmd/legion")
+	build := exec.Command("go", "build", "-tags=legion_move_fixture", "-ldflags", leakguardtest.NoNetworkLinked, "-o", binary, "./cmd/legion")
 	build.Dir = module
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")

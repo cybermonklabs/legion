@@ -446,6 +446,12 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}
+			// The old daemon held the phase's start for its retry interval. Make
+			// that one existing row due while no daemon is running; the next
+			// boot must still recognize and use it instead of writing another.
+			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
+			}
 			// The pod no role process started in is gone, so the rig holds its role back no
 			// longer: the boot's start of its claim runs its first role process.
 			r.letStart(m.unstarted)
