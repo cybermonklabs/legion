@@ -1977,10 +1977,18 @@ def r12_16_uncommittedGrant (mutant : Rules) : Prop :=
   ExactControl mutant admission false
     (fun r _ n (w : Admission.Reservation × SessionId) =>
       w.1 ∈ (fleet (r.state n)).occupied ∧ w.1.route = .needsGrant ∧
-      (fleet (r.state n)).grantReplies w.1.id = none)
+      (fleet (r.state n)).grants w.1.id = some w.1 ∧ (fleet (r.state n)).grantReplies w.1.id = none ∧
+      (world (r.state n)).daemon.attempts w.2 = none ∧
+      (timed (r.state n)).starts w.2 = none ∧ (timed (r.state n)).sent w.2 = none)
     (fun r _ n w => ∃ m ≥ n, FirstArchitectTurn r m (w.1.key, w.2) ∧
       ∃ reply, (fleet (r.state m)).grantReplies w.1.id = some (.committed reply))
-    (fun r _ n w => FirstArchitectTurn r n (w.1.key, w.2))
+    (fun r _ n w => ∃ m > n, FirstArchitectTurn r m (w.1.key, w.2) ∧
+      w.1 ∈ (fleet (r.state m)).occupied ∧ r.event m = .acceptReady w.2 ∧
+      (∃ ticket, (timed (r.state m)).pending w.2 ticket ∧ ticket.key = w.1.key ∧
+        ticket.role = .architect) ∧
+      ∃ send arrival, n ≤ send ∧ send < arrival ∧ arrival < m ∧
+        StartSent r send w.2 w.1.key ∧ r.event arrival = .ingress (.ready w.2) ∧
+        ∀ k, send ≤ k → k ≤ m → (fleet (r.state k)).grantReplies w.1.id = none)
 def r12_16_stopRace (mutant : Rules) : Prop :=
   StaleGrantControl mutant admission (fun r x => ∃ stop, x.stopped = some stop ∧
     stop.stopped = r.key ∧ x.key r.key.issue ≠ r.key)
