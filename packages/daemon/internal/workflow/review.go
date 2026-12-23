@@ -1261,23 +1261,21 @@ func (e *Engine) personApprovalUnreadReason(row record.PhaseRow, pr record.PullR
 	}
 	ends := fmt.Sprintf("only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round", pr.HeadSHA)
 	if e.cfg.CommentReviews {
-		ends = verdictEnds(pr.HeadSHA)
+		ends = commentReviewDecider
 	}
 	return fmt.Sprintf("a person approved head %s on pull request %s, and the reviewer completed its round at %s, so it has not read the approved code: %s",
 		row.Decision.Head, prName(pr.Repo, pr.Number), completedAt, ends)
 }
 
-func verdictEnds(head string) string {
-	return fmt.Sprintf("only the reviewer's verdict at its completion at %s or a REQUEST_CHANGES ends the round", head)
-}
+const commentReviewDecider = "only an account with write access to the repository can decide the round on GitHub"
 
 const commentReviewsDecideNothing = "under review_on_github comment no review of the review App decides a round"
 
 func (e *Engine) undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 	var reason string
 	if e.cfg.CommentReviews {
-		reason = fmt.Sprintf("the reviewer completed its round on pull request %s with no verdict that decides it: %s, so only the reviewer's verdict approve or changes at its completion at head %s, or an APPROVE of that head or a REQUEST_CHANGES from an account with write access to the repository, ends the round",
-			prName(pr.Repo, pr.Number), commentReviewsDecideNothing, pr.HeadSHA)
+		reason = fmt.Sprintf("the reviewer completed its round on pull request %s with no review that decides it: %s, so %s. A deciding review must be an approval of head %s or a request for changes",
+			prName(pr.Repo, pr.Number), commentReviewsDecideNothing, commentReviewDecider, pr.HeadSHA)
 	} else {
 		reason = fmt.Sprintf("the reviewer completed its round on pull request %s with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own submit_review, which the daemon posts as the review App at the head its record holds (a review-App review the daemon did not submit for the reviewer's claim, or one it posted at a head the pull request has left, decides nothing), and a COMMENT decides nothing",
 			prName(pr.Repo, pr.Number), pr.HeadSHA)

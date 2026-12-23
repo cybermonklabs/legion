@@ -66,7 +66,7 @@ func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	}
 }
 
-func TestARoundStuckUnderCommentReviewsNamesTheVerdict(t *testing.T) {
+func TestARoundStuckUnderCommentReviewsNamesTheDecidingReview(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -74,9 +74,10 @@ func TestARoundStuckUnderCommentReviewsNamesTheVerdict(t *testing.T) {
 		cause stuckCause
 		names string
 	}{
-		{"no decision", ReviewDecision{}, stuckUndecided, commentReviewsDecideNothing},
+		{"no decision", ReviewDecision{}, stuckUndecided,
+			"only an account with write access to the repository can decide the round on GitHub. A deciding review must be an approval of head h2 or a request for changes"},
 		{"a person's approval of the head the reviewer did not complete at", ReviewDecision{State: DecisionApproved, Head: "h2", Person: true},
-			stuckApprovedOtherCode, verdictEnds("h2")},
+			stuckApprovedOtherCode, "only an account with write access to the repository can decide the round on GitHub"},
 	} {
 		for _, comment := range []bool{true, false} {
 			pr := PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "h2", CommentReviews: comment}
@@ -84,8 +85,14 @@ func TestARoundStuckUnderCommentReviewsNamesTheVerdict(t *testing.T) {
 			if r.outcome != roundStuck || r.cause != tc.cause {
 				t.Fatalf("%s, comment reviews %t: the round is %+v, want it stuck with cause %d", tc.name, comment, r, tc.cause)
 			}
-			if named := strings.Contains(r.reason, tc.names); named != comment {
-				t.Errorf("%s, comment reviews %t: the words name %q: %t, want %t: %q", tc.name, comment, tc.names, named, comment, r.reason)
+			if named := strings.HasSuffix(r.reason, tc.names); named != comment {
+				t.Errorf("%s, comment reviews %t: the words end with %q: %t, want %t: %q", tc.name, comment, tc.names, named, comment, r.reason)
+			}
+			if named, want := strings.Contains(r.reason, commentReviewsDecideNothing), comment && tc.cause == stuckUndecided; named != want {
+				t.Errorf("%s, comment reviews %t: the words say the review App cannot decide: %t, want %t: %q", tc.name, comment, named, want, r.reason)
+			}
+			if strings.Contains(r.reason, "reviewer's verdict") {
+				t.Errorf("%s, comment reviews %t: the words offer a handoff verdict: %q", tc.name, comment, r.reason)
 			}
 		}
 	}

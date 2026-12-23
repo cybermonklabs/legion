@@ -1647,12 +1647,11 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                 string
-		decision             record.ReviewDecision
-		verdictUnderComments bool
+		name     string
+		decision record.ReviewDecision
 	}{
 		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
-		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}, verdictUnderComments: true},
+		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
 	} {
 		for _, comment := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {
@@ -1666,8 +1665,12 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
 				}
-				if named, want := strings.Contains(r.reason, verdictEnds(headTwo)), comment && tc.verdictUnderComments; named != want {
-					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, want, r.reason)
+				want := comment && tc.decision.Person
+				if named := strings.HasSuffix(r.reason, "only an account with write access to the repository can decide the round on GitHub"); named != want {
+					t.Errorf("the stuck notice names a GitHub review by an account with write access: %t, want %t: %q", named, want, r.reason)
+				}
+				if strings.Contains(r.reason, "reviewer's verdict") {
+					t.Errorf("the stuck notice offers a handoff verdict: %q", r.reason)
 				}
 			})
 		}
