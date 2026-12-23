@@ -209,6 +209,17 @@ exports_files(
 )
 
 # keep
+harness_test(
+    name = "forced_order_test",
+    size = "small",
+    src = "forced-order.test.sh",
+    data = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ],
+)
+
+# keep
 exports_files(
     [
         "fixtures/pg-url.json",

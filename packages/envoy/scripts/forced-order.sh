@@ -145,11 +145,12 @@ else
 fi
 
 cd "$module"
+workfile=""
 if [ -n "$preparing" ]; then
   work="$prepare"
 else
   work="$(mktemp -d)"
-  trap 'if [ -n "${workfile:-}" ]; then rm -f -- "$workfile" "$workfile.sum"; fi; rm -rf -- "$work"' EXIT
+  trap 'if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi; rm -rf -- "$work"' EXIT
 fi
 prepare_resolve "$work"
 [ -z "$preparing" ] || [ -n "$in_workspace" ] ||

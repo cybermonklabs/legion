@@ -182,6 +182,7 @@ usage() {
 module="$(cd "$(dirname "$0")/.." && pwd)"
 server=""
 out=""
+output=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
