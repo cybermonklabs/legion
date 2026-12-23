@@ -28,6 +28,7 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 }
 
 func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -135,6 +136,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 }
 
 func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -206,6 +208,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 }
 
 func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

@@ -13,6 +13,7 @@ import (
 )
 
 func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const root, merging, child = "LEGION-700", "LEGION-701", "LEGION-702"
 	st := migratedStore(t)
@@ -45,6 +46,7 @@ func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 }
 
 func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-710", "LEGION-711"
 	parentKey := parent
 	for _, tc := range []struct {
@@ -86,6 +88,7 @@ func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
 }
 
 func TestARetroHeldParentDoesNotWaitOnAChildInVerifying(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-720", "LEGION-721"
 	parentKey := parent
 	for _, tc := range []struct {
