@@ -322,8 +322,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	}
 	signedIn, decided := *status.LastSignInAt, *status.LastDecisionAt
 
-	// A second process on the same database, with nobody signed in to it: it answers the facts
-	// the first one wrote, since neither pod holds them.
 	second := f.start(t, databaseURL, public.URL, f.signInEnv()...)
 	public.route(t, second)
 	status, body = fetchSignInStatus(t, base)
@@ -332,7 +330,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 		t.Fatalf("the second process answers %s, want ada's sign-in at %s and her decision at %s", body, signedIn, decided)
 	}
 
-	// And after a restart: both processes gone, a third started on the same database.
 	for _, process := range []*brokerProcess{first, second} {
 		process.Terminate(t)
 		if err := process.AwaitExit(t); err != nil {
@@ -374,8 +371,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 
 	adaBrowser := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	adaBrowser.SignIn(t, record, ciphertest.Person(ada))
-	// The form ada's page offered while her session was live, and the cookie that signed it: A2
-	// asks what they decide once the operator has ended her sessions, which is nothing.
 	form := ciphertest.DecisionForm(t, adaBrowser.Page(t, record).Body, record)
 	if form == nil {
 		t.Fatalf("ada's page for %s offers no decision", record)
@@ -394,7 +389,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 		t.Fatalf("the subcommand bound a listener: %s", out)
 	}
 
-	// Ada's cookie signs nobody in now and decides nothing; carol's still signs her in.
 	requireSignInRedirect(t, f.issuer, adaBrowser.Get(t, "/approve/"+record), "ada's page after her sessions were ended")
 	replay := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	res := replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, adaCookie)
@@ -404,7 +398,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	requirePending(pods, pod, reply.RequestID, "the ended session's POST")
 	carolBrowser.Page(t, record)
 
-	// A second run finds nothing left to end, and a login with no session is no failure.
 	if out := runBrokerCommand(t, f.binary, databaseURL, public.URL, 0, endSessionsCommand, ada); !strings.Contains(out, "ended 0 sessions of "+ada) {
 		t.Fatalf("a second run printed %q, want 0 sessions", out)
 	}
