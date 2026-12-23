@@ -1564,6 +1564,7 @@ func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (mo
 	if tree == nil {
 		return model.BlockPath{}, fmt.Errorf("%w: block %q", pmdoc.ErrTargetNotFound, blockID)
 	}
+	s.renderPaths.blockPathWalks.Add(1)
 	path, err := pmdoc.BlockPathOf(tree, blockID)
 	if err != nil {
 		return model.BlockPath{}, err

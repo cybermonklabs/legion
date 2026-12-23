@@ -1,7 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-
-BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
 
 go_library(
     name = "docs",
@@ -544,7 +541,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS + BLOCK_PATH),
+        anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -611,7 +608,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -626,36 +622,6 @@ go_test(
         "@com_github_reearth_ygo//provider/websocket",
         "@com_github_reearth_ygo//sync",
     ],
-)
-
-# keep
-go_test_part(
-    name = "docs_block_path_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(BLOCK_PATH),
-    ],
-    data = [
-        ":block_path_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/dispatch/pmdoc:go_files",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    ],
-    race = "on",
-    race_memory_limit_kb = 8388608,
-    tags = ["resources:memory:2300"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "block_path_go_srcs",
-    testonly = True,
-    deps = [":docs_test"],
 )
 
 # keep

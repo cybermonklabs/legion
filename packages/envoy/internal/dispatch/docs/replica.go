@@ -112,6 +112,7 @@ type renderPathCounts struct {
 	beforeRendered     atomic.Uint64
 	residentReadBuilds atomic.Uint64
 	residentReadJoins  atomic.Uint64
+	blockPathWalks     atomic.Uint64
 }
 
 const maxTouchedBlocks = 64

@@ -643,6 +643,10 @@ func (s *Service) ResidentReadBuildsForTest() int64 {
 	return int64(s.renderPaths.residentReadBuilds.Load())
 }
 
+func (s *Service) BlockPathWalksForTest() int64 {
+	return int64(s.renderPaths.blockPathWalks.Load())
+}
+
 // OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
 // still under the document's write lock, with the note's JSON (commitNote.MarshalJSON). While a
 // hook is set every note of every room is also recorded for CommitNotesForTest, a room's list
