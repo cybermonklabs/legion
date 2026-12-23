@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,9 +72,6 @@ func repoOf(t *testing.T, dir string) *gitx.Repo {
 	return r
 }
 
-// The clean carry's commit is a merge whose first parent is H and second U, so pushing it is a
-// fast-forward of the branch; with no map in B..U the same command makes an ordinary merge. Where
-// H is an ancestor of U it is still that merge, never a commit whose one parent is U.
 func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 	testrepo.Isolate(t)
 	for _, withMove := range []bool{true, false} {
@@ -114,8 +113,6 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 		})
 	}
 
-	// The branch is at B and main has commits after it, so H is an ancestor of U: git commit
-	// would drop H from a merge's parents unless the merge state asks for both.
 	t.Run("H an ancestor of U", func(t *testing.T) {
 		for _, withMove := range []bool{true, false} {
 			name := "over a move"
@@ -152,8 +149,6 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 	})
 }
 
-// A stacked child carries onto its parent's carried head P', with B = merge-base(P_old, C), after
-// the parent carried onto main.
 func TestLocalCarryStackedParentFirst(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, baseFiles())
@@ -193,9 +188,6 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 		t.Fatalf("the child's new file is not at %s/child.go", newDir)
 	}
 
-	// main moves lib/a to lib/b, then lib/b to lib/c, the second map's ID the earlier one. The
-	// parent's carry merge brings both maps at once, and the child, which adds a caller of
-	// lib/a, carries over it with the maps in main's order.
 	t.Run("two dependent maps that one carry merge brings", func(t *testing.T) {
 		dir := testrepo.Init(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", "lib/a/x.go": "package a\n\n// X is a value.\nconst X = 1\n"})
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -229,9 +221,6 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 	})
 }
 
-// After the parent squash-merged into main and main edited the parent's lines, the child carries
-// onto main over --base <the parent's last head it holds>; over merge-base(main, C) it would
-// re-merge the parent's commits against their squash and conflict.
 func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, baseFiles())
@@ -271,8 +260,6 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	}
 }
 
-// A --base that holds every commit of the branch's own first-parent history would merge nothing of
-// the branch: refused before anything is written, so the branch's work is never dropped.
 func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, baseFiles())
@@ -293,9 +280,6 @@ func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
 	}
 }
 
-// apply makes a move's moved files from its map, and takes main forward as the merge of main into
-// the move: each head passes the move's own map test as TestRegistryMoves runs it (check.Head),
-// which reads the map from the head, so a head that lost the move's registry directory fails.
 func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -399,8 +383,6 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	}
 }
 
-// An unrelated history is not a map mismatch: apply keeps the history refusal and leaves the
-// branch exactly as it was, rather than advising an unrelated map cleanup.
 func TestApplyKeepsTheHistoryRefusalBeforeWriting(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -513,8 +495,6 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 	})
 }
 
-// A command line the program does not take is refused like any other refusal: exit 1, with a
-// Next line, never exit 2, which means conflicts left.
 func TestUsageIsARefusal(t *testing.T) {
 	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}, {"specifiers", "HEAD", "main"}, {"specifiers", "--", "../outside"}} {
 		out := legionCarry(args...)
@@ -524,21 +504,62 @@ func TestUsageIsARefusal(t *testing.T) {
 	}
 }
 
-// A SIGTERM ends the command through its deferred calls: legion-carry specifiers, built and
-// started on a tree of 2,000 importers, gets the signal once the bridge's temporary directory is
-// there, so while the pass works; it removes that directory and exits non-zero on its own.
-func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
-	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
-	files := map[string]string{"lib/lib.ts": "export const x = 1;\n"}
-	for i := range 2000 {
-		files[fmt.Sprintf("app/m%04d.ts", i)] = "import { x } from \"../lib/lib\";\nexport const y = x;\n"
+const signalBridgeAddr = "LEGION_TEST_SIGNAL_BRIDGE_READY"
+
+func TestSignalBridgeHelper(t *testing.T) {
+	addr := os.Getenv(signalBridgeAddr)
+	if addr == "" {
+		return
 	}
-	dir := testrepo.Init(t, files)
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
+	testrepo.Isolate(t)
+	dir := testrepo.Init(t, map[string]string{
+		"lib/lib.ts": "export const x = 1;\n",
+		"app/a.ts":   "import { x } from '../lib/lib';\nexport const y = x;\n",
+	})
 	bin := testrepo.LegionCarry(t, ".")
 
 	tmp := t.TempDir()
-	cmd := exec.Command(bin, "specifiers", "-C", dir)
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = install ]; then
+	mkdir -p node_modules/typescript/lib && : > node_modules/typescript/lib/typescript.js
+	exit $?
+fi
+exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
+`
+	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(signalBridgeAddr, listener.Addr().String())
+	t.Setenv("LEGION_TEST_SIGNAL_BINARY", exe)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "specifiers", "-C", dir)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
 	var stderr bytes.Buffer
@@ -548,12 +569,16 @@ func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	for len(bridgeDirs(t, tmp)) == 0 {
-		select {
-		case err := <-ended:
-			t.Fatalf("legion-carry specifiers ended (%v) before the bridge's temporary directory was in %s:\n%s", err, tmp, stderr.String())
-		case <-time.After(time.Millisecond):
-		}
+	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("legion-carry did not send work to its bridge: %v", err)
+	}
+	defer conn.Close()
+	if len(bridgeDirs(t, tmp)) == 0 {
+		t.Fatal("the bridge acknowledged a parse without a temporary directory")
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -567,7 +592,6 @@ func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
 	}
 }
 
-// bridgeDirs are the names of the entries of dir that a bridge's temporary directory has.
 func bridgeDirs(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -583,8 +607,6 @@ func bridgeDirs(t *testing.T, dir string) []string {
 	return names
 }
 
-// A shallow clone with a remote has no visible common history. Carry and apply must return the
-// same typed refusal.
 func TestCarryAndApplyAgreeOnIncompleteHistory(t *testing.T) {
 	testrepo.Isolate(t)
 	source := testrepo.Init(t, baseFiles())

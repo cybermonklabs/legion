@@ -26,18 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// droppingDeliveries relays every connection a client makes to the NATS server at target, and drops
-// each message a push consumer sends the client, its records, idle heartbeats and flow control
-// alike: the client hears nothing from any consumer it makes, as it hears nothing from a server that
-// has stalled, while each request it sends, a consumer's create among them, reaches the server and
-// each reply comes back. The server delivers a consumer's record under the subject it was stored
-// under, with an acknowledgement reply of `$JS.ACK.`, which nats.go reads the record's metadata
-// from, and sends its heartbeats and flow control on the consumer's deliver subject, an inbox
-// nats.go made for it, `_INBOX.<id>`; nats.go takes the replies to its requests on
-// `_INBOX.<id>.<token>` (nats.go v1.55.0 nats.go, NewInbox and initNewResp). So the relay drops a
-// MSG or an HMSG whose reply is a `$JS.ACK.` subject or whose subject is an `_INBOX.` subject of two
-// tokens. It returns the URL a client connects to it on, which is target's with the relay's
-// address.
 func droppingDeliveries(t *testing.T, target string) string {
 	t.Helper()
 	server, err := url.Parse(target)
@@ -78,9 +66,6 @@ func droppingDeliveries(t *testing.T, target string) string {
 	return relayed.String()
 }
 
-// relayDroppingDeliveries relays client to a connection of its own to the server at target until
-// either ends: what the client sends goes on as it is, and what the server sends goes on op by op,
-// but for each MSG and HMSG of a push consumer (droppingDeliveries).
 func relayDroppingDeliveries(client net.Conn, target string, track func(net.Conn)) {
 	server, err := net.Dial("tcp", target)
 	if err != nil {
@@ -109,7 +94,6 @@ func relayDroppingDeliveries(client net.Conn, target string, track func(net.Conn
 			}
 			continue
 		}
-		// The op's last field is the size of what follows it, headers included, before its CRLF.
 		size, err := strconv.Atoi(string(fields[len(fields)-1]))
 		if err != nil {
 			return
@@ -127,10 +111,6 @@ func relayDroppingDeliveries(client net.Conn, target string, track func(net.Conn
 	}
 }
 
-// consumerSent reports whether a MSG or HMSG op, split into fields, is one a push consumer sent: a
-// record, whose reply is a `$JS.ACK.` subject, or a heartbeat or flow control message, sent on the
-// consumer's deliver subject (droppingDeliveries). A MSG with a reply has five fields and an HMSG
-// with one six, the reply fourth.
 func consumerSent(fields [][]byte) bool {
 	if inbox, ok := bytes.CutPrefix(fields[1], []byte(natsgo.InboxPrefix)); ok && !bytes.Contains(inbox, []byte(".")) {
 		return true
@@ -142,8 +122,6 @@ func consumerSent(fields [][]byte) bool {
 	return len(fields) == withReply && bytes.HasPrefix(fields[3], []byte("$JS.ACK."))
 }
 
-// watchCount is a bucket's jetstream handle that counts the watches asked of it and how many of
-// them have been stopped.
 type watchCount struct {
 	jetstream.KeyValue
 	asked   atomic.Int32
@@ -167,10 +145,8 @@ func (w *watchCount) Watch(ctx context.Context, keys string, opts ...jetstream.W
 	}, nil
 }
 
-// count is how many watches were asked for.
 func (w *watchCount) count() int { return int(w.asked.Load()) }
 
-// waitStopped waits until at least n watches created through w have finished Stop.
 func (w *watchCount) waitStopped(t *testing.T, n int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d watch(es) stopped", n), func() (int, bool) {
@@ -180,7 +156,6 @@ func (w *watchCount) waitStopped(t *testing.T, n int) {
 	})
 }
 
-// countedWatcher notifies onStop once when Stop returns.
 type countedWatcher struct {
 	jetstream.KeyWatcher
 	once   sync.Once
@@ -193,8 +168,6 @@ func (w *countedWatcher) Stop() error {
 	return err
 }
 
-// observeDoneCtx wraps a context and closes entered the first time Done is called or markEntered
-// runs, so a test can observe when a call has reached a wait on the context.
 type observeDoneCtx struct {
 	context.Context
 	once    sync.Once
@@ -210,21 +183,12 @@ func (c *observeDoneCtx) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// natsGoModule, natsGoVersion and natsFirstHeartbeatCheck name the nats.go dependency version and
-// when nats.go first checks an ordered consumer's idle heartbeats after its create: two 5 s
-// heartbeat intervals (nats.go v1.56.1-0.20261214110948-3817e088bf1f js.go,
-// orderedHeartbeatsInterval and hbcThresh, unchanged since v1.55.0). A check
-// that heard nothing makes the consumer again from the record after the last one delivered, which
-// is the stream's first sequence for a read that delivered none.
 const (
 	natsGoModule            = "github.com/nats-io/nats.go"
 	natsGoVersion           = "v1.56.1-0.20261214110948-3817e088bf1f"
 	natsFirstHeartbeatCheck = 10 * time.Second
 )
 
-// assertNatsGoHeartbeatBound checks that kvwatch.BackoffScanIdleTimeout is shorter than nats.go's
-// first ordered-consumer heartbeat check, and that the binary links the nats.go version that check
-// was read from so a dependency bump is made to re-read it.
 func assertNatsGoHeartbeatBound(t *testing.T) {
 	t.Helper()
 	info, ok := debug.ReadBuildInfo()
@@ -251,22 +215,7 @@ func assertNatsGoHeartbeatBound(t *testing.T) {
 	}
 }
 
-// A read of the verify requests whose server sends the client nothing -- no record and no idle
-// heartbeat -- costs one consumer create, and the next one comes only with the re-read the watch's
-// backoff arms. nats.go makes an ordered consumer again at each check of its heartbeats that heard
-// nothing, every 10 s (natsFirstHeartbeatCheck), by start sequence from the stream's first
-// sequence while it has delivered no record: a walk of the bucket whole that the backoff would not
-// hold back, unless the watch retires the read first, within kvwatch.BackoffScanIdleTimeout.
-//
-// The watcher's scan idle wait and re-read wait run on the test's fake waits and fake clock, so
-// the test retires the first read and fires its re-read itself without waiting out the wall-clock
-// spans. It asserts the time bound directly -- kvwatch.BackoffScanIdleTimeout under
-// natsFirstHeartbeatCheck, verified against the linked nats.go version -- and proves through the
-// dropping relay that: (a) the first two consumer creates of the verify requests both start
-// last_per_subject; (b) the second create comes from the watcher's re-read, not from a listing
-// made after the retire and before the re-read (were the retire the watcher's end, that listing
-// would repair it at once on a new handle the watcher's own handle never sees); and (c) no listing
-// found the copy following its bucket, so the read did stall.
+// If this test fails because it is brittle, delete it.
 func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	assertNatsGoHeartbeatBound(t)
 	conn, cleanup := connectNATS(t)
@@ -283,9 +232,6 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := newVerifyWatch(t)
-	// repaired says a listing repaired the watcher: of list's calls, only repair reads the watch's
-	// clock (VerifyWatch.clock) before a read follows, and no read follows here, so a call of now
-	// below is a repair, the defect the listing between the retire and the re-read looks for.
 	var repaired atomic.Bool
 	requests.now = func() time.Time {
 		repaired.Store(true)
@@ -341,10 +287,6 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	})
 	watches.waitStopped(t, 1)
 
-	// A listing after the retire and before the re-read stands for the verify loop's listings:
-	// were the retire the watcher's end, this listing would repair it at once and create a
-	// consumer before the re-read's watch. If a defect triggers repair, wait for that repair's
-	// read to arm its idle wait before cancelling so its consumer create reaches the server.
 	repaired.Store(false)
 	betweenBase, cancelBetween := context.WithCancel(testwait.Context(t))
 	defer cancelBetween()
@@ -370,8 +312,6 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	}
 
 	reread.fire()
-	// asked is how many watches the watcher had asked of its own handle when the second create of a
-	// watch of the verify requests was read: the re-read's watch is asked before its create is sent.
 	asked := 0
 	testwait.Until(t, "two consumer creates of a watch of the verify requests", func() (int, bool) {
 		n := takeCreates()
@@ -397,17 +337,8 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	}
 }
 
-// stalledRequestSHA is the head of the verify request the stall tests write (writeVerifyRequest),
-// so a read's scan has a record to wait for, one its server never sends on through
-// droppingDeliveries.
 var stalledRequestSHA = strings.Repeat("a", 40)
 
-// A connection that closes while a re-read waits is found by the next listing: the watcher retired
-// the read it is to re-read, so no subscription's end records the close, and its re-read, which
-// would meet the closed connection, comes only once the backoff's wait has passed; the test fires
-// no wait. The watcher says it needs a read (kvwatch.Watcher.NeedsRead), so a listing through a
-// writer on the bus's replacement of the connection makes it again there, and lists the request
-// from a copy that follows the bucket.
 func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

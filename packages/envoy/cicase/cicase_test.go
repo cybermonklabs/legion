@@ -2,7 +2,6 @@ package cicase
 
 import "testing"
 
-// A known case distinguishes completed evidence, an unfinished read, and a check not run by CI.
 func TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		ciCase          string

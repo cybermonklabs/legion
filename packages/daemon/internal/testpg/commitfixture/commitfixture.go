@@ -1,4 +1,3 @@
-// Package commitfixture opens a database and proxy for commit outcome tests.
 package commitfixture
 
 import (
@@ -10,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// Open creates the probe table, its observer, and a pool behind a commit-fault proxy.
 func Open(t *testing.T) (raw, observer *pgxpool.Pool, fault *testdb.CommitFault) {
 	t.Helper()
 	ctx := context.Background()
@@ -31,7 +29,6 @@ func Open(t *testing.T) (raw, observer *pgxpool.Pool, fault *testdb.CommitFault)
 	return raw, observer, fault
 }
 
-// CloseAtEnd closes a pool at teardown and reports a connection that did not return.
 func CloseAtEnd(t *testing.T, closePool func()) {
 	t.Helper()
 	t.Cleanup(func() {
