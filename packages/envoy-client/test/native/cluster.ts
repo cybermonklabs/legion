@@ -144,6 +144,19 @@ function nativeClusterImage(): string {
 const CLUSTER_SERVERS = 3;
 const SERVER_INDEXES = [0, 1, 2] as const;
 
+/**
+ * The configuration the rig creates a bucket with. The position bucket keeps 64 revisions of a
+ * key: a row's watch (`watchPosition`) is a consumer of the bucket's stream, and with one revision
+ * a write that the next write replaces before the consumer delivers it is gone from the stream, so
+ * the row never sees it. The library reads only a key's latest revision and writes on the key's
+ * last sequence, so the history changes nothing it does.
+ */
+function bucketConfig(bucket: string): { replicas: number; history?: number } {
+  return bucket === ENVOY_POSITIONS_BUCKET
+    ? { replicas: CLUSTER_SERVERS, history: 64 }
+    : { replicas: CLUSTER_SERVERS };
+}
+
 /** Server `index`'s `server_name`, by which its routes and its connections name it. */
 function serverName(index: number): string {
   return `n${index}`;
@@ -1013,7 +1026,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
         )
       ),
       ...[ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET].map((bucket) =>
-        created(bucket, deadline, () => kvm.create(bucket, { replicas: CLUSTER_SERVERS }))
+        created(bucket, deadline, () => kvm.create(bucket, bucketConfig(bucket)))
       ),
     ]);
     await Promise.all(
@@ -1128,7 +1141,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     if (admin === undefined) throw new Error(`NATS cluster ${name} has not started`);
     const kvm = new Kvm(jetstream(admin, { timeout: remaining(deadline) }));
     await created(ENVOY_POSITIONS_BUCKET, deadline, () =>
-      kvm.create(ENVOY_POSITIONS_BUCKET, { replicas: CLUSTER_SERVERS })
+      kvm.create(ENVOY_POSITIONS_BUCKET, bucketConfig(ENVOY_POSITIONS_BUCKET))
     );
     await serving(kvStream(ENVOY_POSITIONS_BUCKET), deadline);
     await positionsServing(deadline);

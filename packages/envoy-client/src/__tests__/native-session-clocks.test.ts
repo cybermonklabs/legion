@@ -392,10 +392,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     const copy = await storeCopy(cluster, harness, WATERMARK, { label: "first" });
     const watch = await watchPosition(harness, WATERMARK);
     try {
-      // The positions bucket keeps one revision of a key, so a watch can miss a write that the
-      // next one replaces before it is delivered: the read's answer, which brings the watermark
-      // write, waits until the copy's write is seen.
-      catchup.hold("catchup");
       const { clock } = await begin(WATERMARK, { periods });
       // The read that activates the context accounts through its registration marker, which the
       // stand-in stored after the copy.
@@ -411,7 +407,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
       const handled = await until("the copy's write", () =>
         watch.writes.find((write) => write.mailbox_seq === copy.seq)
       );
-      catchup.release("catchup");
       // The copy's write holds the registration answer's watermark, below the marker; the read's
       // own watermark comes in a write of its own after it.
       expect(handled.outcome).toBe("handled");

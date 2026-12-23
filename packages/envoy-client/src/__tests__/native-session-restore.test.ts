@@ -254,7 +254,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     const host = hostStandIn({ directory: hostDirectory() });
     const first = await storeCopy(cluster, harness, OUTAGE, { label: "first" });
     const { clock } = await begin(OUTAGE, host);
-    const active = await positionPast(OUTAGE, first.seq);
+    await positionPast(OUTAGE, first.seq);
     host.authorityUnavailable(true);
     const waiting = await storeCopy(cluster, harness, OUTAGE, { label: "waiting" });
     await until("the host asked", () => answered(host, OUTAGE.sid, waiting.digest).length === 1);
@@ -266,7 +266,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       "the host asked again",
       () => answered(host, OUTAGE.sid, waiting.digest).length === 2
     );
-    expect((await readPosition(harness, OUTAGE))?.position.mailbox_seq).toBe(active.mailbox_seq);
+    // A marker stored before the waiting copy can still move the position; the copy cannot.
+    expect((await readPosition(harness, OUTAGE))?.position.mailbox_seq).toBeLessThan(waiting.seq);
     host.authorityUnavailable(false);
     clock.advance(periods.hostRetryMs);
     await positionAt(OUTAGE, waiting.seq);
