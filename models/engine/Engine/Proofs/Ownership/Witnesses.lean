@@ -439,6 +439,13 @@ private theorem idleDrainPhase (n : Nat) (issue : Nat) :
     .active mode
   cases (NativeDrain.world finalTrainState.fleet).dispatch.issues issue <;> exact ⟨_, rfl⟩
 
+private theorem idleCannotDrain (n : Nat) {i old target}
+    (draining : ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).phase = .draining old target) :
+    False := by
+  obtain ⟨_, active⟩ := idleDrainPhase n i
+  rw [active] at draining
+  cases draining
+
 private theorem idleDrainProcess (n : Nat) (issue : Nat) :
     ((trainIdle n).native.drain.ledger (trainIdle n).fleet issue).process = .running := by
   rw [trainIdle, tickDrain, tickFleet]
@@ -522,22 +529,16 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
     case finishSwitch =>
       cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
       expose_names
-      obtain ⟨_, active⟩ := idleDrainPhase n i
-      rw [active] at draining
-      cases draining
+      exact idleCannotDrain n draining
     case abortSwitch =>
       cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
       expose_names
-      obtain ⟨_, active⟩ := idleDrainPhase n i
-      rw [active] at draining
-      cases draining
+      exact idleCannotDrain n draining
     all_goals
       cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
       expose_names
       obtain ⟨_, _, phase⟩ := draining.2
-      obtain ⟨_, active⟩ := idleDrainPhase n i
-      rw [active] at phase
-      cases phase
+      exact idleCannotDrain n phase
   case openChoice =>
     expose_names
     obtain ⟨_, id, _, found⟩ := ready
