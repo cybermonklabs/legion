@@ -46,7 +46,7 @@ export function answerBoardReads(initial: IssueSummary[], state: UserState = {})
         (issue) =>
           (statuses.length === 0 || statuses.includes(issue.status)) &&
           (priorities.length === 0 ||
-            priorities.includes(String(issue.resolved_priority ?? "none"))) &&
+            priorities.includes(String(issue.priority ?? issue.resolved_priority ?? "none"))) &&
           (params.get("unread") !== "true" ||
             issue.last_seq > (state[issue.key]?.last_read_seq ?? 0)) &&
           (query === "" ||

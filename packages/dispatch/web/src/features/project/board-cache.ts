@@ -48,6 +48,53 @@ interface CellSnapshot {
   readonly error: Error | null;
 }
 
+function rehomeLaneCards(snapshot: Record<string, CellSnapshot>): void {
+  const moved: { card: IssueSummary; to: string }[] = [];
+  for (const cell of LANE_CELLS) {
+    const from = boardCellId(cell);
+    const window = snapshot[from];
+    if (window === undefined) continue;
+    let remaining: IssueSummary[] | undefined;
+    for (const [index, card] of window.cards.entries()) {
+      const lane = issuePriority(card).level;
+      if (lane === cell.lane) {
+        remaining?.push(card);
+        continue;
+      }
+      remaining ??= window.cards.slice(0, index);
+      moved.push({ card, to: boardCellId({ status: cell.status, lane }) });
+    }
+    if (remaining !== undefined) {
+      snapshot[from] = {
+        ...window,
+        cards: remaining,
+        count:
+          window.count === undefined
+            ? undefined
+            : window.count - window.cards.length + remaining.length,
+      };
+    }
+  }
+  for (const { card, to } of moved) {
+    const target = snapshot[to];
+    if (target === undefined || target.cards.some(({ key }) => key === card.key)) continue;
+    const at = target.cards.findIndex(
+      (row) =>
+        row.rank > card.rank ||
+        (row.rank === card.rank &&
+          (row.created_at > card.created_at ||
+            (row.created_at === card.created_at && row.key > card.key)))
+    );
+    const cards = [...target.cards];
+    cards.splice(at < 0 ? cards.length : at, 0, card);
+    snapshot[to] = {
+      ...target,
+      cards,
+      count: target.count === undefined ? undefined : target.count + 1,
+    };
+  }
+}
+
 interface BoardProjection {
   readonly snapshot: Record<string, CellSnapshot>;
   readonly loading: boolean;
@@ -94,6 +141,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       error ??= failure;
       snapshot[cell.id] = { cards: cardsInPages(pages), count: size, error: failure };
     }
+    if (scope.lanes) rehomeLaneCards(snapshot);
     previous = {
       snapshot,
       loading: awaiting > 0,
