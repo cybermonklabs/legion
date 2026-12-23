@@ -43,7 +43,7 @@ func TestLandWritesShareTheWriterInstallationsRateScope(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
 	}, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counter))
 	writes := mergebotgithub.NewLandWrites(client, database.Pool, &brokerGrants{})
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, false); err == nil {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil {
 		t.Fatal("a merge GitHub answered with a secondary rate limit succeeded")
 	}
 	mu.Lock()
