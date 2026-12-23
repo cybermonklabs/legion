@@ -113,8 +113,6 @@ exports_files(
 filegroup(
     name = "stall_notice_envoy",
     srcs = [
-        "manifest.json",
-        "stall-notice-envoy/README.md",
         "stall-notice-envoy/namespace_replay.qnt",
         "stall-notice-envoy/stall_notice_envoy.qnt",
         "stall-notice-envoy/stall_notice_envoy_checks.qnt",

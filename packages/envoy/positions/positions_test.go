@@ -141,27 +141,6 @@ func positionVectors(t *testing.T) sharedVectors {
 	return vectors
 }
 
-// The position writes, each a conditional publish to its key's subject on the admin's connection,
-// on a three-server cluster store each shared position vector's record under the vector's key as
-// its exact bytes, each at the revision the key holds (0 for a key whose subject holds nothing),
-// which native's codec decodes back to the vector's record, every field, outcome, repeats,
-// registration_stream, accounted_seq and accounted_at included: the legacy positions under
-// <sid>.legacy, and the native positions of a session's two contexts under two keys, each n.<pkey>
-// of its session and context. The position a context's first registration writes, outcome
-// registered and no source yet, is its key's first write, at revision 0; the position a later
-// registration writes, outcome registered with the source the context had handled, follows an
-// earlier position under its key, at the revision that write answered. An accounted position,
-// which handles nothing, follows an earlier position under its key, at the revision that write
-// answered, and keeps its source and repeats: the vectors hold one that advances read_seq alone
-// past a copy the merged view excludes, before activation and so past mailbox_seq, and one that
-// moves only the watermark, accounted_seq and accounted_at. A
-// native position whose source names one half of the no-source pair alone (an empty
-// source_stream_id with a source_seq above 0, or a stream identity with source_seq 0) is refused
-// before it is sent. The move tool's writes of <sid>.legacy compare and set: a write and a delete
-// at the revision the key holds are taken, at a revision it has moved past are refused as
-// jetstream.ErrKeyRevisionMismatch with the key unchanged, a write at revision 0 creates a key
-// whose subject holds nothing and is refused once it holds one, and a delete at revision 0 is
-// refused before it is sent. Each read is the stream leader's, so it follows the writes at once.
 func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 	vectors := positionVectors(t)
 

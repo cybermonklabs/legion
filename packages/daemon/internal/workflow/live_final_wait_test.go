@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A launch still live at a step's end, whose read the fact could not reach, is awaited only where
-// the read marked its final totals as on the way (FactPendingFinals): its shim closed during the
-// read and its final totals' write can still be under way, so a late count ends it once they land.
-// A live launch with no such mark is not awaited, because a later read of it would count calls the
-// launch made after the step's end. One whose final totals are already kept ends at them, mark or
-// no mark. The mark names the live launch by its own key, so a mark for another launch awaits
-// nothing.
 func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 	t.Parallel()
 	agent := claim.Token("legion-legion-legion-208-planner")
@@ -89,10 +82,6 @@ func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 	}
 }
 
-// The end of a run keeps a late count for a live launch awaited on its final totals, as it does for
-// one that ended: the run knows a start baseline for the launch but not its end, which only the
-// awaited final totals bring (CountLateFinal ends it then). A live launch with no start baseline
-// keeps no late count, since no final totals could complete a run whose launch it cannot count.
 func TestLateCountCoversALiveLaunchAwaitingItsFinal(t *testing.T) {
 	t.Parallel()
 	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step",
@@ -135,7 +124,6 @@ func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (i
 }
 
 // If this test fails because it is brittle, delete it.
-// An end fact carries the live launch marked by ReadTotals through ReadFact into writeCounts.
 func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

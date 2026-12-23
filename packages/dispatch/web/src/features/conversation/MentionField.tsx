@@ -249,8 +249,6 @@ export function MentionField({
   readonly pickerWords?: RefPickerWords;
   readonly placeholder?: string;
   readonly project?: string;
-  /** Keeps its focus and text but takes no typing while a kept offer or change stands in for
-   *  the draft or while the host's own write is out. The picker is shut with it. */
   readonly readOnly?: boolean;
   readonly rows?: number;
   readonly sharedDraft?: SharedDraft;

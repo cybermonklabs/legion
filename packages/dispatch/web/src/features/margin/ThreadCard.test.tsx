@@ -444,11 +444,6 @@ const stoppedText = STOPPED_NOTES.comment;
 
 const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "comment" } as const;
 
-// The editor's own close - Escape, then Discard of the question it asks over the edit, or Discard
-// draft over a save the reader stopped - draws the comment again with its Edit: the focus goes to
-// that Edit, the control that opened the editor, rather than to the page's body. The card is one
-// component in each of its hosts, so this holds in the Conversation's list and phone view and in
-// the margin's list and phone view alike.
 test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped save"] as const)(
   "a comment editor closed by %s from the keyboard hands the focus to the comment's Edit drawn again",
   async (close) => {
@@ -517,9 +512,6 @@ test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped s
   }
 );
 
-// A closed issue takes no edit, so the card draws no Edit, while an editor opened before the close
-// stays open. The editor's own close, Escape and then the prompt's Discard, hands the focus to the
-// card itself, at a stop of its own and without a scroll, rather than to the page's body.
 test("a comment editor closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the card itself", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -585,9 +577,6 @@ test("a comment editor closed by Escape and Discard from the keyboard once its i
   }
 });
 
-// The reply's own close - Cancel reply, Escape in its field, or Discard draft over a send the
-// reader stopped - closes the card it was written in: the focus goes to the card's expand button,
-// the control that opens the thread again, rather than to the page's body.
 test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped Send"] as const)(
   "a margin reply closed by %s from the keyboard hands the focus to the card's expand button",
   async (close) => {
@@ -1189,10 +1178,6 @@ function statusLines(card: HTMLElement): string[] {
     .map((status) => status.textContent ?? "");
 }
 
-// A comment its author deletes in another session closes the reader's editor over it with the
-// focus in its field. A deleted comment draws no Edit, so a close of the reader's would hand the
-// focus to the card itself; no press of the reader's took this editor away, so the focus stays on
-// the page's body and nothing scrolls, as for every loss the reader did not cause.
 test("a comment editor its comment's deletion in another session closes, with the focus in its field, leaves the focus on the body and scrolls nothing", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({

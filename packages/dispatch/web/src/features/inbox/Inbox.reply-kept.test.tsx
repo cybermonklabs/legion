@@ -871,12 +871,6 @@ test("in the drawer, a question card whose own Answer is out when a read drops i
   }
 });
 
-/**
- * Dispatch lists the open questions `ask-a`, drawn with `first`'s fields, and `ask-b`, and the
- * column or the reading view shows `ask-a` from the address. `leave` has the Inbox read leave
- * `ask-a` out while its own read still says it is open, as once someone else takes it or the
- * reader snoozes it in another tab.
- */
 function openQuestions(first: Partial<InboxRow> = {}) {
   const shown = inboxIssue("ask-a", "CORE-1", "Which approach?", first);
   const second = inboxIssue(NEXT, "CORE-2", "Which format?");
@@ -968,12 +962,6 @@ test("beside the list, a question whose own Answer is out when a read drops it k
   }
 });
 
-// The ask card's Referenced by is read once the reader opens it, and a read that failed draws a
-// Retry, which the read it sends holds while it is out and which goes once that read lands, the
-// question still shown. In a question the column keeps past the list for the answer typed into
-// it, that Retry is the reader's own press on what they see, made after the keep began: the
-// control's own walk answers its loss, as in a listed question, and the focus goes back to
-// Referenced by rather than to the body.
 test.each(["listed", "kept"] as const)(
   "beside the list, a Referenced by Retry pressed from the keyboard in a question %s in the column hands the focus to Referenced by once its read lands",
   async (where) => {
@@ -1024,13 +1012,6 @@ test.each(["listed", "kept"] as const)(
   }
 );
 
-/**
- * Dispatch lists the reader's own answered question `ask-done` as a thread row
- * (`reply:ask-done`) above the open question `ask-b`, and the column opens the thread row from the
- * address. `leave` has the replies read leave the thread out, as once the reader dismissed it in
- * another tab, and `reopen` has the ask's read say it is open again, as once another session opens
- * the question again.
- */
 function ownAnsweredAskThread() {
   const open = inboxIssue(NEXT, "CORE-2", "Which format?");
   const settled = issueAsk({
@@ -1188,9 +1169,6 @@ test("beside the list, an answered question's thread kept for a change of its re
   }
 });
 
-// A reply written in the thread's box keeps the row too, so Cancel of the change ends only the
-// change: the column still shows the thread, and the focus Cancel lost goes to the ask's Change
-// answer, the control now at Cancel's place, as Done's column lands it.
 test("beside the list, Cancel of a change pressed from the keyboard in an answered question's thread that a written reply still keeps hands the focus to its Change answer", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1232,10 +1210,6 @@ test("beside the list, Cancel of a change pressed from the keyboard in an answer
   }
 });
 
-// The thread's card holds the reply box only while its ask is settled (`takesReply`): another
-// session that opens the question again takes the box away from the reader typing in it. No act of
-// theirs took it, and no press of theirs is live, so the focus falls to the body and nothing
-// scrolls, though the column keeps the thread for the reply under way.
 test("beside the list, an answered question's thread kept for the reply typed in its box, whose box another session's reopening takes away, leaves the focus on the body and scrolls nothing", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1362,10 +1336,6 @@ test("beside the list, a thread whose Send Dispatch refuses in the commit of the
   }
 });
 
-// A Send the reader stopped hands its words back to the box with Discard draft beside the
-// refusal, and the reader's own press takes that control off the page with the draft. The box
-// stays, so the focus goes to its field rather than to the body, in a listed thread and in one
-// the column keeps past the list for the stopped words (`threadSendRefused`).
 test.each(["listed", "kept"] as const)(
   "beside the list, Discard draft of a stopped Send pressed from the keyboard in a comment thread %s in the column hands the focus to the thread box's field",
   async (where) => {

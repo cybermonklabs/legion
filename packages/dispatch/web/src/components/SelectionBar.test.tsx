@@ -467,9 +467,6 @@ test("the bar going while a control inside it holds the focus hands the focus to
   }
 });
 
-/** Three marked rows under a bar whose Archive sends a keyed write of `attempt`, held while it is
- *  out. The read its landing starts (`read`) empties the bar; `handle.read` empties it as a later
- *  read of the page does. The bar names CORE-2's mark as where its focus goes. */
 function ArchivingBar({
   attempt,
   handle,
@@ -513,10 +510,6 @@ function ArchivingBar({
   );
 }
 
-// The bar's going is the reader's while the press on its action is still theirs: a write that may
-// have been made keeps that press theirs through the read that would draw it, and one that lands
-// past the write deadline keeps it through the read its landing starts. That read empties the bar
-// with the focus on Archive, and the focus goes where the bar names, not to the page's body.
 test.each([
   ["may have been made, and a later read of the page", "stopped"],
   ["lands past the write deadline, and the read its landing starts", "late"],

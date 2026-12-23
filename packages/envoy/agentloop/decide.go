@@ -20,19 +20,12 @@ const decidePath = "/v1/systemone"
 
 const answerLimit = 8 << 20
 
-// Question is one question put to System One. Type is the question's shape and decides what
-// Criteria holds: an object of choice names and what each means for a choice question, an ordered
-// array of the score levels for a score question, an object of a true and a false description for
-// a noul question, and nothing for a box question. A question is asked under a name the caller
-// chooses, and the answer comes back under that same name.
 type Question struct {
 	Type         string          `json:"type"`
 	Instructions string          `json:"instructions,omitempty"`
 	Criteria     json.RawMessage `json:"criteria,omitempty"`
 }
 
-// DecideRequest is one call to System One: the model it is put to, the content the questions are
-// about, the questions themselves and the time the call has.
 type DecideRequest struct {
 	Model     Model
 	State     json.RawMessage
@@ -43,13 +36,6 @@ type DecideRequest struct {
 	base  http.RoundTripper
 }
 
-// Decision is one answer, decoded straight from the response's answer object, so its fields are
-// the API's own properties. Type says which of them carry meaning, and is the type of the
-// question the answer answers: a noul answer uses Noul, the probability of yes; a choice answer
-// uses Choice, Confidence and Probabilities; a score answer uses Score, Confidence, Legend and
-// Probabilities; and a box answer uses Box and Confidence. Score, Box and Legend are kept as the
-// JSON the API sent, so a score that falls between levels and a box's four edges are carried
-// whole, to be read by a caller that knows the question it asked.
 type Decision struct {
 	Type          string             `json:"type"`
 	Choice        string             `json:"choice,omitempty"`
@@ -61,8 +47,6 @@ type Decision struct {
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
 }
 
-// DecideResult is the outcome of one DecideRequest, and every outcome is one: a call that ended
-// on a fault reports that fault rather than an error.
 type DecideResult struct {
 	Answers map[string]Decision
 	Usage   Usage
@@ -87,12 +71,6 @@ type systemOneUsage struct {
 	OutputTokens int `json:"output_tokens"`
 }
 
-// Decide puts one set of questions to System One and reads the answers back: one POST, with no
-// history, no tools and no stream, through the same transport every model call of this package
-// goes through, so the bearer header, the endpoint's query parameters and the one retry are the
-// same here as in a run. Every outcome of the request is a DecideResult: the answers and what
-// they cost, or a Fault saying why no answer came. The error is for a request that cannot be made
-// at all and for the caller's context ending.
 func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	if err := req.validate(); err != nil {
 		return DecideResult{}, err

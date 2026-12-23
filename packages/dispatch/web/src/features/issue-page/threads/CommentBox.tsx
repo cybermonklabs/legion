@@ -24,8 +24,6 @@ export function CommentBox({
 }: {
   readonly closed: boolean;
   readonly issueKey: string;
-  /** The box goes: the reader ended the reply with Cancel reply or Escape (`byReader`), or a send
-   *  of theirs landed. The box at the foot takes none: it is the record's standing reply. */
   readonly onLeave?: (byReader: boolean) => void;
   readonly parent: AnsweredPost;
   readonly parentKind: "ask" | "comment";
@@ -73,7 +71,6 @@ export function CommentEditBox({
   readonly id: string;
   readonly inAsk?: boolean;
   readonly issueKey: string;
-  /** The box goes: the reader closed it (`byReader`), or the save landed. */
   readonly onLeave: (byReader: boolean) => void;
 }): ReactNode {
   const queryClient = useQueryClient();

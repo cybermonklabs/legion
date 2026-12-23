@@ -78,7 +78,6 @@ test("Name keeps the focus once its dialog closes while the version is named", a
   const user = userEvent.setup();
   const answer = Promise.withResolvers<void>();
   const saved: string[] = [];
-  // Model the commit that closes the dialog while the toolbar still reads the save as pending.
   function NamingToolbar() {
     const [open, setOpen] = useState(false);
     const [saving, setSaving] = useState(false);

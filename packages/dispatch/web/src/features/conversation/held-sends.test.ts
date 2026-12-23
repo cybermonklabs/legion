@@ -153,9 +153,6 @@ test("a send that lands, with or without its answer, refreshes its session", asy
   }
 });
 
-// A message to a session keeps the press it went out under, and lands with the read of the
-// session's conversation its landing starts, so the surface that sent it can hold that press
-// through the read that draws what the message changed.
 test("a send to a session lands with its press and the read of its conversation", async () => {
   const client = signedIn();
   const conversation = agentMessagesQuery("planner-session");

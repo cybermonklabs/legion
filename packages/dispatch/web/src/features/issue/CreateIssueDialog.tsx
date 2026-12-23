@@ -117,7 +117,6 @@ export function CreateIssueDialog({
   };
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // Implicit submits must pass the same checks as a button press.
     submit(false);
   };
 
@@ -215,8 +214,6 @@ export function CreateIssueDialog({
           ) : mutation.isError ? (
             <QueryError
               message={
-                // A create the reader stopped may have made the issue, and Retry makes that
-                // very press again (`retryLast`); Create is a press of its own.
                 stoppedNote(mutation, "the new issue", "made") ??
                 (mutation.error instanceof ApiError
                   ? mutation.error.message

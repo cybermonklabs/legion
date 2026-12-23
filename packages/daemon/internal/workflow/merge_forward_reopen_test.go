@@ -52,9 +52,6 @@ func wantToldThrough(t *testing.T, pool *pgxpool.Pool, when string, launch uint6
 	}
 }
 
-// A same-head reopen keeps the whole ask: the completion fence still reads Earlier, and the
-// delivery of a later row still reads SentLaunch. The negative control is a reopen that builds
-// its row without the ask: the record holds no merge forward after it.
 func TestASameHeadReopenKeepsTheRecordsMergeForwardAsk(t *testing.T) {
 	t.Parallel()
 	pool := testerHeldWhileTheImplementerMerges(t)
@@ -76,11 +73,6 @@ func TestASameHeadReopenKeepsTheRecordsMergeForwardAsk(t *testing.T) {
 	wantOwed(t, pool, "after the reopen", claim.RoleImplementer)
 }
 
-// Neither a ready nor a queued row can tell a closed pull request's asked role to merge. Reopening
-// queues one ask if no row is queued and sends the tester's hold again. The ask's row carries
-// the launch after the one last told, so the daemon sends it only to a launch that did not get it.
-// Neither the reopen nor a ready duplicates an ask already queued. The negative control is a
-// reopen that queues nothing: no ask follows it when the outbox no longer holds a row.
 func TestAnAskTheCloseKeptFromItsRoleIsSentOnceAtTheReopen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -145,9 +137,6 @@ func TestAnAskTheCloseKeptFromItsRoleIsSentOnceAtTheReopen(t *testing.T) {
 	}
 }
 
-// The ask of implementing is owed only in implementing. A same-head reopen in retro keeps it
-// on the record but queues nothing. The negative control is a reopen that queues the record's
-// ask without checking which role owes the merge: an ask follows the reopen.
 func TestTheAskOfImplementingReopenedInItsRetroQueuesNothing(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
@@ -173,10 +162,6 @@ func TestTheAskOfImplementingReopenedInItsRetroQueuesNothing(t *testing.T) {
 	wantOwed(t, pool, "after the reopen", "")
 }
 
-// A ready's re-send records its launch only when its row is delivered. A later reopen queues a
-// row whose delivery skips that launch. If the close instead refuses the re-send before delivery,
-// the reopen's row can tell the launch the re-send never reached. The negative control records the
-// launch when the re-send is queued: the row of the reopen skips an untold launch.
 func TestAReSendAtANewLaunchIsToldOnceAcrossALaterClose(t *testing.T) {
 	t.Parallel()
 	t.Run("the re-send delivers while open, before a later close and reopen", func(t *testing.T) {
@@ -222,11 +207,6 @@ func TestAReSendAtANewLaunchIsToldOnceAcrossALaterClose(t *testing.T) {
 	})
 }
 
-// A row's end updates the last launch told only when it was delivered and the recorded ask is
-// still its own: same head and role, not landed. It never takes a launch back. The negative
-// controls are crediting the queued launch on an undelivered end, overwriting a later launch,
-// and recording delivery on an ask that the row did not tell. The undelivered and old-head
-// cases have their own tests in merge_forward_sent_launch_test.go.
 func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -254,9 +234,6 @@ func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *te
 	}
 }
 
-// A reopen at a head pushed while closed records the merge forward landing, as a synchronize
-// would. It keeps the rest of the ask and sends the merger the landing. No new review is due
-// after approval. A reopen that drops the ask loses the landing and the merger's message.
 func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	t.Parallel()
 	for _, planned := range []bool{false, true} {

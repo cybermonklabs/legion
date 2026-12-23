@@ -5,11 +5,6 @@ import { documentEditor, openSpec } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { expect, type Page, test } from "./test";
 
-/** The closed issue's document: a paragraph, then a heading whose fold hides one paragraph and a
- *  list, so the selection's end sits inside the fold. It is written here because the harness's
- *  Bazel data holds no file of pmdoc's corpus, and the harness's default Playwright listing loads
- *  this module. It tests no markdown shape; pmdoc's corpus keeps those
- *  (docs/testing/a-dispatch-browser-row.md). */
 const MARKDOWN = [
   "The surfaces that show what a person or an agent wrote all read this document, and none of them may print a markdown character of it.",
   "",
@@ -72,15 +67,15 @@ test("Define anchors a hidden selection endpoint at its fold and reads no hidden
     if (!rect) throw new Error("Define has no drawn popover");
     return rect;
   };
-  // Learn the visible selection's normal gap, rather than fixing the UI's spacing in the test.
-  // The bar shows once the editor holds the selection; a press before that defines nothing.
   await expect(
     page.locator(".dispatch-action-bar").getByRole("button", { name: "Define", exact: true })
   ).toBeVisible();
   const visiblePopover = await define();
-  const visibleEnd = await page.evaluate(
-    () => window.getSelection()!.getRangeAt(0).getBoundingClientRect().bottom
-  );
+  const visibleEnd = await page.evaluate(() => {
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) throw new Error("Expected a visible selection");
+    return selection.getRangeAt(0).getBoundingClientRect().bottom;
+  });
   const gap = visiblePopover.y - visibleEnd;
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-define-popover]")).toHaveCount(0);
@@ -126,12 +121,13 @@ test("Define anchors a hidden selection endpoint at its fold and reads no hidden
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-define-popover]")).toHaveCount(0);
   const after = await getArtifactText(issue.primary_artifact_id);
-  // The recorder must reject a deliberate range read inside the hidden paragraph.
   const calibration = await page.evaluate(() => {
     const w = window as unknown as { defineHiddenBoxReads: string[] };
     w.defineHiddenBoxReads = [];
     const range = document.createRange();
-    range.selectNodeContents(document.querySelector("[data-outline-hidden]")!);
+    const hidden = document.querySelector("[data-outline-hidden]");
+    if (!hidden) throw new Error("Expected the folded content");
+    range.selectNodeContents(hidden);
     range.getBoundingClientRect();
     return w.defineHiddenBoxReads.length;
   });

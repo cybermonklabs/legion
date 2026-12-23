@@ -712,10 +712,6 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   expect(document.activeElement).toBe(tableNewPriority());
 });
 
-// A first Add whose write the reader stopped may have been made: its share stays owed through the
-// read that would draw it, up to the press's bound from its end. The read after the stop, held 2
-// s, brings the priority, takes the empty state away with the focus and lands it on the table's
-// New priority.
 test("a first priority whose Add the reader stopped, read made after it, leaves the keyboard focus on the table's New priority", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();

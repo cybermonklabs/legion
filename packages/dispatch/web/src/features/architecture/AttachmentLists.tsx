@@ -130,17 +130,7 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   rows: readonly Row[];
   testId: string;
 }): ReactNode {
-  // A row whose write is in flight has already left `rows` (the optimistic tree write moved
-  // it); it stays rendered here at its original index, marked saving, until the PATCH and the
-  // reads after it have ended.
   const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Row>>>({});
-  // The controls keep the focus while the write is out. Safari's pointer press can instead
-  // leave it on the body or an element that holds the list. Once the write settles, preserve
-  // a surviving focused control; otherwise land on the row now at its index, or walk back
-  // from its recorded place when the list is empty, but only while the reader has not moved
-  // the focus since the write's start (`useListWrite`'s `useLeavingWatch`), however it ended. A
-  // focus that comes into anything outside the row, or a press there, means the reader moved on,
-  // and the write lands the focus nowhere.
   const pendingFocus = useRef<{
     at: number;
     from: HTMLElement | null;
@@ -186,8 +176,6 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
     const pending = pendingFocus.current;
     if (pending === null) return;
     pendingFocus.current = null;
-    // On refusal the row and its control stay. Don't move focus if the reader moved it either.
-    // Safari's pointer press can leave the focus on an element that holds the list.
     if (pending.from?.isConnected || !focusIsLoose(listRef.current)) return;
     const items = listRef.current?.children;
     const link = items?.[Math.min(pending.at, items.length - 1)]?.querySelector("a");
