@@ -1,48 +1,3 @@
-/**
- * Reads the sources of the spec-writing and spec-rewrite scenarios from production Dispatch into a
- * work directory outside every checkout. Run it with your own Dispatch credentials (envoy.json, or
- * DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE) before a batch: rig.sh removes every
- * DISPATCH_* variable. It sends GET requests only.
- *
- *   bun fetch-spec-sources.ts --out <dir> <reference>...
- *
- * A reference is an issue key (ACME-1) or a project document (dispatch://ACME/artifact/<slug>).
- * An issue goes to <dir>/<key in lower case>/, a project document to
- * <dir>/<project in lower case>-<slug>/. The directory is written again from nothing:
- *   title.txt    the issue's title, or the document's name
- *   messages.md  each message and comment by a person, oldest first. Each entry starts with the
- *                line `<!-- message <created_at> -->` or `<!-- comment <created_at> -->`, or, for a
- *                comment anchored to the spec, `<!-- comment <created_at> anchored -->`, whose text
- *                starts with its quote, each line after `> `, then a blank line. A post its author
- *                deleted is left out, as label-comments.ts leaves a deleted comment out: Dispatch
- *                serves it with no body, so there is nothing of it to write. An edited post's body
- *                is followed by ` · edited <time>`, as every read of the dispatch command prints it.
- *                A post whose body Dispatch left out is left out too, and counted apart: a token
- *                that carries a cut reads Dispatch as of that cut, which leaves out the body of a
- *                post edited or deleted since. A project document is one message: its text, at
- *                the time of its latest version.
- *   asks.json    each ask on the issue, every state, oldest first: id, kind, question, options,
- *                multiple, state, created_at, and answer (selected, text, user, at) or null. An
- *                ask whose wording Dispatch left out at a cut is left out, and counted apart. A
- *                project document gets [].
- *   old-spec.md  the issue's primary spec. A project document gets none.
- *
- *   bun fetch-spec-sources.ts --agent-texts --since <RFC 3339> --until <RFC 3339> --out <dir>
- *
- * writes <dir>/agent-texts.json: every message, comment and ask by a session (author kind
- * `session`) whose created_at is in the window (--since inclusive, --until exclusive), over the
- * issues that label-comments.ts reads (one unpaged `GET /api/v1/issues`). Each row is
- * {issue, id, kind, body, origin_session_title, created_at}. A deleted message or comment is left
- * out, and an edited one's body is followed by ` · edited <time>`, as in messages.md. An ask's
- * body is its question, then for each option its label on one line and its description on the
- * next line when it has one. A text whose words Dispatch left out at a cut is left out, and
- * counted apart.
- *
- * Stdout gives file names and counts only, with how many deleted posts each run left out, and how
- * many posts, asks or texts whose words Dispatch left out where there are any. Exit 1 is a failed
- * read. Exit 2 is a refusal before any read: a bad argument, an --out inside a git or jj checkout,
- * or no Dispatch.
- */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor, Ask, Comment, Message } from "@legion/contracts";
@@ -64,31 +19,24 @@ import {
 const USAGE =
   "usage: fetch-spec-sources.ts --out <dir> <issue key | dispatch://<PROJECT>/artifact/<slug>>... | --agent-texts --since <RFC 3339> --until <RFC 3339> --out <dir>";
 
-/** The issue keys and project keys Dispatch accepts (packages/envoy/internal/dispatch/text/refs.go). */
 const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$/;
 const DOCUMENT_REF = /^dispatch:\/\/([A-Z][A-Z0-9]{1,9})\/artifact\/([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 
-/** The header line of one messages.md entry: its kind, its time and, for a comment anchored to the
- * spec, the word `anchored`. seed.ts splits the file on it, and score.ts finds the headers by it. */
 export const ENTRY_HEADER = /^<!-- (message|comment) (\S+)( anchored)? -->$/m;
 
-/** How many issues are read at once. */
 const CONCURRENCY = 8;
 
 type Reference =
   | { readonly kind: "issue"; readonly key: string }
   | { readonly kind: "document"; readonly project: string; readonly slug: string };
 
-/** One entry of messages.md. */
 interface Entry {
   readonly kind: "message" | "comment";
   readonly created_at: string;
   readonly text: string;
-  /** A comment anchored to the spec: its text starts with the quote as `>` lines. */
   readonly anchored?: boolean;
 }
 
-/** One ask of asks.json. */
 export interface SourceAsk {
   readonly id: string;
   readonly kind: Ask["kind"];
@@ -105,7 +53,6 @@ export interface SourceAsk {
   } | null;
 }
 
-/** One row of agent-texts.json. */
 export interface AgentText {
   readonly issue: string;
   readonly id: string;
@@ -124,14 +71,6 @@ function parseReference(text: string): Reference | undefined {
   return undefined;
 }
 
-/** A standing message's or comment's words as every file of this script holds them: for an
- * edited post, its body followed by the mark every read of the dispatch command prints after an
- * edited post's words (`withEditedMark`), or that mark alone where the body is empty; else the
- * body as it is. A deleted post is in no file (`standing`). Undefined where Dispatch left the body
- * out (`Dispatch-As-Of-Absent`), as an answer under a token that carries a cut leaves out the body
- * of a post edited or deleted since: these files hold what people and agents wrote, and a marker
- * in the place of words would read as words someone wrote, so such a post is in no file either,
- * and stdout counts it (`leftOutByDispatch`). */
 function postWords(post: Pick<Comment | Message, "body" | "edited_at">): string | undefined {
   const body: string | undefined = post.body;
   if (body === undefined) return undefined;
@@ -140,21 +79,14 @@ function postWords(post: Pick<Comment | Message, "body" | "edited_at">): string 
   return trimmed === "" ? editedMark(post.edited_at) : withEditedMark(trimmed, post.edited_at);
 }
 
-/** `, <count> <what> whose words Dispatch left out`, where `count` is above 0: the posts, asks or
- * texts an answer at a cut gave no words of (`postWords`, `askWording`). */
 function leftOutByDispatch(count: number, what: string): string {
   return count === 0 ? "" : `, ${count} ${what} whose words Dispatch left out`;
 }
 
-/** Whether a post stands: one its author deleted is left out of every file, as label-comments.ts
- * leaves a deleted comment out, since Dispatch serves it with no body. */
 function standing(post: Pick<Comment | Message, "deleted_at">): boolean {
   return post.deleted_at == null;
 }
 
-/** A comment's text as messages.md holds it: its quote as `>` lines when it is anchored (see
- * `anchored`), then its words (`postWords`), then the replacement text when the comment is a
- * suggestion. Undefined where Dispatch left its body out. */
 function commentText(comment: Comment): string | undefined {
   const words = postWords(comment)?.trimEnd();
   if (words === undefined) return undefined;
@@ -175,14 +107,10 @@ function commentText(comment: Comment): string | undefined {
   return parts.join("\n\n");
 }
 
-/** Whether messages.md gives a comment its quote, and marks its header `anchored`: an anchor whose
- * quote is not empty. */
 function anchored(comment: Comment): boolean {
   return (comment.anchor?.quote.trimEnd() ?? "") !== "";
 }
 
-/** messages.md from its entries, oldest first. Throws when a line of an entry reads as a header,
- * which would split the file in the wrong place. */
 function messagesMarkdown(source: string, entries: readonly Entry[]): string {
   const ordered = entries.toSorted(byCreatedAt);
   for (const entry of ordered) {
@@ -196,15 +124,10 @@ function messagesMarkdown(source: string, entries: readonly Entry[]): string {
   return `${ordered.map((entry) => `<!-- ${entry.kind} ${entry.created_at}${entry.anchored === true ? " anchored" : ""} -->\n${entry.text}`).join("\n\n")}\n`;
 }
 
-/** An ask's wording: its question, its options and whether it takes several. */
 type AskWording = Pick<Ask, "question" | "multiple"> & {
   readonly options: NonNullable<Ask["options"]>;
 };
 
-/** `ask`'s wording, or undefined where Dispatch left any of it out, as an answer at a cut leaves
- * out the wording of an ask a restore changed with no event (`Dispatch-As-Of-Absent`): such an
- * ask is in no file, since its words are not known and seed.ts finds a source ask by its
- * question, and stdout counts it. */
 function askWording(ask: Ask): AskWording | undefined {
   const { question, options, multiple }: Partial<Pick<Ask, "question" | "options" | "multiple">> =
     ask;
@@ -239,7 +162,6 @@ function sourceAsk(ask: Ask): SourceAsk | undefined {
   };
 }
 
-/** Every message of the issue: each root and each reply. */
 async function issueMessages(dispatch: ProductionDispatch, key: string): Promise<Message[]> {
   return (await dispatch.messages(key)).flatMap(({ message, replies }) => [
     message,
@@ -247,7 +169,6 @@ async function issueMessages(dispatch: ProductionDispatch, key: string): Promise
   ]);
 }
 
-/** The directory `name` under `out`, written again from nothing with `files`. */
 function writeSource(out: string, name: string, files: Record<string, string>): string {
   const target = path.join(out, name);
   rmSync(target, { recursive: true, force: true });
@@ -320,8 +241,6 @@ async function fetchDocument(
   return `${target}: title.txt, messages.md (1 entries), asks.json (0 asks)`;
 }
 
-/** An ask as one text: its question, then each option's label and description, one per line.
- * Undefined where Dispatch left its wording out (`askWording`). */
 function askBody(ask: Ask): string | undefined {
   const wording = askWording(ask);
   if (wording === undefined) return undefined;
@@ -414,7 +333,6 @@ interface AgentTextsArguments {
   readonly window: Window;
 }
 
-/** The arguments, or the refusal that names the bad one. */
 function parseArguments(argv: readonly string[]): SourcesArguments | AgentTextsArguments | string {
   let out: string | undefined;
   let since: string | undefined;
@@ -459,7 +377,6 @@ function parseArguments(argv: readonly string[]): SourcesArguments | AgentTextsA
   return { mode: "sources", out, references };
 }
 
-/** The whole run. Returns the exit status: 0, 1 (a read failed) or 2 (refused). */
 export async function main(argv: readonly string[], io: CliIo): Promise<number> {
   const refuse = (why: string) => {
     io.err(`fetch-spec-sources: ${why}`);

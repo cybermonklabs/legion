@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/judge/judge_test.go
-// What a run leaves behind: which requests never reach the model and how each ends, what a grant
-// and a deny write, what a model that gives no verdict leaves, what the model is shown, and what
-// the judged row holds. Every run here goes through stand-in HTTP servers and a fake request
-// machine.
 package judge
 
 import (
@@ -22,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// finalWords is how every refusal ends: that the request will not be granted, and whom to tell.
 const finalWords = ". This request will not be granted. Tell whoever gave you this work."
 
-// noRetry fails when a sentence an agent reads tells it to try again.
 func noRetry(t *testing.T, sentence string) {
 	t.Helper()
 	for _, said := range []string{"again", "retry", "without citing", "broker page"} {
@@ -35,14 +28,6 @@ func noRetry(t *testing.T, sentence string) {
 	}
 }
 
-// TestTheChecksBeforeTheModel is each check in turn: the model is never asked, and the run ends
-// one of two ways. A key the policy now denies, and a key withheld from the session, end it with a
-// refusal through DenyJudged: one refusal, naming the check, ending in the final words. Whether
-// that refusal commits is the request machine's to say under the policy it fences the decision
-// under, and for a withheld key it never does, so that request goes to its person (requests'
-// TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson); the fake machine here takes
-// every refusal. Every other failure hands it to its person: one row, naming the check, and no
-// refusal. The checks before the Dispatch reads stop the run before Dispatch is called at all.
 func TestTheChecksBeforeTheModel(t *testing.T) {
 	for _, c := range []struct {
 		name          string
@@ -222,10 +207,6 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 	}
 }
 
-// TestTheModelsTwoVerdicts: grant is written with the approval, in the one transaction
-// ApplyJudgeDecision makes, and deny is the request's final refusal, carrying the model's own
-// reason in the sentence its agent reads, which tells it nothing to try again. The row's verdict
-// is the outcome, granted or refused, and its one call says what the model answered.
 func TestTheModelsTwoVerdicts(t *testing.T) {
 	t.Run(Grant, func(t *testing.T) {
 		machine := runAgainstTheModel(t, verdictReply(Grant, "The reason meets the guidance."))
@@ -250,7 +231,6 @@ func TestTheModelsTwoVerdicts(t *testing.T) {
 	})
 }
 
-// onlyCall is the one entry of a row's calls, for a request with one judge key.
 func onlyCall(t *testing.T, row map[string]any) map[string]any {
 	t.Helper()
 	calls, _ := row["calls"].([]map[string]any)
@@ -260,21 +240,11 @@ func onlyCall(t *testing.T, row map[string]any) map[string]any {
 	return calls[0]
 }
 
-// TestAModelThatGivesNoVerdictHandsTheRequestOver: a model endpoint that fails, an answer that is
-// no JSON object, and an answer outside the two words are no verdict at all. Each hands the
-// request to its person, once — one row carrying the error, and no refusal — and never grants.
-// The row says so: its verdict is handed to the person, and its one call failed, with the error;
-// nothing in it reads deny, since nobody refused the request. The failing endpoint answers 503, an
-// outage, naming a 3 s Retry-After, which agentloop's transport waits on the judge's clock before
-// its one retry: that row runs on a fake clock (onFake), which it moves past the pause once the
-// transport has armed it, and the retry's own 503 ends the call.
 func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		reply string
 		setUp func(*modelStandIn)
-		// pause is the retry pause the row's call waits, on the fake clock the row moves past
-		// it, and zero for a row whose call waits none and which runs on the wall clock.
 		pause time.Duration
 	}{
 		{name: "the model endpoint failing", reply: verdictReply(Grant, "yes"), setUp: func(m *modelStandIn) {
@@ -314,11 +284,6 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 	}
 }
 
-// TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt: the whole of what the model is shown,
-// for a request for two judge keys whose reason names an issue and cites an ask: in one call for
-// each key, that key with its judge seconds and its guidance, read off its tags, the signed
-// reason, the issue with the extract of its spec, and the ask with its question and the answer and
-// who gave it. A reason that points at nothing costs no Dispatch read and shows no issue and no ask.
 func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 	t.Run("a reason naming an issue and citing an ask", func(t *testing.T) {
 		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
@@ -373,11 +338,6 @@ func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 	})
 }
 
-// TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides: a request for a judge key and a
-// key its session gets at once is decided on the judge key alone. Every check passes — the key
-// granted at once carries no judge tag and the policy answers automatic for it, neither of which
-// is a failure for a key that needs no decision — the model is shown the judge key and nothing
-// of the other, and its grant is applied.
 func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	machine.automaticName = agentKey
@@ -397,9 +357,6 @@ func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 	}
 }
 
-// TestWhatDispatchDoesNotHoldIsShownAsNotFound: an issue key Dispatch holds no issue for, and an
-// ask id it holds no ask for, are data for the model like everything else — shown as not found —
-// and the model is asked; whether that meets a key's guidance is the model's to say.
 func TestWhatDispatchDoesNotHoldIsShownAsNotFound(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Deny, "no such ask")), newRequests()
 	dispatch.issueStatus, dispatch.askStatus = http.StatusNotFound, http.StatusNotFound
@@ -441,12 +398,6 @@ func TestTheJudgeShowsAnUnseenAskAsMissingWithAPublicIssue(t *testing.T) {
 	}
 }
 
-// TestTheSystemPromptIsBuiltOnGuidance: every model call carries systemPrompt, whole, as its one
-// system message, and the guidance of the one key it decides in the user message beside it. A
-// request for two judge keys makes two calls, and each holds both: the guidance each key's tags
-// give it (testGuidance and shortGuidance, planted by testPolicy) reaches the model as the data the
-// system prompt points it at, and the system prompt itself is the constant, never a text built from
-// a request.
 func TestTheSystemPromptIsBuiltOnGuidance(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	request := pending()
@@ -492,10 +443,6 @@ func TestTheSystemPromptIsBuiltOnGuidance(t *testing.T) {
 	}
 }
 
-// TestTheModelsWordsAreClampedAndFiltered: an answer of 50 kB is stored as 2,000 runes of raw
-// answer, and a reason carrying control and zero-width characters is stored without them. Both
-// strings reach the audit row and the broker's log, so neither may carry what a reason of a
-// request's own may not (D12).
 func TestTheModelsWordsAreClampedAndFiltered(t *testing.T) {
 	t.Run("an answer of 50 kB", func(t *testing.T) {
 		machine := runAgainstTheModel(t, strings.Repeat("not an object at all. ", 50_000/22))
@@ -521,13 +468,6 @@ func TestTheModelsWordsAreClampedAndFiltered(t *testing.T) {
 	})
 }
 
-// TestAGrantTheRequestMachineRefusedStillRecordsItsVerdict: the request was decided, expired or
-// handed over while the judge was reading, or the policy moved under it, so ApplyJudgeDecision
-// answers a refusal and writes nothing. The verdict is still worth keeping, so it is written on its
-// own, saying the grant did not land (D10, D11), and that row hands a request still pending to its
-// person. The model's grant stays in the row's one call; the row's verdict is what the row's own
-// transaction read the request to be: not pending where it was decided or expired first, handed to
-// the person where only the judge's hold had ended.
 func TestAGrantTheRequestMachineRefusedStillRecordsItsVerdict(t *testing.T) {
 	for _, c := range []struct {
 		refusal        error
@@ -562,9 +502,6 @@ func TestAGrantTheRequestMachineRefusedStillRecordsItsVerdict(t *testing.T) {
 	}
 }
 
-// TestARunWhoseContextEndsWritesNothing: the broker stopped serving, or the run's budget went,
-// before anything was written. Nothing is read and nothing is written; the hold then runs out,
-// and the request is its person's.
 func TestARunWhoseContextEndsWritesNothing(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	ended, cancel := context.WithCancel(t.Context())
@@ -580,9 +517,6 @@ func TestARunWhoseContextEndsWritesNothing(t *testing.T) {
 	}
 }
 
-// TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus: Dispatch holds the issue but no spec
-// document, so the model is asked all the same, and the data object says the spec is absent
-// rather than showing it an empty one (D14).
 func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	dispatch.specStatus = http.StatusNotFound
@@ -600,10 +534,6 @@ func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 	}
 }
 
-// TestConsiderRunsTheJudgeOffTheRunnersContext: Consider answers at once and the run happens on
-// a goroutine of its own, which is how the request that created the record is never held up by
-// a model call. The model stand-in holds its answer on a fake clock nobody moves until Consider
-// has returned, so a Consider that ran the judge on its caller's goroutine never returns.
 func TestConsiderRunsTheJudgeOffTheRunnersContext(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	fake, opts := onFake(t, dispatch, model, machine)
@@ -633,13 +563,6 @@ type shownDeadline struct {
 
 func (s shownDeadline) Deadline() (time.Time, bool) { return s.at, true }
 
-// TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere: a run Consider starts ends runBudget
-// from its start, or at the runner's own deadline when that comes first, and its Dispatch phase
-// ends JudgeRowReserve before that end, so the run still writes its row. Here the runner's context
-// ends JudgeRowReserve and 300 ms after the run starts, on a fake clock, and the project read
-// would answer at 900 ms: the phase ends at 300 ms, the project check fails, the request is handed
-// to its person and the row names the project check. A run that took its end from runBudget alone
-// would arm the phase at its whole dispatchBound, and nothing would be armed at 300 ms.
 func TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
@@ -672,26 +595,6 @@ func TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere(t *testing.T) {
 	}
 }
 
-// TestTheWorstCaseStillWritesItsJudgedRow is the run the three bounds are arithmetic for: the
-// Dispatch phase spends what its dispatchBound gives it, the ask read its own, the model call then
-// runs out its own modelBound, and the transaction that records the verdict takes two seconds of
-// its own. That is the longest a run can be, and its row is still written, because the bounds
-// leave the write its seconds. A model that never answers gives no verdict, so the row hands the
-// request to its person.
-//
-// The run is on a fake clock (onFake), which the test moves to each wait's end only once the code
-// has armed that wait, so each bound is read exactly. The phase's first read sees the fake still
-// at the run's start with two deadlines armed, the phase's dispatchBound and the run's runBudget
-// from then, and no other: a phase of another length, one made after the run began, or a second,
-// shorter bound fails there. The phase's three reads, the project check's and the issue's two
-// GETs, answer a third of the bound apart, the last a nanosecond before the phase's deadline: a
-// read that answered at the deadline itself would be cut, since the phase's timer was armed before
-// the read's and the fake fires the timers due together in the order they were armed. The ask read
-// answers a third into a bound of its own, the model call ends at modelBound, armed on the judge's
-// clock, and the row's write ends 28.67 s after the run's start, inside runBudget, on a context
-// that lives to the run's end. Were the bounds to fill runBudget between them, a move would pass
-// the run's end, whose context the fake would end first, since it fires its timers in deadline
-// order, and the run would write nothing at all.
 func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
@@ -756,12 +659,6 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 	}
 }
 
-// TestARequestThatIsNoLongerPendingIsNeverPutToTheModel: the run reads the request's state again
-// immediately before the model call, and asks nothing about a request that has gone — cancelled
-// by its session, decided, or expired while the run was reading Dispatch. The row says so and
-// names no failed check: nothing was wrong with the request, there is simply no request left to
-// decide. A state that could not be read at all is the same answer, since the model call is what
-// a run that guessed wrong would be paying for.
 func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 	for _, c := range []struct {
 		name, state string
@@ -795,7 +692,6 @@ func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 	}
 }
 
-// runAgainstTheModel is one run whose every check passes, against a model answering reply.
 func runAgainstTheModel(t *testing.T, reply string) *fakeRequests {
 	t.Helper()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, reply), newRequests()

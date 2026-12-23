@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The secrets the brokers below serve: two of one person's, the human-tier one any session needs
-// that person to approve and the agent-tier one a service's pod (a session of no person) needs that
-// person to approve; the launcher service's own, which its pods get at once; and a shared
-// agent-tier one, which every session gets at once. The owner is an example address that names no
-// one.
 const (
 	signInOffOwner         = "owner@example.com"
 	signInOffHumanSecret   = "OWNER_DEPLOY_KEY"
@@ -31,7 +26,6 @@ const (
 	signInOffSharedValue   = "shared-read-token-value"
 )
 
-// signInOffSecrets writes the memory secrets file both brokers below serve and answers its path.
 func signInOffSecrets(t *testing.T) string {
 	t.Helper()
 	secret := func(slug, owner, tier, value string) string {
@@ -50,9 +44,6 @@ func signInOffSecrets(t *testing.T) string {
 	return path
 }
 
-// signInOffEnv turns the broker's person sign-in off: BROKER_SIGNIN=off, and the four settings
-// productionEnv gives every broker these tests start cleared, since off refuses beside them. Its
-// sweep runs every second, so a row waiting on what the sweep does waits a second, not five.
 func signInOffEnv() []string {
 	return []string{
 		"BROKER_SIGNIN=off",
@@ -62,23 +53,8 @@ func signInOffEnv() []string {
 	}
 }
 
-// signInOnJudgeDetail is the model judge's boot line on a broker that signs people in and has no
-// judge, as main logs it: the sign-in-off change leaves that broker's line as it was.
 const signInOnJudgeDetail = "none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"
 
-// TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApprove drives the
-// REAL compiled broker on a real Postgres. First with the switch unset and the four sign-in
-// settings given, the control: a pod's request for the owner's human-tier secret waits on the
-// owner's record, whose page sends the browser to sign in, and the sign-in's status is served.
-// Then the same database, behind the same public URL, is served by a broker with
-// BROKER_SIGNIN=off and no sign-in setting at all, the broker a deployment runs while how its
-// people sign in is not settled. It starts, saying so at boot; every route of the approval page
-// and of its sign-in is a 404; the request the first run left pending is denied by its sweep,
-// naming the setting, and leaves Dispatch's list; a new request for a secret a person would
-// approve (the human-tier one, and the agent-tier one, which a pod of no person would need the
-// owner to approve) is denied at once, with no record, no page to open and nothing waiting; and
-// what the policy grants at once (the launcher service's own secret, a shared agent-tier secret)
-// is granted and released as on any broker.
 func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApprove(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)
@@ -126,8 +102,6 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 		t.Fatalf("the sign-in-on broker exited with %v, want 0:\n%s", err, on.Log())
 	}
 
-	// BROKER_SIGNIN=off is a policy setting of its own, so the broker that turns it on the head the
-	// first one committed comes at the next profile generation, as a deployment's must.
 	off := f.start(t, databaseURL, base, append(signInOffEnv(), emptyProfilesAt(t, 1))...)
 	public.route(t, off)
 	if len(recordsWith(off.Boot, "approval sign-in off", nil)) != 1 || strings.Contains(off.Boot, "approval sign-in on") {

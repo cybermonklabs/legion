@@ -43,8 +43,6 @@ type grantProtocolRig struct {
 	env        []string
 }
 
-// newGrantProtocolRig drives the compiled broker, not an in-process API or a grant-response
-// stub. Its database, issuer, secrets and projected pod identities belong to this test alone.
 func newGrantProtocolRig(t *testing.T, judged bool) grantProtocolRig {
 	t.Helper()
 	database := storetest.URL(t)
@@ -124,7 +122,6 @@ func protocolGrantTimes(t *testing.T, db *pgx.Conn, id string) (created, expires
 	return
 }
 
-// protocolCounts reads how many request, grant and audit rows rig's database holds.
 func protocolCounts(t *testing.T, rig grantProtocolRig) [3]int {
 	t.Helper()
 	var n [3]int
@@ -134,9 +131,6 @@ func protocolCounts(t *testing.T, rig grantProtocolRig) [3]int {
 	return n
 }
 
-// protocolBroker starts another compiled broker over rig's database, its connection string
-// carrying params beside the rig's own and its environment env after the rig's, and answers pods
-// that call it.
 func protocolBroker(t *testing.T, rig grantProtocolRig, params url.Values, env ...string) podclient.Pods {
 	t.Helper()
 	database, err := url.Parse(rig.db.Config().ConnString())
@@ -154,10 +148,6 @@ func protocolBroker(t *testing.T, rig grantProtocolRig, params url.Values, env .
 	return pods
 }
 
-// protocolHoldClock gives rig's isolated schema a now() of its own, held at the database's clock
-// when called, and starts a broker whose search_path puts that schema before pg_catalog, so the
-// broker's statements read the held time. It answers that time, a setter that moves it, and pods
-// that call that broker.
 func protocolHoldClock(t *testing.T, rig grantProtocolRig) (time.Time, func(time.Time), podclient.Pods) {
 	t.Helper()
 	var schema string
@@ -176,8 +166,6 @@ func protocolHoldClock(t *testing.T, rig grantProtocolRig) (time.Time, func(time
 	return fixed, setClock, protocolBroker(t, rig, url.Values{"search_path": {schema + ",pg_catalog"}})
 }
 
-// protocolSecretsFile writes a memory secrets file holding each name of tags, a name as a pod
-// asks for it (HOUR_KEY), with its tags' JSON object, and answers its path.
 func protocolSecretsFile(t *testing.T, tags map[string]string) string {
 	t.Helper()
 	entries := make([]string, 0, len(tags))
@@ -191,9 +179,6 @@ func protocolSecretsFile(t *testing.T, tags map[string]string) string {
 	return file
 }
 
-// This is a real HTTP consumer of the public bound reader, not a change to the CLI's no-ttl
-// behavior. An explicit request and one taking the default both learn the actual bound, ask
-// within it, and get a grant. The two judge refusals preserve the old text too.
 // If this test fails because it is brittle, delete it.
 func TestTheClientAsksWithinTheBrokersLifetimeBound(t *testing.T) {
 	t.Parallel()
@@ -404,8 +389,6 @@ func protocolRead(t *testing.T, ctx context.Context, answers <-chan protocolResu
 	}
 }
 
-// protocolHoldNames takes, on rig's database, the names lock a request of rig.pod's for name
-// waits on, and answers the transaction that holds it.
 func protocolHoldNames(t *testing.T, ctx context.Context, rig grantProtocolRig, name string) pgx.Tx {
 	t.Helper()
 	tx, err := rig.db.Begin(ctx)
@@ -429,12 +412,6 @@ func protocolAwaitLocked(t *testing.T, ctx context.Context, tx pgx.Tx, want int)
 	})
 }
 
-// protocolAppBroker starts another compiled broker over rig's database that serves APP_KEY alone,
-// an agent-tier github-app secret of rig's service whose own profile reaches the account ada, and
-// answers an earlier client's github_app field for that service and that secret, and answers
-// pods that call it. A grant of it asks GitHub nothing: only a release mints. Its profiles file is
-// of generation 1, above the head rig's own broker committed at generation 0: a broker of the
-// head's generation under another configuration refuses to start (policyrev.Head.Admits).
 func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 	t.Helper()
 	value, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
@@ -449,10 +426,6 @@ func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 		"BROKER_GITHUB_APP_FIELD_REQUESTERS="+grantService, "BROKER_GITHUB_APP_FIELD_SECRETS=APP_KEY")
 }
 
-// Two successor requests of one grant that wait together on the names lock get one grant
-// between them, whether the grant has no target, a --target or an earlier client's github_app
-// narrowing: the one that waits second finds under the lock the grant the first wrote, which is
-// of its own target and github_app field, and reads for its reuse again.
 func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -674,10 +647,6 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 	}
 }
 
-// A successor is decided under the policy in force now, so a bound lowered since its grant refuses
-// it, with the new bound, though it asks for the replaced grant's own lifetime. The rig's judge
-// grants nothing, so the judge row's grant is made while its secret is one the judge does not
-// decide, at the lifetime its judge tag then allowed.
 // If this test fails because it is brittle, delete it.
 func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
 	t.Parallel()
@@ -764,9 +733,6 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
-// The clock override belongs to this test's isolated database. Explicitly putting its schema
-// before pg_catalog makes the real insertGrant statement use that clock; no broker flag or cap
-// implementation is added. Computing a successor end separately from insertGrant fails this row.
 func TestOrdinaryAndSuccessorGrantsUseTheSameExpiryInsert(t *testing.T) {
 	t.Parallel()
 	rig := newGrantProtocolRig(t, false)

@@ -11,51 +11,24 @@ import (
 	"strings"
 )
 
-// ErrNoIssue is Dispatch answering 404 for the key a request's reason named: the key has an
-// issue key's form, as record.IssueKeyInReason reads one, and no issue carries it. The judge
-// shows the model that no such issue exists rather than handing the request over, so a run tells
-// "no such issue" from "Dispatch could not be read" and records the one it met.
 var ErrNoIssue = errors.New("dispatch holds no issue with this key")
 
-// ErrNoAsk is Dispatch answering 404 for the ask a request's reason cited: the reference has an
-// ask reference's form, as record.AskRefInReason reads one, and no ask carries that id. The judge
-// shows the model that no such ask exists, as ErrNoIssue is for the issue.
 var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 
-// maxDispatchAnswer bounds what one answer is read of, as the secret minters bound an upstream
-// answer (secrets.mintResponseLimit). An issue read is a few KiB and a spec document a few tens
-// of them; a megabyte is past anything either route sends, and an answer past it fails the read
-// rather than being held in memory.
 const maxDispatchAnswer = 1 << 20
 
-// Dispatch reads the issue, its spec and the ask cited by a request. The broker configures HTTP
-// to present its proof-bound read token to Dispatch; this client never sends the projected token.
 type Dispatch struct {
-	// BaseURL is the root Dispatch's /api/v1 paths hang off.
 	BaseURL string
 	HTTP    *http.Client
-	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
-	// read names in its User-Agent, `envoy-broker-judge/<commit>`, so Dispatch's access log tells
-	// the judge's reads from other callers'; empty names `(devel)`, a build that holds none.
-	Commit string
+	Commit  string
 }
 
-// Issue is what the judge reads of one issue: enough to tell whether the reason's issue is open
-// and what it is about.
 type Issue struct {
-	// Key, Title and Status are the issue as Dispatch shows it.
 	Key, Title, Status string
-	// Spec is the whole markdown of the issue's spec document, and HasSpec whether Dispatch
-	// holds one at all. An issue with no spec document is judged on its key, title and
-	// status, and the data object in front of the model says the spec is absent (D14).
-	Spec    string
-	HasSpec bool
+	Spec               string
+	HasSpec            bool
 }
 
-// Issue reads one issue and its spec document. The issue itself must be there: a 404 is
-// ErrNoIssue and every other answer that is not 200 is an error, since a judge that cannot tell
-// whether the issue is open decides nothing. The spec document need not be: a 404, and an answer
-// that is no document, leave HasSpec false and are no error at all.
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	base := issueURL(d.BaseURL, key)
 	var row struct {
@@ -86,11 +59,6 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	return issue, nil
 }
 
-// Assignee is the person the issue key names is assigned to, "" for an issue nobody is: the
-// broker lists a Legion pod's request for a shared secret in that person's Inbox, the pod's claim
-// naming the issue (requests.Machine.Assignees). It reads the issue alone, one GET under the
-// same transport, decodes its assignee and nothing else, and answers ErrNoIssue and every other
-// failure as Issue does. A null assignee decodes as "".
 func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
 	var row struct {
 		Assignee string `json:"assignee"`
@@ -101,13 +69,10 @@ func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
 	return row.Assignee, nil
 }
 
-// issueURL is the address of the issue key names under baseURL.
 func issueURL(baseURL, key string) string {
 	return strings.TrimSuffix(baseURL, "/") + "/api/v1/issues/" + url.PathEscape(key)
 }
 
-// readIssue makes the one issue GET Issue and Assignee share, decoding into what each of them
-// reads of it: a 404 is ErrNoIssue and every other answer that is not 200 an error.
 func (d Dispatch) readIssue(ctx context.Context, endpoint, key string, into any) error {
 	switch status, err := d.get(ctx, endpoint, into); {
 	case err != nil:
@@ -120,28 +85,15 @@ func (d Dispatch) readIssue(ctx context.Context, endpoint, key string, into any)
 	return nil
 }
 
-// Ask is what the judge reads of one ask: which issue it belongs to, whether it is answered,
-// and the whole of the exchange a person decided — the question, the options it offered, and
-// the answer's own author, options and text. The model is shown the question with the answer,
-// since an answer's meaning is in the question it answers.
 type Ask struct {
-	// ID, IssueKey and State are the ask as Dispatch shows it. State is one of open,
-	// answered and resolved (displaymodel.SearchAsk.State); the model reads it with the rest, and
-	// a key's guidance says which it needs.
 	ID, IssueKey, State string
-	// Question is the ask's text, Options the labels it offered, AnsweredBy the login of
-	// the person who answered, Selected the option labels they chose and Text what they
-	// wrote. The last three are empty for an ask nobody has answered.
-	Question   string
-	Options    []string
-	AnsweredBy string
-	Selected   []string
-	Text       string
+	Question            string
+	Options             []string
+	AnsweredBy          string
+	Selected            []string
+	Text                string
 }
 
-// Ask reads one ask. A 404 is ErrNoAsk — an id Dispatch holds no ask for, which the model is
-// shown as not found — and every other answer that is not 200 is an error, which hands the
-// request to its person.
 func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 	endpoint := strings.TrimSuffix(d.BaseURL, "/") + "/api/v1/asks/" + url.PathEscape(id)
 	var row struct {
@@ -184,10 +136,6 @@ func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 	return ask, nil
 }
 
-// get makes one authorized GET and, on 200 alone, decodes as much of the answer as into names.
-// It hands back whatever status came, so each caller decides for itself which of them is a
-// failure; a call that was never answered, and a 200 whose body is past maxDispatchAnswer or is
-// not the JSON into expects, is an error.
 func (d Dispatch) get(ctx context.Context, endpoint string, into any) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

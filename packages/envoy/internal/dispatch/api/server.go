@@ -2794,6 +2794,10 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
 			return apicode.Unauthorized, "invalid bearer token", true
 		}
+		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
+			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
+		}
 		if introspection {
 			return
 		}
@@ -2836,6 +2840,15 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		next(w, r)
 	}
 }
+
+// The broker verifies the service name before this gate. A session name or an
+// HTTP header cannot give a caller the Legion publisher's permission.
+func legionPublisherRequest(r *http.Request) bool {
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.err == nil && caller.actor.Service != nil && *caller.actor.Service == "legion-full-suite-publisher"
+}
+
+const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"
 
 // signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
 func signInApproveRequest(r *http.Request) bool {

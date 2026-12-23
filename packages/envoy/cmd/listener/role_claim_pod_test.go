@@ -1,9 +1,3 @@
-// A session pod's role is claimed by the pod's role claimer, a program beside the agent that
-// sends POST /v1/roles/set with the session id and the role and no client_instance_id, for the
-// session the pod's own agent has registered. The claim it writes names no process, and the
-// agent's next registration, which states the agent's process, adopts it. These cases drive that
-// path through the listener's own routes over a real role bucket.
-
 package main
 
 import (
@@ -18,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// claimRoleForPod is the claim a session pod's role claimer makes: POST /v1/roles/set with the
-// session id and the role and nothing else. It fails t, the test running it, which may be a
-// subtest of the rig's own.
 func (r *roleClaimHandBackRig) claimRoleForPod(t *testing.T) store.RoleClaim {
 	t.Helper()
 	body := fmt.Sprintf(`{"session_id":%q,"role":%q}`, r.session, r.role)
@@ -30,8 +21,6 @@ func (r *roleClaimHandBackRig) claimRoleForPod(t *testing.T) store.RoleClaim {
 	return r.stored()
 }
 
-// handBackAs is POST /v1/interests/unsubscribe with body, which must answer 200; it answers the
-// topics the route reports removed.
 func (r *roleClaimHandBackRig) handBackAs(body string) []string {
 	r.t.Helper()
 	recorder := r.send(http.MethodPost, "/v1/interests/unsubscribe", body)
@@ -47,22 +36,8 @@ func (r *roleClaimHandBackRig) handBackAs(body string) []string {
 	return answer.Removed
 }
 
-// podNoticeTopic is a subject a plugin opened for the role the pod holds, which pi-envoy hands
-// back with no client_instance_id when the role ends (its closeSubjects); a body below names the
-// role's lane beside it.
 const podNoticeTopic = "notifications.team.pod-notice"
 
-// The pod path: POST /v1/roles/set with no client_instance_id, the body the role claimer sends, is
-// granted and stores a claim that names no process; the session's next registration that states
-// a client instance writes that instance into the claim; a later registration of the same
-// session that states another instance changes nothing, and a hand-back from that other instance
-// frees nothing. The process that adopted the claim goes on renewing it.
-//
-// A hand-back with no client_instance_id naming the role's lane - which no current client sends
-// for a role lane, but a client of an older build or any caller that leaves the instance out
-// does - here naming the lane alone and beside another subject, marks a pod's claim that names no
-// process and frees nothing; such a claim is then adopted by no registration.
-// Control: the same bodies mark a claim that names a process, as they did before.
 func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 	t.Parallel()
 	const (
@@ -73,8 +48,6 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 
 	t.Run("the role claimer's claim goes to the pod's first registration", func(t *testing.T) {
 		rig := newRoleClaimHandBackRig(t, sessionID, role)
-		// The pod's agent registers before the role claimer claims: the claimer claims only for
-		// a session the listener lists, and the route refuses a session it does not hold.
 		rig.register(holdingProcess, rig.ownTopics())
 
 		var claimed store.RoleClaim
@@ -148,10 +121,6 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 						t.Fatalf("the claim after the agent's next registration is %+v, want it exactly as the hand-back left it, %+v: no registration adopts or renews a marked claim", stood, marked)
 					}
 
-					// The way back is the outright claim: the pod's role claimer's next claim,
-					// a hard claim with no client_instance_id, reads no holder and lands at
-					// once, writing a fresh record that carries no mark. The agent's own soft
-					// claim is weighed by the marked claim's renewal and refused meanwhile.
 					t.Run("the pod's outright claim takes the marked claim back at once", func(t *testing.T) {
 						refused := rig.send(http.MethodPost, "/v1/roles/set",
 							`{"session_id":"`+sessionID+`","role":"`+role+`","soft":true,"client_instance_id":"`+holdingProcess+`"}`)
@@ -182,7 +151,6 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 	})
 }
 
-// fmtTopics is topics as a JSON array.
 func fmtTopics(topics ...string) string {
 	encoded, err := json.Marshal(topics)
 	if err != nil {
@@ -191,7 +159,6 @@ func fmtTopics(topics ...string) string {
 	return string(encoded)
 }
 
-// fmtOwnTopics is the "topics" member a registration carries, naming topics.
 func fmtOwnTopics(topics ...string) string {
 	return `"topics":` + fmtTopics(topics...) + `,`
 }

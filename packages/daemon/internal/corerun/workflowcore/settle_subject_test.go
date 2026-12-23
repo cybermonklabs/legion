@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A Settle loads the own pull request of a task
-// that stands at its merge's gate, so the move into its merge takes a merge already made and owes no
-// merger start.
 func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
@@ -45,11 +42,6 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	}
 }
 
-// The same decision on the record: a Settle of an issue whose task waits for attestation at its
-// owner's acceptance, the last step before its retro and merge, loads that task's own pull request
-// as the state's, merged to main, and the task reads it merged to main (not into another issue's
-// branch). Before the decision the Settle loaded a pull request only for a task held for its
-// children, so the state held none here.
 func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)
