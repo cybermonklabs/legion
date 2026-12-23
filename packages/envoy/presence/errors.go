@@ -16,7 +16,6 @@ import (
 // offline, a publish of Write no stream answered, and a delete of StopIf no stream answered while
 // a read of the bucket's stream does not show the bucket gone.
 type Outage struct {
-	// Op is the operation and the step of it that failed.
 	Op  string
 	Err error
 }
@@ -31,7 +30,6 @@ func (e *Outage) Unwrap() error { return e.Err }
 // read or a stream info shows it; and a request this package refuses before sending it, such as a
 // record the codec refuses.
 type Refused struct {
-	// Op is the operation and the step of it that failed.
 	Op  string
 	Err error
 }
@@ -40,8 +38,6 @@ func (e *Refused) Error() string { return "presence: " + e.Op + ": refused: " + 
 
 func (e *Refused) Unwrap() error { return e.Err }
 
-// serverRefused reports whether err is a JetStream API error, of nats.go's jetstream package or of
-// its legacy JetStream context, whose code is not kvpublish.Unavailable.
 func serverRefused(err error) bool {
 	var apiErr *jetstream.APIError
 	if errors.As(err, &apiErr) {
@@ -54,12 +50,6 @@ func serverRefused(err error) bool {
 	return false
 }
 
-// failure is err, the failure of op, as the *Outage or *Refused it is. conn is the connection op's
-// requests went out on, nil where the caller handed op none, before the asynchronous error it held
-// when op began, and subjects the subjects of the requests that failed. A permissions violation
-// conn received since, naming a publish to one of subjects, is the server's refusal of that
-// request, which it drops unanswered, so the request itself ends only as its context does
-// (kvpublish.GrantRefusal).
 func failure(op string, err error, conn *nats.Conn, before error, subjects ...string) error {
 	if violation := kvpublish.GrantRefusal(conn, before, subjects...); violation != nil {
 		return &Refused{Op: op, Err: fmt.Errorf("%w (%w)", violation, err)}
@@ -70,8 +60,6 @@ func failure(op string, err error, conn *nats.Conn, before error, subjects ...st
 	return &Outage{Op: op, Err: err}
 }
 
-// writeFailure is err, the failure of op's publish through kvpublish, as the *Outage or *Refused
-// its class is (kvpublish.IsOutage).
 func writeFailure(op string, err error) error {
 	if kvpublish.IsOutage(err) {
 		return &Outage{Op: op, Err: err}
@@ -79,10 +67,6 @@ func writeFailure(op string, err error) error {
 	return &Refused{Op: op, Err: err}
 }
 
-// deleteFailure is writeFailure for StopIf's delete through kvpublish, but for a delete the server
-// answered "no responders", since no stream captures the key's subject: a refusal when readStream,
-// a read of the bucket's stream, shows the bucket gone, and an outage otherwise, as a stream
-// electing a leader answers no publish either.
 func deleteFailure(ctx context.Context, op string, err error, readStream func(context.Context) error) error {
 	if errors.Is(err, nats.ErrNoResponders) {
 		if streamErr := readStream(ctx); errors.Is(streamErr, jetstream.ErrStreamNotFound) {

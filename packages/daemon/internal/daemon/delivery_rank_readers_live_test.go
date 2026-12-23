@@ -262,7 +262,7 @@ func (p *deliveryRankProof) readersChain() {
 // N of 2, on readersBotFixture. Its four pull requests conflict with nothing, so the window frees
 // each one, and the bot's own order alone decides which two it takes. Dispatch's order of them, the
 // fixture's Want, is one that no simple rule over what the bot can read gives, at the first group
-// or after an edit (TestRankBotFixtureDefeatsEverySimpleRule). After each numeric-level write the
+// or after an edit. After each numeric-level write the
 // step waits until the bot has judged a window pass that began after the write, since an unchanged
 // group writes no row, and requires the bot's order to be Dispatch's again.
 func (p *deliveryRankProof) readersBot() {
@@ -286,9 +286,9 @@ func (p *deliveryRankProof) readersBot() {
 		byName[issue.Name] = issue
 		project := projects[issue.Project]
 		filed[issue.Name] = project.file(fmt.Sprintf("%s: P%d at place %d", issue.Name, issue.Level, issue.Place), issue.Level, fields)
-		// The checker's key families read rankBotKeyNumbers, so the keys Dispatch gives must be those.
+		// The fixture's keys are rankBotKeyNumbers, so the keys Dispatch gives must be those.
 		if want := fmt.Sprintf("%s-%d", project.cfg.Project, numbers[issue.Name]); filed[issue.Name].Key != want {
-			p.t.Fatalf("Dispatch keyed %s as %s, but rankBotKeyNumbers, which TestRankBotFixtureDefeatsEverySimpleRule reads, gives %s", issue.Name, filed[issue.Name].Key, want)
+			p.t.Fatalf("Dispatch keyed %s as %s, but rankBotKeyNumbers gives %s", issue.Name, filed[issue.Name].Key, want)
 		}
 		if issue.WaitedOnBy != "" {
 			waitsOn[issue.WaitedOnBy] = append(waitsOn[issue.WaitedOnBy], filed[issue.Name].Key)

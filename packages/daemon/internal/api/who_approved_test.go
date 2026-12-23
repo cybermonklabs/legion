@@ -92,6 +92,7 @@ func assertNotAPersonsLines(t *testing.T, logged string, want []map[string]strin
 // it, with read reviews, and the registration carries no older approval. A person's approval of
 // the root's document opens the step and logs no such line.
 func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
+	t.Parallel()
 	outsider := dispatch.Actor{Kind: "session", ID: "ses-outsider"}
 	// approvedBy is the root's document at its latest version 4 approved by by, of kind, as both
 	// the approval read and the newest review of the reviews read show it.

@@ -1,0 +1,13 @@
+<clickhouse>
+    <!-- The Docker fixture allocated two CPUs. Keep two query workers on larger hosts. -->
+    <profiles><default><max_threads>2</max_threads></default></profiles>
+    <quotas><default/></quotas>
+    <users>
+        <default>
+            <password></password>
+            <networks><ip>127.0.0.1</ip><ip>::1</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </default>
+    </users>
+</clickhouse>

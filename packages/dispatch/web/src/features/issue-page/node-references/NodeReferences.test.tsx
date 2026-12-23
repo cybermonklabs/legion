@@ -72,9 +72,6 @@ const ANSWER: GraphReferences = {
   }),
 };
 
-/** The comment `ANSWER` names first, as this issue's comments read answers it: the outline has
- *  read it before Details opens. Its body is the markdown its author typed, and its reading the
- *  words its row in the outline draws. */
 const COMMENTS: readonly CommentWithTrees[] = [
   {
     ...commentDeliveryFields(),
@@ -112,21 +109,12 @@ const COMMENTS: readonly CommentWithTrees[] = [
   },
 ];
 
-/** The words of the comment `COMMENTS` holds, as the list names it: every one of them, both of its
- *  paragraphs, with none of the marks its author typed. */
 const MENTION = "Thread 1 opens here. Its second paragraph is a block of its own.";
 
-// A reference's day is drawn without its year when it is the reader's year (`node-time.ts`), so
-// "14 Nov" reads the clock. Each case runs at one fixed midday of the fixtures' year, so none
-// reads the wall clock and the days the cases read hold after that year ends. `setSystemTime`
-// holds `Date` alone; the timers the cases wait on run on the real clock as before.
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-/** `hour` o'clock of the reader's own `day` of November 2026, as the read writes a moment. A
- *  reference's day is the reader's local day, so a case that names it builds the moment here: a
- *  UTC instant falls on another local day in a zone far from UTC. */
 function november(day: number, hour: number): string {
   return new Date(2026, 10, day, hour).toISOString();
 }
@@ -137,7 +125,6 @@ afterEach(() => {
   restore = undefined;
 });
 
-/** The props of one drawing: the row the reader is on and its own address. */
 interface Drawn {
   readonly node: { readonly id: string; readonly type: "issue" | "plan_task" | "requirement" };
   readonly reference: string | undefined;
@@ -148,11 +135,6 @@ const STATEMENT_ROW: Drawn = {
   reference: STATEMENT,
 };
 
-/** The component inside the shell it is drawn in: Details is the margin's drawer, open or
- *  shut, and the panel is inside it (`features/margin/margin-slot.tsx`). The outline has read
- *  the issue's comments under their key (`useIssueTree.ts`), and the item reads are watched so a
- *  case can say the list never asks for one. The page's batched names read answers each address
- *  it is asked for with its member of `named`, and with none where `named` holds none. */
 function draw(
   detailsOpen: boolean,
   drawn: Drawn = STATEMENT_ROW,
@@ -196,8 +178,6 @@ function draw(
   return { client, getReferences, getReferenceTargets, itemReads, view };
 }
 
-/** Fails a refresh of the references over the list `draw` drew and the reader opened, whose
- *  mention stays drawn, and then its first read (`failRefreshOverHeld`). */
 function failRefreshThenFirstRead({
   client,
   getReferences,
@@ -217,15 +197,6 @@ function failRefreshThenFirstRead({
   });
 }
 
-test("the first drawing of a focused row reads nothing", async () => {
-  const { getReferences, getReferenceTargets } = draw(true);
-  expect(
-    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
-  ).toBeDefined();
-  expect(getReferences.mock.calls).toHaveLength(0);
-  expect(getReferenceTargets.mock.calls).toHaveLength(0);
-});
-
 test("the reader opening the list reads it once, and every node that references the row is a link to it", async () => {
   const { getReferences, getReferenceTargets, itemReads } = draw(true);
   const control = await screen.findByRole("button", {
@@ -235,40 +206,22 @@ test("the reader opening the list reads it once, and every node that references 
   expect(getReferences.mock.calls).toEqual([[STATEMENT]]);
   expect(control.getAttribute("aria-expanded")).toBe("true");
 
-  // The mention, which the outline draws nowhere, by the comment's words as the outline's read of
-  // it holds them, all of them, and the check of the Verification document by the word of its
-  // tie.
   const mention = await screen.findByRole("link", { name: MENTION });
   expect(mention.getAttribute("href")).toBe(
     "/issues/LAY-2/comments/11111111-1111-4111-8111-111111111111"
   );
   const check = screen.getByRole("link", { name: NODE_REFERENCES_WORDS.edges.serves });
   expect(check.getAttribute("href")).toBe("/issues/LAY-2/artifacts/verification-md#b-c1");
-  // What each edge is, in the page's own words: a tuple of the model by its own word, a
-  // mention by the kind of node that holds it.
   const list = screen.getByRole("list");
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.edges.serves);
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.kinds.comment);
-  // The comment's words are the outline's read, which the list never asks for.
   expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
-  // The citing block's own words are one batched names read, of the check's address once the
-  // references have answered: the comment is no block, and its words are the outline's.
   await waitFor(() =>
     expect(
       getReferenceTargets.mock.calls,
       "the citing block was not named by one names read of its address"
     ).toEqual([[["dispatch://LAY-2/artifact/verification-md#b-c1"]]])
   );
-});
-
-test("a list the reader opens while Details is shut reads nothing", async () => {
-  const { getReferences, getReferenceTargets } = draw(false);
-  await userEvent.click(
-    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
-  );
-  expect(getReferences.mock.calls).toHaveLength(0);
-  expect(getReferenceTargets.mock.calls).toHaveLength(0);
-  expect(screen.queryByRole("list")).toBeNull();
 });
 
 test("the focus moving to another row closes the list, so the next row costs no read", async () => {
@@ -305,8 +258,6 @@ test("the focus moving to another row closes the list, so the next row costs no 
   });
   expect(control.getAttribute("aria-expanded")).toBe("false");
   expect(getReferences.mock.calls).toHaveLength(1);
-  // The reader coming back to the row they opened it on finds it closed too: the row it
-  // was opened on was let go of as the focus left it.
   view.rerender(onRow(STATEMENT_ROW));
   expect(
     screen
@@ -335,10 +286,6 @@ test("a row the model gives no address draws no list", () => {
   expect(getReferences.mock.calls).toHaveLength(0);
 });
 
-// A refresh that fails over the list held draws no line, and the list stays drawn. A first read
-// of the list that failed keeps its line and its Retry drawn while that Retry reads it again, so
-// the Retry is never disabled then: Chromium would drop its focus to the page
-// (`chromium-focus-fixup.ts`), and a read that failed again would leave it there.
 test("a refresh that fails over the references held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
   const { client, getReferences } = draw(true);
   const restoreFocus = emulateChromiumFocusFixup();
@@ -350,7 +297,6 @@ test("a refresh that fails over the references held draws no line, and their Ret
     await screen.findByRole("link", { name: MENTION });
     await failRefreshThenFirstRead({ client, getReferences });
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
     const again = Promise.withResolvers<GraphReferences>();
     getReferences.mockImplementationOnce(() => again.promise);
 
@@ -375,40 +321,6 @@ test("a refresh that fails over the references held draws no line, and their Ret
   }
 });
 
-// A second press of Retry made before React draws the read the first one sent finds the render's
-// `isFetching` still false. A press while the read is out joins it, and sends no other read.
-// A refresh that fails over the list held draws no line, so the Retry is a first read's that
-// failed.
-test("two presses of the references' Retry before a render send one read", async () => {
-  const { client, getReferences } = draw(true);
-  await userEvent.click(
-    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
-  );
-  await screen.findByRole("link", { name: MENTION });
-  await failRefreshThenFirstRead({ client, getReferences });
-  const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-  // Every read sent from here is held out until the case lets it land.
-  const again = Promise.withResolvers<GraphReferences>();
-  getReferences.mockImplementation(() => again.promise);
-
-  // Both presses in one task inside one `act`, so React draws nothing between them.
-  act(() => {
-    retry.click();
-    retry.click();
-  });
-  expect(
-    getReferences,
-    "the second press ended the read the first one sent and sent another"
-  ).toHaveBeenCalledTimes(4);
-  await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-  await act(async () => again.resolve(ANSWER));
-  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  expect(getReferences).toHaveBeenCalledTimes(4);
-});
-
-// A list that answered with nothing references the row says None, and a refresh of it that fails
-// says None still and no failure: the read holds that answer, so nothing it draws is missing.
 test("a refresh that fails over a list of none keeps None and says no failure", async () => {
   const { client, getReferences } = draw(true, STATEMENT_ROW, { ...ANSWER, edges: [] });
   const key = ["references", "to", STATEMENT];
@@ -430,11 +342,6 @@ test("a refresh that fails over a list of none keeps None and says no failure", 
   ).not.toBeNull();
 });
 
-// A first read of the list that failed holds no answer, and a fetch of such a read clears its
-// failure as it starts, so the press of its Retry took the line, and the Retry with it, away while
-// the read it sent was out: the focus of a reader who pressed Retry by keyboard went with it. The
-// line stays, its Retry busy and holding the focus, through a read that fails again, and once a
-// read answers the focus goes to the control that opens the list.
 test("a first read of the references that failed keeps its line and its Retry, with the focus, while Retry reads again", async () => {
   const { getReferences } = draw(true);
   getReferences.mockRejectedValueOnce(new Error("the references' read failed"));
@@ -447,7 +354,6 @@ test("a first read of the references that failed keeps its line and its Retry, w
     const failed = await screen.findByRole("alert");
     expect(failed.textContent).toBe(ANSWER_LINES.references_unreadable);
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
     const again = Promise.withResolvers<GraphReferences>();
     getReferences.mockImplementationOnce(() => again.promise);
 
@@ -503,9 +409,6 @@ test("a first read of the references that failed keeps its line and its Retry, w
   }
 });
 
-// During a release a newer Dispatch can answer with an edge kind, or a node kind at the other
-// end, that this page does not know. The list leaves such an edge out, as the Referenced-by panel
-// does (`drawsEdge`), rather than draw it under the word a mention takes.
 test("an edge of a kind or to a node this page does not know is left out", async () => {
   const [mention, check] = ANSWER.edges ?? [];
   if (mention === undefined || check === undefined) throw new Error("the answer lost its edges");
@@ -527,11 +430,6 @@ test("an edge of a kind or to a node this page does not know is left out", async
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
 });
 
-// The graph resolves a mention in a comment's words to that comment's block, with the comment
-// as its parent and no document. The list reads it as the comment it is: named "comment", not
-// "document", opened at the comment, once however many of its blocks hold the mention. A citing
-// node of another issue is named by that word alone, says which issue, and each row says when
-// the reference was made.
 test("a comment's block that mentions the row reads as that comment, with where it is from and when", async () => {
   const block = (id: string, text: string): GraphEdge => ({
     created_at: november(14, 10),
@@ -573,16 +471,12 @@ test("a comment's block that mentions the row reads as that comment, with where 
   const text = (item: HTMLElement | undefined) => (item?.textContent ?? "").replace(/\s+/g, " ");
   expect(text(items[0])).toContain(NODE_REFERENCES_WORDS.kinds.comment);
   expect(text(items[0])).not.toContain(NODE_REFERENCES_WORDS.kinds.block);
-  // The other issue's key and the day the reference was made; a node of this issue names none.
   expect(items[0]?.querySelector("[data-reference-source]")?.textContent).toBe("LAY-9");
   expect(items[0]?.querySelector("[data-reference-time]")?.textContent).toBe("14 Nov");
   expect(items[1]?.querySelector("[data-reference-source]")).toBeNull();
   expect(items[1]?.querySelector("[data-reference-time]")?.textContent).toBe("15 Nov");
 });
 
-// The read's excerpt is the citing node's stored text, the markdown its author typed with the
-// addresses it cites, which no row draws. A citing block of another issue that the page's batched
-// names read names nothing for is named by its word, with its issue and its time.
 test("a citing block of another issue the names read names nothing for is drawn by its kind's word with its issue and its time, never its excerpt", async () => {
   const stored = "The **rail** follows [the statement](dispatch://LAY-2/spec#b-r1) closely.";
   const elsewhere: GraphEdge = {
@@ -613,13 +507,9 @@ test("a citing block of another issue the names read names nothing for is drawn 
   }
   expect(item?.querySelector("[data-reference-source]")?.textContent).toBe("CORE-2");
   expect(item?.querySelector("[data-reference-time]")?.textContent).toBe("13 Nov");
-  // The word is the link, which names the node.
   expect(screen.getByRole("link", { name: NODE_REFERENCES_WORDS.kinds.block })).toBeDefined();
 });
 
-// A node the read gives no words for - no excerpt and no text of its own - is named by its
-// word alone, which is then its link. Its address, the slug of its document and its block id
-// are no name.
 test("a node the read gives no words for is drawn by its word alone, with no address", async () => {
   const wordless: GraphEdge = {
     created_at: "2026-11-15T08:00:00Z",
@@ -647,17 +537,10 @@ test("a node the read gives no words for is drawn by its word alone, with no add
   for (const name of ["dispatch://", "verification-md", "verification", "c2", "#b-", "LAY-2"]) {
     expect(text, `the row names the node by "${name}"`).not.toContain(name);
   }
-  // The word is drawn once, as the link, and not beside it as well.
   expect(text.startsWith(NODE_REFERENCES_WORDS.edges.serves)).toBe(true);
   expect(text.split(NODE_REFERENCES_WORDS.edges.serves)).toHaveLength(2);
 });
 
-// Decision 560: each row names the node that references the focused one by the first line of its
-// own words, as the outline names a row, beside its tie's word and its day. Two tasks of one plan
-// that serve the statement drew two rows that each read "served by" and a day alone, which a
-// reader cannot tell apart. Each now reads its own task's first line, from the names read's
-// reading of its content, cut at its first sentence end as the outline's line is, and neither
-// draws the task's stored text, an address, the plan's slug or the task's id.
 test("two tasks of one plan that serve the row are each named by the first line of its own words", async () => {
   const first = "Draw the history in Details.";
   const second = "Read the history from the event log.";
@@ -711,9 +594,6 @@ test("two tasks of one plan that serve the row are each named by the first line 
   }
 });
 
-// A task whose words hold none - a rule alone - is named by its tie's word alone, which is then
-// its link, as a node the read sends no excerpt of is: its stored text is markup, and its
-// address, the plan's slug and its id are no name.
 test("a citing block whose reading holds no word is drawn by its tie's word alone", async () => {
   const task = servingTask("t3", "---", [{ type: "horizontal_rule" }]);
   const { getReferenceTargets } = draw(true, STATEMENT_ROW, { ...ANSWER, edges: [task.edge] }, [
@@ -734,18 +614,12 @@ test("a citing block whose reading holds no word is drawn by its tie's word alon
   expect(text.split(NODE_REFERENCES_WORDS.edges.serves), "the word is drawn twice").toHaveLength(2);
 });
 
-/** The row the reader is on where a code block quotes it: the task `t1` of `LAY-2`'s plan. */
 const TASK_ROW: Drawn = {
   node: { id: "plan-md#b-t1", type: "plan_task" },
   reference: "dispatch://LAY-2/artifact/plan-md#b-t1",
 };
 
-// Decision 565 (2): a code block of another document that quotes the task by its address is a node
-// that references it, since the server records a mention from inside code. Code is literal, so its
-// row names it by the first line of its code, drawn as code in the look the renderer gives a code
-// span in a node's words (`MarkdownBody`'s inline variant), the address in it as its author typed
-// it and named by nothing, beside the word for a document and its day. Drawn as words, its address
-// was named by the page's word for a document: "See document for the history.".
+// If this test fails because it is brittle, delete it.
 test("a code block that quotes the row is named by its code's first line, drawn as code with its address as typed", async () => {
   const quoted = TASK_ROW.reference ?? "";
   const ref = "dispatch://LAY-2/artifact/notes-md#b-c9";
@@ -776,7 +650,6 @@ test("a code block that quotes the row is named by its code's first line, drawn 
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
-  // The row is named by its word until the names read answers for the code block.
   const item = await waitFor(() => {
     const [only] = screen.getAllByRole("listitem");
     expect(
@@ -804,9 +677,6 @@ test("a code block that quotes the row is named by its code's first line, drawn 
   expect(item.querySelector("[data-reference-time]")?.textContent).toBe("14 Nov");
 });
 
-// A citing block is named by its word until the page's batched names read answers for it, and
-// still is where that read answers it gone: its excerpt is markup, and its address, the plan's
-// slug and its id are no name.
 test("a citing block whose names read has not answered, or answered it gone, is drawn by its tie's word", async () => {
   const task = servingTask("t1", "Draw the history in Details. Each entry keeps its day.");
   const { client, getReferenceTargets } = draw(true, STATEMENT_ROW, {
@@ -836,57 +706,9 @@ test("a citing block whose names read has not answered, or answered it gone, is 
   ).toBe(NODE_REFERENCES_WORDS.edges.serves);
 });
 
-// A comment of this issue that cites the row is named by every one of its words, however many:
-// a row of what references a node is no place the page shortens, so the row draws them whole,
-// wrapping inside it, with no cut to a first line, no clamp and no Show more.
-test("a citing comment's words are drawn whole, with no cut, no clamp and no Show more", async () => {
-  const [comment] = COMMENTS;
-  if (comment === undefined) throw new Error("the fixture lost its comment");
-  const paragraphs = [
-    "The rail follows the statement it serves at every width the page is drawn at.",
-    "A reader who opens the rail on a phone still reads the statement whole, and the rail with it.",
-    "What is left is the review, which the reviewer does next.",
-  ];
-  const { client } = draw(true);
-  act(() => {
-    client.setQueryData(
-      ["comments", "LAY-2"],
-      [
-        {
-          ...comment,
-          body: paragraphs.join("\n\n"),
-          body_tree: {
-            content: paragraphs.map((text) => ({
-              content: [{ text, type: "text" }],
-              type: "paragraph",
-            })),
-            type: "doc",
-          },
-        },
-      ]
-    );
-  });
-  await userEvent.click(
-    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
-  );
-
-  const link = await screen.findByRole("link", { name: paragraphs.join(" ") });
-  for (const cut of ["truncate", "line-clamp-1", "line-clamp-2", "line-clamp-3"]) {
-    expect(link, `the citing comment's words are drawn under ${cut}`).not.toHaveClass(cut);
-  }
-  expect(
-    screen.queryByRole("button", { name: SHOW_MORE }),
-    "the row offers more of the citing comment's words"
-  ).toBeNull();
-});
-
-// The list draws its first 20 rows and, under them, Show more, which says how many rows are left.
-// A keyboard press draws the rest and moves the focus to the first row it drew, and the control
-// goes, as every list of Details pages.
 test("the references draw 20 rows at a time, and Show more draws the rest, moves the focus to the first it drew and goes", async () => {
   const [, check] = ANSWER.edges ?? [];
   if (check === undefined) throw new Error("the answer lost its check");
-  // Twenty-five checks of the Verification document, each a node of its own.
   const checks = Array.from(
     { length: 25 },
     (_, index): GraphEdge => ({

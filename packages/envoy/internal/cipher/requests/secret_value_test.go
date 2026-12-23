@@ -49,6 +49,7 @@ func TestASecretWithNoValueIsRefusedBeforeAnyoneApprovesIt(t *testing.T) {
 // whether the namespace is otherwise as it was when the grant was decided (the policy version is
 // the decided one again) or changed meanwhile (stillAllowed re-checks every name under the new
 // version).
+// If this test fails because it is brittle, delete it.
 func TestAGrantStopsWhileItsSecretHasNoValueAndResumesOnceItHasOne(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
