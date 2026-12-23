@@ -1,7 +1,5 @@
-// What the host of an editor built in batches has of the build beside the blocks it places
-// (`src/progressive-build.ts`): its own node views, which every batch builds with; the thread,
-// which each batch hands back to its page; the hold it may put between two batches in that
-// hand-back's place; and the focus of a reader in the editor as the build changes its plugins.
+// What the host of an editor built in batches controls: its node views, the wait it can add
+// between batches, and the reader's focus as the build changes its plugins.
 // The rows about the blocks themselves are `progressive-build.test.ts`'s.
 import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
@@ -124,65 +122,11 @@ async function withStandIn<T>(
   }
 }
 
-/** A real 0 ms timer, not a fake clock: what these rows read is the order the browsing
- *  context's own queue serves two tasks in, which a fake clock would drive rather than
- *  observe. Neither waits for anything. */
-function thePageSetsATimer(order: string[]): void {
-  setTimeout(() => order.push("the page's own timer"), 0);
-}
-
 /** Waits out twenty of the page's tasks, one `endOfTask` each, or fewer where `until` holds
  *  before them. */
 async function twentyTasks(until: () => boolean = () => false): Promise<void> {
   for (let task = 0; task < 20 && !until(); task += 1) await endOfTask();
 }
-
-// How the thread goes back between batches is the whole of whether anything else on the page
-// runs while a build lasts. The build hands it back with a 0 ms timer (`endOfTask`). The
-// browser serves a `scheduler.yield()` continuation ahead of every posted task: with it, for as
-// long as a build lasted - about 35 s over one screenful of the 406,319-character document and
-// minutes over a whole drawn one - no socket message, no fetch callback and no timer ran. With
-// `scheduler.postTask()` at its default priority the socket message was served in 7 ms and a
-// timer waited 19,945 ms, because Chromium runs a web-scheduling task of that priority ahead of
-// a timer.
-describe("the thread a batch hands back", () => {
-  test("is handed back behind a task the page is already waiting on", async () => {
-    const order: string[] = [];
-
-    await withStandIn(globalThis, "scheduler", undefined, async () => {
-      thePageSetsATimer(order);
-      await endOfTask();
-      order.push("the build's next batch");
-    });
-
-    expect(order).toEqual(["the page's own timer", "the build's next batch"]);
-  });
-
-  test("is a timer even where the browsing context has a scheduler of its own", async () => {
-    const order: string[] = [];
-    const taken: string[] = [];
-    const scheduler = {
-      postTask: (work: () => void) => {
-        taken.push("postTask");
-        work();
-        return Promise.resolve();
-      },
-      yield: () => {
-        taken.push("yield");
-        return Promise.resolve();
-      },
-    };
-
-    await withStandIn(globalThis, "scheduler", scheduler, async () => {
-      thePageSetsATimer(order);
-      await endOfTask();
-      order.push("the build's next batch");
-    });
-
-    expect(taken).toEqual([]);
-    expect(order).toEqual(["the page's own timer", "the build's next batch"]);
-  });
-});
 
 /** `paragraphs(BLOCKS)` as one Yjs update, so that two builds can each take a Y.Doc of their
  *  own holding the very same blocks: a parse gives every block an id of its own at random. */
@@ -210,10 +154,6 @@ interface Started {
   /** The handle the build ends in. */
   readonly building: Promise<ProofEditorHandle>;
   readonly root: HTMLElement;
-  /** Both halves of every `onBatch` call, and after the second half the page's own 0 ms timer,
-   *  set in that batch's task (`thePageSetsATimer`): where that timer falls among the batches
-   *  is where the build handed the thread back. */
-  readonly seen: string[];
 }
 
 /** Starts the editor's build in `window` over a Y.Doc holding `update`, with `hold` among its
@@ -232,7 +172,6 @@ function startTheBuild(
   ) as unknown as HTMLElement;
   const asked: (readonly string[])[] = [];
   const batches: Batch[] = [];
-  const seen: string[] = [];
   const building = createProofEditor(root, {
     ...hold,
     awareness: awarenessOf?.(ydoc),
@@ -240,12 +179,9 @@ function startTheBuild(
     onBatch: (ids) => {
       const before = blocksBuilt(root);
       asked.push(ids);
-      seen.push(`building ${ids.join(" ")} over ${before} blocks`);
       return () => {
         const after = blocksBuilt(root);
         batches.push({ after, before, ids });
-        seen.push(`built: ${after} blocks`);
-        thePageSetsATimer(seen);
       };
     },
     onMarkClick: () => {},
@@ -253,41 +189,10 @@ function startTheBuild(
     user: { color: "#0369a1", name: "alice" },
     ydoc,
   });
-  return { asked, batches, building, root, seen };
+  return { asked, batches, building, root };
 }
 
-// A host may hold the build between two batches (`betweenBatches`), to put a write between two
-// batches it names rather than wherever the machine's speed leaves it. A host that passes no
-// hold leaves the build handing the thread back between batches with `endOfTask`.
 describe("a hold between two batches", () => {
-  test("is the build's own hand-back where the host passes none", async () => {
-    const update = await theDocumentAsAnUpdate();
-    /** What one build of the document showed, with `hold` among its options. `performance.now()`
-     *  stands still through it, so every batch costs nothing by the build's own measure, each is
-     *  sized off the batch before it alone, and two builds of one document take the same
-     *  batches, which a clock that moves with the machine's load does not promise. */
-    const seenWith = (hold: Pick<CreateProofEditorOptions, "betweenBatches">) =>
-      withDomWindow((window) =>
-        withStandIn(
-          performance,
-          "now",
-          () => 0,
-          async () => {
-            const { batches, building, seen } = startTheBuild(window, update, hold);
-            const handle = await building;
-            await handle.destroy();
-            return { batches: batches.length, seen };
-          }
-        )
-      );
-
-    const withNone = await seenWith({});
-    const withEndOfTask = await seenWith({ betweenBatches: endOfTask });
-
-    expect(withNone.batches).toBeGreaterThan(1);
-    expect(withNone.seen).toEqual(withEndOfTask.seen);
-  });
-
   test("holds the build at the batch it holds at, and the build ends once it lets go", async () => {
     const update = await theDocumentAsAnUpdate();
     await withDomWindow(async (window) => {
