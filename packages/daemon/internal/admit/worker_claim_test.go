@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// agentToken is the claim token of the agent named name on issue, in the test project.
 func agentToken(t *testing.T, issue string, name claim.Agent) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -39,8 +38,6 @@ func agentToken(t *testing.T, issue string, name claim.Agent) claim.Token {
 	return token
 }
 
-// seedStoredClaim records token, a claim of issue in tree whose stored role is role, in state,
-// suspended by suspendedBy ("" for none).
 func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token claim.Token, role claim.Role, state, suspendedBy string) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -55,10 +52,6 @@ func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token
 	}
 }
 
-// startRoleStep starts the run of key's running step that role works, as the issue stands in the
-// store, under token, raising entry, as the daemon's start writes it (workflow's startStep: the
-// open run of its own place, which the seed opened under the role's own claim, ended first, as the
-// start's settle ends it): so the record names token the claim of that step's open run.
 func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token, entry int64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -92,9 +85,6 @@ func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 	})
 }
 
-// startStepRun starts the run of task of key at generation, at place, in tx, under token, raising
-// entry, at at, with the step record its start keeps (record.Store.StartRun, record.StepRecord),
-// as the daemon's start writes it: the record names token as the step's agent.
 func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, generation uint64, task string, place record.TaskPlace,
 	token claim.Token, entry record.RunEntry, at time.Time,
 ) {
@@ -183,8 +173,6 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 		t.Fatalf("the held starts of %s = %d, %v; want the tester's one: the case's premise", key, held, err)
 	}
 
-	// The Dispatch fact is applied through the mirror, as the daemon applies it, whose write of the
-	// issue's row is the record the pass runs for (Admission.Apply's pass rule).
 	applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 		Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
 		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
@@ -385,8 +373,6 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 			})
 			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, tc.aState, "")
 			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, tc.bState, "")
-			// Keep the live claim caught up on its own entry so the entry repair does not
-			// replace the start row this test is checking.
 			markGivenEntry(t, pool, implA, 2)
 			markGivenEntry(t, pool, implB, 1)
 			for _, retired := range []struct {
@@ -523,11 +509,6 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 	}
 }
 
-// putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each running at
-// its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, and z, needing a
-// and b and never started, the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks), as plan rows written through the store. It answers the two agents' claim
-// tokens.
 func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, claim.Token) {
 	t.Helper()
 	implA, implB := agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")
@@ -556,15 +537,12 @@ func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim
 	return implA, implB
 }
 
-// agentStart is the claim and the plan task a start row names, and the entry it carries.
 type agentStart struct {
 	claim    claim.Token
 	planTask string
 	entry    int64
 }
 
-// agentStartsOf is every start row of key's role that is no news-only start, oldest first, as the
-// claim it names, its plan task and its entry.
 func agentStartsOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []agentStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select coalesce(payload->>'claim', ''), coalesce(payload->>'planTask', ''),
@@ -680,7 +658,6 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B7", LastDispatchSeq: 1})
-	// A ready role-level claim must not prevent either suspended task agent from starting.
 	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, claim.Agent(claim.RoleImplementer)), claim.RoleImplementer, "ready", "")
 	implA, implB := putTwoImplementerTasks(t, pool, member)
 	for _, token := range []claim.Token{implA, implB} {
@@ -756,16 +733,12 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 			tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		}
-		// z, needing a and b and never started, is the plan's one task that no task needs, as
-		// intake requires (record.HoldPlanSinks).
 		tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
 			State: record.TaskWaiting, Needs: []string{"a", "b"}})
 		steps = append(steps,
 			record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
 			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
 			record.PlanStep{Issue: member, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review", Agent: "review-z"})
-		// The seed's own plan goes first, as putTwoImplementerTasks does, so z stays the one task
-		// that no task needs.
 		if err := records.DeletePlan(t.Context(), tx, member, 1); err != nil {
 			t.Fatal(err)
 		}
@@ -816,8 +789,6 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 			t.Fatalf("move b to testing: %v", err)
 		}
-		// b's step runs: its tester's run is open at testing on test-b, as b's start opens it
-		// (record.Store.StartRun); the fence keeps a start only where its task's run stands.
 		startStepRun(t, tx, records, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2},
 			agentToken(t, key, "test-b"), record.RunEntry{Entry: 3}, fixedNow)
 		for _, task := range []string{"a", "b"} {
@@ -873,8 +844,6 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 				t.Fatalf("move %s to testing: %v", task, err)
 			}
 		}
-		// b's step runs: its tester's run is open at testing on test-b, as b's start opens it; a's
-		// start is held by the wait, so a has no open run.
 		startStepRun(t, tx, records, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2},
 			testB, record.RunEntry{Entry: 3}, fixedNow)
 		held = record.ChildrenWait{Owner: storedTaskID(t, tx, records, key, 1, "a"), Start: phase.Testing, Task: "Test a.",

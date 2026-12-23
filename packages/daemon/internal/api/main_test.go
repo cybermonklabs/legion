@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// guardKeep is what this package's guard keeps beyond fixtureenv's own test inputs:
-// LEGION_OWED_TIMING, which enables TestClaimOwedTimingOnAChainOf1024Issues.
-var guardKeep = []string{owedTimingEnabled}
-
 // TestMain strips environment variables that could send test commands to an unintended
 // repository or remote, or give them a credential (fixtureenv.MustGuard).
 // It then drops the migrated template testStore clones its databases from (testpg.Main), which
@@ -26,13 +22,10 @@ var guardKeep = []string{owedTimingEnabled}
 // else because no one case drives every door: the pairs are made by the tests of the routes
 // themselves.
 func TestMain(m *testing.M) {
-	fixtureenv.MustGuard(guardKeep...)
+	fixtureenv.MustGuard()
 	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(testwait.Run(m)) }))
 }
 
-// withRouteCensus is code, or 1 where a write of this run made a pair the answer table does not
-// name or a decode made a pair the request table does not name. A run of one test holds that
-// test's own pairs to the tables and no others, which reports no pair the run never made.
 func withRouteCensus(code int) int {
 	problems := append(routeAnswerProblems(), requestDecodedProblems()...)
 	for _, problem := range problems {
@@ -42,35 +35,4 @@ func withRouteCensus(code int) int {
 		return 1
 	}
 	return code
-}
-
-// TestTheGuardKeepsTheGatedProofsInputs checks that guardKeep preserves the owed timing input
-// but drops a pod's Git and GitHub settings. Guard changes the package state read by
-// RequireGuarded, so cleanup runs the package's own Guard again.
-func TestTheGuardKeepsTheGatedProofsInputs(t *testing.T) {
-	t.Cleanup(func() {
-		if err := fixtureenv.Guard(guardKeep...); err != nil {
-			t.Error(err)
-		}
-	})
-	pod := map[string]string{
-		"GIT_DIR":          "/legion/repos/acme/widgets/.git",
-		"GIT_CONFIG_COUNT": "1",
-		"GH_TOKEN":         "a pod's token",
-	}
-	t.Setenv("LEGION_OWED_TIMING", "1")
-	for name, value := range pod {
-		t.Setenv(name, value)
-	}
-	if err := fixtureenv.Guard(guardKeep...); err != nil {
-		t.Fatal(err)
-	}
-	if got := os.Getenv("LEGION_OWED_TIMING"); got != "1" {
-		t.Errorf("LEGION_OWED_TIMING=%q after Guard, want %q", got, "1")
-	}
-	for name := range pod {
-		if got, set := os.LookupEnv(name); set {
-			t.Errorf("the test process still holds %s=%q, which Guard takes out", name, got)
-		}
-	}
 }

@@ -46,13 +46,8 @@ type News struct {
 	Gates       map[record.DesignStep]record.DesignGate
 	OpeningOwed bool
 	Items       []NewsChange
-	// Back is the phases a move back of Issue reaches where Issue stands in accepting
-	// (MoveBackTargets), which its answer names (acceptingAnswer); nil elsewhere, where nothing
-	// reads it.
-	Back []phase.Phase
-	// Members is every member of the tree, the root among them, in the order the architect's
-	// summary names them. The holder's form reads none.
-	Members []NewsMember
+	Back        []phase.Phase
+	Members     []NewsMember
 }
 
 // NewsChange is one step's approved version as news names it: the step, and either the recorded
@@ -68,14 +63,11 @@ type NewsChange struct {
 	HistoryUnread *record.DesignHistoryUnread
 }
 
-// newsKey is what one item of news names, once: the pair of versions of its change set, or, for
-// an item whose review history could not be read, the question that history did not answer.
 type newsKey struct {
 	pair   record.VersionPair
 	unread record.DesignHistoryQuestion
 }
 
-// key is what the item names (newsKey).
 func (c NewsChange) key() newsKey {
 	if c.HistoryUnread != nil {
 		return newsKey{unread: c.HistoryUnread.DesignHistoryQuestion}
@@ -83,7 +75,6 @@ func (c NewsChange) key() newsKey {
 	return newsKey{pair: c.Changes.VersionPair}
 }
 
-// artifact is the document the item names.
 func (c NewsChange) artifact() string {
 	if c.HistoryUnread != nil {
 		return c.HistoryUnread.ArtifactID
@@ -91,7 +82,6 @@ func (c NewsChange) artifact() string {
 	return c.Changes.ArtifactID
 }
 
-// to is the approved version the item tells.
 func (c NewsChange) to() int {
 	if c.HistoryUnread != nil {
 		return c.HistoryUnread.To
@@ -238,18 +228,6 @@ func RenderNews(news News) string {
 	return strings.Join(paragraphs, "\n\n")
 }
 
-// gateAtSend is the gate sentence of tree as gates stand now, to a merger where merger is set and
-// to any other phase holder or an architect where it is not. The standing gate is closed when a
-// step the tree is gated on holds a row that is not open (classify.StandingGate, the predicate the
-// merger's start hold reads too), and the sentence names that row's latest version, the one with
-// its reviewer. Otherwise it is open, and the sentence is the opened message of the approval that
-// opened it: the row whose approval Dispatch recorded last (record.EventMark.After), the later
-// step in the tree's order where the marks cannot tell, with each step that stands open on an
-// ancestor's approval (basisStepsOf), as tellGateMoved says it (gateOpenedMessage), naming an
-// approval of a version below the latest as one Dispatch reports current for the latest
-// (dispatch://INFRA-6065 R3). It reads the gate that holds work (record.GateOpen) rather than the
-// standing told, so a task sent while a version owes its digest says the gate is closed, as the
-// merger's start hold holds it then. It is "" when no row holds an approval, which says nothing.
 func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate, merger bool) string {
 	if held, closed := classify.StandingGate(steps, gates); closed {
 		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion, merger)
@@ -271,9 +249,6 @@ func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignS
 	return gateOpenedMessage(tree, openedStep, opened.ArtifactID, *opened.ApprovedVersion, opened.LatestVersion, basisStepsOf(steps, gates))
 }
 
-// holderNews is the holder's form after its gate sentence: what changed for its issue, then the
-// rule its prompt carries. An issue whose every item changed nothing of the work is told that
-// nothing it holds changed, and why, and nothing more.
 func holderNews(news News) []string {
 	if len(news.Items) == 0 {
 		return nil
@@ -298,10 +273,6 @@ func holderNews(news News) []string {
 	return []string{strings.Join(list, "\n"), holderRule(news.Issue, news.Phase, news.Back)}
 }
 
-// nothingChanged is the words that tell a holder an item's new version changed nothing its issue
-// holds (record.DesignChanges.WorkUnchanged), and why: the new version holds the same text as the
-// version its phase took, or differs from it in ask blocks alone. It names no change list:
-// such an item has none.
 func nothingChanged(item NewsChange) string {
 	changes := item.Changes
 	why := "differs from it only in ask blocks"
@@ -311,12 +282,6 @@ func nothingChanged(item NewsChange) string {
 	return fmt.Sprintf("%s Version %d of its %s document (%s) %s.", nothingChangedSince(changes.From), changes.To, item.Step, changes.ArtifactID, why)
 }
 
-// holderRule is the closing paragraph of a holder's news: the rule for answering it. The architect
-// holding an issue in accepting answers by its sign-off or a move back to back, the phases a move
-// back of the issue reaches (MoveBackTargets, acceptingAnswer). The planner revises its plan in
-// place when it is stale, since the plan is its own work wherever its task places its step, and
-// comments when it is current. Every other phase worker moves back when its work is stale, and
-// comments when it is current.
 func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 	switch p {
 	case phase.Accepting:
@@ -332,12 +297,6 @@ func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 		"on %s that names the version and why; an issue whose pull request has merged never moves back.", issue)
 }
 
-// acceptingAnswer is the answer an architect gives the news of an issue it holds in accepting,
-// named as subject: its sign-off, or a move back to back, the phases before the acceptance that a
-// move back reaches (MoveBackTargets), which the daemon's send reads from the task. A task with no
-// step before its acceptance has no move back, and the answer is its sign-off alone. It is written
-// once for its two readers: the closing rule of the holder form (holderRule) and the root
-// architect's line for a member it answers itself (memberWords).
 func acceptingAnswer(subject string, back []phase.Phase) string {
 	if len(back) == 0 {
 		return fmt.Sprintf("sign %s off with `sign_off`; its task has no step before the acceptance to move it back to", subject)
@@ -352,7 +311,7 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 // MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
 // the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
 // the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
-// more than one place before it, two steps of roles the deployment defines that run as step, names
+// more than one place before it, two steps of roles the issue's plan defines that run as step, names
 // no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
 // answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
 // has no step for it or more than one, and leaves out none a move reaches. A task that needs other
@@ -379,11 +338,6 @@ func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
 	return back, nil
 }
 
-// architectNews is the root architect's summary after its gate sentence: each pair of versions
-// the news tells of with its change list, or with why it changed nothing any issue holds, once
-// each, then every member of the tree with its phase and what it is told. An item whose review
-// history could not be read is an entry of its own, named by the question that history did not
-// answer (newsKey), never folded into a pair.
 func architectNews(news News) []string {
 	var paragraphs []string
 	own := make(map[newsKey]bool, len(news.Items))
@@ -426,11 +380,6 @@ func architectNews(news News) []string {
 	return paragraphs
 }
 
-// basisWords is what news adds of an item whose new version stands approved on an ancestor's
-// approval rather than a person's: the step's row in gates holds that version open on a basis
-// (record.DesignGate.OnBasis). It says so in the words of the opened message (basisSentence),
-// after a space, so no news task tells a holder that a person approved that version. It is "" for
-// every other item.
 func basisWords(gates map[record.DesignStep]record.DesignGate, item NewsChange) string {
 	gate, ok := gates[item.Step]
 	if !ok || !gate.OnBasis() || gate.ApprovedVersion == nil || *gate.ApprovedVersion != item.to() {
@@ -439,9 +388,6 @@ func basisWords(gates map[record.DesignStep]record.DesignGate, item NewsChange) 
 	return " " + basisSentence(gate)
 }
 
-// distinctPairs is each step's pair of versions the architect's summary tells of, and each
-// question of a review history it could not read, once each (newsKey): the architect's own items
-// first, then each member's in the order the members are named.
 func distinctPairs(news News) []NewsChange {
 	var pairs []NewsChange
 	seen := map[newsKey]bool{}
@@ -460,11 +406,6 @@ func distinctPairs(news News) []NewsChange {
 	return pairs
 }
 
-// memberWords is what the architect's summary says of one member: what it is owed, and who tells
-// it, or that it is told nothing and why. The holder of a member in accepting that another
-// architect than the tree root's owns is that architect (NewsMember.Architect): the member's own,
-// or the architect of the issue above it that the summary names. gates is the tree root's gate
-// rows, which say whether an item's new version stands on an ancestor's approval (basisWords).
 func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGate) string {
 	owes := "owed news of the approved design"
 	if len(member.Items) > 0 {
@@ -521,19 +462,10 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 	return "told nothing."
 }
 
-// pairWords is the version an item tells as news says it: the new version, then what taker took
-// before it (sinceWords, with onBasis).
 func pairWords(item NewsChange, taker string, onBasis bool) string {
 	return fmt.Sprintf("version %d, %s", item.to(), sinceWords(item, taker, onBasis))
 }
 
-// sinceWords is the version taker last took as news says it: the change set's From, or that no
-// version was approved before the new one (From 0). From 0 is only ever a version the told row
-// held or the review history read and found none before: a history that could not be read names
-// no pair (NewsChange.HistoryUnread), and is said as a version the daemon could not read, never as
-// a first approval. An empty taker names nobody's taking. onBasis says the new version stands
-// approved on an ancestor's approval (basisWords), which no person gave, so its first approval is
-// said as the first approved version, never as the first version a person approved.
 func sinceWords(item NewsChange, taker string, onBasis bool) string {
 	if item.HistoryUnread != nil {
 		return "since a version the daemon could not read"
@@ -554,16 +486,6 @@ func sinceWords(item NewsChange, taker string, onBasis bool) string {
 	return fmt.Sprintf("since version %d, which %s last took", from, taker)
 }
 
-// changeLines is what one item says, line by line: the sections and the blocks of its change set
-// that changed, or why the list could not be read, or, for an item whose review history could not
-// be read, why the version taker last took could not be read; then the command that prints the new
-// version. An empty taker, in the architect's summary, names each issue the item is owed to. An
-// item that changed nothing of the work (record.DesignChanges.WorkUnchanged) never reaches it: its
-// callers say why nothing changed in place of a list (nothingChanged, architectNews). So a read set
-// that names nothing here is a first approval (from version 0, which the reconcile records read with
-// nothing named and never asks Dispatch about, handled by the From 0 case below), or one from a
-// Dispatch that predates its unchanged answer, which says neither, and the line says only what that
-// Dispatch said.
 func changeLines(tree string, item NewsChange, taker string) []string {
 	changes := item.Changes
 	var lines []string
@@ -591,12 +513,6 @@ func changeLines(tree string, item NewsChange, taker string) []string {
 	return append(lines, fmt.Sprintf("Read it: `dispatch doc-read --issue %s --artifact %s --version %d`", tree, item.artifact(), item.to()))
 }
 
-// couldNotRead is the sentence that says subject could not be read, and why where reason says. The
-// reason is Dispatch's own error text, or the reconcile's record of it, so it is quoted as a Go
-// string (%q), as a heading is (headingName): the quotes mark where text from outside the daemon
-// begins and ends, and a newline or a quote inside it is escaped rather than read as words of the
-// daemon's own. Its own closing stop and spaces are trimmed first, so the quoted reason ends where
-// its words do.
 func couldNotRead(subject, reason string) string {
 	reason = strings.TrimRight(reason, ". ")
 	if reason == "" {
@@ -605,9 +521,6 @@ func couldNotRead(subject, reason string) string {
 	return fmt.Sprintf("%s could not be read: %q.", subject, reason)
 }
 
-// sectionsLine names each top-level unit that changed (sectionName), and how, in Dispatch's own
-// word for it: changed, added, removed, or moved for a unit that kept its text and changed its
-// place (record.SectionChange).
 func sectionsLine(sections []record.SectionChange) string {
 	named := make([]string, len(sections))
 	for i, section := range sections {
@@ -616,13 +529,6 @@ func sectionsLine(sections []record.SectionChange) string {
 	return "Sections: " + strings.Join(named, "; ") + "."
 }
 
-// sectionName is how a top-level unit is named. A `##` section is named by its heading
-// (headingName). A run of the text outside every section, the heading "" with occurrence 0, is
-// named by the place Dispatch names it at: before the first section, or after the `##` section
-// directly before it. A run with no place, as a Dispatch from before the place names one, is the
-// text outside every section, which places it nowhere: such a run can follow any `#` heading, and
-// calling it the text before the first section would send the reader to the top of the document
-// for a change that stands lower down.
 func sectionName(section record.SectionChange) string {
 	if section.Heading != "" || section.Occurrence != 0 {
 		return headingName(section.Heading, section.Occurrence)
@@ -636,9 +542,6 @@ func sectionName(section record.SectionChange) string {
 	return "the text outside every section"
 }
 
-// headingName is how the `##` section of heading and occurrence is named: its heading quoted, with
-// its place among the sections of that heading when an earlier one carries it too. A heading with
-// no words, which Dispatch counts from occurrence 1, is named by its place among such headings.
 func headingName(heading string, occurrence int) string {
 	switch {
 	case heading == "":
@@ -649,7 +552,6 @@ func headingName(heading string, occurrence int) string {
 	return fmt.Sprintf("%q", heading)
 }
 
-// ordinal is n as an ordinal number: 1st, 2nd, 3rd, 4th, 11th, 21st.
 func ordinal(n int) string {
 	suffix := "th"
 	if n%100 < 11 || n%100 > 13 {
@@ -665,10 +567,6 @@ func ordinal(n int) string {
 	return fmt.Sprintf("%d%s", n, suffix)
 }
 
-// blockLines names the typed blocks of step's document that changed, one line for each type in
-// the order the types first appear: the checks of the Verification document (criteria), and
-// every other block of the spec. A block's id is the document's own
-// text, so it is quoted (%q), as a heading is (headingName).
 func blockLines(step record.DesignStep, blocks []record.BlockChange) []string {
 	var types []string
 	byType := map[string][]string{}
@@ -688,8 +586,6 @@ func blockLines(step record.DesignStep, blocks []record.BlockChange) []string {
 	return lines
 }
 
-// blockKind is the words a line of changed blocks of one type opens with. A type the daemon does
-// not name is the document's own text, so it is quoted (%q).
 func blockKind(blockType string) string {
 	switch blockType {
 	case "requirement":
@@ -704,8 +600,6 @@ func blockKind(blockType string) string {
 	return fmt.Sprintf("Blocks of type %q", blockType)
 }
 
-// workUnchanged says whether no item changed anything of the work
-// (record.DesignChanges.WorkUnchanged): each changed ask blocks alone, or nothing at all.
 func workUnchanged(items []NewsChange) bool {
 	for _, item := range items {
 		if !item.Changes.WorkUnchanged() {
@@ -715,7 +609,6 @@ func workUnchanged(items []NewsChange) bool {
 	return true
 }
 
-// indented is lines under a list item.
 func indented(lines []string) []string {
 	out := make([]string, len(lines))
 	for i, line := range lines {

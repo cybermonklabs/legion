@@ -19,19 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// installedOnBoth is namedTokens with the App installed on both accounts of the configured pair:
-// cybermonklabs, which holds the repository sjawhar/legion moved to, and sjawhar, which holds
-// every other repository of that account. That is this deployment's own case: the implement App's
-// sjawhar installation holds 151 repositories and not cybermonklabs/legion.
 type installedOnBoth struct{ namedTokens }
 
 func (installedOnBoth) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"cybermonklabs", "sjawhar"}, nil
 }
 
-// bothInstalledBundle writes the implementer's bundle for an issue recorded on sjawhar/legion.
-// The project serves cybermonklabs/legion, the configured pair moves the repository there, and
-// the App is installed on both owners. No claim-repository list limits either owner's lease.
 func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -105,8 +98,8 @@ func TestLegionGhRefusesACommandWhoseRepositoriesRouteToTwoDirectories(t *testin
 	for _, tc := range []struct {
 		name  string
 		args  []string
-		token string   // the token of the directory gh ran with; "" where the command is refused
-		named []string // what the refusal names
+		token string
+		named []string
 	}{
 		{"the moved repository beside a sibling", []string{"search", "prs", "--repo", "sjawhar/legion", "--repo", "sjawhar/ygo"}, "",
 			[]string{"more than one owner", "cybermonklabs (a -R value naming sjawhar/legion)", "sjawhar (a -R value naming sjawhar/ygo)", "sends no token"}},
@@ -123,8 +116,6 @@ func TestLegionGhRefusesACommandWhoseRepositoriesRouteToTwoDirectories(t *testin
 				}
 				return
 			}
-			// The stand-in gh prints the token it was run with, so a refusal that printed none
-			// is one where gh never ran.
 			if code != 2 || strings.Contains(out, "ghs_") {
 				t.Fatalf("legion gh %s = exit %d, %q; want exit 2 and gh never run", strings.Join(tc.args, " "), code, out)
 			}
@@ -137,21 +128,6 @@ func TestLegionGhRefusesACommandWhoseRepositoriesRouteToTwoDirectories(t *testin
 	}
 }
 
-// realGHForHelp is the real gh bothInstalledGh runs, which reads only gh's help and so has no
-// control of its own: LEGION_GH_PATH when the test runs in a Legion pane or pod, whose `gh` on
-// PATH is the wrapper, else the first gh on PATH that is no script (realGHCandidates) and answers
-// as gh does with a home of its own (answersAsGH); a machine with none skips, as the other
-// gh-backed tests do. The first gh on PATH need not be that one: a machine's own wrapper or a
-// version manager's shim can head PATH with the real gh further down.
-// TestRealGhAndGitSendTheTargetOwnersToken has a control of its own, which tells a real gh from a
-// wrapper by the token it sends, so it tries the candidates itself.
-//
-// bothInstalledGh starts every command by an absolute path (this binary as `legion`, the wrapper
-// it writes, the gh this answers) with an environment of the command's own: Go resolves a bare name
-// against the PATH of the process making the call and never against the one a child's Env holds
-// (os/exec LookPath, read when exec.Command is built), so a bare `gh` would reach whatever gh this
-// machine has. Nothing here changes this process's PATH, so the test runs beside the package's
-// other tests.
 func realGHForHelp(t *testing.T) string {
 	t.Helper()
 	candidates, named := realGHCandidates()
@@ -168,9 +144,6 @@ func realGHForHelp(t *testing.T) string {
 	return path
 }
 
-// answersAsGH is whether gh, run with a home of its own and a PATH of the system's directories
-// alone, prints gh's own version line. The real gh does; a version manager's shim, which picks a
-// version from the caller's own home, answers an error there instead.
 func answersAsGH(t *testing.T, gh string) bool {
 	t.Helper()
 	home := t.TempDir()
@@ -180,12 +153,6 @@ func answersAsGH(t *testing.T, gh string) bool {
 	return err == nil && strings.HasPrefix(string(out), "gh version ")
 }
 
-// bothInstalledGh runs the real `legion gh` over bothInstalledBundle through a `gh` script it
-// writes, started by that script's absolute path (the call below says why), with the child's
-// PATH holding that script first, as a pane's does; it answers its exit status and everything
-// it printed. The gh `legion gh` runs answers its help as the real gh, which the wrapper reads
-// every command with; the leak guard's visibility read as private; and every other call by
-// printing the token of the directory GH_CONFIG_DIR names, which is the pick these tests read.
 func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	gh := realGHForHelp(t)
@@ -206,11 +173,6 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 	check := leakguardtest.Write(t, t.TempDir(), ghCheckPasses)
 	return func(t *testing.T, args ...string) (int, string) {
 		t.Helper()
-		// By the absolute path of the `gh` this helper wrote, never the bare name: Go resolves a
-		// bare name against the PATH of the process making the call and never against the one the
-		// child's Env holds (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md), so a bare name would run whatever gh this machine
-		// has first on its PATH. The child's PATH holds bin first, so every gh the wrapper resolves
-		// for itself is this helper's.
 		cmd := exec.CommandContext(testwait.Context(t), filepath.Join(bin, "gh"), args...)
 		cmd.WaitDelay = commandWaitDelay
 		cmd.Dir = home
@@ -221,8 +183,6 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 			"GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root, "LEGION_GH_PATH=" + filepath.Join(bin, "real-gh"),
 			"PUBLIC_LEAK_CHECK=" + check,
 		}
-		// What a copy takes from this binary (legionCopyEnviron): its deadline and span, which bound
-		// what the `legion gh` the wrapper runs waits for (boundByTheDeadline), and GORACE.
 		cmd.Env = append(cmd.Env, legionCopyEnviron()...)
 		out, err := cmd.CombinedOutput()
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -235,7 +195,6 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 	}
 }
 
-// lastLine is the last line out prints.
 func lastLine(out string) string {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	return lines[len(lines)-1]

@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitsOnItsChild walks LEGION-208, standing at admitted, through the plan of steps words to its
-// first step, then files LEGION-209 under it open, and moves it out of implementing as the
-// implementer's completion does: the move's start of the next step is held, so the root waits in
-// awaiting_children holding it (dispatch://INFRA-3320 R9). It answers the root as the store holds
-// it then.
 func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...string) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -32,9 +27,6 @@ func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...
 	return waiting
 }
 
-// returnsFromChildren ends the wait of key's open child and takes key back from awaiting_children,
-// as the admission pass does on the pass that finds its last open child gone, and ends the join of
-// any task whose return queued one (joinsEnd).
 func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	mirrorChild(t, pool, cwChild, key, "done", 2)
@@ -117,7 +109,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 
 // A held reviewing that comes back on an open pull request returns to the first step of the walk
 // after the implementer's (record.ReturnStep), and on the plan `implementer checker reviewer` that
-// step is the checker's, a role the deployment defines, which runs as step. The return moves the
+// step is the checker's, a role the issue's plan defines, which runs as step. The return moves the
 // task from the place of the held reviewing, step 3, to step 2, starts the checker there once, on
 // the return's own task, and clears the handoff the checker reported for its last round, as a
 // transition into its step clears it. Nobody else is started, and the architect is told nothing:
@@ -127,7 +119,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
 		seedStepsAt(t, pool, cwParent, 1, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
 	})
@@ -238,7 +230,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	}
 }
 
-// A start of a step of a role the deployment defines is work before the retro, so an open child
+// A start of a step of a role the issue's plan defines is work before the retro, so an open child
 // holds it as it holds the starts of planning through accepting (record.OpenChildHolds). The plan
 // `implementer checker` moves on from the implementer's completion to the checker's step, whose
 // start is held: the root waits in awaiting_children holding step at the checker's place, and no
@@ -246,7 +238,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	waiting := waitsOnItsChild(t, pool, engine, "implementer", "checker")
 	if waiting.ChildrenWait.Start != phase.Step {
 		t.Fatalf("%s holds the start of %s, want step", waiting.Key, waiting.ChildrenWait.Start)
@@ -264,14 +256,14 @@ func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 	}
 }
 
-// A parent that stands at a step of a role the deployment defines waits for an open child as a
+// A parent that stands at a step of a role the issue's plan defines waits for an open child as a
 // parent in any other worker phase does: the checker's pass would start the reviewer, and the
 // open child holds that start, so the root waits in awaiting_children holding reviewing. The cause
 // the held start keeps names the checker, the role whose step the move ended (Walk.endingRole).
 func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -292,7 +284,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	}
 }
 
-// Every role the deployment defines runs as the one phase step, so the texts of a wait name a
+// Every role the issue's plan defines runs as the one phase step, so the texts of a wait name a
 // start by its place and compare the held start's place with the return's (childrenReturn), not
 // the phases they run as. The plan `implementer checker linter` moves on from the checker's pass
 // to the linter's step 3, whose start an open child holds; the return takes that start back to the
@@ -306,7 +298,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "linter")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -337,9 +329,6 @@ func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	if held, back := returns.Held.named(), returns.Back.named(); held != linterStep || back != checkerStep {
 		t.Fatalf("the held start is named %q and the start gone back to %q, want %q and %q", held, back, linterStep, checkerStep)
 	}
-	// backFirst fails unless text carries part whole, and part, the words goesBack or returnStarts
-	// wrote of the return, names the checker's step, which the return goes back to, before the
-	// linter's, the start it holds.
 	backFirst := func(what, text, part string) {
 		t.Helper()
 		back, held := strings.Index(part, checkerStep), strings.Index(part, linterStep)

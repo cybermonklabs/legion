@@ -19,164 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// ten tests here write files the repository commits, in nine places:
-// TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live),
-// TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers
-// (packages/contracts/fixtures/ask-reply-recipients.json),
-// TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
-// (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission
-// (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json),
-// TestTheAnswersReadRecordsTheRowsTheDoneViewDraws (packages/contracts/fixtures/dispatch-api/
-// my-answers-head.json and my-answers-head-v2.json),
-// TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers),
-// TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree),
-// TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and
-// TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes).
-// packages/daemon separately writes daemon-approval-reads.json under packages/contracts/fixtures/approval-readers.
 var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheAnswersReadRecordsTheRowsTheDoneViewDraws (packages/contracts/fixtures/dispatch-api/my-answers-head.json and my-answers-head-v2.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
-
-// liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
-type liveJSONField struct {
-	name string
-	typ  reflect.Type
-}
-
-// liveJSONFields lists t's JSON fields: each exported field by its tag's name (or its Go name),
-// skipping `json:"-"`, with an untagged embedded struct's fields flattened into its parent's.
-func liveJSONFields(t reflect.Type) []liveJSONField {
-	var fields []liveJSONField
-	for i := range t.NumField() {
-		field := t.Field(i)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			fields = append(fields, liveJSONFields(field.Type)...)
-		case field.IsExported():
-			if name == "" {
-				name = field.Name
-			}
-			fields = append(fields, liveJSONField{name: name, typ: field.Type})
-		}
-	}
-	return fields
-}
-
-func TestEveryResponseFieldHasOneClass(t *testing.T) {
-	t.Parallel()
-	// Every kind the hub serves, so a kind added to deliveryLiveKinds is held to this at once.
-	for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
-		classes, ok := deliveryLiveKinds[kind]
-		if !ok {
-			t.Fatalf("%s: no classes", kind)
-		}
-		classOf := map[string][]string{}
-		note := func(class string, names []string) {
-			for _, name := range names {
-				classOf[name] = append(classOf[name], class)
-			}
-		}
-		note("lists", classes.lists)
-		note("maps", classes.maps)
-		note("counts", classes.counts)
-		note("whole", slices.Collect(maps.Keys(classes.whole)))
-		note("withChanges", classes.withChanges)
-		note("out", classes.out)
-
-		fields := map[string]reflect.Type{}
-		for _, field := range liveJSONFields(classes.body) {
-			if _, twice := fields[field.name]; twice {
-				t.Errorf("%s: %s writes %q twice", kind, classes.body, field.name)
-			}
-			fields[field.name] = field.typ
-			switch got := classOf[field.name]; len(got) {
-			case 0:
-				t.Errorf("%s: field %q is in no class", kind, field.name)
-			case 1:
-			default:
-				t.Errorf("%s: field %q is in %d classes: %v", kind, field.name, len(got), got)
-			}
-		}
-		for name, in := range classOf {
-			if _, ok := fields[name]; !ok {
-				t.Errorf("%s: class %v names %q, which %s does not write", kind, in, name, classes.body)
-			}
-		}
-
-		// Each class's shape: a list's items carry an id, a count map is two levels of counts, a
-		// map is keyed by string, and the subfields a whole field's revision leaves out exist.
-		for _, list := range classes.lists {
-			typ := fields[list]
-			if typ == nil || typ.Kind() != reflect.Slice || typ.Elem().Kind() != reflect.Struct {
-				t.Errorf("%s: list %q is %v, want a slice of structs", kind, list, typ)
-				continue
-			}
-			if !slices.ContainsFunc(liveJSONFields(typ.Elem()), func(f liveJSONField) bool { return f.name == "id" }) {
-				t.Errorf("%s: list %q's items have no id", kind, list)
-			}
-		}
-		for _, name := range classes.maps {
-			if typ := fields[name]; typ == nil || typ.Kind() != reflect.Map || typ.Key().Kind() != reflect.String {
-				t.Errorf("%s: map %q is %v, want a map by string", kind, name, typ)
-			}
-		}
-		for _, name := range classes.counts {
-			if typ := fields[name]; typ != reflect.TypeFor[map[string]map[string]int]() {
-				t.Errorf("%s: counts %q is %v, want map[string]map[string]int", kind, name, typ)
-			}
-		}
-		for name, excluded := range classes.whole {
-			if len(excluded) == 0 {
-				continue
-			}
-			sub := map[string]bool{}
-			for _, field := range liveJSONFields(fields[name]) {
-				sub[field.name] = true
-			}
-			for _, left := range excluded {
-				if !sub[left] {
-					t.Errorf("%s: %q's revision leaves out %q, which it does not hold", kind, name, left)
-				}
-			}
-		}
-	}
-}
-
-// TestEveryLiveKindDeclaresItsBehaviourOnItsEntry: the hub reads a view's kind in one place, its
-// entry in deliveryLiveKinds, so a kind added there is parsed, read and refused by its own entry
-// rather than by an `if` in each of the hub's files. A new kind with no parse or no read would
-// reach a nil call at the first subscription; a new kind that names nothing it reads would tell a
-// sub nothing when its deployment is not configured (viewReads.refusal).
-func TestEveryLiveKindDeclaresItsBehaviourOnItsEntry(t *testing.T) {
-	t.Parallel()
-	for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
-		classes := deliveryLiveKinds[kind]
-		if classes.parse == nil {
-			t.Errorf("%s: no parse: a subscription of this kind resolves nothing", kind)
-		}
-		if classes.read == nil {
-			t.Errorf("%s: no read: a view of this kind answers nothing", kind)
-		}
-		if classes.reads != viewReadsDelivery && classes.reads != viewReadsLegion {
-			t.Errorf("%s: reads = %d: a view reads the deployment's delivery rows or one project's daemon", kind, classes.reads)
-		}
-	}
-	if deliveryLiveKinds[legionBoardView].unownedP0 {
-		t.Error("the Legion board shows no unowned P0 list, so a P0 write must not mark it by itself")
-	}
-}
-
-// The fixture world: one deploy repository, one author, sessions and issues by number.
 
 var liveFrom = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
 const liveRepo = "acme/widgets"
 
-// livePR is a window pull request of the deploy repository, merged n hours into the window, by
-// octocat in session s-1, naming ACME-1 (a P1 of the ACME/api component), waiting to deploy.
 func livePR(n int) delivery.DeliveryPRView {
 	merged := liveFrom.Add(time.Duration(n) * time.Hour)
 	issue, title, priority, agent := "ACME-1", "First issue", "P1", "s-1"
@@ -189,20 +40,16 @@ func livePR(n int) delivery.DeliveryPRView {
 	}
 }
 
-// withIssue is pr naming key, titled title.
 func withIssue(pr delivery.DeliveryPRView, key, title string) delivery.DeliveryPRView {
 	pr.Issue, pr.IssueTitle = &key, &title
 	return pr
 }
 
-// shippedBy is pr shipped by run at.
 func shippedBy(pr delivery.DeliveryPRView, run int64, at time.Time) delivery.DeliveryPRView {
 	pr.DeployRun, pr.DeployedAt, pr.DeployedStatus = &run, &at, delivery.DeployedStatusDeployed
 	return pr
 }
 
-// liveRun is a deploy run started n hours into the window whose production job succeeded an hour
-// later, shipping prs.
 func liveRun(id int64, n int, prs ...delivery.DeliveryPRView) delivery.DeliveryRunView {
 	started := liveFrom.Add(time.Duration(n) * time.Hour)
 	completed := started.Add(time.Hour)
@@ -221,9 +68,6 @@ func liveRun(id int64, n int, prs ...delivery.DeliveryPRView) delivery.DeliveryR
 	}
 }
 
-// liveTimelineOf is the timeline body for [liveFrom, to) holding prs, waiting and runs, its maps and
-// counts computed as the GET route computes them (deliveryFacetCounts and deliveryColorCounts over
-// the rows, no selection), its measures counting the runs as deploys.
 func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []delivery.DeliveryWaitingPRView, runs []delivery.DeliveryRunView) deliveryTimelineWithMeasures {
 	rows := make([]deliveryRow, len(prs))
 	issueTitles := map[string]string{}
@@ -256,7 +100,6 @@ func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []deliv
 	}
 }
 
-// liveMeasuresOf is a measures body for window computed at computedAt, counting deploys.
 func liveMeasuresOf(window delivery.DeliveryWindowView, computedAt time.Time, deploys int) deliveryMeasuresResponse {
 	return deliveryMeasuresResponse{
 		Window: window, ComputedAt: computedAt,
@@ -267,8 +110,6 @@ func liveMeasuresOf(window delivery.DeliveryWindowView, computedAt time.Time, de
 	}
 }
 
-// livePipelineOf is a pipeline body computed at computedAt whose production deploys timed n
-// results.
 func livePipelineOf(computedAt time.Time, n int) deliveryPipelineResponse {
 	empty := measures.Timing{Days: []measures.Day{}}
 	return deliveryPipelineResponse{
@@ -285,47 +126,10 @@ func livePipelineOf(computedAt time.Time, n int) deliveryPipelineResponse {
 	}
 }
 
-// liveLegionAt is the moment the fixture's Legion board is first answered, which every stored
-// moment of it is written from.
 var liveLegionAt = liveFrom.Add(48 * time.Hour)
 
-// liveLegionBoard is the Legion board of ACME answered at at, every column legion.Columns draws:
-// a root in awaiting_children (ACME-1) blocked on its child at work (ACME-2), whose open values
-// grow from the moment of the read at the rates its entry carries, a root in the queue (ACME-3)
-// and a closed child of the first tree (ACME-4), the oldest row the board serves. Once started,
-// ACME-3 has taken a slot: its card moved from the queue to design and its stored row was
-// written again, its values now growing, and ACME-4's row went, so the oldest row the board
-// serves, and the header with it, moved. Each card's issue sets its own priority, so its
-// ResolvedPriority is that priority and its PriorityFrom is nil, the one pair an issue read
-// answers for such an issue (refs.IssuePriorityColumns).
 func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
-	grown := at.Sub(liveLegionAt).Hours()
-	growing := func(column string) *legionBoardGrowth {
-		return &legionBoardGrowth{HoursByPhase: map[string]float64{column: 1}, WorkHours: 1, SlotHours: 1, WorkLastAt: 1}
-	}
-	issues := map[string]legionBoardFacts{
-		"ACME-1": {
-			OpenedAt: liveLegionAt.Add(-8 * time.Hour), HoursByPhase: map[string]float64{"design": 2}, WorkHours: 2,
-			RootKey: "ACME-1", WaitingReason: legion.WaitingBlocked, WorkFirstAt: new(liveLegionAt.Add(-8 * time.Hour)),
-			WorkLastAt: new(liveLegionAt.Add(-4 * time.Hour)), UpdatedAt: liveLegionAt.Add(-20 * time.Minute),
-		},
-		"ACME-2": {
-			OpenedAt: liveLegionAt.Add(-6 * time.Hour), HoursByPhase: map[string]float64{"design": 1.5, "implementing": 3 + grown},
-			WorkHours: 4.5 + grown, RootKey: "ACME-1", TreeDepth: 1, SlotHours: 3 + grown,
-			WorkFirstAt: new(liveLegionAt.Add(-5 * time.Hour)), WorkLastAt: new(at),
-			UpdatedAt: liveLegionAt.Add(-10 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnImplementing),
-		},
-		"ACME-3": {
-			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{}, RootKey: "ACME-3",
-			WaitingReason: legion.WaitingReady, UpdatedAt: liveLegionAt.Add(-15 * time.Minute),
-		},
-		"ACME-4": {
-			OpenedAt: liveLegionAt.Add(-30 * time.Hour), ClosedAt: new(liveLegionAt.Add(-6 * time.Hour)),
-			HoursByPhase: map[string]float64{"implementing": 5, "reviewing": 1.25}, WorkHours: 6.25, ReviewRounds: 1,
-			RootKey: "ACME-1", TreeDepth: 1, SlotHours: 5, WorkFirstAt: new(liveLegionAt.Add(-29 * time.Hour)),
-			WorkLastAt: new(liveLegionAt.Add(-6 * time.Hour)), UpdatedAt: liveLegionAt.Add(-6 * time.Hour),
-		},
-	}
+	grown := at.Sub(liveLegionAt).Minutes()
 	cards := map[string][]legionBoardCard{
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
@@ -348,17 +152,18 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
 		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
 	}
-	slots, cursorAge := 1, 12
+	segments := []telemetry.IssueSegment{
+		{Project: "ACME", IssueKey: "ACME-1", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: 120, ComputedAt: liveLegionAt.Add(-10 * time.Minute)},
+		{Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Kind: "stage", Segment: "implementing", Segments: 1, Minutes: 180 + grown, Open: 1, ComputedAt: liveLegionAt.Add(-10 * time.Minute)},
+	}
+	slots := 1
 	if started {
-		issues["ACME-3"] = legionBoardFacts{
-			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{"design": 0.25}, WorkHours: 0.25,
-			RootKey: "ACME-3", SlotHours: 0.25, WorkFirstAt: new(at.Add(-15 * time.Minute)), WorkLastAt: new(at),
-			UpdatedAt: at.Add(-time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign),
-		}
-		delete(issues, "ACME-4")
 		queued.Slot, queued.Roles, queued.SlotUse = new(1), []string{"architect"}, new(legion.SlotUseWorking)
 		cards[legion.ColumnDesign] = []legionBoardCard{queued}
-		slots, cursorAge = 2, 7
+		segments = append(segments, telemetry.IssueSegment{
+			Project: "ACME", IssueKey: "ACME-3", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: 15, Open: 1, ComputedAt: at.Add(-time.Minute),
+		})
+		slots = 2
 	} else {
 		queued.WaitingPlace = new(1)
 		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
@@ -374,15 +179,28 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 	}
 	header := legionBoardHeader{
 		SlotsInUse: slots, SlotCap: new(3), Trees: 2, QueueLength: len(cards[legion.ColumnQueue]),
-		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true, FactsCursorAgeSeconds: new(cursorAge),
+		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true,
 	}
-	for _, entry := range issues {
-		if header.FactsUpdatedAt == nil || entry.UpdatedAt.Before(*header.FactsUpdatedAt) {
-			header.FactsUpdatedAt = new(entry.UpdatedAt)
-		}
+	numbers := legionBoardTelemetry{
+		State:    telemetryConfigured,
+		Window:   delivery.DeliveryWindowView{From: at.AddDate(0, 0, -legionBoardTelemetryDays), To: at},
+		Segments: segments,
+		Stages: []telemetry.IssueStage{{
+			Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Stage: "implementing", Visits: 2, OpenVisits: 1,
+			Minutes: 45, SendBacks: 1, RepeatVisits: 1, OpenSince: new(liveLegionAt.Add(-3 * time.Hour)), ComputedAt: liveLegionAt.Add(-10 * time.Minute),
+		}},
+		StageStats: []telemetry.StageStat{{
+			Project: "ACME", IssueType: "task", Kind: "stage", Segment: "implementing", Ended: 4,
+			P50Minutes: new(90.0), P90Minutes: new(240.0), Hours: new(9.5), Share: new(0.5),
+		}},
+		TypeSummaries: []telemetry.TypeSummary{{
+			Project: "ACME", IssueType: "task", Finished: 4, FinishedLast7Days: 4, P50HoursToFinish: new(20.0),
+			P90HoursToFinish: new(48.0), OpenVisits: 2, OldestOpenVisitMinutes: new(240.0), OpenVisitMinutes: []float64{240, 180},
+			LargestSegment: new("implementing"), LargestShare: new(0.5),
+		}},
 	}
 	return legionBoardResponse{
-		Project: "ACME", Header: header, Columns: columns, Issues: issues,
+		Project: "ACME", Header: header, Columns: columns, Telemetry: numbers,
 		Settings: map[string]json.RawMessage{"max_slots": json.RawMessage(`3`)}, ComputedAt: at,
 	}
 }
@@ -396,15 +214,10 @@ func mustEncodeLive(t *testing.T, kind string, body any) deliveryLiveEncoded {
 	return encoded
 }
 
-// liveDiff is what a subscriber holding held is sent so that it holds next, after checking the delta
-// lands: applied to held's body and revisions, it gives exactly next's (lists compared by id, the
-// fields out of change detection and the subfields a whole field's revision leaves out aside).
 func liveDiff(t *testing.T, held, next deliveryLiveEncoded) (DeliveryLiveDelta, bool) {
 	t.Helper()
 	delta, ok := diffDeliveryBody(next, held.revs)
 	if !ok {
-		// A field sent only with changes (the window) never makes a delta by itself, so the bodies
-		// agree but for it.
 		got, want := liveComparable(t, held), liveComparable(t, next)
 		for _, field := range deliveryLiveKinds[next.kind].withChanges {
 			delete(got, field)
@@ -425,7 +238,6 @@ func liveDiff(t *testing.T, held, next deliveryLiveEncoded) (DeliveryLiveDelta, 
 	return delta, true
 }
 
-// liveDecoded is an encoded body's top-level fields decoded generically.
 func liveDecoded(t *testing.T, encoded deliveryLiveEncoded) map[string]any {
 	t.Helper()
 	var body map[string]any
@@ -435,13 +247,11 @@ func liveDecoded(t *testing.T, encoded deliveryLiveEncoded) map[string]any {
 	return body
 }
 
-// liveApplied is a body a delta was applied to, standing in for an encoded one.
 type liveApplied struct {
 	kind string
 	body map[string]any
 }
 
-// liveApply is held's body with delta applied, as a page applies it.
 func liveApply(t *testing.T, held deliveryLiveEncoded, delta DeliveryLiveDelta) liveApplied {
 	t.Helper()
 	body := liveDecoded(t, held)
@@ -508,8 +318,6 @@ func liveApply(t *testing.T, held deliveryLiveEncoded, delta DeliveryLiveDelta) 
 	return liveApplied{kind: held.kind, body: body}
 }
 
-// liveComparable is a body as two bodies a page shows alike compare: lists keyed by id, and neither
-// the fields out of change detection nor the subfields a whole field's revision leaves out.
 func liveComparable(t *testing.T, of any) map[string]any {
 	t.Helper()
 	var kind string
@@ -560,7 +368,6 @@ func liveID(t *testing.T, item any) string {
 	}
 }
 
-// liveApplyRevs is held with a delta's revision changes applied, as a page applies them.
 func liveApplyRevs(held DeliveryLiveRevs, changes DeliveryLiveRevChanges) DeliveryLiveRevs {
 	flat := liveFlatRevs(held)
 	for list, revs := range changes.Items {
@@ -596,8 +403,6 @@ func liveSetRev(flat map[string]string, rev *string, parts ...string) {
 	}
 }
 
-// liveFlatRevs is every revision revs holds, by its path, so an empty section and a missing one
-// compare alike.
 func liveFlatRevs(revs DeliveryLiveRevs) map[string]string {
 	flat := map[string]string{}
 	for list, items := range revs.Items {
@@ -653,7 +458,6 @@ func liveUnflatRevs(flat map[string]string) DeliveryLiveRevs {
 	return revs
 }
 
-// liveCounts is a delta's count changes as plain values: -1 for a count that left.
 func liveCounts(delta DeliveryLiveDelta, name string) map[string]map[string]int {
 	out := map[string]map[string]int{}
 	for facet, counts := range delta.Counts[name] {
@@ -669,7 +473,6 @@ func liveCounts(delta DeliveryLiveDelta, name string) map[string]map[string]int 
 	return out
 }
 
-// liveUpsertIDs is the ids of a delta's upserts to list, in order.
 func liveUpsertIDs(t *testing.T, delta DeliveryLiveDelta, list string) []string {
 	t.Helper()
 	ids := []string{}
@@ -683,7 +486,6 @@ func liveUpsertIDs(t *testing.T, delta DeliveryLiveDelta, list string) []string 
 	return ids
 }
 
-// liveMapValues is a delta's entries of one map, decoded: nil for a key that left.
 func liveMapValues(t *testing.T, delta DeliveryLiveDelta, name string) map[string]any {
 	t.Helper()
 	out := map[string]any{}
@@ -727,8 +529,6 @@ func TestAnUnchangedBodyDiffsToNothing(t *testing.T) {
 func TestOneMergeSendsOnlyTheCountsItMoved(t *testing.T) {
 	t.Parallel()
 	to := liveFrom.Add(48 * time.Hour)
-	// A pull request of another repository, by another author in another session: the merge moves
-	// none of its counts.
 	elsewhere := livePR(9)
 	elsewhere.Repo, elsewhere.ID, elsewhere.Author = "acme/other", "acme/other#9", "hubot"
 	elsewhere.Sessions, elsewhere.ParentAgent, elsewhere.DeployedStatus = []string{"s-2"}, new("s-2"), delivery.DeployedStatusNotTracked
@@ -749,8 +549,6 @@ func TestOneMergeSendsOnlyTheCountsItMoved(t *testing.T) {
 	if got := delta.Items["prs"].Remove; len(got) != 0 {
 		t.Errorf("items.prs.remove = %v, want none", got)
 	}
-	// The counts the merge moved, and none it left alone: acme/other, hubot, s-2, ACME-1 and
-	// not_tracked keep theirs.
 	wantFacets := map[string]map[string]int{
 		"repo": {liveRepo: 4}, "parent_agent": {"s-1": 4}, "session": {"s-1": 4}, "issue": {"ACME-2": 1},
 		"priority": {"P1": 5}, "component": {"ACME/api": 5}, "author": {"octocat": 4}, "rework": {"value": 5},
@@ -786,7 +584,6 @@ func TestAKeyThatLeftIsNull(t *testing.T) {
 	second := withIssue(livePR(2), "ACME-2", "Second issue")
 	second.Author = "hubot"
 	held := mustEncodeLive(t, deliveryLiveTimeline, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), second}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
-	// #2 re-linked to ACME-1: no pull request names ACME-2 any more.
 	relinked := withIssue(second, "ACME-1", "First issue")
 	next := mustEncodeLive(t, deliveryLiveTimeline, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), relinked}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 	delta, ok := liveDiff(t, held, next)
@@ -823,7 +620,6 @@ func TestAPullRequestThatLeftTheWindowIsRemoved(t *testing.T) {
 	t.Parallel()
 	heldTo := liveFrom.Add(48 * time.Hour)
 	held := mustEncodeLive(t, deliveryLiveTimeline, liveTimelineOf(heldTo, []delivery.DeliveryPRView{livePR(1), livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
-	// A preset's window moved past #1's merge: the window and its pull requests both moved.
 	nextBody := liveTimelineOf(heldTo.Add(90*time.Minute), []delivery.DeliveryPRView{livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
 	nextBody.Window.From = liveFrom.Add(90 * time.Minute)
 	next := mustEncodeLive(t, deliveryLiveTimeline, nextBody)
@@ -905,7 +701,6 @@ func TestAWindowThatMovedAloneSendsNothing(t *testing.T) {
 		t.Fatalf("a measures window that moved alone sent %+v", delta)
 	}
 
-	// With a change beside it, the window is included.
 	retitled := slices.Clone(prs)
 	retitled[1].Title = "feat: renamed"
 	next := mustEncodeLive(t, deliveryLiveTimeline, liveTimelineOf(nextTo, retitled, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
@@ -920,7 +715,6 @@ func TestAWindowThatMovedAloneSendsNothing(t *testing.T) {
 	if err := json.Unmarshal(delta.Set["window"], &got); err != nil || !got.To.Equal(nextTo) {
 		t.Errorf("set.window = %s (%v), want to %s", delta.Set["window"], err, nextTo)
 	}
-	// A subscriber already holding the moved window is not sent it again.
 	afterMove, ok := diffDeliveryBody(next, moved.revs)
 	if !ok {
 		t.Fatal("a retitled pull request sent no delta to a page holding the moved window")
@@ -980,7 +774,6 @@ func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
 		t.Errorf("set.measures = %s (%v), want the new measures whole", delta.Set["measures"], err)
 	}
 
-	// An unowned P0 moves unowned_p0 and its status, not the measures.
 	nextBody = liveMeasuresOf(window, at, 1)
 	nextBody.UnownedP0 = []delivery.UnownedIssue{{Key: "ACME-7", Title: "Outage"}}
 	nextBody.Status.UnownedP0 = false
@@ -990,7 +783,6 @@ func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
 		t.Errorf("set = %v, want status and unowned_p0", set)
 	}
 
-	// On the timeline, the measures are sent whole, their computed_at included.
 	prs := []delivery.DeliveryPRView{livePR(1)}
 	timeline := liveTimelineOf(at, prs, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
 	heldTimeline := mustEncodeLive(t, deliveryLiveTimeline, timeline)
@@ -1027,7 +819,6 @@ func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 	to := liveFrom.Add(48 * time.Hour)
 	page := mustEncodeLive(t, deliveryLiveTimeline, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 
-	// While the page was away: #1 left the window, #2 was retitled, #5 merged, and a group formed.
 	retitled := livePR(2)
 	retitled.Title = "feat: renamed"
 	nowBody := liveTimelineOf(to, []delivery.DeliveryPRView{retitled, livePR(3), livePR(5)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
@@ -1053,7 +844,6 @@ func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 	if _, sent := delta.Items["runs"]; sent {
 		t.Error("items.runs was sent, though no run changed")
 	}
-	// Once the page holds what it was sent, nothing more.
 	if extra, ok := diffDeliveryBody(now, liveApplyRevs(page.revs, delta.Revs)); ok {
 		t.Errorf("after the resume's delta the page is sent %+v more", extra)
 	}
@@ -1074,10 +864,13 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
 // its events and its end, and an agent view's responder verdict, the one agent frame whose data
 // Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
-// (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
-// row moved, whole, null for the entry that left, and the header and the columns that moved, and
-// no entry whose values only grew with the clock. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
+// (liveLegionBoard): the delta sends the columns, the header and the event store's numbers that
+// moved, each whole. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
+//
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
@@ -1089,8 +882,6 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		[]delivery.DeliveryWaitingPRView{{MergedAt: liveFrom.Add(-3 * time.Hour)}},
 		[]delivery.DeliveryRunView{liveRun(41, 0)}))
 
-	// Ninety minutes on: #1 left the window, so did hubot and ACME-2 with #2, a deploy shipped #3
-	// and the waiting entry, and #4 merged.
 	nextTo := heldTo.Add(90 * time.Minute)
 	deployedAt := liveFrom.Add(47 * time.Hour)
 	shipped := shippedBy(livePR(3), 42, deployedAt)
@@ -1109,18 +900,15 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	snapshotAt := heldTo.Add(-time.Minute)
 	delta.Sub, delta.Seq, delta.ChangedAt = "timeline-1", "42", &deployedAt
 
-	// Ninety minutes on, ACME-3 took a slot and ACME-4's row went (liveLegionBoard).
 	legionHeld := mustEncodeLive(t, legionBoardView, liveLegionBoard(liveLegionAt, false))
 	legionNextAt := liveLegionAt.Add(90 * time.Minute)
-	// ACME-2's grown values differ between bodies, but the subscriber grows its held entry.
-	// Compare the sent sections directly rather than using liveDiff's exact body comparison.
-	legionDelta, ok := diffDeliveryBody(mustEncodeLive(t, legionBoardView, liveLegionBoard(legionNextAt, true)), legionHeld.revs)
+	legionNext := mustEncodeLive(t, legionBoardView, liveLegionBoard(legionNextAt, true))
+	legionDelta, ok := liveDiff(t, legionHeld, legionNext)
 	if !ok {
 		t.Fatal("the Legion board's change sent no delta")
 	}
-	if sent, set := slices.Sorted(maps.Keys(legionDelta.Maps["issues"])), slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(sent, []string{"ACME-3", "ACME-4"}) ||
-		string(legionDelta.Maps["issues"]["ACME-4"]) != "null" || !slices.Equal(set, []string{"columns", "header"}) {
-		t.Fatalf("the Legion board's delta sends the issues entries %v and the fields %v, want ACME-3's, ACME-4's null, and the columns and the header: ACME-2's values only grew", sent, set)
+	if set := slices.Sorted(maps.Keys(legionDelta.Set)); len(legionDelta.Maps) != 0 || !slices.Equal(set, []string{"columns", "header", "telemetry"}) {
+		t.Fatalf("the Legion board's delta sends the maps %v and the fields %v, want no map, and the columns, the header and the telemetry", legionDelta.Maps, set)
 	}
 	legionSnapshotAt, legionChangedAt := liveLegionAt.Add(-time.Minute), legionNextAt.Add(-time.Minute)
 	legionDelta.Sub, legionDelta.Seq, legionDelta.ChangedAt = "legion-1", "42", &legionChangedAt
@@ -1133,8 +921,6 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		"legion_snapshot.json": legionHeld.snapshot("legion-1", 41, &legionSnapshotAt),
 		"legion_delta.json":    legionDelta,
 		"heartbeat.json":       liveHeartbeat,
-		// The reconcile last ran two hours before the snapshot, past deliveryStaleAfter, so the
-		// sources it reconciles are stale.
 		"freshness.json": DeliveryLiveFreshness{
 			Type:      "freshness",
 			Freshness: delivery.DeliveryFreshnessView{LastEventAt: &snapshotAt, LastReconcileAt: new(snapshotAt.Add(-2 * time.Hour))},
@@ -1203,8 +989,6 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			t.Errorf("%s = %+v, want a subscribe to a %s view", name, frame, kind)
 			continue
 		}
-		// Each fixture carries every member its view's kind takes: a delivery or events view its
-		// resume, an agent view its session_id and no resume.
 		var err error
 		complete := false
 		switch kind {

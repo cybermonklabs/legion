@@ -1,6 +1,7 @@
-// issue_as_of_test.go holds two parts of the issue read and the issue listing at a cut that the
-// shadows do not give (issue_as_of.go): whether a priority was live at the cut, and the members
-// of a component attachment, which keep no history.
+// issue_as_of_test.go holds three parts of the issue read and the issue listing at a cut that the
+// shadows do not give (issue_as_of.go): whether a priority was live at the cut, the members of a
+// component attachment, which keep no history, and the task count, which the read at a cut counts
+// again where no stamp of this build's rule vouches for the stored one.
 package api
 
 import (
@@ -11,13 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// newIssueAtCutServer is a test server with the test hooks in, and settle, which finishes what
-// the writes so far left running: the documents' settlements, the server's detached work and the
-// event horizon.
 func newIssueAtCutServer(t *testing.T) (http.Handler, *store.Store, func()) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -30,8 +29,6 @@ func newIssueAtCutServer(t *testing.T) (http.Handler, *store.Store, func()) {
 	return handler, database, settle
 }
 
-// readAsAlice reads target as alice and fails the test unless it answers 200. It answers the
-// decoded body and the members that Dispatch-As-Of-Absent names.
 func readAsAlice[T any](t *testing.T, handler http.Handler, target string) (T, []string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -41,7 +38,6 @@ func readAsAlice[T any](t *testing.T, handler http.Handler, target string) (T, [
 	return decodeBody[T](t, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
-// advanceIDs is the id of each priority that an issue or a listing row advances.
 func advanceIDs(advances []model.IssueAdvance) []string {
 	ids := make([]string, len(advances))
 	for index, advance := range advances {
@@ -50,7 +46,6 @@ func advanceIDs(advances []model.IssueAdvance) []string {
 	return ids
 }
 
-// listedRow is the listing row of key, and false when the listing holds none.
 func listedRow(rows []displaymodel.IssueSummary, key string) (displaymodel.IssueSummary, bool) {
 	index := slices.IndexFunc(rows, func(row displaymodel.IssueSummary) bool { return row.Key == key })
 	if index < 0 {
@@ -193,10 +188,6 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	}
 }
 
-// componentsAtCut says each way the components of answer, an issue read or a listing row at the
-// cut whose answer named absent, are not the attachment that stood then: mode and inherited_from
-// as given, and either ids and unknown left out, with pointer/ids and pointer/unknown named, or
-// both given as empty lists.
 func componentsAtCut(answer map[string]any, absent []string, pointer, mode, inherits string, leftOut bool) []string {
 	components, _ := answer["components"].(map[string]any)
 	var problems []string
@@ -218,9 +209,73 @@ func componentsAtCut(answer map[string]any, absent []string, pointer, mode, inhe
 			problems = append(problems, "it gives "+member+" "+abbreviateValue(value)+" (given "+abbreviateValue(given)+"), want []: an attachment of mode none held no member then")
 		}
 	}
-	// In an issue read the pointers name this issue alone; in a listing they name every row.
 	if !leftOut && pointer == "/components" && slices.ContainsFunc(absent, func(named string) bool { return named == pointer+"/ids" || named == pointer+"/unknown" }) {
 		problems = append(problems, "it names "+abbreviateValue(absent)+" absent for an attachment of mode none")
 	}
 	return problems
+}
+
+// TestAReadAtACutCountsAgainACountStampedByAnotherRule: the spec's latest version holds a box that
+// opens a heading and an ordinary task, and a build that reads task items by another rule, one
+// that takes the heading's box for a task, has counted that version 1/2 and stamped the count with
+// the version and its own rule. The present read and listing answer the stored count. The read and
+// the listing at a cut after that version count the version again by this build's rule
+// (docs.TaskProgressRule), 0/1: the count and its stamp name the version, but a stamp vouches for a
+// count only where it names this build's rule too (docs.TaskProgressDrift, tasksAtTheCutStatement).
+// Version 1 counts 1/3, so a read that counted it again could not answer 0/1.
+//
+// Control: with the rule left out of the stamp test of the read at a cut, that read trusts the
+// stamp, answers the stored 1/2, and this test fails on it.
+func TestAReadAtACutCountsAgainACountStampedByAnotherRule(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := newIssueAtCutServer(t)
+	const project, otherRule = "ASTR", "heading-task-markers-v0"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A count of another rule"}, "alice")
+	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "Counted by another rule", "spec": "- [x] one\n- [ ] two\n- [ ] three\n"})
+	settle()
+	version := seedStoredVersionThroughHook(t, handler, issue.PrimaryArtifactID, map[string]any{"markdown": "- # [x] words\n- [ ] ordinary task\n"})
+	settle()
+	tag, err := database.Pool.Exec(t.Context(), `
+		with counted as (
+			update issues set tasks_done = 1, tasks_total = 2 where key = $1 and tasks_version = $2
+			returning key, tasks_version
+		)
+		update issue_task_progress_rules r set rule = $3
+		from counted where r.issue_key = counted.key and r.counted_version = counted.tasks_version
+	`, issue.Key, version, otherRule)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the count of version %d by rule %s: %v (%d stamps written, want 1)", version, otherRule, err, tag.RowsAffected())
+	}
+	requireOtherRuleCount := func(when string) {
+		t.Helper()
+		var done, total, counted, latest, stamped int
+		var rule string
+		var drifted bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select i.tasks_done, i.tasks_total, i.tasks_version,
+			       (select max(v.number) from artifacts a join artifact_versions v on v.artifact_id = a.id
+			        where a.issue_key = i.key and a.is_primary),
+			       r.counted_version, r.rule, `+docs.TaskProgressDrift+`
+			from issues i join issue_task_progress_rules r on r.issue_key = i.key
+			where i.key = $1
+		`, issue.Key).Scan(&done, &total, &counted, &latest, &stamped, &rule, &drifted); err != nil {
+			t.Fatalf("read the stored count and its stamp %s: %v", when, err)
+		}
+		if done != 1 || total != 2 || counted != version || latest != version || stamped != version || rule != otherRule || !drifted {
+			t.Fatalf("%s the stored count is %d/%d of version %d (latest %d), stamped %d by rule %q (drift %t); want 1/2 of version %d, the latest, stamped with it by %q, and drift",
+				when, done, total, counted, latest, stamped, rule, drifted, version, otherRule)
+		}
+	}
+	requireOtherRuleCount("before the reads,")
+
+	listTarget := "/api/v1/issues?" + url.Values{"project": {project}}.Encode()
+	wantCount(t, "the present read", progressOf(t, handler, issue.Key).Tasks, 1, 2)
+	wantCount(t, "the present list", listedTasks(t, handler, listTarget, issue.Key), 1, 2)
+	cut := databaseCut(t, database)
+	read, _ := readAsAlice[struct {
+		Progress model.IssueProgress `json:"progress"`
+	}](t, handler, withAsOf(t, "/api/v1/issues/"+issue.Key, cut))
+	wantCount(t, "the read at the cut", read.Progress.Tasks, 0, 1)
+	wantCount(t, "the list at the cut", listedTasks(t, handler, withAsOf(t, listTarget, cut), issue.Key), 0, 1)
+	requireOtherRuleCount("after the reads,")
 }

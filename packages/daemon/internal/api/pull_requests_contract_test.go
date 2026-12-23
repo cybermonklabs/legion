@@ -27,10 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// pullRequestsProject is the Dispatch project the issues below are recorded under,
-// pullRequestsNow the instant their state is projected at, pullRequestsCaller the address its
-// callers ask from, in no pod, so each is served the contract it states, and pullRequestsOperator
-// the operator bearer of the daemon, which every state read of these tests presents.
 const (
 	pullRequestsProject  = "LEGION"
 	pullRequestsCaller   = "192.0.2.1:41000"
@@ -39,8 +35,6 @@ const (
 
 var pullRequestsNow = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 
-// pullRequestsState is the daemon's own state source over a real store: the state the projection
-// builds in the route's own snapshot, with no claim, as the daemon's source answers it.
 type pullRequestsState struct{}
 
 func (pullRequestsState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -63,8 +57,6 @@ func (pullRequestsState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.
 	return supervise.Claim{}, false, nil
 }
 
-// pullRequestsEntry is the number this build gives the contract entry that added each issue's
-// `pullRequests`.
 func pullRequestsEntry(t *testing.T) int {
 	t.Helper()
 	for _, entry := range api.NumberedEntries() {
@@ -76,24 +68,17 @@ func pullRequestsEntry(t *testing.T) int {
 	return 0
 }
 
-// servedPullRequests is what one served issue carries of its pull requests: `pullRequest` as
-// owner/name#number with its state and review decision, each of `pullRequests` the same way with
-// its task and whether the issue links it, nil where the issue carries no `pullRequests` key, and
-// the head its `mergeWait` waits on, "" where it carries no `mergeWait`.
 type servedPullRequests struct {
 	pullRequest string
 	set         []string
 	waitsOn     string
 }
 
-// equal says whether s and other serve the same pull requests, an empty set apart from no
-// `pullRequests` key.
 func (s servedPullRequests) equal(other servedPullRequests) bool {
 	return s.pullRequest == other.pullRequest && slices.Equal(s.set, other.set) && (s.set == nil) == (other.set == nil) &&
 		s.waitsOn == other.waitsOn
 }
 
-// pullRequestsOf reads servedPullRequests off one served issue.
 func pullRequestsOf(t *testing.T, issue map[string]json.RawMessage) servedPullRequests {
 	t.Helper()
 	type pull struct {
@@ -140,9 +125,6 @@ func pullRequestsOf(t *testing.T, issue map[string]json.RawMessage) servedPullRe
 	return served
 }
 
-// stateServedAt is the answer of GET target, the state or an issue's record, asked from
-// pullRequestsCaller stating contract in the plugin's contract header, with the operator's bearer
-// (pullRequestsOperator), since every state read presents a credential of the daemon.
 func stateServedAt(t *testing.T, handler http.Handler, target string, contract int) []byte {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -201,6 +183,7 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // own served with the decision of a linked pull request's round (the issue in reviewing); and a body below the
 // entry that carries `pullRequests`, which that reader refuses whole.
 func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
+	t.Parallel()
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")
@@ -214,9 +197,6 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 		key    string
 		phase  phase.Phase
 		status string
-		// seeded is whether the issue stands on the plan and the run of its phase, as the seed of
-		// that phase writes them (recordtest.SeedAt); every other issue is written with no plan
-		// rows (recordtest.WriteIssue).
 		seeded bool
 		pulls  []record.PullRequest
 		want   servedPullRequests
@@ -284,13 +264,10 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
-			// The person's approval of the root's spec, so its tree is not held by its gate.
 			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + issue.key,
 				LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
 				return err
 			}
-			// A link is the issue's record, which PutPullRequest writes nothing of, so the pull
-			// requests marked Linked are linked here.
 			var links []record.PullRequestLink
 			for _, pr := range issue.pulls {
 				if err := records.PutPullRequest(ctx, tx, pr); err != nil {

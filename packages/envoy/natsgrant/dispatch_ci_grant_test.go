@@ -45,7 +45,6 @@ func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) 
 		t.Fatalf("make %s: %v", bus.Stream, err)
 	}
 
-	// Control: GitHub's lane on the deny refuses the repair publish by name.
 	denied, deniedRefusals := streamNamesConnection(t, server.URL(), deniedSeed, "dispatch with GitHub's lane denied")
 	if err := denied.Publish(repair, []byte(`{"from":"denied"}`)); err != nil {
 		t.Fatalf("dispatch with GitHub's lane denied: publish %s: %v", repair, err)
@@ -126,7 +125,6 @@ func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) 
 	if string(pulled.Data) != string(body) || !strings.HasPrefix(pulled.Reply, "$JS.ACK."+bus.Stream+"."+durable+".") {
 		t.Fatalf("the pull of %s delivered %q with reply %q, want %q to acknowledge on %s's own subjects", durable, pulled.Data, pulled.Reply, body, durable)
 	}
-	// A synchronous acknowledgement: the server answers it once it has taken it.
 	dispatchCIRequest(t, conn, refusals, pulled.Reply, []byte("+ACK"))
 	testwait.Until(t, durable+" to show the acknowledgement of stream sequence "+strconv.FormatUint(published.Sequence, 10), func() (natsgo.ConsumerInfo, bool) {
 		info := dispatchCIInfo(t, conn, refusals, durable)
@@ -170,13 +168,11 @@ refused:
 	}
 }
 
-// dispatchCIConsumerAnswer is the part of a consumer create or info answer the test reads.
 type dispatchCIConsumerAnswer struct {
 	natsgo.ConsumerInfo
 	Error *natsgo.APIError `json:"error"`
 }
 
-// dispatchCIInfo reads durable's info as conn, failing the test on an error answer.
 func dispatchCIInfo(t *testing.T, conn *natsgo.Conn, refusals <-chan error, durable string) natsgo.ConsumerInfo {
 	t.Helper()
 	var info dispatchCIConsumerAnswer
@@ -187,7 +183,6 @@ func dispatchCIInfo(t *testing.T, conn *natsgo.Conn, refusals <-chan error, dura
 	return info.ConsumerInfo
 }
 
-// decodeDispatchCI decodes answer's body into into.
 func decodeDispatchCI(t *testing.T, answer *natsgo.Msg, into any) {
 	t.Helper()
 	if err := json.Unmarshal(answer.Data, into); err != nil {
@@ -195,9 +190,6 @@ func decodeDispatchCI(t *testing.T, answer *natsgo.Msg, into any) {
 	}
 }
 
-// dispatchCIRequest sends request on subject as conn, with a reply inbox of its own, and returns
-// the first message the server answers there. A permissions violation naming subject on refusals
-// fails the test at once, rather than at the end of a wait for an answer that never comes.
 func dispatchCIRequest(t *testing.T, conn *natsgo.Conn, refusals <-chan error, subject string, request []byte) *natsgo.Msg {
 	t.Helper()
 	answers := make(chan *natsgo.Msg, 1)

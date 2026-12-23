@@ -17,21 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// planLength is an issue-unit experiment: one the daemon draws for each issue it records, so two
-// issues of one tree may run under different arms. Its two arms carry equal weight, so a source
-// answering 0 draws the first and one answering 1 the second.
 var planLength = config.Experiment{
 	Name: "plan-length", Mode: config.ExperimentRandom, Unit: config.ExperimentIssue, OnVariant: "short",
 	Variants: []config.Variant{{Name: "short", Weight: 1}, {Name: "long", Weight: 1}},
 }
 
-// treeMemory is the tree-unit experiment the project's `memory` block declares, declared beside
-// the issue-unit one so that each draw below is shown to take only the experiments of its own
-// unit: a tree's answers are drawn when its tree is opened (admit's promoteHolds), never here.
 var treeMemory = config.Project{Memory: config.Memory{Mode: config.ExperimentOn}}.ExperimentsDeclared("projects.LEGION")
 
-// scriptedSource answers each of values in turn and fails the test once they run out, so a test
-// says which arm each draw takes and a draw nobody expected is loud.
 func scriptedSource(t *testing.T, values ...uint64) func(uint64) (uint64, error) {
 	t.Helper()
 	read := 0
@@ -46,7 +38,6 @@ func scriptedSource(t *testing.T, values ...uint64) func(uint64) (uint64, error)
 	}
 }
 
-// refusingSource fails the test when it is read: the source of a pass that must draw nothing.
 func refusingSource(t *testing.T) func(uint64) (uint64, error) {
 	return func(bound uint64) (uint64, error) {
 		t.Errorf("the engine read the random source on a pass that draws nothing (bound %d)", bound)
@@ -54,8 +45,6 @@ func refusingSource(t *testing.T) func(uint64) (uint64, error) {
 	}
 }
 
-// answersOf is every answer the record holds for key, one line each in experiment order: the
-// experiment, the unit its draw covered, the arm, the mode it was drawn under and the instant.
 func answersOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	var held []record.Assignment
@@ -76,7 +65,6 @@ func answersOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return read
 }
 
-// experimentEngine is testEngine declaring experiments and drawing them from source.
 func experimentEngine(t *testing.T, declared []config.Experiment, source func(uint64) (uint64, error)) *Engine {
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -140,7 +128,6 @@ func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testi
 	if got := answersOf(t, pool, "LEGION-209"); len(got) != 0 {
 		t.Fatalf("a child recorded by an engine handed no experiment holds %v, want none", got)
 	}
-	// The operator declares the experiment, and the person moves the recorded child back to todo.
 	declared := experimentEngine(t, []config.Experiment{planLength}, refusingSource(t))
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a child", Parent: new("LEGION-208"), Phase: phase.Planning,
@@ -157,10 +144,6 @@ func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testi
 	if got := answersOf(t, pool, "LEGION-209"); len(got) != 0 {
 		t.Fatalf("the reopened child holds %v, want none: an experiment declared after it was recorded never reaches it", got)
 	}
-	// A child the daemon records for the first time under an engine that declares the same
-	// experiment (drawing, which differs from declared only in a source the draw may read) is
-	// drawn, so what the re-entry above leaves alone is the record's age and not a declaration
-	// the engine missed.
 	drawing := experimentEngine(t, []config.Experiment{planLength}, scriptedSource(t, 1))
 
 	applyChild(t, pool, drawing, "LEGION-210", "fresh-child")
@@ -172,8 +155,6 @@ func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testi
 	}
 }
 
-// applyChild records key as an unrecorded todo child of the held tree, the one door a child
-// enters its tree through (recordChildUnderLiveTree).
 func applyChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, eventID string) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", eventID, intake.DispatchIssue{

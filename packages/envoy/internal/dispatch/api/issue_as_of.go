@@ -15,13 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The issue read and the issue listing at a cut. Both run their present statements under the
-// cut, which the store binds to the shadows. These are the parts of the two answers that the
-// shadows do not give, and that each answer leaves out (leaveOut), or reads another way, at a cut.
-
 // refuseParameterAtCut answers 400 AS_OF_NOT_SERVED, naming parameter, for a request at a cut
-// that sends parameter, which the records at the cut cannot evaluate (decision 5): its message is
-// "<parameter>: <reason>; send the request with no <parameter>". It reports whether it answered.
 func refuseParameterAtCut(w http.ResponseWriter, r *http.Request, parameter, reason string) bool {
 	if _, atCut := asof.CutFrom(r.Context()); !atCut || !r.URL.Query().Has(parameter) {
 		return false
@@ -32,7 +26,6 @@ func refuseParameterAtCut(w http.ResponseWriter, r *http.Request, parameter, rea
 
 // refuseListingFilterAtCut refuses a listing at a cut that sends a filter the records at the cut
 // cannot evaluate (refuseParameterAtCut): route_status reads the route roster now, and pinned
-// reads one person's pins now; neither keeps a history. It reports whether it answered.
 func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "route_status",
 		"the route roster keeps no history, so a listing at a past time cannot filter by route_status") ||
@@ -41,30 +34,11 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // refuseThreadPageAtCut refuses a page of threads at a cut (refuseParameterAtCut): order names
-// the page of the three issue thread lists (parseThreadPage), and this build reads the page's
-// threads, their last activity and their rows at the present only, where the list at a cut
-// leaves out of its rows what the records at the cut do not give (issueAsksAtTheCut,
-// commentsAtTheCut, messagesAtTheCut). Each list calls it before it parses the page or reads
-// anything, so the refusal stands whatever else the page's keys say. It reports whether it
-// answered.
 func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "order",
 		"a page of threads is answered at the present only, so a list at a past time answers no page")
 }
 
-// issueAtTheCut completes the issue read at the cut ctx carries. The read does not read the route
-// roster, which keeps no past state: an issue with a route leaves out the route's reach, and an
-// issue a session holds leaves out the holder's liveness, where the present read reads the roster
-// (getIssue); the fields are null without a route and without a session holder at any time. It
-// leaves out design_gates (no event records them) and referenced_by_count (the reference graph
-// keeps no history), which readIssue does not read at a cut, and the members of an explicit
-// component attachment, which the present component model splits (an attachment of another mode
-// holds no member). Progress follows decision 9 (tasksAtTheCut). The documents leave out the
-// documents of an approval request whose newest event at the cut holds none (reason B,
-// approvalAtTheCut), and the open asks what the records at the cut do not give of them
-// (askFieldsAtTheCut). trees is whether the read carries display trees.
-// It leaves out pull_request too, which readIssue does not read at a cut: pull_request_heads keeps
-// only each pull request's present state.
 func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees bool) error {
 	leaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey)
 	leaveOut(ctx, "/pull_request")
@@ -97,12 +71,6 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 	return err
 }
 
-// issueSummariesAtTheCut completes the listing at the cut ctx carries, each issue at the place
-// that prefix and its index name in the answer ("" for an unpaged answer, "/issues" for a paged
-// one). The listing does not read the route roster: an issue with a route leaves out the route's
-// reach, which is null at any time for an issue with none. An issue with an explicit component
-// attachment leaves out its members, which the present component model splits. Progress follows
-// decision 9 (tasksAtTheCut).
 func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
 	keys := make([]string, len(issues))
 	for index := range issues {
@@ -126,17 +94,6 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 	return nil
 }
 
-// tasksAtTheCutStatement reads, of the issues whose keys $1 holds, each issue whose stored task
-// count does not count its primary document's newest version at the cut, with that version's
-// text: the newest version that holds document text (versions.IsDocument, versions.TextOf), or the
-// empty text. It is the reconciliation's own reading of a drifted count
-// (docs.RunTaskProgressReconciliation, docs.TaskProgressDrift), read through the shadows of
-// artifacts and artifact_versions, so the version test reads the versions at the cut against the
-// version the count names (tasks_version, which the issues shadow gives as the row holds it now).
-// The predicate's stamp test reads issue_task_progress_rules as it is now (asof.MachineryTables):
-// it can only add an issue to the drift, so a count read by an earlier rule is counted again at any
-// cut, and a stamp of a later version than the cut's never makes the read trust that version's
-// count, which the version test has already counted again.
 var tasksAtTheCutStatement = `
 		select i.key,
 		       coalesce((
@@ -147,12 +104,6 @@ var tasksAtTheCutStatement = `
 		from issues i
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
-// tasksAtTheCut is progress.tasks at the cut ctx carries for each of keys whose primary
-// document's newest version at the cut is not the version its stored count names (decision 9):
-// the task items of that version's markdown, counted with pmdoc.CountTasksMarkdown, as the
-// reconciliation counts them, nil for none. An issue it does not name keeps the stored count,
-// which counts the version at the cut. Markdown the reader cannot read counts as no task, as the
-// reconciliation counts it.
 func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {
@@ -182,32 +133,6 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 	return tasks, rows.Err()
 }
 
-// askFieldsAtTheCut names what a past-time answer leaves out of each of asks, the ask at the
-// place at(index) names in the answer (decision 5):
-//   - referenced_by_count, which the reference graph gives now (reason G);
-//   - revision, each option's id and the answer's id, the ask's parts as the present tables hold
-//     them, of every ask (reason P, leaveOutAskParts). A read at a cut reads none of them
-//     (queueAskDetails, attachAskReadFields);
-//   - the question, the options, multiple and the urgency, and the question's tree where the
-//     answer carries display trees (trees), for an ask whose wording at the cut no record gives:
-//     a restore changed it with no event, at a time no record gives (reason E,
-//     asof.AsksWordingUnknownStatement);
-//   - waiting_on_person where the records at the cut give no person: the ask named no recipient,
-//     its issue held nobody, and its project's default assignee is unknown at the cut, which the
-//     projects shadow gives as null (reason D); the read then gives no person;
-//   - approval.documents of an approval request whose state at the cut names no document, written
-//     before requests held their documents (reason B);
-//   - the block id of the ask's anchor, where the shadow gives an anchor that names no block and
-//     the backfill of anchor blocks may have written its block id before the cut with no event
-//     (reason E, asof.AskAnchorBlocksNotGivenStatement). The statement is sent only where an ask
-//     holds such an anchor;
-//   - rewrite, of every ask: a Rewrite that runs or failed is read from ask_rewrites, which keeps
-//     each ask's newest run alone, and whether that run still goes on is a read of the present
-//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, loadAskEditsAndRewrite).
-//
-// It answers the ids of the asks whose anchor's block id it left out: the read of one ask leaves
-// out the place of that ask's block too (getAsk, anchorAtTheCut). A request at no cut leaves out
-// nothing.
 func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at func(index int) string, trees bool) (map[string]bool, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut || len(asks) == 0 {

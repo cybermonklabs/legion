@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The exact text of each of alice's five author-only nodes, each holding one word no other node
-// of the test holds, and the comment her run writes, whose own word the search control finds.
 const (
 	hiddenLensVerdict    = "The zephyrine rollout waits a week."
 	hiddenFindingText    = "The thistlemoor queue drops writes."
@@ -33,32 +31,19 @@ const (
 	runCommentWord       = "brindlecove"
 )
 
-// trailingFindingText is the project finding alice writes under the project lens after her hidden
-// one, so that her block stands between two project blocks of the same lens.
 const trailingFindingText = "The rollback script was never rehearsed."
 
-// findingAddressForm is the address of a finding of a lens, `dispatch://lens/<uuid>#b-<id>`, with
-// the lens's uuid and the block id as its two groups.
 var findingAddressForm = regexp.MustCompile(`^dispatch://lens/([0-9a-f-]{36})#b-([0-9a-f-]{36})$`)
 
-// credentialReads is one credential of this test - a person's cookie or a person's personal token
-// - and every answer it was given. Each answer is logged as it is read, so the two people's reads
-// stand in one output, and kept, so the text of each hidden node can be looked for in every answer
-// the second person read.
 type credentialReads struct {
-	t       *testing.T
-	handler http.Handler
-	name    string
-	// login is the cookie's person, and token the personal token's plaintext; one of them is set.
+	t            *testing.T
+	handler      http.Handler
+	name         string
 	login, token string
-	// actor is what the server resolves the credential to (resolvedBy), which every backlink
-	// count of this test is read as.
-	actor  model.Actor
-	bodies []string
+	actor        model.Actor
+	bodies       []string
 }
 
-// resolvedBy is the actor resolver resolves the credential to, as every route resolves the caller
-// of a request (server.optionalActor): a request carrying the credential as get sends it.
 func (c *credentialReads) resolvedBy(resolver *server) model.Actor {
 	c.t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/references", nil)
@@ -70,8 +55,6 @@ func (c *credentialReads) resolvedBy(resolver *server) model.Actor {
 	return actor
 }
 
-// credential sets on request the header that carries the credential: the personal token as a
-// bearer, or the cookie's person.
 func (c *credentialReads) credential(request *http.Request) {
 	if c.token != "" {
 		request.Header.Set("Authorization", "Bearer "+c.token)
@@ -80,7 +63,6 @@ func (c *credentialReads) credential(request *http.Request) {
 	}
 }
 
-// serve answers request with the credential, logging the answer and keeping its body.
 func (c *credentialReads) serve(request *http.Request) *httptest.ResponseRecorder {
 	c.t.Helper()
 	c.credential(request)
@@ -95,13 +77,11 @@ func (c *credentialReads) serve(request *http.Request) *httptest.ResponseRecorde
 	return response
 }
 
-// get reads target with the credential.
 func (c *credentialReads) get(target string) *httptest.ResponseRecorder {
 	c.t.Helper()
 	return c.serve(httptest.NewRequest(http.MethodGet, target, nil))
 }
 
-// ok reads target with the credential, failing on anything but 200.
 func (c *credentialReads) ok(target string) *httptest.ResponseRecorder {
 	c.t.Helper()
 	response := c.get(target)
@@ -111,13 +91,11 @@ func (c *credentialReads) ok(target string) *httptest.ResponseRecorder {
 	return response
 }
 
-// references is GET /api/v1/references of address in one direction, `to` or `from`.
 func (c *credentialReads) references(direction, address string) *httptest.ResponseRecorder {
 	c.t.Helper()
 	return c.get("/api/v1/references?" + direction + "=" + url.QueryEscape(address))
 }
 
-// edges is the edges of address in one direction (edgeEnds), failing on anything but 200.
 func (c *credentialReads) edges(direction, address string) []string {
 	c.t.Helper()
 	response := c.references(direction, address)
@@ -127,13 +105,11 @@ func (c *credentialReads) edges(direction, address string) []string {
 	return edgeEnds(decodeBody[model.GraphReferences](c.t, response).Edges)
 }
 
-// lenses is the lens read of on (GET /api/v1/lenses?on=), failing on anything but 200.
 func (c *credentialReads) lenses(on string) nodeLenses {
 	c.t.Helper()
 	return decodeBody[nodeLenses](c.t, c.ok("/api/v1/lenses?on="+url.QueryEscape(on)))
 }
 
-// node is the node GET /api/v1/references?to= answers at address, failing on anything but 200.
 func (c *credentialReads) node(address string) model.GraphNode {
 	c.t.Helper()
 	response := c.references("to", address)
@@ -143,10 +119,6 @@ func (c *credentialReads) node(address string) model.GraphNode {
 	return decodeBody[model.GraphReferences](c.t, response).Node
 }
 
-// targets is what GET /api/v1/reference-targets answers for addresses, one member each in their
-// order, failing on anything but 200 or on a member count that is not theirs. With trees it is
-// read as the dashboard reads it, with `Dispatch-Trees: 1`, so that each member of kind block the
-// read answers the credential carries its text_tree.
 func (c *credentialReads) targets(trees bool, addresses ...string) []displaymodel.ReferenceTarget {
 	c.t.Helper()
 	target := referenceTargetsOf(addresses...)
@@ -165,14 +137,8 @@ func (c *credentialReads) targets(trees bool, addresses ...string) []displaymode
 	return answered
 }
 
-// countedNode is a node whose backlink count the test keeps: what it is called, and its kind and
-// id as the count keys it.
 type countedNode struct{ name, kind, id string }
 
-// keptPage is what one person reads of the spec's nodes, kept to compare before and after alice's
-// writes: the constraint list by address, the lens read of the spec and the project lens's own
-// lens read (lensReadLines), the references of the spec, the requirement and the project lens in
-// each direction (edgeEnds), and the backlink count of each counted node.
 type keptPage struct {
 	constraints                 []string
 	specLines, projectLensLines []string
@@ -180,8 +146,6 @@ type keptPage struct {
 	counts                      map[string]int
 }
 
-// requireSamePage fails on each read of got that answers otherwise than the same read of want,
-// what naming the two pages.
 func requireSamePage(t *testing.T, what string, got, want keptPage) {
 	t.Helper()
 	if !slices.Equal(got.constraints, want.constraints) {
@@ -207,10 +171,6 @@ func requireSamePage(t *testing.T, what string, got, want keptPage) {
 	}
 }
 
-// lensReadLines names everything a lens read answers that a reader could count or tell one node
-// from another by: each lens by address with its kind, its place, its state and visibility and the
-// lenses at either end of its triggers; each finding by address with its rank and text; each risk
-// by address with its heading and checks; and each chain by its lenses and where it stopped.
 func lensReadLines(read nodeLenses) []string {
 	lines := []string{"on " + read.On.Kind + " " + read.On.Address + " " + read.On.State + "/" + read.On.Visibility}
 	lens := func(prefix string, held lensRead) {
@@ -248,7 +208,6 @@ func lensReadLines(read nodeLenses) []string {
 	return lines
 }
 
-// findingAddresses is the address of each finding read.
 func findingAddresses(findings []lensFindingRead) []string {
 	addresses := make([]string, len(findings))
 	for index, finding := range findings {
@@ -257,7 +216,6 @@ func findingAddresses(findings []lensFindingRead) []string {
 	return addresses
 }
 
-// riskAddresses is the address of each risk of each lens read, in the order the read answers them.
 func riskAddresses(lenses []lensRead) []string {
 	var addresses []string
 	for _, lens := range lenses {
@@ -268,7 +226,6 @@ func riskAddresses(lenses []lensRead) []string {
 	return addresses
 }
 
-// commentIDs is the id of each comment the issue's comment list answers the credential.
 func commentIDs(t *testing.T, reader *credentialReads, issue string) []string {
 	t.Helper()
 	var ids []string
@@ -278,10 +235,6 @@ func commentIDs(t *testing.T, reader *credentialReads, issue string) []string {
 	return ids
 }
 
-// requireOnlyTheFiveKindsTakeAuthor holds that the store takes a node reserved for its author of
-// the five registry kinds this test reads one node of, and of no other: every other kind the read
-// registry holds is refused author by the one rule every node write asks
-// (graphstore.CheckVisibilityAdmitted), naming that kind, and each of the five is admitted by it.
 func requireOnlyTheFiveKindsTakeAuthor(t *testing.T) {
 	t.Helper()
 	five := []string{graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk}
@@ -344,8 +297,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	rig := newReasoningRig(t)
 	ctx := context.Background()
 	const alice, bob = "alice", "bob"
-	// What the rig's server resolves the credential of a request to (server.optionalActor): its
-	// store, its people and its shared token, as newRegisteredTestServer boots it.
 	resolver := directServer(Deps{Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token")})
 	reader := func(name, login, token string) *credentialReads {
 		t.Helper()
@@ -376,7 +327,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		return response
 	}
 
-	// The project nodes, every one of them written by alice's cookie and none reserved for her.
 	project := rig.invoke(rig.spec, graphstore.LensKindPreMortem, alice, map[string]any{
 		"verdict": "The cutover holds if the index builds first.", "findings": []string{"The index build takes an hour."},
 	})
@@ -388,7 +338,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		"lens": project.Address, "heading": "The migration locks the table.", "early_warning": "Writes queue.",
 		"prevention": "Build the index concurrently.",
 	}, alice), http.StatusCreated))
-	// The second project lens, triggered by the first, so the two make a chain every reader reads.
 	chained := rig.invoke(rig.spec, "trade-off", alice, map[string]any{
 		"verdict": "The index build fits in the maintenance window.", "triggered_by": project.Address,
 	})
@@ -436,14 +385,10 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	for _, reads := range readers {
 		kept[reads] = read(reads)
 	}
-	// Before alice's writes every node is the project's, so each credential reads what her cookie
-	// reads, the counts as each credential resolves among it.
 	for _, reads := range readers[1:] {
 		requireSamePage(t, reads.name+" before alice's writes, against alice's cookie", kept[reads], kept[aliceCookie])
 	}
 
-	// Alice's five author-only nodes, each written by her cookie, which proves her, and each
-	// accepted.
 	hiddenLens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, alice, map[string]any{
 		"verdict": hiddenLensVerdict, "triggered_by": project.Address, "visibility": graphstore.VisibilityAuthor,
 	})
@@ -484,10 +429,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	hidden := []struct {
 		name, address, kind, id, text, word string
 		nobodys, nobodysID                  string
-		// authorCompared is whether the kind's predicate compares the author a credential proved
-		// (graphstore.AuthorIsSQL), which a person's personal token reads as that person's cookie
-		// does; an interaction's compares the whole credential instead.
-		authorCompared bool
+		authorCompared                      bool
 	}{
 		{name: "alice's lens", address: hiddenLens.Address, kind: graphstore.KindLens, id: hiddenLens.ID,
 			text: hiddenLensVerdict, word: "zephyrine", authorCompared: true},
@@ -506,7 +448,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 			hidden[index].nobodysID = uuid.NewString()
 			hidden[index].nobodys = strings.ReplaceAll(hidden[index].address, hidden[index].id, hidden[index].nobodysID)
 		}
-		// One node of the store holds each word, in an attribute of its row or in a value of it.
 		var holders int
 		if err := rig.database.Pool.QueryRow(ctx, `
 			select count(distinct (kind, id)) from (
@@ -521,8 +462,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// Alice: each of her nodes is in the list of its kind beside the project node, and her personal
-	// token reads every kept read as her cookie does, the counts as it resolves among them.
 	alicePage := read(aliceCookie)
 	requireSamePage(t, aliceToken.name+" after alice's writes, against her cookie", read(aliceToken), alicePage)
 	if want := []string{projectConstraint.Address, hiddenConstraint.Address}; !slices.Equal(alicePage.constraints, want) {
@@ -571,7 +510,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// Alice reads each of her five at its own address, at visibility author.
 	for _, node := range hidden {
 		answered := aliceCookie.node(node.address)
 		if answered.Kind != node.kind || answered.Ref != node.address || answered.Visibility != graphstore.VisibilityAuthor {
@@ -589,9 +527,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		t.Errorf("alice counts %d backlinks of the spec, and %d before her writes: want one more, her lens's part_of",
 			alicePage.counts["the spec"], kept[aliceCookie].counts["the spec"])
 	}
-	// A document's ?to= lists its part_of edges only when asked for by kind (parseReferencesQuery),
-	// so the list behind that count is read so: hers holds her lens's part_of beside the project
-	// lens's, and his the project lens's alone.
 	for _, reads := range []*credentialReads{aliceCookie, bobCookie} {
 		response := reads.get("/api/v1/references?to=" + url.QueryEscape(rig.spec) + "&kind=" + graphstore.TuplePartOf)
 		if response.Code != http.StatusOK {
@@ -603,9 +538,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 			t.Errorf("%s reads the part_of edges into the spec %v, want the project lens's, and alice's lens's for alice alone", reads.name, ends)
 		}
 	}
-	// The same reads move for their author: alice's ?to= of the project lens holds her finding's
-	// part_of and her lens's triggered_by, which no read held before her writes, and her count of
-	// the project lens is two higher. Bob's of both stand still below.
 	hiddenInto := []string{"in " + graphstore.TuplePartOf + " " + hiddenFinding.Address, "in " + graphstore.TupleTriggeredBy + " " + hiddenLens.Address}
 	for _, end := range hiddenInto {
 		if into := alicePage.references["?to="+project.Address]; !slices.Contains(into, end) ||
@@ -619,10 +551,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 			alicePage.counts["the project lens"], kept[aliceCookie].counts["the project lens"], len(hiddenInto))
 	}
 
-	// Bob: every read either of his credentials kept answers what it answered, so no list holds an
-	// author-only node and no count moved, the reads alice's two tuples into the project lens
-	// moved for her among them. His lenses read of the spec holds the project lens and its chain,
-	// the two project lenses, whole, and not her lens.
 	var bobPage keptPage
 	for _, reads := range []*credentialReads{bobCookie, bobToken} {
 		page := read(reads)
@@ -651,12 +579,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// No gap a count could read. Alice's cookie writes a second project finding under the project
-	// lens after her hidden one, so her block stands between two project blocks. Each of bob's
-	// reads of the project lens's findings holds the two project blocks alone, each at the rank
-	// alice reads of it, which is the store's own key of that block's part_of: a rank counted over
-	// every finding would leave him a gap where hers stands, and one counted over his alone would
-	// read otherwise than hers. Each block's id is a random one.
 	trailing := decodeBody[lensFinding](t, created("a second project finding, after hers", rig.post(nodePath(graphstore.KindLens+"/"+project.ID, "findings"),
 		map[string]any{"text": trailingFindingText}, alice), http.StatusCreated))
 	if trailing.Visibility != graphstore.VisibilityProject {
@@ -731,7 +653,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// Every project node is in each credential's answers, at its own address and project-visible.
 	for _, reads := range readers {
 		for _, node := range []struct{ name, address string }{
 			{"the project lens", project.Address}, {"the second project lens", chained.Address},
@@ -749,9 +670,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// Each of alice's five answers bob, at its address, what an address of its kind nobody holds
-	// answers him; and her personal token reads her four nodes of the kinds that compare the
-	// author a credential proved, at visibility author, where bob's reads none of them.
 	for _, node := range hidden {
 		for _, direction := range []string{"to", "from"} {
 			requireNobodysAnswer(t, fmt.Sprintf("%s: GET /api/v1/references?%s=%s, %s holding %q", bobCookie.name, direction, node.address, node.name, node.text),
@@ -770,9 +688,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// The batched reference read answers bob each of alice's five as it answers him an address of
-	// its kind nobody holds: gone, named nothing. Alice's cookie, which wrote them, is answered each
-	// of them, and her personal token each of the four whose kind compares the author it proved.
 	for _, node := range hidden {
 		for _, reads := range []*credentialReads{aliceCookie, aliceToken, bobCookie, bobToken} {
 			answered := reads.targets(false, node.address, node.nobodys)
@@ -791,10 +706,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 			}
 		}
 	}
-	// Asked for trees, the same read draws alice's finding whole for its author: her cookie and her
-	// personal token, which proves her, are given its text_tree, the tree of every word of it. Each
-	// of bob's credentials is answered it as the finding nobody holds beside it, gone, named
-	// nothing and with no tree, and no answer he read holds its words (below).
 	for _, node := range hidden {
 		if node.kind != graphstore.KindLensBlock {
 			continue
@@ -822,8 +733,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// Search holds no leg for these kinds: each word answers no hit and a total of zero to both,
-	// beside the comment's own word, which it finds for both.
 	for _, reads := range []*credentialReads{aliceCookie, bobCookie} {
 		control := decodeBody[displaymodel.SearchResponse](t, reads.ok("/api/v1/search?q="+url.QueryEscape(runCommentWord)))
 		if control.Total == 0 || !slices.ContainsFunc(control.Results, func(result displaymodel.SearchResult) bool {
@@ -839,8 +748,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}
 	}
 
-	// No answer bob read holds the text or the word of any of the five, beside the same text and
-	// word found in alice's answers.
 	for _, node := range hidden {
 		for _, text := range []string{node.text, node.word} {
 			if !slices.ContainsFunc(aliceCookie.bodies, func(body string) bool { return strings.Contains(body, text) }) {
@@ -858,7 +765,6 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	t.Logf("searched %d answers of bob's cookie and %d of his personal token for the text of alice's five, beside %d answers of hers",
 		len(bobCookie.bodies), len(bobToken.bodies), len(aliceCookie.bodies))
 
-	// Last, a comment asked for author is refused naming its kind, and stores nothing.
 	listed := map[string][]string{alice: commentIDs(t, aliceCookie, rig.issue), bob: commentIDs(t, bobCookie, rig.issue)}
 	refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments",
 		map[string]any{"body": "A remark she keeps.", "visibility": graphstore.VisibilityAuthor}, alice)

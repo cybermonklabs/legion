@@ -25,8 +25,6 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 	return record.Attestation{}, false
 }
 
-// attesterCovered checks all inputs of all the task's attesting steps. In particular, B is not
-// final while a later re-read of the same joined work can still return it alongside A.
 func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
 	for _, step := range stored.Steps[task] {
 		for _, id := range stored.AttestedInputs(task, step.Position) {
@@ -41,9 +39,6 @@ func attesterCovered(stored *record.StoredPlan, task string, evidence []record.A
 	return true
 }
 
-// A co-read input remains returnable until every attester of that read's inputs has passed.
-// Otherwise B could become done while another attester returns A, after which C must re-read
-// A and B and can still discover a failure in B.
 func taskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
 	required := map[string]bool{task: true}
 	for grew := true; grew; {
@@ -85,9 +80,6 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
-// A final head is the head of the last own-step pass, not a branch tip an ancestry read found, and
-// it counts only where a read of it stands for the inputs the task needs now (record.StoredPlan.
-// ReadStands).
 func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
 	if !stored.ReadStands(task, evidence) {
 		return false, nil
@@ -151,9 +143,6 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 }
 
-// approveAttestation records the final reviewer evidence before transition can open the sink's
-// gate. A review of another head is not a read of the joined inputs, even if GitHub moves its
-// commit_id. A route-time comparison may prove a changed read, but only on this entry/attempt.
 func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
 	position := s.walk.Place.Position
 	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
@@ -192,7 +181,8 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 			return false, nil
 		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
+			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head,
+			Verdict: "pass", Report: row.HandoffRecord, Step: run.Kept.ID})
 	}
 	for _, a := range approvals {
 		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
@@ -295,11 +285,8 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 					return err
 				}
 			}
-			// A done input stays done. An input already sent back keeps its existing return.
 			continue
 		}
-		// While the issue's merged work verifies, a failed passed input stays passed and waits
-		// for that verifying. The settle clears the wait when no task verifies (releaseVerifying).
 		if current.OwnState == record.IssueVerifying {
 			if input.StepWait != record.StepWaitVerifying {
 				since := e.now()
@@ -327,6 +314,9 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
+		if err := record.RememberSendBack(ctx, tx, back.issue, back.pullRequestTask(), report.row.Role, s.at(), to, string(trigger)); err != nil {
+			return err
+		}
 		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText(report.row))
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
@@ -339,7 +329,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err != nil {
 			return err
 		}
-		// pr judges the input's ended work. startMove chooses the new run's pull request.
 		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
 			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, report.row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
 			return err
@@ -348,12 +337,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if !held {
 		return nil
 	}
-	// Its inputs stay where they stand until the verifying ends, so the attester waits for that
-	// verifying rather than for its attestation, as the core's attester does (rejoinAttester's
-	// hold): once no task verifies, releaseVerifying restores its attestation wait and the
-	// attestation pass can rejoin it. A hold moves no task, so the issue, after the tells above, is
-	// then written where its tasks put it now (putScope), as the core's save writes it on a wait
-	// into the verifying (saveTasks).
 	since := e.now()
 	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitVerifying, &since); err != nil {
 		return err
@@ -383,8 +366,6 @@ func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	return err
 }
 
-// requeueJoin never starts a second session. It uses the normal join/start boundary and carries
-// the waiting start unchanged, including its report. A superseded fact starts nothing.
 func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	s, _ := scopeOn(issue, stored, task.Task)
 	attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.Task, e.now())
@@ -395,11 +376,6 @@ func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), task.WaitedStart, startMarks{})
 }
 
-// mergeAttested runs before arrive: a move can take an already-merged PR and start its retro.
-// The task that merges stands as merged at its gate once its own pull request merged: no read of
-// its head can send merged work back, so its gate opens on the other tasks alone, and asks no read
-// of its head (rule 7b). Otherwise the read of its head is asked at once, while another task still
-// runs.
 func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
 	if s.plan == nil || !s.plan.TaskAttestations {
 		return true, nil
@@ -426,7 +402,6 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 			return false, err
 		}
 	}
-	// The other tasks are every task the one that merges needs, so this decides its inputs too.
 	for _, other := range stored.Tasks {
 		if other.Task == s.walk.Task {
 			continue
@@ -445,17 +420,12 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
 }
 
-// ownPullRequestMerged is whether task's own pull request merged as the issue's work, whoever merged
-// it (record.IssueMerged). A merge into another issue's branch is no such merge.
 func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	s, _ := scopeOn(issue, stored, task.Task)
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	return err == nil && record.IssueMerged(pr), err
 }
 
-// inputDone is whether need holds no stopped merge (stoppedMergeVerifies): it is done, or its steps
-// passed and its own pull request merged, so it stands as merged, as the workflow core's gate reads
-// it (core/workflow's inputDone).
 func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
 	if need.State == record.TaskDone {
 		return true, nil
@@ -466,7 +436,6 @@ func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
 }
 
-// inputsDone is whether each task that task needs holds it no more (inputDone).
 func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
@@ -480,8 +449,6 @@ func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return true, nil
 }
 
-// returnable is the tasks of failed that a failure can send back: each whose own pull request has
-// not merged (ownPullRequestMerged). Merged work stands, so no path of a failure returns it.
 func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) ([]string, error) {
 	var back []string
 	for _, id := range failed {
@@ -497,10 +464,6 @@ func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return back, nil
 }
 
-// failureOnMain is whether a failure that names failed is the failure of main: it names a task, and
-// none it names can go back (returnable). A completion's report of such a failure is the workflow
-// core's to refuse; a pull request review that requests changes, which this engine path still
-// applies (handleReview's round), asks it here (rejectionReturnsWork).
 func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
 	if len(failed) == 0 {
 		return false, nil
@@ -509,23 +472,8 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return err == nil && len(back) == 0, err
 }
 
-// rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied, on a plan that attests or for a task whose own pull request merged. own is the round's
-// own pull request; rejected the pull request the issue links that the review rejected, nil for
-// the task's own. A task whose own pull request merged returns nothing, whatever the review
-// rejected: the failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that
-// implements is failed by its own review, and a rejection of a linked pull request is of other
-// work: both are applied. A task that implements nothing fails its inputs; where each is merged, main's.
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
-	// whose own work is on main except to close it, so a rejection returns neither that work nor its
-	// inputs, and no wait follows it. own is the round's own pull request, the one settleReview's guard
-	// reads, not a second read of the task's (scopePullRequestRow): that read answers none for a run
-	// that names no pull request, where the round takes the reviewed one in its place (roundPullsAt).
-	// No record holds whether the task's passed head is on main (the core's PassedHeadOnMain), so its
-	// own merge alone is read, on any plan. The plan read below is set: settleReview asks this only in
-	// an open round, which a run with no plan rows never has (it stands where derivedStanding puts it).
 	if record.IssueMerged(own) {
 		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
 	}
@@ -578,15 +526,10 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
-		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
+		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord, Step: run.Kept.ID})
 	return err == nil, err
 }
 
-// rejectionReturnsWork is whether a rejected review that fails the inputs failed returns any of
-// them. Where the failure is main's (failureOnMain), the rejection is not applied, so nothing waits
-// on it or starts its reviewer again, and the reviewer is told once of the pull request the review
-// rejected: rejected where the issue links it, else the task's own, at the head of the round's
-// decision.
 func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string,
 	rejected *record.PullRequest,
 ) (bool, error) {
@@ -616,13 +559,6 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
-// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own pull request merged, once
-// that the rejection of its round is main's failure, as the core tells it (core/workflow's
-// tellRejection, rejectionTell and tellReviewerOnce): its told record of kind
-// attestation-failure-on-main is keyed on the issue, its generation, the task, its reviewer run's
-// entry, its join attempt, the rejected pull request and the head of the decision that rejected it
-// (core/workflow's rejectedPull), and its words are the core's failureOnMainWords, the failure
-// naming the task.
 func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) error {
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
@@ -652,12 +588,6 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
-// containsAttestationHeads is the engine's own copy of the attestation-head fence, read only through
-// mergeAttested, at the gate of a move into a merge, and it reads every task. The workflow core
-// alone scopes the fence to a task that implements or merges (core/workflow
-// containsAttestationHeads). The core settles each issue a fact writes at the end of that fact
-// (SettleFact): it makes done a task this copy held back, and moves on the task that merges where
-// this gate left it waiting. So this copy can only delay a task to the end of its fact.
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
 	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
 		if task.JoinedHead != head && task.JoinedInputs[key] != head {
@@ -667,8 +597,6 @@ func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, e
 	return true
 }
 
-// queueAttestationRead asks the ancestry read of task's own head where no read of it stands for the
-// inputs it needs now, its needs are done, and its place has a run of its own.
 func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
 	if stored.ReadStands(task, evidence) {
 		return nil
@@ -689,9 +617,6 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	return e.enqueue(ctx, tx, issue.Key, read)
 }
 
-// ownRun is the latest run of task's place and whether it is task's own. The record keeps runs of
-// a place across generations, and a plan carried into a generation that ran none of it has none of
-// its own: a read fenced on another generation's run is never applied (record.PlanTask.ReadsRun).
 func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) (record.Run, bool, error) {
 	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 	return run, err == nil && found && run.Ref.Task() == task.ID, err
@@ -733,11 +658,6 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
-	// The read is of the joined head, a commit that does not change, so where the task's pull request
-	// stands now does not fence it: whether a pass at the joined head stands at the pull request's
-	// head is the workflow core's to read (its carriedTo and passedHeadCurrent). The read compared
-	// every input with this head, so its answer replaces what a pass carried, and names the inputs
-	// it compared: their digest and the inputs themselves beside it (record.ReadCompared).
 	covered := record.ReadAnswered(fact.Inputs, task.Task, expected)
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err
@@ -763,8 +683,6 @@ func attestationReport(issue record.Issue, row record.PhaseRow) string {
 	return text.String()
 }
 
-// Input news uses the existing exact-claim kept message. The processed mark and the outbox
-// row commit together, so boot/replay keeps both the recipient and the delivery's retry key.
 func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, input, source, verdict, head string) error {
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 	if err != nil {

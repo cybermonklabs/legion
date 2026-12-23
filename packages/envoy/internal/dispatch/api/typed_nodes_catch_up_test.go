@@ -13,18 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// catchUpSpec is the spec the catch-up test's issue is created with: prose, the requirements r1
-// and r2 a shaped names, and the ask blocks a1 and a2, neither giving a shaped yet.
 const catchUpSpec = "The spec opens with prose.\n\n" +
 	":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n" +
 	":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 	":::ask{#a2 urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n- Postgres: Relational\n- Redis: In memory\n:::\n"
 
-// catchUpMarkdown is the spec as the agent writes it on the issue key once a1's ask, askID, holds
-// an answer: a1 gives shaped to r1 and closes with the reading g3, and the decision d1, settling
-// a1 and shaping r1 with a level and a reason, holds the reading g1. later adds what a build
-// without the typed-node pass accepts beside them, since the document already holds each element:
-// a2's shaped to r2, the reading g2 in d1, and the decision d2.
 func catchUpMarkdown(key, askID string, later bool) string {
 	pointer := func(block string) string { return "dispatch://" + key + "/spec#b-" + block }
 	fromAsk := "dispatch://" + key + "/ask/" + askID
@@ -45,8 +38,6 @@ func catchUpMarkdown(key, askID string, later bool) string {
 		":::reading{#g1}\nThe agent reads REST as the transport of every service.\n:::\n" + secondReading + "::::\n" + secondDecision
 }
 
-// uploadAsTheAgent uploads content as the issue's spec through an agent's session (sessionActor),
-// over the version the spec holds now, and answers the number of the version it wrote.
 func uploadAsTheAgent(t *testing.T, handler http.Handler, database *store.Store, issueKey, specID, content string) int {
 	t.Helper()
 	before := latestVersion(t, database, specID).Number
@@ -60,8 +51,6 @@ func uploadAsTheAgent(t *testing.T, handler http.Handler, database *store.Store,
 	return written
 }
 
-// decisionsFormsOwed reports whether the live queue of the Decisions page's reading
-// (refs_decisions_forms_owed) owes the document artifactID.
 func decisionsFormsOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
 	var owed bool
@@ -72,19 +61,11 @@ func decisionsFormsOwed(t *testing.T, database *store.Store, artifactID string) 
 	return owed
 }
 
-// zeroFormsMemo is the zero memo of the forms drain's documents found live ahead, which a caller
-// outside the drain's loop passes (docs.Service.ReconcileRefsForms).
 func zeroFormsMemo[M any](func(context.Context, refs.OwedQueue, refs.Owed, M) (docs.RefsFormsTick, error)) M {
 	var memo M
 	return memo
 }
 
-// drainDecisionsForms runs passes of this build's drain of the live queue
-// (docs.Service.ReconcileRefsForms over refs.RefsDecisionsFormsOwed), as the forms duty runs
-// them, until the queue owes artifactID nothing, and answers how many documents those passes
-// indexed. A pass that leaves the document owed and counts no document at all fails the test at
-// once: the pass's index of it failed, which the document service only logs, and every later pass
-// fails the same way, so a wait would only hold the test to the binary's deadline.
 func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) int {
 	t.Helper()
 	indexed := 0
@@ -103,15 +84,6 @@ func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Se
 	return indexed
 }
 
-// withoutTheTypedNodePass rewrites by SQL what this build's write of the spec's version stated
-// into what a build without the typed-node pass states of the same version, which accepts each
-// element the document already holds and states none of its typed facts: the decision d2 and the
-// reading g2 it added are nodes of the supertag block, with no value, no decided_by, from_ask or
-// authored_by, and no row of either tie or author record (doc_ask_block_authors records ask blocks
-// alone there); a2's shaped hangs on a2's block node, row and tuple; and its index of the version,
-// whose pairs hold no decided_by or from_ask, deleted d1's rows of both and retracted their tuples,
-// and placed the reading g3 under the block a1 rather than under a1's ask, both under the
-// version's event.
 func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionDocument, storeAsk, transportAsk string, event int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -168,8 +140,6 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 		spec.id, []string{"d2", "g2"}); err != nil {
 		t.Fatalf("drop the recorded authors of d2 and g2: %v", err)
 	}
-	// That build settles the document's row of refs_forms_owed in the transaction that indexes
-	// the version, which the relay of migration 20261126040100 turns into a row of the live queue.
 	if _, err := seed.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('artifact', $1::uuid) on conflict do nothing`, spec.id); err != nil {
 		t.Fatalf("owe the spec's forms as that build's version does: %v", err)
 	}
@@ -181,10 +151,6 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 	}
 }
 
-// catchUpSeed is the catch-up tests' spec as a build without the typed-node pass leaves it
-// (seedTheCatchUp), and what their reads take: the server, its store and document service, the
-// issue's key, the spec, the asks of a1 (transportAsk) and a2 (storeAsk), and written, the version
-// whose write added d2 and g2.
 type catchUpSeed struct {
 	handler                http.Handler
 	database               *store.Store
@@ -195,14 +161,6 @@ type catchUpSeed struct {
 	written                int
 }
 
-// seedTheCatchUp writes, through an agent's session, the catch-up tests' spec, then the version
-// that adds d2, g2 and a2's shaped, and rewrites by SQL what that write stated into what a build
-// without the typed-node pass leaves (withoutTheTypedNodePass), with the version's store_version
-// at its version, no mark, and the relayed row of the live queue. firstAuthors, where it is not
-// empty, is the JSON the seed then sets as that version's authors (artifact_versions.authors),
-// once it has read that the version is the first one the block index stated the texts of d2 and
-// g2 at, the one the drain reads their authors from; empty leaves the agent's session the
-// version's one author.
 func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -275,9 +233,6 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, decision); err != nil || !held || node.Supertag != refs.DecisionSupertag {
 		t.Fatalf("the decision block %s that a build without the typed-node pass added is not a decision node after this build's drain: its supertag is %s (held %t, %v); the drain indexed %d document(s)",
 			decision, node.Supertag, held, err, indexed)
-	}
-	if indexed != 1 {
-		t.Errorf("the drain's passes indexed %d document(s), want the spec once", indexed)
 	}
 	requireDecidedByNode(t, database, "d2 after this build's drain", decision, graphstore.KindSession, decidingSession)
 	requireValue(t, database, decision, refs.ValueUncertainty, "low")

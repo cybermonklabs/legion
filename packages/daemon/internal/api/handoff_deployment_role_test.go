@@ -22,16 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// checkerDeployment is Legion's own roles of a step and checker, a role of the deployment of the
-// type testing.
-func checkerDeployment() plan.Deployment {
-	roles := plan.BuiltinRoles()
-	roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-	return plan.Deployment{Roles: roles}
-}
-
-// seedCheckerStep writes the plan before the issue is seeded at step, because today's default
-// line has no custom role and cannot stand in that phase.
 func seedCheckerStep(t *testing.T, h *harness, key string) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -43,14 +33,19 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
 		}
-		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(ctx, tx, key, 1, 2, []record.PlanRole{
+			{Issue: key, Generation: 1, Role: "checker", PlanVersion: 2, Type: plan.TypeTesting, Prompt: "# Checker"},
+			{Issue: key, Generation: 1, Role: "critic", PlanVersion: 2, Type: plan.TypeReview, Prompt: "# Critic"},
+		})
 	})
 	if err != nil {
 		t.Fatalf("seed the checker's step of %s: %v", key, err)
 	}
 }
 
-// assertFailureText holds recorder to one refusal of status, code and sentence.
 func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, text string) {
 	t.Helper()
 	if recorder.Code != status {
@@ -65,12 +60,8 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 	}
 }
 
-// A role the deployment defines reports its step with the verdict pass or fail and a commit, and
-// carries no handoff report: the checker at step with pass and a commit is taken, as one
-// HandoffComplete; with no verdict it is refused STEP_VERDICT_REQUIRED, with no commit
-// MISSING_FIELD, and with a report HANDOFF_REPORT_UNEXPECTED; with fail and returnTo 1 it is
-// taken. A verdict of one of Legion's roles but the tester is refused VERDICT_ROLE_FORBIDDEN.
-func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
+// A plan role completes its step without a handoff report, even when its type is testing.
+func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	const key = "LEGION-208"
 	one := 1
 	for _, tc := range []struct {
@@ -91,12 +82,12 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			text: "the checker's completion of phase step of LEGION-208 carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"},
+			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester or a role of the issue's plan reports a verdict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Deployment: checkerDeployment()})
-			if claim.IsDeploymentRole(tc.role) {
+				Steps: config.DesignGateRootIssues.Steps()})
+			if claim.IsPlanRoleName(tc.role) {
 				seedCheckerStep(t, h, key)
 				seedIssueAt(t, h, key, phase.Step)
 			} else {
@@ -133,18 +124,17 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 }
 
 // An unread step task backs a completion only for the role at that task's current place.
-// A second custom role cannot complete the checker's step merely because both run as step.
+// A second role of the plan cannot complete the checker's step merely because both run as step.
 func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
-	deployment := checkerDeployment()
-	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 	for _, tc := range []struct {
 		role  claim.Role
 		taken bool
 	}{{"checker", true}, {"critic", false}} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment})
+				Steps: config.DesignGateRootIssues.Steps()})
 			seedCheckerStep(t, h, key)
 			seedIssueAt(t, h, key, phase.Step)
 			seedPullRequest(t, h, key, headSHA)
@@ -175,6 +165,7 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 // A keyed implementer claim can run a custom step. Its completion follows the stored run's
 // custom role for every configured type: commit and pass/fail verdict, with no handoff record.
 func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, kind := range []plan.Type{plan.TypeTesting, plan.TypeReview, plan.TypeImplementation} {
 		t.Run(string(kind), func(t *testing.T) {
