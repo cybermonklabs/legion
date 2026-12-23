@@ -53,8 +53,8 @@ func (c *countedLogins) Login(r *http.Request) (string, error) {
 	return c.Identity.Login(r)
 }
 
-// A document socket the api package hands a caller (WithSocketCaller) is that caller, on a request
-// whose header names bob, a person the service's header identity would resolve, and the identity
+// A document socket served with a caller in the request (WithSocketCaller) takes that caller,
+// even when the header names bob, a person the service's header identity would resolve. The identity
 // is asked nothing. A broker-issued token's session, with its owner, Proven and Act, is registered
 // as that whole actor and opens read-only on an open issue's document, which a person may write:
 // no caller but a person writes through a socket. A person handed as carol is registered as carol,

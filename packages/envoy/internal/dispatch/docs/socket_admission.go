@@ -201,7 +201,7 @@ func socketRoom(r *http.Request) string {
 // alone - another transport, or another handler that reaches a room name by a path of its own,
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	caller, signIn := s.resolveSocketCaller(r)
+	caller, checkWrite, signIn := s.resolveSocketCaller(r)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
@@ -230,7 +230,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, canWrite: caller.CanWrite, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
+	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, canWrite: checkWrite, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
 	// The socket is among the room's admissions before its first read of the document's delete
 	// mark (refuseEarlierPage, readIssue), so a delete's close, which reads them once the mark has
 	// committed (awaitClosedSockets), waits for every socket that can still join the room's

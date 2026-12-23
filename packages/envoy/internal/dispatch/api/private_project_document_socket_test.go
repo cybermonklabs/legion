@@ -43,15 +43,29 @@ import (
 // and reads from the previous tick have returned keeps the new reads behind the access writes.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
-	testDocumentSocketProjectLoss(t, false)
+	testDocumentSocketProjectLoss(t, false, false)
 }
 
 func TestADocumentSocketRefusesUpdatesBeforeItsNextProjectRead(t *testing.T) {
 	t.Parallel()
-	testDocumentSocketProjectLoss(t, true)
+	testDocumentSocketProjectLoss(t, true, false)
 }
 
-func testDocumentSocketProjectLoss(t *testing.T, write bool) {
+func TestADocumentSocketKeepsItsSaveGateAcrossCallerHandoff(t *testing.T) {
+	t.Parallel()
+	testDocumentSocketProjectLoss(t, true, true)
+}
+
+// A downstream handler that changes the caller value must not remove the selected
+// credential's save gate. This wrapper leaves the admitted authority writable.
+type reissuedDocumentCaller struct{ *docs.Service }
+
+func (socket reissuedDocumentCaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	reader := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
+	socket.Service.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller(reader.actor.ID))))
+}
+
+func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 	t.Helper()
 	const check = roomReadInterval
 	fake := clocktest.New(time.Now())
@@ -61,7 +75,13 @@ func testDocumentSocketProjectLoss(t *testing.T, write bool) {
 	rig.served.socketCheckBound = time.Minute
 	lookups := &heldLookups{Identity: rig.served.deps.Identity}
 	rig.served.deps.Identity = lookups
-	server := httptest.NewServer(rig.handler)
+	handler := rig.handler
+	if reissue {
+		mux := http.NewServeMux()
+		documentSocketPath.Handle(mux, rig.served.documentSocketHandler(reissuedDocumentCaller{routedDocuments(t, rig.served)}))
+		handler = mux
+	}
+	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
 	open := func(login, room string) *docstest.Peer {
@@ -138,6 +158,9 @@ func testDocumentSocketProjectLoss(t *testing.T, write bool) {
 				}
 				t.Errorf("room answered the post-loss update instead of retiring: includes update=%t", strings.Contains(renderDocument(t, room), target.marker))
 			case <-target.peer.Ended:
+				if code := target.peer.CloseFrame(); code != 4412 {
+					t.Errorf("the socket closed after the refused edit with code %d, want 4412", code)
+				}
 				t.Logf("room retired after the post-loss update: %s", target.peer.Ending())
 			case <-testwait.Context(t).Done():
 				t.Fatal("the update neither reached a state answer nor ended the connection")
@@ -148,6 +171,8 @@ func testDocumentSocketProjectLoss(t *testing.T, write bool) {
 			}
 			if before.Stamp.Version != after.Stamp.Version || renderDocument(t, before.Doc) != renderDocument(t, after.Doc) {
 				t.Errorf("post-loss write changed stored version %d to %d: %q", before.Stamp.Version, after.Stamp.Version, renderDocument(t, after.Doc))
+			} else {
+				t.Logf("the refused edit did not change stored version %d", after.Stamp.Version)
 			}
 		}
 		return

@@ -2,10 +2,10 @@ package api
 
 // document_socket.go is how the api package admits GET /ws/doc/{room}, the document socket, before
 // the document service serves it: which credential opens a socket, how every other credential is
-// refused, and who the connection is. The document service takes the caller decided here as it
-// is handed (docs.SocketCaller, docs.WithSocketCaller) and reads no credential of its own, since
-// proof of a broker-issued token is spent once it has been read. The service can make a sign-in
-// or an eligible personal bearer writable. Broker-token sessions always join read-only.
+// refused, and who the connection is. The document service takes the caller and save-time check
+// the API decided (docs.WithDecidedSocketCaller) and reads no credential of its own, since proof
+// of a broker-issued token is spent once it has been read. The service can make a sign-in or an
+// eligible personal bearer writable. Broker-token sessions always join read-only.
 
 import (
 	"context"
@@ -95,10 +95,7 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 		return nil, err
 	}
 	credential := socketProjectCredential(argument)
-	if caller.Actor.Kind == "user" && !caller.ReadOnly {
-		caller.CanWrite = credential.canReadRoom
-	}
-	return context.WithValue(docs.WithSocketCaller(ctx, caller), documentSocketReaderKey{}, documentSocketReader{
+	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
 		actor: actor, credential: credential,
 	}), nil
 }
