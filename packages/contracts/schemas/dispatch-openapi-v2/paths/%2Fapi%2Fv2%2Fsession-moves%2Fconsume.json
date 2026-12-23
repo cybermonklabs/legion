@@ -1,0 +1,99 @@
+{
+  "post": {
+    "description": "Consume a live session move reservation for a Sandbox uid. Send the expected session id and owner label or full login. Dispatch checks both against the reservation before consuming it. A retry for the current Sandbox returns the assignment unchanged. Only a verified service-account token whose subject and issuer an entry of DISPATCH_SESSION_MOVE_CONSUMERS names (the session watch) consumes one; while the setting lists any entry, an unlisted service-account token is 401 UNAUTHORIZED here as on every route, and every other caller with a credential, any broker token among them, is 403 SESSION_MOVE_CONSUMER_REQUIRED (a restricted member 403 RESTRICTED_MEMBER) before anything is read. An absent reservation or one that expired without being consumed is 404 SESSION_MOVE_NOT_FOUND. A mismatched session or owner is 403 NOT_AUTHOR. A reservation or assignment superseded by a later assignment is 409 ALREADY_ACTIONED.",
+    "operationId": "postApiV2SessionMovesConsume",
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/SessionMoveConsumeInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SessionMoveConsumed"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cli": {
+      "no_command": "program-only:session-watch"
+    },
+    "x-refusal-codes": {
+      "ALREADY_ACTIONED": 409,
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_ASK": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "LOGIN_CHANGED": 409,
+      "NOT_AUTHOR": 403,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SESSION_MOVE_CONSUMER_REQUIRED": 403,
+      "SESSION_MOVE_NOT_FOUND": 404,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "session"
+  }
+}

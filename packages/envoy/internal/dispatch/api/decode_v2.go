@@ -523,8 +523,12 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		return r, errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(given)) {
-		if _, declared := d.query.field(key); !declared && key != "session" {
-			return r, &queryKeyUnknownError{key: key, declared: d.query.declared()}
+		if _, declared := d.query.field(key); !declared && (key != "session" || d.route.NoSession) {
+			keys := d.query.declared()
+			if d.route.NoSession {
+				keys = slices.DeleteFunc(keys, func(key string) bool { return key == "session" })
+			}
+			return r, &queryKeyUnknownError{key: key, declared: keys}
 		}
 	}
 	decoded := &v2Request{values: map[string][]string{}}
@@ -750,6 +754,9 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 		decoded = &copied
 	}
 	body := d.route.Body
+	if body.Sensitive {
+		return r, nil
+	}
 	switch body.Kind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
 		if err := d.readJSON(r, decoded); err != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -92,13 +93,34 @@ type streamedLiveSub struct {
 }
 
 type liveSubscriptionStream struct {
-	socket  *liveSocket
-	stopped atomic.Bool
+	socket   *liveSocket
+	stopped  atomic.Bool
+	progress eventWriteProgress
 }
 
 type liveStreamFrame struct {
 	from  *liveSubscriptionStream
 	frame any
+}
+
+type eventWriteProgress struct {
+	written int64
+	dropped []LiveEventFrame
+}
+
+type eventCursorBarrier chan eventWriteProgress
+
+func flushEventWrites(ctx context.Context, stream liveStreamer) (eventWriteProgress, bool) {
+	reply := make(eventCursorBarrier, 1)
+	if stream.SendWait(ctx, reply) != nil {
+		return eventWriteProgress{}, false
+	}
+	select {
+	case progress := <-reply:
+		return progress, true
+	case <-ctx.Done():
+		return eventWriteProgress{}, false
+	}
 }
 
 func (stream *liveSubscriptionStream) SendWait(ctx context.Context, frame any) error {
@@ -168,15 +190,27 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		if held != nil && held.streamed != nil {
 			s.endLive(socket, sub, held)
 		}
-		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}
+		ctx := poolguard.WithTransactionTracking(socket.ctx)
+		var caller model.Actor
+		var readerEpoch <-chan struct{}
+		var err error
 		if kind == legionBoardView {
-			viewer, err := s.viewerOf(poolguard.WithTransactionTracking(socket.ctx), socket.caller)
-			if err != nil {
-				slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
-				socket.Send(liveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
-				return
-			}
-			subscription.Visible, subscription.Caller = viewer.Sees, socket.caller
+			readerEpoch = s.socketAccess.Epoch()
+			caller = socket.caller
+			var viewer model.Viewer
+			viewer, err = s.viewerOf(ctx, caller)
+			caller.Viewer = &viewer
+		} else {
+			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
+		}
+		if err != nil {
+			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
+			socket.Send(liveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
+			return
+		}
+		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, readerEpoch: readerEpoch}
+		if kind == legionBoardView {
+			subscription.Visible = caller.Viewer.Sees
 		}
 		if s.deliveryHub.Subscribe(socket, subscription) {
 			socket.subs[sub] = &liveSub{}

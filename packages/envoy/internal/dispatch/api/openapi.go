@@ -809,6 +809,9 @@ func (route apiRoute) operationCodes() []apicode.Code {
 		}
 	}
 	switch route.Sight {
+	case sightProjectSettings:
+		codes = append(codes, apicode.RestrictedMember)
+		fallthrough
 	case sightPath:
 		notFound, _ := sightNotFound(route)
 		codes = append(codes, notFound)
@@ -955,6 +958,9 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
+	if route.NoSession {
+		return parameters, nil
+	}
 	session := openapi31.Parameter{
 		Name:   "session",
 		In:     openapi31.ParameterInQuery,
