@@ -59,10 +59,11 @@ def stopOut : Stepping :=
     s.tasks := [{ enterCase.s.tasks.getD 0 default with state := TaskHeld, «at» := 9, wait := "" }],
     effects := copyEnd }
 
-/-- Along any chain from `enterCase`, `x` moves on to place 2: the chain is the copy's settle. -/
+/-- Along any chain from `enterCase`, `x` moves on to place 2: the chain is the copy's pass of the settle
+(`settlePass`). -/
 theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.getD 0 default).«at» = 2 := by
   rw [chain_is_the_copy (by decide) rfl rfl h]
-  exact enter_facts.2.2.1
+  decide +kernel
 
 theorem not_entered (A : Stepping) (hA : (A.s.tasks.getD 0 default).«at» ≠ 2) :
     ¬ AttestationsSettled enterCase A ∧ ¬ SettleMovesFor (patched enterCase A) := by

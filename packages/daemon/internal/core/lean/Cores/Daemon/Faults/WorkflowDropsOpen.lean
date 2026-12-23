@@ -31,11 +31,11 @@ def dropOpen : Workflow.Effect := (coreAnswer dropOpening dropPassed).getD 1 def
 
 theorem drops_open_breaks_workflow_obligation_created : ¬ WorkflowCreated stepDropsOpen := by
   intro h
-  have hf : dropOpen ∈ coreAnswer dropOpening dropPassed := by decide
-  have hk : dropOpen.kind = Workflow.EffectOpen := by decide
+  have hf : dropOpen ∈ coreAnswer dropOpening dropPassed := by decide +kernel
+  have hk : dropOpen.kind = Workflow.EffectOpen := by decide +kernel
   have habove : above dropOpening.table.highest (openID dropOpen.open) = true := by decide
   have hone : (coreAnswer dropOpening dropPassed).countP (opensOf dropOpen.open.kind dropOpen.open.subject) = 1 := by
-    decide
+    decide +kernel
   rcases (h defaultLimits dropOpening dropPassed).2.2.2.1 inv_empty _ hf hk habove hone with
     ⟨x, hx, -⟩ | hend
   · have hnone : (stepDropsOpen defaultLimits dropOpening dropPassed).1.table.entries = [] := by decide
@@ -43,7 +43,7 @@ theorem drops_open_breaks_workflow_obligation_created : ¬ WorkflowCreated stepD
     simp [find?] at hx
   · revert hend
     unfold EndedByCore
-    decide
+    decide +kernel
 
 /--
 info: 'Daemon.Faults.drops_open_breaks_workflow_obligation_created' depends on axioms: [propext, Classical.choice, Quot.sound]

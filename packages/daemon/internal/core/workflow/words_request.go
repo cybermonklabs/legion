@@ -9,7 +9,8 @@ import (
 // the retry of a step's worker (legion claims retry) and the scope of an owner's act. Each is the
 // engine's sentence, word for word. The Lean copy's RequestWords.lean holds the same words.
 
-// taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase.
+// taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase, stands "" for a task the plan does not
+// hold.
 func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {
 	if stands == "" {
 		return fmt.Sprintf("the plan of %s holds no task %s, so it stands at no %s.", issue, task, at)

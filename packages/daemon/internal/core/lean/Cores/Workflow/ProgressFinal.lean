@@ -32,7 +32,7 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
   fact_keeps_progress_step_of ProgressReport.reportKeeps ProgressEvents.eventKeeps_delivered
     ProgressEventsWhole.eventKeeps_pullRequest ProgressEventsWhole.eventKeeps_agentAvailable
     ProgressEventsWhole.eventKeeps_awaitAgent ProgressEventsWhole.eventKeeps_settle
-    ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
+    ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint ProgressSignOff.eventKeeps_signOff
     ProgressRequests.eventKeeps_backward ProgressRequests.eventKeeps_retry ProgressRequests.eventKeeps_workerLost
 
 /-- **Guarantee 1 over every fact of #10082's core.** -/

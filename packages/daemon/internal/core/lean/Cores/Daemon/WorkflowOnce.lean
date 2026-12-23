@@ -581,7 +581,7 @@ theorem workflow_effect_ids_coverage :
     (stepWorkflow defaultLimits delivering workDue).1.table.lastEffect = 5 ∧
     wfTableIds stepWorkflow defaultLimits opening latestDelays = [1, 2, 3, 5, 6, 7] ∧
     wfMinted stepWorkflow defaultLimits opening latestDelays = 7 := by
-  decide
+  decide +kernel
 
 /-- The planner's pass, then the runner's point event of each of the implementer's three points
 twice, the second 100 ms after the first. -/
@@ -602,7 +602,7 @@ theorem workflow_acts_once_coverage :
       [[("ask_point", passedRef), ("ask_point", passedRef), ("ask_point", passedRef)],
        [("owner_notice", passedRef)], [], [("issue_alert", passedRef)], [],
        [("outage_join", passedRef)], []] := by
-  decide
+  decide +kernel
 
 end WorkflowWitness
 

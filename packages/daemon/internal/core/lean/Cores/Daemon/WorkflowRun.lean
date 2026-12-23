@@ -281,7 +281,7 @@ theorem latest_delays_reach_outage_by_deadline :
         (fun x => (x.deadline, x.ownerTold, x.alerted, decide (x.outage ≠ 0))) =
       some (2020200, true, true, true) ∧
     (2020200 : Time) ≤ 2010200 + defaultLimits.runner := by
-  decide
+  decide +kernel
 
 /-- Past the allowance: the runner is down from before the outage point to past the deadline and
 sends the outage point event r + 1 after the outage point, so up to that event, the deadline
@@ -293,7 +293,7 @@ theorem past_allowance_breaks_deadline :
     (find? passedRef (wfStateAt stepWorkflow defaultLimits opening pastAllowance 1).table.entries).map
         (fun x => (x.deadline, x.outage)) = some (2020200, 0) ∧
     (2010200 : Time) + defaultLimits.runner < 2020201 ∧ (2020200 : Time) < 2020201 := by
-  decide
+  decide +kernel
 
 /-- The default limits with a deliver work limit near the largest `Int64`: its outage point plus r
 passes the largest `Int64` by 4,393 ms, as it did before the budget lost 1,870,000 ms. -/
@@ -310,7 +310,7 @@ theorem wrapped_outage_ask_outside_bound :
       a.table.at_ + nearMaxDeliver.runner < a.table.at_ ∧
       (wfStateAt stepWorkflow nearMaxDeliver opening [passed] 1).table.entries.map
         (fun x => decide (x.deadline < x.created)) = [true] := by
-  decide
+  decide +kernel
 
 end WorkflowWitness
 

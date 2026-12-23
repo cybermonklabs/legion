@@ -118,15 +118,14 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
-    {at_ : Core.Time}
+    {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
+    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time}
     (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      openStep, lostWorkers⟩,
-      effects, at_⟩ :=
+      awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ :=
   h
 
 theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
@@ -135,15 +134,14 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
-    {at_ : Core.Time}
+    {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
+    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time}
     (hr : RunsHeld x.s.runs runs) (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      openStep, lostWorkers⟩,
-      effects, at_⟩ := by
+      awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
   exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11.trans hr⟩
 
@@ -347,6 +345,10 @@ theorem Fields.forgetRunningAgent {st : Stepping} {task : String} (h : Fields a 
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task
   rw [hr]; exact h
 
+theorem Fields.clearSignOff {st : Stepping} {t : Task} (h : Fields a st) : Fields a (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]; exact h
+
 theorem Fields.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : Fields a st) : Fields a (rememberRunningAgent st t step claim) := by
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim
@@ -421,9 +423,13 @@ theorem Fields.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim re
   fields_unfold [Workflow.enterReady]
   repeat' fields_step
 
+set_option maxHeartbeats 400000 in
 theorem Fields.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Fields a st) : Fields a (enter st t mb c reason n) := by
+  have h1 : Fields a (Workflow.clearSignOff (Workflow.forgetRunningAgent st t.id) t) :=
+    Fields.clearSignOff (Fields.forgetRunningAgent h)
   fields_unfold [Workflow.enter]
+  generalize Workflow.clearSignOff (Workflow.forgetRunningAgent st t.id) t = st1 at h1 ⊢
   repeat' fields_step
 
 theorem Fields.returnMoved {st : Stepping} {id : String} {why : FailedInput} (h : Fields a st) :

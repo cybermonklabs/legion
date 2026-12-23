@@ -30,12 +30,11 @@ one (S4OnMain's case).
 The copy's move of a task on from its acceptance is `moveOn` (`Step.lean`), and its pass records the passed head
 (`passAttested`, `Attest.lean`): at a task's last implementation step or its last step, `passHead` of the step and its
 row, the passed head written only where the step is the last implementation step or the task implements nothing. The
-core does not reach this pass at an acceptance until cybermonklabs/legion#11047 moves the sign-off into it: today the
-engine makes the sign-off (`engine_acceptance.go`'s `signOff`, its `TriggerSignOff` transition), the architect's
-report at an acceptance is refused (`ACCEPTANCE_IS_SIGN_OFF`), and the settle moves only a task that waits for its
-attestation, for which `passAttested` records no head. So the theorems speak of `passAttested` and `moveOn` as the
-counterparts of the engine's transition and its head block (`engine_transition.go`, its `lastPassed`), and they hold
-the core's order to the engine's for when the core takes the sign-off.
+core takes the sign-off (cybermonklabs/legion#11047): its sign_off event writes the acceptance's row, completed at the
+sign-off's moment and naming no commit, and the settle's sign-off pass (`settleSignOffs`, `Step.lean`) moves each task
+signed off with `moveOn`, in place of the engine's `TriggerSignOff` transition and its head block
+(`engine_transition.go`, its `lastPassed`). So the theorems speak of `passAttested` and `moveOn`, and they hold the
+core's order to the order the engine's sign-off passed.
 
 The rule is `passHead` (`Attest.lean`): the head the pass names (`namedHead`), and, last, at an acceptance (`Accepting`,
 the owner's step) of a task that implements nothing where `namedHead` names none, the task's joined head
@@ -67,9 +66,10 @@ has no refusal at an acceptance with no step before it: there `acceptedHead` rea
 
 `Faults/SignOffRefused.lean` plants the two refusals, refuted, with the control on a task that implements;
 `Faults/SignOffJoinedReplaces.lean` plants the joined head replacing the head the sign-off names, refuted on S4OnMain's
-merge-forward line, with the control where the pass names none. The engine's refusal of a sign-off while the task waits
-for the join of its needs (`SIGNOFF_JOIN_WAITING`) has no counterpart in the core yet, so the copy holds none: Go tests
-it (`workflow/signoff_join_wait_test.go`), and its model lands with the core's sign-off.
+merge-forward line, with the control where the pass names none. The refusal of a sign-off while the task waits for the
+join of its needs (`SIGNOFF_JOIN_WAITING`) is the core's judgement (`signOffJudged`, `Step.lean`), which
+`Faults/SignOffBeforeJoin.lean` plants without and refutes; Go tests the route to it
+(`workflow/signoff_join_wait_test.go`).
 -/
 
 namespace Workflow.SignOffJoined

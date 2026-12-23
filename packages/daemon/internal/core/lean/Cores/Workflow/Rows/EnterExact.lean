@@ -1442,7 +1442,7 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
   have hcl := fun s => claimOf_working s t t.«at» hr
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  rw [holdsStart_working _ t true c ended (reason := reason) hr hm, hidx]
+  rw [clearSignOff_of_ne _ t ha, holdsStart_working _ t true c ended (reason := reason) hr hm, hidx]
   split
   · rfl
   · simp only [Bool.false_eq_true, ↓reduceIte, hre, hcl, ha']

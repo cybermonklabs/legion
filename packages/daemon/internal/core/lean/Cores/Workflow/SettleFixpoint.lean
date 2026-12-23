@@ -1,26 +1,34 @@
 import Cores.Workflow.SettleStill
 import Cores.Workflow.SettleWaits
 import Cores.Workflow.SettleKeeps
+import Cores.Workflow.SignOffVisit
 
 /-!
-# The settle is a fixpoint of its pass
+# The settle is a fixpoint of its round
 
-`settleAttestations` repeats its whole pass (`settlePass`: the finish, then the rejoins, the gate reads and the moves),
-reaching a fixpoint in at most one pass more than the task count and returning early when a pass changes nothing, so
-that no fact ends where one more settle with nothing between would move anything. This module proves that guarantee of
-the copy:
+`settleAttestations` repeats its round (`attestRound`: the owner's sign-off pass, `settleSignOffs`, then the whole pass
+of the attestation settle, `settlePass`: the finish, then the rejoins, the gate reads and the moves), reaching a
+fixpoint in at most one round more than the task count and returning early when a round changes nothing, so that no
+fact ends where one more settle with nothing between would move anything. This module proves that guarantee of the
+copy:
 
-- `settle_pass_quiet`: the loop's stop test is sound. A pass that emits no effect, makes no task done and leaves the
-  count of tasks waiting for a verifying changes nothing at all, so the loop stops only at a fixpoint: a hold while a
-  task verifies (`waitVerifying`), of a passed task or of one that runs and waits for its attestation, emits nothing
-  and makes no task done, but raises that count.
-- `settle_bound`: one pass more than the tasks reaches a fixpoint. A pass that moves no task on leaves a state the
-  next pass keeps (`SettleStill.pass_after_still`): its finishes and rejoins enable nothing in the next pass, and its
-  tells and ancestry reads are all already emitted. A pass that moves a task on lowers the count of tasks that run and
-  wait for their attestation (`moves_lower_waits`), which no pass raises (`SettleWaits.waits_pass`). So at most as many
-  passes as there are tasks move a task on, and the pass after the last of them is the last that changes anything.
-- `settle_fixpoint`, `settle_again`: one more pass, or one more whole settle, with nothing between, changes nothing.
-- `settle_repeats`: the settle is the pass repeated to its first fixpoint, at most one pass more than the tasks.
+- `settle_pass_quiet`, `round_quiet`: the loop's stop test is sound. A pass, or a round, that emits no effect, makes
+  no task done and leaves the count of tasks waiting for a verifying changes nothing, so the loop stops only at a
+  fixpoint: a hold while a task verifies (`waitVerifying`), of a passed task or of one that runs and waits for its
+  attestation, emits nothing and makes no task done, but raises that count; each move of the sign-off pass emits an
+  effect (`quiet_signOffs`).
+- `settle_bound`: one pass more than the tasks reaches a fixpoint of the pass. A pass that moves no task on leaves a
+  state the next pass keeps (`SettleStill.pass_after_still`): its finishes and rejoins enable nothing in the next pass,
+  and its tells and ancestry reads are all already emitted. A pass that moves a task on lowers the count of tasks that
+  run and wait for their attestation (`moves_lower_waits`), which no pass raises (`SettleWaits.waits_pass`).
+- `settle_bound_rounds`: one round more than the tasks reaches a fixpoint of the round. The first round's sign-off
+  pass moves each task signed off, and no pass makes a task stand signed off again, since the entry into an
+  acceptance clears the sign-off of an earlier visit (`SignOffVisit`, the visit guard): so from that sign-off pass on
+  the rounds are the passes alone (`rounds_passes`), and `settle_bound` applies to the stepping it left.
+- `settle_round_fixpoint`, `settle_fixpoint`, `settle_signOffs_fixpoint`, `settle_again`: one more round, pass,
+  sign-off pass or whole settle, with nothing between, changes nothing.
+- `settle_repeats`: the settle is the round repeated to its first fixpoint, at most one round more than the tasks.
+- `waits_settle`: the tasks waiting for their attestation after the settle are as the first sign-off pass left them.
 -/
 
 namespace Workflow
@@ -729,21 +737,228 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     have := waitCount_le_length st.s.tasks
     omega
 
+/-! ## The rounds: the pass of the attestation settle and the owner's sign-off pass -/
+
+/-- A move of a task that does not wait for its attestation emits an effect: the `end_step` of its step, which the
+move emits held at the merge's gate too (`moveOn`'s `waited`). -/
+theorem moveOn_emits (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
+    ∃ l, l ≠ [] ∧ (moveOn st j c n w).effects = st.effects ++ l := by
+  obtain ⟨hF, -⟩ := passAttested_frame st j
+  unfold moveOn
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested st j = p at hF ⊢
+  obtain ⟨held, st1⟩ := p
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    generalize hT : st1.s.tasks.getD j default = T
+    have hM := same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
+    have hF2 := hF.trans (hM.whole.frame j)
+    have hT2 : st2.s.tasks.getD j default = T := by rw [hM.1, hT]
+    have hl1 : j < st2.s.tasks.length := by rw [hM.1, hF.1.length]; exact hj
+    have hN1 : (st2.s.tasks.map (·.id)).Nodup := by rw [hM.1, hF.1.2.2.1]; exact hN
+    split
+    · have hX := (hF2.trans ((same_forgetRunningAgent st2 T.id).whole.frame j)).trans
+        ((frame_set _ j { T with state := doneState st2.s T } (by rw [forgetRunningAgent_tasks, hT2])).same
+          (same_tellEnded _ n))
+      obtain ⟨-, l, hl, f, hf, -⟩ := end_frame_worked hX w
+      exact ⟨l, List.ne_nil_of_mem hf, hl⟩
+    · have hY := hF2.trans (frame_set st2 j { T with «at» := T.«at» + 1 } (by rw [hT2]))
+      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
+        rw [putTask, map_id_set (by rw [hT2])]; exact hN1
+      have hti : taskIndex ({ st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } } :
+          Stepping).s.tasks ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
+        have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by
+          simpa [putTask] using hl1
+        have := taskIndex_nodup hN2 hl2
+        simp only [putTask, getD_set_self hl1] at this ⊢
+        exact this
+      have hE := frame_enter { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+        { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
+      rw [hti] at hE
+      obtain ⟨-, l, hl, f, hf, -⟩ := end_frame_worked (hY.trans hE) w
+      exact ⟨l, List.ne_nil_of_mem hf, hl⟩
+  · simp only [↓reduceIte]
+    split
+    · obtain ⟨-, l, hl, f, hf, -⟩ := end_frame_worked hF w
+      exact ⟨l, List.ne_nil_of_mem hf, hl⟩
+    · rename_i hc
+      exact absurd (by simpa using hc) hw
+
+theorem length_lt_of_ne_nil {a l : List Effect} (h : l ≠ []) : a.length < (a ++ l).length := by
+  obtain ⟨g, l', rfl⟩ := List.exists_cons_of_ne_nil h
+  simp
+
+/-- The sign-off pass's move of a task signed off emits an effect, and the mark of the accepted place keeps the
+effects before it. -/
+theorem quiet_signOffMove {b : Stepping} {ti : Nat} {t : Task} (hlt : ti < b.s.tasks.length)
+    (hN : (b.s.tasks.map (·.id)).Nodup) (hcur : b.s.tasks.getD ti default = t) (hs : signedOff b.s t = true)
+    (c : Handoff) (w : StepRecord) (p : Phase) :
+    Quiet b (acceptedMove p t b.effects.length (moveOn b ti c default w)) := by
+  have hw : (b.s.tasks.getD ti default).wait ≠ WaitAttestation := by
+    rw [hcur, (atAcceptance_of_signedOff hs).2.1]
+    decide
+  obtain ⟨l, hne, hl⟩ := moveOn_emits b ti c default w hlt hN hw
+  rcases acceptedMove_cases p t b.effects.length (moveOn b ti c default w) with e | ⟨-, e⟩ <;> rw [e]
+  · exact ⟨⟨l, hl⟩, Or.inr (by rw [hl]; exact length_lt_of_ne_nil hne)⟩
+  · refine ⟨⟨markAccepted l (b.effects.length - b.effects.length) t.id (t.«at» - 1), ?_⟩, Or.inr ?_⟩
+    · show markAccepted (moveOn b ti c default w).effects b.effects.length t.id (t.«at» - 1) = _
+      rw [hl, markAccepted_append_le _ _ _ (Nat.le_refl _)]
+    · show b.effects.length < (markAccepted (moveOn b ti c default w).effects b.effects.length t.id (t.«at» - 1)).length
+      rw [markAccepted_length, hl]
+      exact length_lt_of_ne_nil hne
+
+/-- The owner's sign-off pass changes nothing or emits more: each of its moves emits an effect. -/
+theorem quiet_signOffs (y : Stepping) (hN : (y.s.tasks.map (·.id)).Nodup) : Quiet y (settleSignOffs y) :=
+  SignOffRest.settleSignOffs_signed (Quiet y)
+    (fun _ _ _ hb hlt hNb hcur hs => hb.trans (quiet_signOffMove hlt hNb hcur hs _ _ _)) y hN (Quiet.refl y)
+
+/-- A pass of the attestation settle only adds effects. -/
+theorem ext_pass (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) : Ext x (settlePass x) := by
+  obtain ⟨-, -, -, m, hm, -⟩ := settled_pass x hN
+  exact ⟨m, hm⟩
+
+/-- **The loop's stop test is sound.** A round that emits no effect, makes no task done and leaves the count of tasks
+waiting for a verifying (`RoundQuiet`, the test `settleRounds` stops on) changes nothing: its sign-off pass emitted
+nothing, so it moved no task (`quiet_signOffs`), and its pass is then quiet (`settle_pass_quiet`). -/
+theorem round_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (hq : RoundQuiet x) :
+    attestRound x = x := by
+  have hS := quiet_signOffs x hN
+  have hSN : ((settleSignOffs x).s.tasks.map (·.id)).Nodup := by
+    rw [SignOffRest.settleSignOffs_ids x hN]; exact hN
+  have hP := ext_pass (settleSignOffs x) hSN
+  obtain ⟨he, hd, hw⟩ := hq
+  rw [attestRound_eq] at he hd hw
+  have h1 : settleSignOffs x = x := hS.eq (by have := hP.le; omega)
+  rw [h1] at he hd hw
+  have h2 : settlePass x = x := settle_pass_quiet x hN ⟨he, hd, hw⟩
+  rw [attestRound_eq, h1, h2]
+
+/-- A stepping the round leaves is left by each of its passes: the sign-off pass only adds effects, the pass after it
+too, and neither added any. -/
+theorem fixed_both (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h : attestRound x = x) :
+    settleSignOffs x = x ∧ settlePass x = x := by
+  have hS := quiet_signOffs x hN
+  have hSN : ((settleSignOffs x).s.tasks.map (·.id)).Nodup := by
+    rw [SignOffRest.settleSignOffs_ids x hN]; exact hN
+  have hP := ext_pass (settleSignOffs x) hSN
+  have hl : (settleSignOffs x).effects.length ≤ x.effects.length := by
+    have := hP.le
+    rw [← attestRound_eq, h] at this
+    exact this
+  have h1 : settleSignOffs x = x := hS.eq hl
+  refine ⟨h1, ?_⟩
+  have := h
+  rw [attestRound_eq, h1] at this
+  exact this
+
+/-- The rounds keep the tasks' ids. -/
+theorem rounds_ids : ∀ (k : Nat) (st : Stepping), (st.s.tasks.map (·.id)).Nodup →
+    ((rounds k st).s.tasks.map (·.id)).Nodup ∧ (rounds k st).s.tasks.map (·.id) = st.s.tasks.map (·.id)
+  | 0, _, h => ⟨h, rfl⟩
+  | k + 1, st, h => by
+    have hids := SignOffRest.attestRound_ids st h
+    have h' : ((attestRound st).s.tasks.map (·.id)).Nodup := by rw [hids]; exact h
+    obtain ⟨h1, h2⟩ := rounds_ids k (attestRound st) h'
+    exact ⟨h1, h2.trans hids⟩
+
+/-- Where no task stands signed off, or a hold or the tree's linger holds every sign-off, the sign-off pass changes
+nothing (`SignOffVisit.SignIdle` of the stepping's state). -/
+abbrev SignIdle (x : Stepping) : Prop := SignOffVisit.SignIdle x.s
+
+theorem signIdle_id {x : Stepping} (h : SignIdle x) : settleSignOffs x = x := by
+  have h' : (x.s.lingers || signOffHeld x.s) = true ∨ SignOffVisit.NoSigned x.s := h
+  rcases h' with h' | h'
+  · exact SignOffRest.settleSignOffs_idle x h'
+  · exact SignOffRest.settleSignOffs_none x h'
+
+/-- After a sign-off pass no task stands signed off, unless a hold or the linger held the pass. -/
+theorem signIdle_signOffs (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) : SignIdle (settleSignOffs x) := by
+  show ((settleSignOffs x).s.lingers || signOffHeld (settleSignOffs x).s) = true ∨
+    SignOffVisit.NoSigned (settleSignOffs x).s
+  cases hb : (x.s.lingers || signOffHeld x.s)
+  · exact Or.inr (SignOffVisit.settleSignOffs_noSigned x hN hb)
+  · rw [SignOffRest.settleSignOffs_idle x hb]
+    exact Or.inl hb
+
+/-- The pass keeps `SignIdle`: it keeps the linger and the holds, and the entry into an acceptance clears the sign-off
+of an earlier visit (`clearSignOff`, the visit guard), so no pass makes a task stand signed off. -/
+theorem signIdle_pass (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h : SignIdle x) :
+    SignIdle (settlePass x) := by
+  have h' : (x.s.lingers || signOffHeld x.s) = true ∨ SignOffVisit.NoSigned x.s := h
+  show ((settlePass x).s.lingers || signOffHeld (settlePass x).s) = true ∨ SignOffVisit.NoSigned (settlePass x).s
+  rcases h' with h' | h'
+  · obtain ⟨hl, hh⟩ := SignOffVisit.settlePass_holds x
+    rw [hl, hh]
+    exact Or.inl h'
+  · exact Or.inr (SignOffVisit.settlePass_noSigned x hN h')
+
+/-- From the first sign-off pass on, the rounds are the passes alone: the round `k + 1` from `X0` is the pass `k + 1`
+from `settleSignOffs X0`, and each of those passes leaves `SignIdle`. -/
+theorem rounds_passes (X0 : Stepping) (hN : (X0.s.tasks.map (·.id)).Nodup) :
+    ∀ k, rounds (k + 1) X0 = passes (k + 1) (settleSignOffs X0) ∧ SignIdle (passes (k + 1) (settleSignOffs X0)) := by
+  have hYN : ((settleSignOffs X0).s.tasks.map (·.id)).Nodup := by
+    rw [SignOffRest.settleSignOffs_ids X0 hN]; exact hN
+  have hidle : ∀ j, SignIdle (passes j (settleSignOffs X0)) := by
+    intro j
+    induction j with
+    | zero => exact signIdle_signOffs X0 hN
+    | succ j ih =>
+      rw [passes_succ']
+      exact signIdle_pass _ (passes_ids j _ hYN).1 ih
+  intro k
+  refine ⟨?_, hidle (k + 1)⟩
+  induction k with
+  | zero =>
+    show attestRound X0 = passes 1 (settleSignOffs X0)
+    rw [attestRound_eq]
+    rfl
+  | succ k ih =>
+    rw [rounds_succ', ih, attestRound_eq, signIdle_id (hidle (k + 1)), ← passes_succ']
+
+/-- **The bound.** One round more than the tasks reaches a fixpoint of the round: the first round's sign-off pass moves
+every task signed off, and no later pass makes a task stand signed off (`rounds_passes`), so the rounds are then the
+passes from the stepping that sign-off pass left, which one pass more than the tasks takes to a fixpoint
+(`settle_bound`). -/
+theorem settle_bound_rounds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    attestRound (rounds (st.s.tasks.length + 1) st) = rounds (st.s.tasks.length + 1) st := by
+  have hYN : ((settleSignOffs st).s.tasks.map (·.id)).Nodup := by
+    rw [SignOffRest.settleSignOffs_ids st hN]; exact hN
+  have hlen : (settleSignOffs st).s.tasks.length = st.s.tasks.length :=
+    length_of_ids (SignOffRest.settleSignOffs_ids st hN)
+  obtain ⟨he, hi⟩ := rounds_passes st hN st.s.tasks.length
+  rw [he, attestRound_eq, signIdle_id hi]
+  have hb := settle_bound (settleSignOffs st) hYN
+  rw [hlen] at hb
+  exact hb
+
+/-- **The settle is a fixpoint of its round**: one more round of the settle of the attestations, with nothing between,
+changes nothing. -/
+theorem settle_round_fixpoint (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    attestRound (settleAttestations st) = settleAttestations st := by
+  unfold settleAttestations
+  rcases settleRounds_stop (st.s.tasks.length + 1) st with ⟨-, h⟩ | ⟨k, hk, hq, -, h⟩
+  · rw [h]; exact settle_bound_rounds st hN
+  · have hfix := round_quiet _ (rounds_ids k st hN).1 hq
+    rw [h, hfix, hfix]
+
 /-- The settle is a fixpoint of its pass: one more pass of the settle of the attestations, with nothing between,
 changes nothing. -/
 theorem settle_fixpoint (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    settlePass (settleAttestations st) = settleAttestations st := by
-  unfold settleAttestations
-  rcases settleRounds_stop (st.s.tasks.length + 1) st with ⟨-, h⟩ | ⟨k, hk, hq, -, h⟩
-  · rw [h]; exact settle_bound st hN
-  · have hNk := (passes_ids k st hN).1
-    have hfix := settle_pass_quiet _ hNk hq
-    rw [h, hfix, hfix]
+    settlePass (settleAttestations st) = settleAttestations st :=
+  (fixed_both _ (by rw [(SettleFrame.settled_settle st hN).2.2.1]; exact hN) (settle_round_fixpoint st hN)).2
+
+/-- The settle is a fixpoint of the owner's sign-off pass too. -/
+theorem settle_signOffs_fixpoint (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    settleSignOffs (settleAttestations st) = settleAttestations st :=
+  (fixed_both _ (by rw [(SettleFrame.settled_settle st hN).2.2.1]; exact hN) (settle_round_fixpoint st hN)).1
 
 /-- One more whole settle of the attestations, with nothing between, changes nothing. -/
 theorem settle_again (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     settleAttestations (settleAttestations st) = settleAttestations st :=
-  settle_of_pass_eq (settle_fixpoint st hN)
+  settle_of_round_eq (settle_round_fixpoint st hN)
 
 /-- A pass that changes nothing is quiet. -/
 theorem quiet_of_eq {x : Stepping} (h : settlePass x = x) : PassQuiet x := by
@@ -751,20 +966,57 @@ theorem quiet_of_eq {x : Stepping} (h : settlePass x = x) : PassQuiet x := by
   rw [h]
   exact ⟨rfl, rfl, rfl⟩
 
-/-- **The settle, whole**: the pass repeated from `st` to its first fixpoint, which at most one pass more than the
-tasks reaches. With `settle_moves`, which states each pass, this states what the settle does. -/
+/-- A round that changes nothing is quiet. -/
+theorem round_quiet_of_eq {x : Stepping} (h : attestRound x = x) : RoundQuiet x := by
+  unfold RoundQuiet
+  rw [h]
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- **The settle, whole**: the round repeated from `st` to its first fixpoint, which at most one round more than the
+tasks reaches. With `settle_moves`, which states each pass, and the sign-off pass's rule, this states what the settle
+does. -/
 theorem settle_repeats (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    ∃ k, k ≤ st.s.tasks.length + 1 ∧ settleAttestations st = passes k st ∧
-      (∀ i, i < k → passes (i + 1) st ≠ passes i st) ∧ settlePass (passes k st) = passes k st := by
+    ∃ k, k ≤ st.s.tasks.length + 1 ∧ settleAttestations st = rounds k st ∧
+      (∀ i, i < k → rounds (i + 1) st ≠ rounds i st) ∧ attestRound (rounds k st) = rounds k st := by
   unfold settleAttestations
   rcases settleRounds_stop (st.s.tasks.length + 1) st with ⟨hnq, h⟩ | ⟨k, hk, hq, hfirst, h⟩
-  · refine ⟨st.s.tasks.length + 1, Nat.le_refl _, h, fun i hi he => hnq i hi ?_, settle_bound st hN⟩
-    rw [passes_succ'] at he
-    exact quiet_of_eq he
-  · have hfix := settle_pass_quiet _ (passes_ids k st hN).1 hq
+  · refine ⟨st.s.tasks.length + 1, Nat.le_refl _, h, fun i hi he => hnq i hi ?_, settle_bound_rounds st hN⟩
+    rw [rounds_succ'] at he
+    exact round_quiet_of_eq he
+  · have hfix := round_quiet _ (rounds_ids k st hN).1 hq
     refine ⟨k, by omega, by rw [h, hfix], fun i hi he => hfirst i hi ?_, hfix⟩
-    rw [passes_succ'] at he
-    exact quiet_of_eq he
+    rw [rounds_succ'] at he
+    exact round_quiet_of_eq he
+
+/-- The tasks that run and wait for their attestation after the settle are as the first round's sign-off pass left
+them: from that sign-off pass on the rounds are the passes alone (`rounds_passes`), and no pass makes a task wait
+(`waits_pass`). The sign-off pass itself can: a task it moves that merges waits for its attestation at the gate. -/
+theorem waits_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    Waits (settleSignOffs st) (settleAttestations st) := by
+  have hYN : ((settleSignOffs st).s.tasks.map (·.id)).Nodup := by
+    rw [SignOffRest.settleSignOffs_ids st hN]; exact hN
+  have hW : ∀ j, Waits (settleSignOffs st) (passes j (settleSignOffs st)) := by
+    intro j
+    induction j with
+    | zero => intro i _ _; rfl
+    | succ j ih =>
+      rw [passes_succ']
+      intro i hr hw
+      have h1 := waits_pass _ (passes_ids j _ hYN).1 i hr hw
+      rw [h1] at hr hw ⊢
+      exact ih i hr hw
+  obtain ⟨k, -, he, -, hfix⟩ := settle_repeats st hN
+  rw [he]
+  cases k with
+  | zero =>
+    have h1 : settleSignOffs st = st := (fixed_both st hN hfix).1
+    show Waits (settleSignOffs st) st
+    rw [h1]
+    intro i _ _
+    rfl
+  | succ k =>
+    rw [(rounds_passes st hN k).1]
+    exact hW (k + 1)
 
 /-! ## The guarantee, over a settle -/
 
@@ -783,6 +1035,20 @@ end SettleFixpoint
 #guard_msgs in #print axioms SettleFixpoint.moves_lower_waits
 /-- info: 'Workflow.SettleFixpoint.settle_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleFixpoint.settle_bound
+/-- info: 'Workflow.SettleFixpoint.round_quiet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.round_quiet
+/-- info: 'Workflow.SettleFixpoint.rounds_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.rounds_passes
+/-- info: 'Workflow.SettleFixpoint.settle_bound_rounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.settle_bound_rounds
+/-- info: 'Workflow.SettleFixpoint.settle_round_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.settle_round_fixpoint
+/--
+info: 'Workflow.SettleFixpoint.settle_signOffs_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms SettleFixpoint.settle_signOffs_fixpoint
+/-- info: 'Workflow.SettleFixpoint.waits_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.waits_settle
 /-- info: 'Workflow.SettleFixpoint.settle_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleFixpoint.settle_fixpoint
 /-- info: 'Workflow.SettleFixpoint.settle_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/

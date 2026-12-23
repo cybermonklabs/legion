@@ -207,37 +207,52 @@ theorem mout_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.tasks
 
 theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step s e) := by
   unfold step
-  split
-  · exact mout_report s e.«at» e.report hc
-  split
-  · exact mout_delivered s e.effect hc.1
-  split
-  · exact mout_pullRequestEvent s e.«at» e.pullRequest hc
-  split
-  · exact mout_agentAvailable s e.«at» e.agentGeneration none hc.1
-  split
-  · exact mout_awaitAgent s e.«at» e.agentStart hc.1
-  split
-  · exact mout_settle s e.«at» hc
-  split
-  · exact mout_settleStart s e.«at» e.starting hc.1
-  split
-  · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
-  split
-  · exact mout_backward s e.«at» e.backward hc.1
-  split
-  · exact mout_restartOut s e.«at» (retryJudge s e.«at» e.retry) hc.1
+  by_cases h1 : (e.kind == EventReport) = true
+  · simp only [h1, ↓reduceIte]
+    exact mout_report s e.«at» e.report hc
+  by_cases h2 : (e.kind == EventDelivered) = true
+  · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
+    exact mout_delivered s e.effect hc.1
+  by_cases h3 : (e.kind == EventPullRequest) = true
+  · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
+    exact mout_pullRequestEvent s e.«at» e.pullRequest hc
+  by_cases h4 : (e.kind == EventAgentAvailable) = true
+  · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
+    exact mout_agentAvailable s e.«at» e.agentGeneration none hc.1
+  by_cases h7 : (e.kind == EventAwaitAgent) = true
+  · simp only [h1, h2, h3, h4, h7, Bool.false_eq_true, ↓reduceIte]
+    exact mout_awaitAgent s e.«at» e.agentStart hc.1
+  by_cases h8 : (e.kind == EventSettle) = true
+  · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
+    exact mout_settle s e.«at» hc
+  by_cases h9 : (e.kind == EventSettleStart) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+    exact mout_settleStart s e.«at» e.starting hc.1
+  by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+    exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
+  by_cases h10 : (e.kind == EventSignOff) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact mout_signOff s e.«at» e.signOffTask hc
+  by_cases h11 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact mout_backward s e.«at» e.backward hc.1
+  by_cases h12 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact mout_restartOut s e.«at» (retryJudge s e.«at» e.retry) hc.1
       (fun _ _ _ hj => ⟨(S6Judge.retryJudge_rehold hj).index, (S6Judge.retryJudge_rehold hj).running⟩)
       (fun _ _ _ hj => ⟨(S6Judge.retryJudge_enter hj).index, (S6Judge.retryJudge_enter hj).running⟩)
       (fun _ _ hj => (S6Judge.retryJudge_awaitChildren hj).running)
-  split
-  · exact mout_restartOut s e.«at» (workerLostJudge s e.«at» e.workerLost) hc.1
+  by_cases h13 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
+    exact mout_restartOut s e.«at» (workerLostJudge s e.«at» e.workerLost) hc.1
       (fun _ _ _ hj => absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
       (fun _ _ _ hj => absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
       (fun _ _ hj => by
         rcases S6Judge.workerLostJudge_shape s e.«at» e.workerLost with h' | ⟨o, p, h'⟩ | ⟨o, p, l, h'⟩ <;>
           rw [h'] at hj <;> exact absurd hj (by simp))
-  · exact mout_same hc.1 []
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
+    exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
   intro hk hJ hC hl hn hall

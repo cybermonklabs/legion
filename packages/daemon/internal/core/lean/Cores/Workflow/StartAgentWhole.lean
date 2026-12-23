@@ -202,15 +202,18 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8]
-  by_cases h9 : (e.kind == EventBackward) = true
-  · rw [if_pos h9]; exact backward_keeps s e.«at» e.backward h
+  by_cases h9 : (e.kind == EventSignOff) = true
+  · rw [if_pos h9]; exact signOff_keeps s e.«at» e.signOffTask h
   rw [if_neg h9]
-  by_cases h10 : (e.kind == EventRetry) = true
-  · rw [if_pos h10]; exact retry_keeps s e.«at» e.retry h
+  by_cases h10 : (e.kind == EventBackward) = true
+  · rw [if_pos h10]; exact backward_keeps s e.«at» e.backward h
   rw [if_neg h10]
-  by_cases h11 : (e.kind == EventWorkerLost) = true
-  · rw [if_pos h11]; exact workerLost_keeps s e.«at» e.workerLost h
+  by_cases h11 : (e.kind == EventRetry) = true
+  · rw [if_pos h11]; exact retry_keeps s e.«at» e.retry h
   rw [if_neg h11]
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · rw [if_pos h12]; exact workerLost_keeps s e.«at» e.workerLost h
+  rw [if_neg h12]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

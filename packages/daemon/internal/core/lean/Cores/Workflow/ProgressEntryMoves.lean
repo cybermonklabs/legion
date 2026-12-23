@@ -87,8 +87,8 @@ theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     (fresh : Bool := false) : Grows st (enter st t mb c reason n fresh) := by
   rw [enter_eq st t mb c reason n fresh]
   dsimp only
-  have h1 := (grows_forgetRunningAgent st t.id).trans
-    (grows_holdsStart (forgetRunningAgent st t.id) t mb c n (reason := reason))
+  have h1 := ((grows_forgetRunningAgent st t.id).trans (grows_clearSignOff _ t)).trans
+    (grows_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason))
   split
   · exact h1.trans (grows_rememberHeldRetroAgent _ _)
   · exact h1.trans (grows_enterRest _ _ _ _ _ _ _)
@@ -148,19 +148,22 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hN := hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
   obtain ⟨-, hbn, hrs, hoc, -, -⟩ := hc.noHolds
-  have hF : Keeps P (forgetRunningAgent st t.id) := forgetRunningAgent_keeps (Or.inr hI) t.id
-  have hFt : (forgetRunningAgent st t.id).s.tasks = st.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
-  obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st t.id
+  have hF : Keeps P (clearSignOff (forgetRunningAgent st t.id) t) :=
+    (forgetRunningAgent_keeps (Or.inr hI) t.id).fr (fr_clearSignOff _ t)
+  have hFt : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
+    rw [clearSignOff_tasks]; exact SettleFrame.forgetRunningAgent_tasks _ _
+  obtain ⟨ra, rows, hra⟩ := clearSignOff_forget_eq st t
   have hgone := forgetRunningAgent_gone st t.id hc.contract.parts.2.1 hc.occupants.1
-  have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c n (reason := reason) (by rw [hra]; exact hbn)
-    (by rw [hra]; exact hrs) (by rw [hra]; exact hoc) (by rw [hFt, hti]; dsimp only; rw [ht])
+  have hH := fr_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason)
+    (by rw [hra]; exact hbn) (by rw [hra]; exact hrs) (by rw [hra]; exact hoc)
+    (by rw [hFt, hti]; dsimp only; rw [ht])
   rw [enter_eq st t mb c reason n fresh]
   dsimp only
   rw [hH.1]
   simp only [Bool.false_eq_true, ↓reduceIte]
-  have hKH : Keeps P (holdsStart (forgetRunningAgent st t.id) t mb c n reason).2 := hF.fr hH.2
+  have hKH : Keeps P (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason).2 := hF.fr hH.2
   have hSH := hH.2.1
-  generalize (holdsStart (forgetRunningAgent st t.id) t mb c n reason).2 = H at hKH hSH ⊢
+  generalize (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason).2 = H at hKH hSH ⊢
   have hvH : H.s.tasks.map view = st.s.tasks.map view := by rw [hSH.tasks, hFt]
   have htiH : taskIndex H.s.tasks t.id = (i, true) := by
     rw [C5Frames.taskIndex_ids (ids_of_view hvH) t.id]; exact hti
@@ -169,7 +172,8 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hv : view (H.s.tasks.getD i default) = view t := by rw [view_getD hvH i, ht]
   obtain ⟨hid, hl, -, hat, hst, hwt, -⟩ := view_eq hv
   have hiH : i < H.s.tasks.length := by rw [length_of_view hvH]; exact hi
-  have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents := hSH.running
+  have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents :=
+    hSH.running.trans (clearSignOff_runningAgents _ _)
   refine enterRest_keeps hKH hiH rfl (by rw [hst]; exact hrun) (by rw [hwt]; exact hw)
     (by rw [Rows.stepAt_congr hl, hat]; exact hstep) (by rw [hid, hat]; exact hP) ?_ (by rw [hid]; exact hPQ)
     mb c reason n fresh

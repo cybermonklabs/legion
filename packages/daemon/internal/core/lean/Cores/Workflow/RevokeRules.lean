@@ -62,7 +62,7 @@ theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.
   (returnAttested_answers st ti c).2.1 ha himp hin hf
 
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
-    (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
+    (hnw : ¬ WritesAcceptance s r) (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
     (hc : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "FAILED_INPUTS_ON_MAIN") :
     Refused s 409 "FAILED_INPUTS_ON_MAIN" (report s t r) := by
@@ -70,7 +70,7 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
     unfold AttestationRefused
     rw [hc]
     decide
-  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hl, hR, hF, hA⟩
+  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hnw, hl, hR, hF, hA⟩
   rwa [AttestRules.attestationOf_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :
@@ -146,26 +146,200 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
     · rw [hout (h2 hh hc)]; exact hw _
   · rw [hout (h1 hh)]; exact hw _
 
-/-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation:
-it leaves it as it was, makes it done, or sets it waiting for a verifying (`settle_moves_frame`). -/
+theorem passRecorded_pass (st : Stepping) (j : Nat) :
+    (SettleFrame.passRecorded st j).1.pass = (st.s.tasks.getD j default).pass := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  split
+  · split <;> rfl
+  · rfl
+
+/-- `passAttested` keeps the count of returns of the task it passes. -/
+theorem passAttested_pass (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
+    ((passAttested st j).2.s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
+  have hr := passRecorded_pass st j
+  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
+  generalize SettleFrame.passRecorded st j = p at hr ⊢
+  obtain ⟨t, ch⟩ := p
+  dsimp only at hr ⊢
+  rw [SettleFrame.passGate_eq]
+  have hA : ({ st with s.tasks := putTask st.s.tasks j t } : Stepping).s.tasks.getD j default = t :=
+    SettleFrame.getD_set_self hj
+  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks j t } j
+  have hl : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
+    rw [hW.1.length]; simpa [putTask] using hj
+  generalize (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j) = M at hW hl ⊢
+  have hMj : SettleFrame.DoneOrSame t (M.2.s.tasks.getD j default) := by rw [← hA]; exact hW.2 j
+  have hMp : (M.2.s.tasks.getD j default).pass = t.pass := by
+    rcases hMj with h | ⟨_, h⟩ <;> rw [h]
+  split
+  · split
+    · unfold waitAttestation
+      dsimp only
+      split
+      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.mootOwed_tasks,
+          SettleFrame.getD_set_self hl, hMp, hr]
+      · rw [hMp, hr]
+    · split
+      · simp only [putTask, SettleFrame.getD_set_self hl, hMp, hr]
+      · rw [hMp, hr]
+  · split
+    · simp only [putTask, SettleFrame.getD_set_self hj, hr]
+    · rfl
+
+/-- An entry's frame read at an index `j` equal to the frame's: the task there keeps its key. -/
+theorem frame_key_at {k j : Nat} {a b : List Task} (h : Rows.Frame k a b) (e : k = j) :
+    Rows.key (b.getD j default) = Rows.key (a.getD j default) := by
+  subst e
+  exact h.2.2
+
+/-- A move on keeps the count of returns and the line of the task it moves: it writes its place, state and wait, and
+its entry keeps the key (`Rows.enter_frame`). -/
+theorem moveOn_pass_line (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    ((moveOn x j c n w).s.tasks.getD j default).pass = (x.s.tasks.getD j default).pass ∧
+      ((moveOn x j c n w).s.tasks.getD j default).line = (x.s.tasks.getD j default).line := by
+  have hp := passAttested_pass x j hj
+  have hln := C5Reach.passAttested_line x j hj
+  obtain ⟨hF, -⟩ := SettleFrame.passAttested_frame x j
+  have hlen : j < (passAttested x j).2.s.tasks.length := by rw [hF.1.length]; exact hj
+  have hNP : ((passAttested x j).2.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
+  unfold moveOn
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested x j = p at hp hln hlen hNP ⊢
+  obtain ⟨held, st1⟩ := p
+  dsimp only at hp hln hlen hNP ⊢
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    generalize hT : st1.s.tasks.getD j default = T at hp hln
+    have hM := SettleFrame.same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
+    have hT2 : st2.s.tasks.getD j default = T := by rw [hM.1, hT]
+    have hl1 : j < st2.s.tasks.length := by rw [hM.1]; exact hlen
+    have hN1 : (st2.s.tasks.map (·.id)).Nodup := by rw [hM.1]; exact hNP
+    split
+    · rw [(SettleFrame.same_emit _ _).1, (SettleFrame.same_tellEnded _ _).1]
+      simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.getD_set_self hl1]
+      exact ⟨hp, hln⟩
+    · rw [(SettleFrame.same_emit _ _).1]
+      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
+        rw [putTask, SettleFrame.map_id_set (by rw [hT2])]; exact hN1
+      have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by
+        simpa [putTask] using hl1
+      have hti : taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 })
+          ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
+        have := SettleFrame.taskIndex_nodup hN2 hl2
+        simp only [putTask, SettleFrame.getD_set_self hl1] at this ⊢
+        exact this
+      have hk : Rows.key ({ T with «at» := T.«at» + 1 } : Task) =
+          Rows.key ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD
+            (taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }) ({ T with «at» := T.«at» + 1 } : Task).id).1
+            default) := by
+        rw [hti]; simp only [putTask, SettleFrame.getD_set_self hl1]
+      have hE := Rows.enter_frame { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+        { T with «at» := T.«at» + 1 } false c "" n hk
+      have h3 := frame_key_at hE (congrArg Prod.fst hti)
+      have h4 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD j default) = { T with «at» := T.«at» + 1 } := by
+        rw [putTask, SettleFrame.getD_set_self hl1]
+      have hpass : ((enter { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n).s.tasks.getD j default).pass = T.pass := by
+        have h5 := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) h3
+        simp only [Rows.key] at h5
+        rw [h5]
+        show ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD j default).pass = T.pass
+        rw [h4]
+      have hline : ((enter { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n).s.tasks.getD j default).line = T.line := by
+        have h5 := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.2) h3
+        simp only [Rows.key] at h5
+        rw [h5]
+        show ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD j default).line = T.line
+        rw [h4]
+      exact ⟨hpass.trans hp, hline.trans hln⟩
+  · simp only [↓reduceIte]
+    split
+    · rw [(SettleFrame.same_emit _ _).1]; exact ⟨hp, hln⟩
+    · exact ⟨hp, hln⟩
+
+/-- What the settle keeps of task `j`, where `a`'s task at `j` implements: its count of returns and its line. -/
+def PassLine (a x : Stepping) : Prop :=
+  ∀ j, implements (a.s.tasks.getD j default) = true →
+    (x.s.tasks.getD j default).pass = (a.s.tasks.getD j default).pass ∧
+      (x.s.tasks.getD j default).line = (a.s.tasks.getD j default).line
+
+theorem PassLine.of_done {a x y : Stepping} (h : PassLine a x)
+    (hd : ∀ j, SettleFrame.DoneOrSame (x.s.tasks.getD j default) (y.s.tasks.getD j default)) : PassLine a y := by
+  intro j hi
+  rcases hd j with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+
+/-- A move on of task `ti` keeps `PassLine`: the moved task keeps its count and line (`moveOn_pass_line`), and the
+others are as they were or made done (`moveOn_frame`). -/
+theorem PassLine.moveOn {a x : Stepping} (h : PassLine a x) {ti : Nat} (c : Handoff) (n : Notice) (w : StepRecord)
+    (hti : ti < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) : PassLine a (moveOn x ti c n w) := by
+  intro j hi
+  by_cases hj : j = ti
+  · subst hj
+    obtain ⟨h1, h2⟩ := moveOn_pass_line x j c n w hti hN
+    obtain ⟨h3, h4⟩ := h j hi
+    exact ⟨h1.trans h3, h2.trans h4⟩
+  · have hd := (SettleFrame.moveOn_frame x ti c n w hti hN).1.2 j hj
+    rcases hd with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+
+theorem PassLine.acceptedMove {a x : Stepping} (h : PassLine a x) (p : Phase) (t : Task) (k : Nat) :
+    PassLine a (acceptedMove p t k x) := by
+  intro j hi
+  rw [acceptedMove_s]
+  exact h j hi
+
+/-- A rejoin, carried or not, writes only a task that implements nothing, or holds the task waiting for a verifying,
+which writes only its wait, so it keeps `PassLine`. -/
+theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) (c : Bool := false) :
+    PassLine a (rejoinAttester x ti c) := by
+  intro j hi
+  have hfr := SettleFrame.rejoin_frame x ti c
+  rcases hfr.2 with heq | ⟨-, -, -, -, hwv⟩ | ⟨himp, -⟩
+  · rw [heq]; exact h j hi
+  · by_cases hj : j = ti
+    · subst hj
+      rw [hwv]
+      exact h j hi
+    · rcases hfr.1.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+  by_cases hj : j = ti
+  · subst hj
+    exfalso
+    have hl := (h j hi).2
+    have : implements (x.s.tasks.getD j default) = implements (a.s.tasks.getD j default) := by
+      unfold implements; rw [hl]
+    rw [this, hi] at himp
+    exact absurd himp (by decide)
+  · rcases hfr.1.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+
+/-- The settle of the attestations keeps the count of returns of a task that implements, whether it waits for its
+attestation or not: every round's moves keep it (`moveOn_pass_line`), its finish makes tasks done, and its rejoins
+write only tasks that implement nothing or hold a task waiting for a verifying, writing only its wait. It sets a task
+waiting for a verifying, too, through that hold (`settle_moves_frame`'s `RepeatedHold`). -/
+theorem settle_keeps_passLine (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    PassLine st (settleAttestations st) :=
+  SettleRepeat.settle_from_of (fun x => (x.s.tasks.map (·.id)).Nodup)
+    (fun x hx => by rw [(SettleFrame.settled_pass x hx).2.2.1]; exact hx)
+    (fun x hx => by rw [SignOffRest.settleSignOffs_ids x hx]; exact hx)
+    PassLine
+    (fun a x hx hr => SignOffRest.settlePass_of (PassLine a)
+      (fun y hy => hy.of_done (SettleFrame.whole_finishAttested y).2)
+      (fun y ti c hy _ => hy.rejoin ti c)
+      (fun y ti c n w hy hti hNy _ _ _ => hy.moveOn c n w hti hNy)
+      (fun y p t k hy => hy.acceptedMove p t k) x hx hr)
+    (fun a x hx hr => SignOffRest.settleSignOffs_signed (PassLine a)
+      (fun b ti _ hb hlt hNb _ _ => (hb.moveOn _ _ _ hlt hNb).acceptedMove _ _ _) x hx hr)
+    st st hN (fun _ _ => ⟨rfl, rfl⟩)
+
+/-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation
+(`settle_keeps_passLine`). -/
 theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (j : Nat)
     (himp : implements (st.s.tasks.getD j default) = true)
     (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
-    ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
-  obtain ⟨-, -, -, -, m, -, hj⟩ := settle_moves_frame st hN
-  rcases hj j with h1 | h1 | ⟨hp, -⟩ | hhold
-  · rw [h1]
-  · rw [h1]
-  · rcases hp with hp | hp
-    · exact absurd hp hw
-    · rw [himp] at hp; exact absurd hp (by decide)
-  · have hnot : ¬ ((st.s.tasks.getD j default).wait = WaitAttestation ∨
-        implements (st.s.tasks.getD j default) = false) := by
-      rintro (h | h)
-      · exact hw h
-      · rw [himp] at h
-        exact absurd h (by decide)
-    rw [hhold.eq_of_not_ordinary hnot]
+    ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass :=
+  (settle_keeps_passLine st hN j himp).1
 
 /-! ## Where the revoke meets the attestation wait
 

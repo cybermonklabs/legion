@@ -84,24 +84,36 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason s
 }
 
 // retroHoldOf is the first of the three holds that holds the acceptance of t's issue where t has
-// moved past its steps (heldBefore). A sign-off takes no acceptance while any of them holds it,
-// which exempts a task whose last step is the owner's acceptance; no report moves a task out of that
-// step, since the architect's completion is refused, so every report's move past the steps is one
-// the holds read.
+// moved past its steps (heldBefore). The settle's sign-off pass and the sign-off event read the same
+// holds (acceptanceHoldOf) before they move a task out of the owner's acceptance, so a task whose
+// last step is the acceptance is held there; no report moves a task out of that step, since the
+// architect's completion is refused, so every report's move past the steps is one the holds read.
 func retroHoldOf(s State, t Task) (retroHold, bool) {
 	before, at := heldBefore(t)
 	if !at {
 		return retroHold{}, false
 	}
-	switch {
-	case len(s.Beneath) > 0:
-		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
-	case len(s.Resting) > 0:
-		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting), before: before}, true
-	case len(s.OpenChildren) > 0:
-		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren), before: before}, true
+	if code, names, holds := acceptanceHoldOf(s); holds {
+		return retroHold{code: code, names: names, before: before}, true
 	}
 	return retroHold{}, false
+}
+
+// acceptanceHoldOf is the first of the three holds on the issue's acceptance, in R8's order, with
+// the issues it names (the engine's acceptanceHeld): an issue beneath it still in the workflow
+// (Beneath), a root that rests on its approval (Resting), an open Dispatch child (OpenChildren). It
+// is the one reader of the holds: the retro's hold, the settle's sign-off pass and the sign-off
+// event read them through it.
+func acceptanceHoldOf(s State) (code, names string, holds bool) {
+	switch {
+	case len(s.Beneath) > 0:
+		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
+	case len(s.Resting) > 0:
+		return signOffRestingRoot, restingNames(s.Resting), true
+	case len(s.OpenChildren) > 0:
+		return signOffChildOpen, openChildNames(s.OpenChildren), true
+	}
+	return "", "", false
 }
 
 // heldBefore says whether t stands at the place the pass of its last step moves it into, where the

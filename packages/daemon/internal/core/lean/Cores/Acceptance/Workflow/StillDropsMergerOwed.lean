@@ -50,7 +50,8 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
-  obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
+  obtain ⟨-, -, -, -, -, -, L, hs⟩ :=
+    (c16 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
   have hm : false = twoTasks.mergerOwed := congrArg State.mergerOwed hs
   rw [case_facts.2.2.2.1] at hm
   exact Bool.false_ne_true hm

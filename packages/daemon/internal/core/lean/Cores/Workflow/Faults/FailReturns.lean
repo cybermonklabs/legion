@@ -52,7 +52,7 @@ theorem returns_here_refuted : ¬ ValidReportAdvances returnsHere := by
   unfold ValidReportAdvancesAt at hc
   rw [show returnsHere (at_ 3) (NewReport 200 (tester VerdictFail)) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
-  obtain ⟨-, hE⟩ := (c8 hv hf).1 ha
+  obtain ⟨-, hE⟩ := (c8 hv hf).1 ha (by decide +kernel) (by decide +kernel)
   unfold Returns EntersFrom at hE
   rw [hidx] at hE
   have hat := entry_task_at hE (by rw [LeavesFor_tasks]; exact hlen)

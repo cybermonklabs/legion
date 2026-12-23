@@ -14,9 +14,10 @@ import (
 
 // The owner's sign-off of a task that implements nothing passes, in order, the head the step it
 // accepts names (its commit, or the reviewer's approved head), else the head of the task's own pull
-// request, else, last, the head the task's join recorded (engine_transition.go's head block; LEGION,
-// 2026-12-20 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its
-// last step is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
+// request, else, last, the head the task's join recorded (the core's passHead in
+// core/workflow/attest.go, in the order of main's engine head block; LEGION, 2026-12-20
+// 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its last step
+// is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
 // implementation, B's start and join, whose end writes B's joined head and its input A
 // (taskJoined), the step before B's acceptance, and the sign_off route's fact. The sign-off's pass
 // writes one head, first as B's passed head (SetPassedHead), then as its joined head beside the
