@@ -190,8 +190,6 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 		b.selfReads++
 		ended, thumbprint := b.ended[eid], b.thumbprints[eid]
 		b.mu.Unlock()
-		// An enrollment whose key is on record is held to it, signature, method and URL, as
-		// proof.Verifier holds it; a fixture's enrollment with no key on record is not.
 		if thumbprint != "" {
 			verifier := &proof.Verifier{Skew: time.Minute,
 				Lookup: func(context.Context, string) (proof.Enrollment, bool, error) {
@@ -235,8 +233,6 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 			b.writeNotLive(w)
 			return
 		}
-		// An enrollment registered here has its key on record, and the request object must be
-		// signed by it (requests.Machine.Create's check); a fixture's enrollment has none.
 		if thumbprint != "" {
 			object, err := record.VerifyRequestObject(body.Request, b.URL(), time.Minute, time.Now())
 			if err != nil || object.Thumbprint != thumbprint {
@@ -255,10 +251,6 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 	mux.HandleFunc("POST /v1/grants/grant-chain/values", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"values": map[string]string{"TEST_KEY": chainValue}, "expires_at": time.Now().Add(time.Hour)})
 	})
-	// The handlers read b.server (b.URL) on the server's goroutines, and the request that reaches
-	// them comes from another process, which orders nothing in this one. So b.server is set before
-	// the server serves: built unstarted, assigned, then started (Start sets its URL before it
-	// serves).
 	b.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.calls++
@@ -393,9 +385,6 @@ func newChainRig(t *testing.T, binary string, broker *chainBroker) *chainRig {
 	r := &chainRig{t: t, binary: binary, home: t.TempDir(), runtime: shortTempDir(t), state: t.TempDir()}
 	r.env = map[string]string{
 		"HOME": r.home, "XDG_RUNTIME_DIR": r.runtime, "XDG_STATE_HOME": r.state, "PATH": "/usr/bin:/bin",
-		// A metadata server that is not there: a port the test holds and nothing listens on
-		// (testport.Refused). The held socket is close-on-exec, so the binary the rig runs does not
-		// inherit it, and no other process on the machine can take the port and answer.
 		"GCE_METADATA_HOST": testport.Refused(t),
 	}
 	if broker != nil {
@@ -940,8 +929,6 @@ func TestAnOldKeyDirMachineSessionMovesToTheMachineCacheOnce(t *testing.T) {
 func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
-	// stoppedHelper is the check of a row whose helper is expected and not running: the command
-	// stops naming the helper's socket, and nothing asks the metadata server or the exchange.
 	stoppedHelper := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 		sock := helper.DefaultSocket(r.getenv)
 		if named := r.env["AGENT_SECRETS_HELPER_SOCK"]; named != "" {
@@ -954,8 +941,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a stopped helper stops before the machine source", n, exchanges)
 		}
 	}
-	// noSource is the check of a row where no source has an identity: exit 1 and the one refusal,
-	// each source with its reason, the machine's saying there is no metadata server.
 	noSource := func(t *testing.T, _ *chainRig, _ *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
 		t.Helper()
 		if code != 1 || stdout != "" || !strings.Contains(stderr, "no broker identity for this process") {
@@ -971,8 +956,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			t.Fatalf("stderr %q; want the machine's reason to say there is no metadata server", stderr)
 		}
 	}
-	// noSourceAndNoPin is noSource for a machine that has already run once with no identity: it
-	// minted nothing, so it kept no audience pin and is not stopped by one.
 	noSourceAndNoPin := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 		t.Helper()
 		noSource(t, r, broker, metadata, code, stdout, stderr)
@@ -1049,8 +1032,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 				{
 					name: "a plain-http broker off loopback",
 					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
-						// The broker answers as the proxy of a host no resolver knows, so a client
-						// that read the settings of http://broker.example.test reaches it.
 						r.env["AGENT_SECRETS_URL"] = "http://broker.example.test"
 						r.env["HTTP_PROXY"] = broker.URL()
 						return r.withMetadata()
@@ -1102,9 +1083,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					check: noSource,
 				},
 				{
-					// A laptop with no identity of its own ran a use command once, and then the
-					// broker's operator rotated its Google audience. The first run kept no pin,
-					// since nothing was minted, so this one gives the same refusal.
 					name: "a machine with no identity, after an audience rotation",
 					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
 						code, stdout, stderr := r.use()
@@ -1126,9 +1104,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					check: noSourceAndNoPin,
 				},
 				{
-					// A broker of #4143's first head still names the Kubernetes exchange audience
-					// a pod's projected token is minted for; the machine source no longer reads
-					// such a token at all, so this machine trades its own Google identity.
 					name: "a broker that still names a Kubernetes exchange audience",
 					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
 						settings := storeSettings(store, "agent-secrets-vm")
@@ -1178,8 +1153,6 @@ func TestTheMachineMintsOnlyForTheGoogleAudienceItFirstRead(t *testing.T) {
 		t.Fatalf("the kept audience = %q, %v; want agent-secrets-vm, the one the first use read", got, err)
 	}
 
-	// The broker now names someone else's service as the audience, and the machine's session
-	// lapsed, so the next use registers it again and reads the settings again.
 	broker.setSettings(storeSettings("gcp", "https://victim.example"))
 	broker.endEnrollment("machine-enrollment-1")
 	code, stdout, stderr := r.use()
@@ -1319,16 +1292,10 @@ func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 		{name: "helper session", setup: func(t *testing.T, r *chainRig) string {
 			sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			// fakeHelper answers one canned line to any op, so it does not speak op `version`:
-			// identity --source names its binary by the pid serving the socket (this test
-			// process), the older-helper line. TestIdentitySourceNamesTheHelpersVersion covers a
-			// helper that does report a version.
 			return "helper: " + sock + fmt.Sprintf(" (a helper from before this release; its binary is /proc/%d/exe)\n", os.Getpid())
 		}},
 		{name: "metadata", setup: func(t *testing.T, r *chainRig) string {
 			r.withMetadata()
-			// Found with no setting, so the audience is the broker's and AGENT_SECRETS_MACHINE_AUDIENCE
-			// is not named; the rig's metadata server is the one GCE_METADATA_HOST names.
 			return "machine: this machine's Google identity token for the Google exchange audience the broker names (GCE_METADATA_HOST names the metadata server)\n"
 		}},
 		{name: "machine cache", setup: func(t *testing.T, r *chainRig) string {
