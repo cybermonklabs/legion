@@ -807,7 +807,9 @@ func startFillUntilWaiting(t *testing.T, fill func(context.Context) (int64, erro
 	finished := make(chan struct{})
 	deadline := time.Now().Add(time.Minute)
 	if end, ok := t.Deadline(); ok {
-		deadline = min(deadline, end.Add(-time.Second))
+		if guard := end.Add(-time.Second); guard.Before(deadline) {
+			deadline = guard
+		}
 	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
