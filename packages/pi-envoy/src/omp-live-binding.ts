@@ -1,6 +1,6 @@
 // What one binding of the extension reports to the module's record of this Oh My Pi process's own
 // events (`OmpLiveRuns.bind`): the release binds the extension's factory once for each session it
-// runs, a subagent's included (`sdk.ts:2347-2377` at 18.18.6-sami.20261219-064046), and each
+// runs, a subagent's included (`sdk.ts:2350-2380` at 18.18.6-sami.20261221-233719), and each
 // binding hands its hooks to the record through a handle of its own.
 
 /** The session a move left with a cancel of every job it owns, and when the move's first hook

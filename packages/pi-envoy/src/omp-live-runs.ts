@@ -1,11 +1,11 @@
 // What this Oh My Pi process's own events say of the sessions it serves and of their subagents'
 // runs, kept once for the module: the release binds the extension's factory once for each session
-// it runs, a subagent's included (`sdk.ts:2347-2377` at 18.18.6-sami.20261219-064046, the release
+// it runs, a subagent's included (`sdk.ts:2350-2380` at 18.18.6-sami.20261221-233719, the release
 // `.omp-pin` names), and a subagent's hooks reach its own binding, never the session's. Each
 // binding reports its hooks through a handle of its own (`OmpLiveRuns.bind`), which owns the
 // servings it begins and lets go of them as the binding stops. A subagent's facts are kept with
 // the serving of the session it belongs to, so they go with that serving: the release names a
-// subagent only within the agent session that runs it (one output manager each, `sdk.ts:3199`,
+// subagent only within the agent session that runs it (one output manager each, `sdk.ts:3202`,
 // `task/output-manager.ts:43`, `:139-146`), so two root sessions of this process can each have a
 // subagent of one name.
 
@@ -17,7 +17,7 @@ import type {
   OmpLiveLeft,
   OmpLiveProgress,
 } from "./omp-live-binding";
-import { EndedServings, type OmpLiveWindow, ownsIn, ranIn, runWindows } from "./omp-live-ended";
+import { covers, EndedServings, type OmpLiveWindow, runWindows } from "./omp-live-ended";
 import { FRAME_ENDS, lifecycleFrame } from "./omp-live-frames";
 import type { OmpLiveSource } from "./omp-live-source";
 import { fields, text } from "./omp-tool-kinds";
@@ -47,6 +47,9 @@ interface Run {
   start?: number;
   end?: number;
   state?: AgentWorkEnd;
+  /** When its `agent_end` came, past the results of its last reply's calls, which may come after
+   *  that reply's stamp, its end (`runWindows`). */
+  settled?: number;
   first: boolean;
   source: "hook" | "frame";
   /** Whether its end frame came, whose end state is the release's own judgment of the run. */
@@ -375,7 +378,9 @@ export class OmpLiveRuns {
             open.end = Date.now();
             open.state = "incomplete";
             open.stopped = true;
-            this.#notify(own.serving.key, own.id);
+            this.#changedRun(own.serving, own.id);
+          } else {
+            this.#keepIfGone(own.serving, own.id);
           }
         }
         for (const [session, serving] of this.#sessions) {
@@ -455,7 +460,10 @@ export class OmpLiveRuns {
         const own = child === undefined ? undefined : serving.agents.get(child);
         if (own?.runs.some((run) => run.serving === serving.number) === true) return true;
         return (
-          at !== undefined && ids.some((id) => id !== child && this.#owns(session, serving, id, at))
+          at !== undefined &&
+          ids.some(
+            (id) => id !== child && covers(this.#windowsOf(session, serving, id, true), at, "owns")
+          )
         );
       },
       progress: (agent) => {
@@ -487,14 +495,7 @@ export class OmpLiveRuns {
         const current = [...this.#mains.values()].includes(session) ? serving : undefined;
         return {
           earlier: this.#kept.earlier(session),
-          ran: (id, at) => {
-            const facts = serving?.agents.get(id);
-            return (
-              ranIn(facts?.past, at) ||
-              ranIn(this.#windows(facts), at) ||
-              ranIn(this.#kept.windows(session, id), at)
-            );
-          },
+          ran: (id, at) => covers(this.#windowsOf(session, serving, id, false), at, "until"),
           start: current?.start ?? Number.POSITIVE_INFINITY,
         };
       },
@@ -515,45 +516,57 @@ export class OmpLiveRuns {
   /** Keeps what each subagent `serving` holds gave its last run (`EndedServings.keepLast`). */
   #keepEnds(serving: Serving): void {
     for (const [id, facts] of serving.agents) {
-      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts), facts.past);
+      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts));
     }
   }
 
   /** A fact of the subagent `id`'s run in `serving` changed: its session hears of it, and where
    *  that serving's facts went, a later take-up of the session in this process gives it. */
   #changedRun(serving: Serving, id: string): void {
-    const facts = serving.agents.get(id);
-    if (facts !== undefined && this.#sessions.get(serving.key) !== serving) {
-      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts), facts.past);
-    }
+    this.#keepIfGone(serving, id);
     this.#notify(serving.key, id);
   }
 
-  /** The windows this process ran the subagent of `facts` in, by the runs it keeps whole
-   *  (`runWindows`), those of the runs let go of being `Agent.past`: the last to its binding's
-   *  stop where a binding of this process ran it, its records written until then being this
-   *  process's own, though the work it owns ends with that run. None for one no run of which this
-   *  process saw start. */
+  /** Where `serving`'s facts went, keeps what the subagent `id`'s runs there give, when this
+   *  process ran it among them, for a later take-up of the session in this process. */
+  #keepIfGone(serving: Serving, id: string): void {
+    const facts = serving.agents.get(id);
+    if (facts !== undefined && this.#sessions.get(serving.key) !== serving) {
+      this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts));
+    }
+  }
+
+  /** The windows this process ran the subagent of `facts` in (`runWindows`), those of the runs let
+   *  go of first (`Agent.past`): the last to its binding's stop where a binding of this process ran
+   *  it, its records written until then being this process's own, though the work it owns ends
+   *  with that run. None for one no run of which this process saw start. */
   #windows(facts: Agent | undefined): OmpLiveWindow[] {
     if (facts === undefined) return [];
     const stopped =
       facts.bound === true ? (facts.stoppedAt ?? Number.POSITIVE_INFINITY) : undefined;
-    return runWindows(facts.runs, stopped);
+    const windows = runWindows(facts.runs, stopped);
+    return facts.past === undefined ? windows : [...facts.past, ...windows];
   }
 
-  /** Whether a run of the subagent `id` of `session` this process saw start owns the work begun at
-   *  `at` (`OmpLiveSource.owned`): one of its runs in `serving`, the current one, which holds every
-   *  run of a subagent's own subagent an earlier serving saw that goes on (`#begin`), and a later
-   *  run an earlier serving saw. The release reaps every job a subagent owns as the run its call
-   *  began ends, but cancels only the turn of a later run, whose work runs on
-   *  (`task/executor.ts:3553-3581`, `:5413-5425`). */
-  #owns(session: string, serving: Serving, id: string, at: number): boolean {
-    const facts = serving.agents.get(id);
-    return (
-      ownsIn(facts?.past, at) ||
-      ownsIn(this.#windows(facts), at) ||
-      this.#kept.laterOwns(session, id, at)
+  /** The windows this process ran the subagent `id` of `session` in: those of the runs its facts
+   *  in `serving` hold, which holds every run of a subagent's own subagent an earlier serving saw
+   *  that goes on (`#begin`), and those kept of the servings that went of every other run, since
+   *  the facts of a run that goes on are newer than what was kept of it as an earlier serving
+   *  went. For the work they own (`owning`), of the kept ones only a later run's count: the release
+   *  reaps every job a subagent owns as the run its call began ends, but cancels only the turn of
+   *  a later run, whose work runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
+  #windowsOf(
+    session: string,
+    serving: Serving | undefined,
+    id: string,
+    owning: boolean
+  ): OmpLiveWindow[] {
+    const held = this.#windows(serving?.agents.get(id));
+    const starts = new Set(held.map(({ from }) => from));
+    const kept = (this.#kept.windows(session, id) ?? []).filter(
+      ({ from, later }) => !starts.has(from) && (later || !owning)
     );
+    return [...held, ...kept];
   }
 
   /** The sessions and the subagents (`session:id`) the record holds facts of, and the sessions it
@@ -759,8 +772,10 @@ export class OmpLiveRuns {
     // A run's `agent_end` ended it, so a last reply whose calls ran first, a terminal `yield`'s
     // among them (`terminalYield`), completed it.
     const state = replyEnd(reply) ?? "completed";
+    const settled = Date.now();
     if (open !== undefined) {
       open.end = at;
+      open.settled = settled;
       open.state = state;
       if (yielded) open.parked = true;
     } else if (facts.runs.at(-1)?.serving !== serving.number) {
@@ -768,6 +783,7 @@ export class OmpLiveRuns {
         end: at,
         framedEnd: false,
         serving: serving.number,
+        settled,
         source: "hook",
         state,
         ...(yielded && { parked: true }),

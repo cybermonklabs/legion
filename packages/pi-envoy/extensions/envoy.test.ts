@@ -415,6 +415,7 @@ async function bootDirectSession(
     readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
+    readonly entryOf?: (id: string) => unknown;
     readonly appendEntry?: TestPi["appendEntry"];
     readonly dispatch?: (
       url: URL,
@@ -565,6 +566,7 @@ async function bootDirectSession(
           getLeafId: () => transcriptEntryId(options.branch?.at(-1)) ?? null,
         }),
         getEntries: () => [...prior, ...fixture.entries],
+        ...(options.entryOf !== undefined && { getEntry: options.entryOf }),
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
       },
@@ -20781,9 +20783,15 @@ describe("envoy OMP extension", () => {
         for (const entry of branch) writtenCardIdentity(entry);
       }
 
+      const file = new Map<string, unknown>();
+      const write = (entries: readonly Record<string, unknown>[]) => {
+        for (const entry of entries) file.set(String(entry.id), entry);
+      };
+      write(branch);
       const { context, fixture } = await bootDirectSession("reads-through-extension", {
         branch,
         entries: [...branch],
+        entryOf: (id) => file.get(id),
       });
       let pages = 0;
       const twoPages = async (earlier: string | null | undefined) => {
@@ -20827,6 +20835,7 @@ describe("envoy OMP extension", () => {
 
       const moved = [...branch.slice(0, -6), ...storedSession(2, reads, "n", session).slice(-4)];
       branch.splice(0, branch.length, ...moved);
+      write(branch);
       noteBodies(branch);
       await fixture.handlers.get("session_tree")?.(
         { newLeafId: (moved.at(-1) as { id: string }).id },
@@ -20836,6 +20845,11 @@ describe("envoy OMP extension", () => {
       await request();
 
       expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
+      const stamps = branch.flatMap((entry) =>
+        entry.customType === "entry_patch" ? [`${String(entry.id)} data`] : []
+      );
+      expect(stamps.length).toBeGreaterThan(0);
+      expect(stamps.map((key) => reads.get(key))).toEqual(stamps.map(() => 1));
       const jobCards = new Set(
         branch.flatMap((entry) =>
           entry.customType === "async-result" ? [`${String(entry.id)} details`] : []

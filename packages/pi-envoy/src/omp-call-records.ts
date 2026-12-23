@@ -4,7 +4,7 @@
 // of the branch indexed under each reply (`ReplyIndex`), read only for a reply a page draws.
 import { readOnce } from "@legion/pi-shared/read-once";
 import { fields, text } from "./omp-tool-kinds";
-import { callResult, isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
+import { isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
 
 export interface CallRecord {
   startedAt?: number;
@@ -72,8 +72,12 @@ export class ReplyIndex {
     }
   }
 
-  span(stamp: number): ReplySpan | undefined {
-    return this.#spans.get(stamp);
+  /** The span of the reply stamped `stamp`, which the index then lets go of: a reply's calls are
+   *  noted from it once. */
+  take(stamp: number): ReplySpan | undefined {
+    const span = this.#spans.get(stamp);
+    this.#spans.delete(stamp);
+    return span;
   }
 }
 
@@ -108,12 +112,15 @@ export class OmpCallRecords {
     call.intent ??= start.intent;
   }
 
+  /** A call's end from its result's id, stamp and error flag alone: the release keeps a result's
+   *  details behind an accessor that parses its stored record. */
   #noteResult(entry: Record<string, unknown>): void {
-    const result = callResult(entry.message);
-    if (result === undefined) return;
-    const call = this.#call(result.toolCallId);
-    if (result.at !== undefined) call.endedAt ??= result.at;
-    call.ended ??= result.isError ? "failed" : "completed";
+    const message = fields(entry.message);
+    const toolCallId = message?.role === "toolResult" ? text(message.toolCallId) : undefined;
+    if (message === undefined || toolCallId === undefined) return;
+    const call = this.#call(toolCallId);
+    if (isTime(message.timestamp)) call.endedAt ??= message.timestamp;
+    call.ended ??= message.isError === true ? "failed" : "completed";
   }
 
   /** The host's `tool_execution_start`, at `at`. */
@@ -137,11 +144,12 @@ export class OmpCallRecords {
   }
 
   /** A call's record, noting, for a call of the reply stamped `timestamp`, the start and result
-   *  entries the projection walk indexed under that reply alone (`replies`). */
+   *  entries the projection walk indexed under that reply alone (`replies`), at the first such
+   *  read of that reply's calls. */
   record(toolCallId: string, timestamp: unknown): CallRecord | undefined {
     const known = this.#calls.get(toolCallId);
     if (known?.startedAt !== undefined) return known;
-    const span = isTime(timestamp) ? this.replies.span(timestamp) : undefined;
+    const span = isTime(timestamp) ? this.replies.take(timestamp) : undefined;
     for (const raw of span?.starts ?? []) {
       const entry = fields(raw);
       if (entry !== undefined) this.#noteStart(entry);

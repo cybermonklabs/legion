@@ -116,6 +116,25 @@ export function storedSession(
   user(0);
   for (let step = 1; step <= steps; step++) {
     const call = `call_${prefix}${step}`;
+    const attempts: string[] = [];
+    if (step % 100 === 60) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        attempts.push(`${prefix}${entries.length}`);
+        put({
+          type: "message",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: words(30, step) }],
+            api: "anthropic-messages",
+            provider: "standin",
+            model: "standin-model",
+            stopReason: "error",
+            errorMessage: "429 Too Many Requests",
+            timestamp: time,
+          },
+        });
+      }
+    }
     put({
       type: "message",
       message: {
@@ -131,6 +150,30 @@ export function storedSession(
         timestamp: time,
       },
     });
+    // The retry saga stamps each attempt in the record it appends, and the file keeps each attempt
+    // as it was first written, so only this record says how the attempts ended.
+    if (attempts.length > 0) {
+      put({
+        type: "custom",
+        customType: "entry_patch",
+        data: {
+          patches: attempts.map((entryId, index) => ({
+            entryId,
+            message: {
+              retryRecovery: {
+                attempt: index + 1,
+                kind: "auto-retry",
+                note: "rate-limited; switched model; retried",
+                recovery: "model",
+                ...(index === attempts.length - 1
+                  ? { recoveredAt: new Date(time).toISOString(), status: "recovered" }
+                  : { status: "superseded" }),
+              },
+            },
+          })),
+        },
+      });
+    }
     put({
       type: "custom",
       customType: "tool_execution_start",

@@ -852,42 +852,79 @@ export interface RetriedReplyEvent {
 }
 
 /** Whether `raw` is the record a retry saga writes as it stamps the attempts it settled
- *  (`retriedReplyEvents`), read from its type alone. */
+ *  (`retryStamps`), read from its type alone. */
 export function stampsReplies(raw: unknown): boolean {
   const entry = fields(raw);
   return entry?.type === "custom" && entry.customType === ENTRY_PATCH;
 }
 
+/** An entry a retry saga stamped, and the stamp it set on the entry's message. */
+interface RetryStamp {
+  readonly entryId: string;
+  readonly retryRecovery: unknown;
+}
+
+/** A stamp record's stamps, read once per process: the release keeps the record's data in its
+ *  store, so each read parses the stored record, and every walk of the whole branch reads them. */
+const retryStampsOnce = readOnce((value: object): readonly RetryStamp[] | undefined => {
+  const patches = fields(fields(value)?.data)?.patches;
+  if (!Array.isArray(patches)) return undefined;
+  return patches.flatMap((item) => {
+    const patch = fields(item);
+    const retryRecovery = fields(patch?.message)?.retryRecovery;
+    const entryId = text(patch?.entryId);
+    return retryRecovery === undefined || entryId === undefined ? [] : [{ entryId, retryRecovery }];
+  });
+});
+
 /**
- * Each failed reply a retry saga settled at `entry`, where `entry` is the record the saga writes as
- * it stamps each attempt it retried, recovered or superseded (`#markPendingRetryErrors` and
+ * The stamps a retry saga set at `raw`, where `raw` is the record the saga writes as it stamps
+ * each attempt it retried, recovered or superseded (`#markPendingRetryErrors` and
  * `#writeRecoveryStamps`, `session/turn-recovery.ts:1839-1898`, `:1955-1960`; `patchEntries`,
- * `session/session-manager.ts:10921-10990`, at the pinned tag). The live view revises each notice by
- * it (`AgentStreamPublisher.reviseEvent`), as the terminal draws each attempt again when the saga
- * ends (`event-controller.ts:3168-3179`). This record, not the saga's `auto_retry_end`, is the
- * signal: `patchEntries` appends it as it sets the stamp, before the saga emits that event
- * (`turn-recovery.ts:1697-1708`), and it is the one a later read of the session finds too. A replay
- * reads the stamp on the reply's own entry, where the release sets it.
+ * `session/session-manager.ts:10921-10990`, at the pinned tag).
+ */
+function retryStamps(raw: unknown): readonly RetryStamp[] {
+  const entry = fields(raw);
+  return entry !== undefined && stampsReplies(entry) ? (retryStampsOnce(entry) ?? []) : [];
+}
+
+/** The notice of `reply`'s failure under the stamp `retryRecovery`, read from the fields that
+ *  name the reply's row and say how it ended (`failedReplyEvent`) alone: an older reply keeps its
+ *  words and details behind accessors that parse its stored record. */
+function retriedReplyEvent(reply: unknown, retryRecovery: unknown): AgentStreamEvent | undefined {
+  const message = fields(reply);
+  if (message === undefined) return undefined;
+  const { errorDisplayMessage, errorId, errorMessage, role, stopReason, streamId, timestamp } =
+    message;
+  return failedReplyEvent({
+    errorDisplayMessage,
+    errorId,
+    errorMessage,
+    retryRecovery,
+    role,
+    stopReason,
+    streamId,
+    timestamp,
+  });
+}
+
+/**
+ * Each failed reply a retry saga settled at `raw` (`retryStamps`). The live view revises each
+ * notice by it (`AgentStreamPublisher.reviseEvent`), as the terminal draws each attempt again when
+ * the saga ends (`event-controller.ts:3168-3179`). This record, not the saga's `auto_retry_end`,
+ * is the signal: `patchEntries` appends it as it sets the stamp, before the saga emits that event
+ * (`turn-recovery.ts:1697-1708`), and it is the one a later read of the session finds too. A
+ * replay reads the stamp on the reply's own entry, where the release sets it.
  */
 export function retriedReplyEvents(
   raw: unknown,
   entryOf: (id: string) => unknown
 ): RetriedReplyEvent[] {
-  const patches = stampsReplies(raw) ? fields(fields(raw)?.data)?.patches : undefined;
-  if (!Array.isArray(patches)) return [];
-  return patches.flatMap((item) => {
-    const patch = fields(item);
-    const retryRecovery = fields(patch?.message)?.retryRecovery;
-    const entryId = text(patch?.entryId);
-    const target =
-      retryRecovery === undefined || entryId === undefined
-        ? undefined
-        : readEntry(entryOf, entryId);
-    const message = target?.type === "message" ? fields(target.message) : undefined;
+  return retryStamps(raw).flatMap(({ entryId, retryRecovery }) => {
+    const target = readEntry(entryOf, entryId);
+    const message = target?.type === "message" ? target.message : undefined;
     const id = failedReplyEventId(message);
-    return message === undefined || id === undefined
-      ? []
-      : [{ event: failedReplyEvent({ ...message, retryRecovery }), id }];
+    return id === undefined ? [] : [{ event: retriedReplyEvent(message, retryRecovery), id }];
   });
 }
 
@@ -963,9 +1000,9 @@ export interface TranscriptProjection {
 }
 
 /** Each failed reply is followed by the notice of its failure (`failedReplyEvent`), in the words
- *  the newest retry stamp of the reply gives where `entryOf` is given: a transcript read from the
- *  storage, as a subagent's own page reads it, holds that stamp only in its record. `replies`
- *  indexes each reply's call entries as the walk passes them. */
+ *  the newest retry stamp of the reply gives: a transcript read from the storage, as a subagent's
+ *  own page reads it, holds that stamp only in its record. `replies` indexes each reply's call
+ *  entries as the walk passes them. */
 export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
@@ -985,10 +1022,10 @@ export function* transcriptMessageStream(
     break;
   }
   const ordered = runtimeTranscriptOrder(live, 0, true)?.entries ?? live;
-  const retried = new Map<string, AgentStreamEvent | undefined>();
-  if (entryOf !== undefined) {
-    for (const entry of ordered) {
-      for (const { event, id } of retriedReplyEvents(entry, entryOf)) retried.set(id, event);
+  const stamped = new Map<string, unknown>();
+  for (const entry of ordered) {
+    for (const { entryId, retryRecovery } of retryStamps(entry)) {
+      stamped.set(entryId, retryRecovery);
     }
   }
   let wholeBranch = false;
@@ -998,9 +1035,11 @@ export function* transcriptMessageStream(
     const message = transcriptMessage(entry, legionOriginOf?.(entry), entryOf);
     if (message === undefined) continue;
     yield message;
-    const id = retried.size === 0 ? undefined : failedReplyEventId(message);
+    const id = stamped.size === 0 ? undefined : text(fields(entry)?.id);
     const ending =
-      id !== undefined && retried.has(id) ? retried.get(id) : failedReplyEvent(message);
+      id !== undefined && stamped.has(id)
+        ? retriedReplyEvent(message, stamped.get(id))
+        : failedReplyEvent(message);
     if (ending !== undefined) yield ending;
   }
   return { hasDispatchFirst, placedByWholeBranch: wholeBranch };

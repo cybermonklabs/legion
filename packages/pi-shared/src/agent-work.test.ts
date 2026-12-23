@@ -1672,6 +1672,34 @@ describe("the state of a session's work, from its lifecycle events", () => {
     ]);
   });
 
+  test("a resume dated after the end a take-up gave a child and before the exit a later read moved that end to went to the run that exit ended, the exit read along the records or apart from them", () => {
+    const reads = (exit: (work: AgentWork<Facts>) => void): unknown[] => {
+      const work = new AgentWork<Facts>({
+        ...NO_TURN,
+        served: () => ({ earlier: [], start: 100 }),
+      });
+      work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+      work.recorded(10);
+      work.takeUp([], 100, () => false);
+      const taken = work.state("kid")?.endedAt;
+      exit(work);
+      const resumed = work.resumed("kid", "R", 20);
+      const own = { status: "completed" } as const;
+      return [taken, resumed, work.state("kid"), work.result("K", own), work.result("R", own)];
+    };
+    const read = [
+      10,
+      false,
+      { endedAt: 30, startedAt: 1, state: "incomplete" },
+      { endedAt: 30, status: "incomplete" },
+      { status: "completed" },
+    ];
+    expect([
+      reads((work) => work.processExited(30)),
+      reads((work) => work.lateExit(30, () => false)),
+    ]).toEqual([read, read]);
+  });
+
   test("an exit read off the order of the records asks whether the serving process owns a child's work by when that work started, so the work a run it saw began runs on and the work of another run ends", () => {
     const work = new AgentWork<Facts>({ ...NO_TURN, served: () => ({ earlier: [], start: 100 }) });
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });

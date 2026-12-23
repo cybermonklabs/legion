@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { AgentStreamPublisher, failedReplyEvent } from "@legion/pi-shared/agent-stream";
+import { ReplyIndex } from "./omp-call-records";
 import {
   nativeUserTurn,
   retriedReplyEvents,
@@ -385,6 +386,15 @@ function retryStamp(entryId: string, retryRecovery: Record<string, unknown>) {
   };
 }
 
+const RECOVERED = {
+  attempt: 1,
+  kind: "auto-retry",
+  note: "rate-limited; switched model; retried",
+  recovery: "model",
+  recoveredAt: "1970-01-01T00:00:00.400Z",
+  status: "recovered",
+};
+
 // A retry saga stamps each failed attempt it settled, in the entry's message and in an entry_patch
 // record after it (`#markPendingRetryErrors`, `session/turn-recovery.ts:1839-1898`), and the terminal
 // then draws a recovered attempt as its note and a superseded one as nothing
@@ -441,6 +451,43 @@ for (const status of ["recovered", "superseded"] as const) {
   });
 }
 
+test("a retry stamp's patches are read once for the live view and every walk, and of the attempt it stamps only how that attempt ended", () => {
+  let patchReads = 0;
+  let contentReads = 0;
+  const attempt = messageEntry("f1", "u1", failed("429 Too Many Requests"));
+  Object.defineProperty(attempt.message, "content", {
+    enumerable: true,
+    get() {
+      contentReads += 1;
+      return [];
+    },
+  });
+  const { data, ...record } = retryStamp("f1", RECOVERED);
+  const stamp = Object.defineProperty(record, "data", {
+    enumerable: true,
+    get() {
+      patchReads += 1;
+      return data;
+    },
+  });
+  const branch = [messageEntry("u1", null, PROMPT), attempt, messageEntry("a2", "f1", DONE), stamp];
+  const entryOf = entries(...branch);
+  const notice = {
+    content: "rate-limited; switched model; retried",
+    id: "omp:failed:a200",
+    origin: "Oh My Pi",
+    role: "event" as const,
+    timestamp: 200,
+  };
+
+  const live = retriedReplyEvents(stamp, entryOf);
+  const walks = [0, 1].map(() => transcriptMessages(branch, branch, undefined, entryOf).messages);
+  expect(patchReads).toBe(1);
+  expect(contentReads).toBe(0);
+  expect(live).toEqual([{ event: notice, id: notice.id }]);
+  for (const messages of walks) expect(messages[2]).toEqual(notice);
+});
+
 // The frames Dispatch's agent view draws for a reply that failed after its words and a call, and for
 // one a person interrupted: no run writes the file, so a change to what the host publishes changes
 // it by hand, where its review reads each frame that moved.
@@ -493,11 +540,12 @@ test("publishes the committed frames of a failed and an interrupted reply", () =
 
 test("a branch projected a message at a time reads an entry's message only once its reader reaches it, and gives what the one-call projection gives", () => {
   let reads = 0;
-  const branch = Array.from({ length: 50 }, (_, index) => {
+  const replies = Array.from({ length: 50 }, (_, index) => {
     const message = {
       content: [{ text: `Reply ${index}.`, type: "text" }],
       role: "assistant",
       timestamp: 100 + index,
+      ...(index === 20 && { errorMessage: "429 Too Many Requests", stopReason: "error" }),
     };
     return Object.defineProperty(
       { id: `e${index}`, parentId: index === 0 ? null : `e${index - 1}`, type: "message" },
@@ -511,7 +559,12 @@ test("a branch projected a message at a time reads an entry's message only once 
       }
     );
   });
-  const stream = transcriptMessageStream(branch, branch);
+  const branch = [
+    ...replies,
+    { ...retryStamp("e20", RECOVERED), parentId: "e49", timestamp: "1970-01-01T00:00:00.200Z" },
+  ];
+  const entryOf = entries(...branch);
+  const stream = transcriptMessageStream(branch, branch, undefined, entryOf, new ReplyIndex());
   const shown: unknown[] = [];
   let step = stream.next();
   const readsForTheFirst = reads;
@@ -519,7 +572,16 @@ test("a branch projected a message at a time reads an entry's message only once 
     shown.push(step.value);
     step = stream.next();
   }
-  expect(readsForTheFirst * branch.length).toBe(reads);
+  expect(readsForTheFirst * replies.length).toBe(reads);
   expect(step.value).toEqual({ hasDispatchFirst: false, placedByWholeBranch: false });
-  expect(shown).toEqual(transcriptMessages(branch, branch).messages);
+  expect(shown[21]).toEqual({
+    content: "rate-limited; switched model; retried",
+    id: "omp:failed:a120",
+    origin: "Oh My Pi",
+    role: "event",
+    timestamp: 120,
+  });
+  expect(shown).toEqual(
+    transcriptMessages(branch, branch, undefined, entryOf, new ReplyIndex()).messages
+  );
 });

@@ -17,14 +17,14 @@ export interface OmpLiveWindow {
   readonly later: boolean;
 }
 
-/** Whether `at` lies in one of `windows`, as a record this process wrote then does. */
-export function ranIn(windows: readonly OmpLiveWindow[] | undefined, at: number): boolean {
-  return windows?.some(({ from, until }) => from <= at && at <= until) === true;
-}
-
-/** Whether one of `windows` owns the work begun at `at`. */
-export function ownsIn(windows: readonly OmpLiveWindow[] | undefined, at: number): boolean {
-  return windows?.some(({ from, owns }) => from <= at && at <= owns) === true;
+/** Whether one of `windows` holds `at`: up to its `until` for a record this process wrote then,
+ *  up to its `owns` for the work begun then. */
+export function covers(
+  windows: readonly OmpLiveWindow[],
+  at: number,
+  to: "until" | "owns"
+): boolean {
+  return windows.some((window) => window.from <= at && at <= window[to]);
 }
 
 /** The windows this process ran a subagent in, by its runs, oldest first, that this process saw
@@ -32,27 +32,30 @@ export function ownsIn(windows: readonly OmpLiveWindow[] | undefined, at: number
  *  where its end was not heard; the last one to `lastUntil` where that is given, the stop of the
  *  binding that ran it, the release writing its records, its dispose's exit among them, until
  *  then, else to its end, its end frame for one no binding of this process ran, which the release
- *  sends once it disposed the session. The last one owns the work begun in it only to its end
- *  where that run ended, as only its binding goes on past that end, but for a run the release
- *  parked at a terminal `yield` and goes on from, which no end frame finalized. A run whose start
- *  this process did not hear gives none. */
+ *  sends once it disposed the session. Each owns the work begun in it to its window's end, but
+ *  one that ended, unless it is the last and the release parked it at a terminal `yield` that no
+ *  end frame finalized and goes on from it, only to its end, or to when it settled (`settled`)
+ *  where that came later: only its binding goes on past its end, and the release can end a run
+ *  past the calls of its last reply, whose time its end keeps, which begin their work after that
+ *  reply. A run whose start this process did not hear gives none. */
 export function runWindows(
   runs: readonly {
     readonly start?: number;
     readonly end?: number;
+    readonly settled?: number;
     readonly first: boolean;
     readonly parked?: boolean;
     readonly framedEnd?: boolean;
   }[],
   lastUntil?: number
 ): OmpLiveWindow[] {
-  return runs.flatMap(({ end, first, framedEnd, parked, start }, place) => {
+  return runs.flatMap(({ end, first, framedEnd, parked, settled, start }, place) => {
     if (start === undefined) return [];
     const last = place === runs.length - 1;
     const until =
       (last ? (lastUntil ?? end) : (end ?? runs[place + 1]?.start)) ?? Number.POSITIVE_INFINITY;
     const goesOn = end === undefined || (parked === true && framedEnd !== true);
-    const owns = last && !goesOn ? end : until;
+    const owns = (last && goesOn) || end === undefined ? until : Math.max(end, settled ?? end);
     return [{ from: start, later: !first, owns, until }];
   });
 }
@@ -217,9 +220,8 @@ export class EndedServings {
   }
 
   /** Keeps what `runs`, the subagent `id`'s runs in a serving of `session`, give its last run,
-   *  but an end its binding's stop gave, since that says nothing of how the run went, and when
-   *  this process ran it: `windows` (`runWindows`), after `past`, the windows of the runs it let
-   *  go of. */
+   *  but an end its binding's stop gave, since that says nothing of how the run went, and
+   *  `windows`, when this process ran it, those of the runs it let go of among them. */
   keepLast(
     session: string,
     id: string,
@@ -230,8 +232,7 @@ export class EndedServings {
       readonly stopped?: boolean;
       readonly first: boolean;
     }[],
-    windows: readonly OmpLiveWindow[],
-    past: readonly OmpLiveWindow[] = []
+    windows: readonly OmpLiveWindow[]
   ): void {
     const last = runs.at(-1);
     this.keep(session, id, {
@@ -239,20 +240,8 @@ export class EndedServings {
         last.state !== undefined &&
         last.stopped !== true && { end: { at: last.end, state: last.state } }),
       ...(last?.first === false && last.start !== undefined && { start: last.start }),
-      windows: past.length === 0 ? windows : [...past, ...windows],
+      windows,
     });
-  }
-
-  /** Whether a later run of the subagent `id` of `session` kept here owns the work begun at `at`
-   *  (`OmpLiveWindow.owns`): the release cancels only the turn of a later run, whose work runs on,
-   *  but reaps every job a subagent owns as the run its call began ends
-   *  (`task/executor.ts:3553-3581`, `:5413-5425`). */
-  laterOwns(session: string, id: string, at: number): boolean {
-    return (
-      this.windows(session, id)?.some(
-        ({ from, later, owns }) => later && from <= at && at <= owns
-      ) === true
-    );
   }
 
   /** The windows this process ran the subagent `id` of `session` in, as what was kept of it gives

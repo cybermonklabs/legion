@@ -11,6 +11,7 @@ import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_REPLAY_TIMEOUT_MS,
+  AGENT_STREAM_REPLAY_WAIT_MS,
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
@@ -5800,7 +5801,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(rows);
   });
 
-  test("a replay right after a move along the session's tree, whose child's own session the storage never answers, is answered within the bound with the child and none of the children that session names", async () => {
+  test("a replay right after a move along the session's tree, whose child's own session the storage never answers, is answered at the bound past its arrival, while the viewer still waits, with the child and none of the children that session names", async () => {
     const storage = new RowSessionStorage();
     const host = await omp("tree-unread", "ses_lc_tree_unread", { storage });
     let seen: unknown;
@@ -5815,9 +5816,11 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     } finally {
       await stop(host);
     }
-    // The answer goes out at the bound past the request's arrival, a quarter of the viewer's wait
-    // before that wait ends, so it comes while the viewer still waits for it.
+    // The answer goes out at the bound past the request's arrival, which comes after the row asked,
+    // a quarter of the viewer's wait before that wait ends, so it comes while the viewer still
+    // waits for it.
     expect(seen).toEqual(["G"]);
+    expect(took).toBeGreaterThanOrEqual(AGENT_STREAM_REPLAY_WAIT_MS);
     expect(took).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS);
   });
 
