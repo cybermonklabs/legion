@@ -314,9 +314,14 @@ def check(graph, scratch):
             row = head.get(label)
             if row is None:
                 if budget.exceptional():
+                    deadline_fix = (
+                        " Set the deadline to at most 60 s."
+                        if budget.deadline is not None and budget.deadline > 60
+                        else ""
+                    )
                     problems.append(
                         f'{label}: unlisted test budget ({shown}): set size = "small" '
-                        'and use timeout "short" (60 s maximum). See CONTRIBUTING.md.'
+                        f'and use timeout "short" (60 s maximum).{deadline_fix} See CONTRIBUTING.md.'
                     )
                 if shards > 1:
                     problems.append(

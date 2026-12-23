@@ -158,7 +158,7 @@ class SizeRatchetTest(unittest.TestCase):
             (
                 "deadline",
                 rule(MOVED, size="small", deadline=61),
-                "unlisted test budget (small, short, 61)",
+                "Set the deadline to at most 60 s.",
             ),
             ("shards", rule(MOVED, size="small", shards=2), "unlisted shard_count 2"),
         ):

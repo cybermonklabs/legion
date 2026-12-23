@@ -220,6 +220,9 @@ set_attr() { printf '{"name":"%s",%s,"explicitlySpecified":true}' "$1" "$2"; }
 graph_rule() {
   local name=$1 class=$2 inputs=$3 outputs=$4
   shift 4
+  if [[ $class == *_test && $* != *'"name":"size"'* ]]; then
+    set -- "$@" '{"name":"size","stringValue":"small","explicitlySpecified":false}'
+  fi
   local IFS=,
   printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"%s","attribute":[%s],"ruleInput":%s,"ruleOutput":%s}}\n' \
     "$name" "$class" "$*" "$inputs" "$outputs"
@@ -286,35 +289,36 @@ inner() {
 # every lock input but those the `<label> <target>` lines of missing name for it. Its output is in
 # $work/<name>.out and its status in $work/<name>.status.
 run() {
-  local name=$1 checkout=${2:-$tree} status=0 dir=$work/$1 target small
-  small=$(set_attr size '"stringValue":"small"')
+  local name=$1 checkout=${2:-$tree} status=0 dir=$work/$1 target fixture
   [ -e "$dir/held" ] || echo '//pkg:a.test.sh' > "$dir/held"
   [ -e "$dir/bun" ] || echo '//pkg:a_bun_test' > "$dir/bun"
   touch "$dir/missing"
   {
     cat "$dir/rules.jsonl"
-    [ ! -s "$dir/held" ] || rule //pkg:held_test sh_test "$small" "$(set_attr data "\"stringListValue\":$(json_list < "$dir/held")")"
+    [ ! -s "$dir/held" ] || rule //pkg:held_test sh_test "$(set_attr data "\"stringListValue\":$(json_list < "$dir/held")")"
     while read -r target; do
       graph_rule "$target" sh_test \
         "$(printf '%s\n' "${LOCK_INPUTS[@]}" | while read -r label; do grep -qxF "$label $target" "$dir/missing" || echo "$label"; done | json_list)" \
-        '[]' "$BUN_TAGS" "$small"
+        '[]' "$BUN_TAGS"
     done < "$dir/bun"
   } > "$dir/answer.jsonl"
-  if [ -f "$dir/exceptions" ]; then
-    cp "$dir/exceptions" "$checkout/bazel/test-size-exceptions.tsv"
-  else
-    # File, lock and wrapper fixtures need a matching head list.
-    PYTHONPATH="$script_dir" python3 -B - "$dir/answer.jsonl" > "$checkout/bazel/test-size-exceptions.tsv" <<'PY'
-import sys
-
-from bazel_patterns import RuleGraph
-from size_ratchet import graph_budgets
-
-for label, budget in graph_budgets(RuleGraph.load(sys.argv[1]), []).items():
-    if budget.exceptional():
-        print(label, *budget.fields(), sep="\t")
-PY
-  fi
+  fixture=$(< "$dir/rules.jsonl")
+  {
+    # Oversized wrapper fixtures use literal rows. Other fixture tests are small,
+    # except the unlisted medium control.
+    if [[ $fixture == *'"name":"//pkg:x_test","ruleClass":'* ]]; then
+      case $name in
+        left_size)    printf '//pkg:x_test\tmedium\teternal\t900\n' ;;
+        left_timeout) printf '//pkg:x_test\tlarge\tlong\t900\n' ;;
+        *)            printf '//pkg:x_test\tlarge\teternal\t900\n' ;;
+      esac
+    fi
+    case $name in
+      manual|manual_alone|unheld|inner_held) printf '//pkg:x_test_inner\tlarge\tlong\t-\n' ;;
+      two_wrappers) printf '//pkg:y_test\tlarge\teternal\t900\n' ;;
+      timed_bun_owner|timed_bun_public) printf '//pkg:svc_bun_test\tsmall\tshort\t300\n' ;;
+    esac
+  } > "$checkout/bazel/test-size-exceptions.tsv"
   STUB_DIR=$dir BAZEL=$work/bazel "$checkout/bazel/test-inventory.sh" ${INVENTORY_ARGS[@]+"${INVENTORY_ARGS[@]}"} \
     > "$work/$name.out" 2>&1 || status=$?
   echo "$status" > "$work/$name.status"
@@ -795,8 +799,8 @@ check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
 
 echo "test size ratchet through the inventory command"
 pair > "$(case_dir ratchet_shell)/rules.jsonl"
-rule //pkg:new_medium sh_test "$(set_attr tags '"stringListValue":["manual"]')" >> "$work/ratchet_shell/rules.jsonl"
-printf '//pkg:x_test\tlarge\teternal\t900\n' > "$work/ratchet_shell/exceptions"
+rule //pkg:new_medium sh_test '{"name":"size","stringValue":"medium","explicitlySpecified":false}' \
+  "$(set_attr tags '"stringListValue":["manual"]')" >> "$work/ratchet_shell/rules.jsonl"
 run ratchet_shell
 check "the unlisted medium test fails" "$(is "$(cat "$work/ratchet_shell.status")" 1)"
 check "the shell exposes the ratchet diagnostic" \
