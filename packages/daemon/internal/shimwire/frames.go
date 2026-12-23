@@ -30,22 +30,20 @@ import (
 
 // The frame type names, verbatim from the shipped protocol.
 const (
-	TypeHello                  = "hello"
-	TypeHelloAck               = "hello_ack"
-	TypeNegotiateProtocol      = "negotiate_protocol"
-	TypePrompt                 = "prompt"
-	TypeResponse               = "response"
-	TypeGetState               = "get_state"
-	TypeHandoff                = "handoff"
-	TypeAgentStart             = "agent_start"
-	TypeAgentEnd               = "agent_end"
-	TypeToolExecutionStart     = "tool_execution_start"
-	TypeToolExecutionEnd       = "tool_execution_end"
-	TypePromptResult           = "prompt_result"
-	TypeShutdown               = "shutdown"
-	TypeAdoptWorkingCopy       = "adopt-working-copy"
-	TypeAdoptWorkingCopyResult = "adopt-working-copy-result"
-	TypeRPCChunk               = "rpc_chunk"
+	TypeHello              = "hello"
+	TypeHelloAck           = "hello_ack"
+	TypeNegotiateProtocol  = "negotiate_protocol"
+	TypePrompt             = "prompt"
+	TypeResponse           = "response"
+	TypeGetState           = "get_state"
+	TypeHandoff            = "handoff"
+	TypeAgentStart         = "agent_start"
+	TypeAgentEnd           = "agent_end"
+	TypeToolExecutionStart = "tool_execution_start"
+	TypeToolExecutionEnd   = "tool_execution_end"
+	TypePromptResult       = "prompt_result"
+	TypeShutdown           = "shutdown"
+	TypeRPCChunk           = "rpc_chunk"
 	// hello2 is the hello every shim sends since DaemonAPIVersion 8: the boot token and, under a
 	// runtime that enrolls pods with the secrets broker, the pod's key thumbprint and
 	// projected token. A daemon that predates it decodes it as Raw and refuses "malformed hello";
@@ -66,16 +64,17 @@ const (
 	// into the pod that replaced it. This daemon saves and restores no work: it decodes the frame
 	// only so that such a launcher's connection stays open, and drops it (LauncherRestored).
 	TypeLauncherRestored = "launcher_restored"
+	// The project release's read of the unpushed work of the workspace every role of an issue
+	// shares: the daemon asking one role's shim how many commits of the issue's work no remote
+	// branch or tag holds, and whether its working copy holds a change. The answer carries the
+	// count and the flag, never a commit.
+	TypeReadUnpushed       = "read-unpushed"
+	TypeReadUnpushedResult = "read-unpushed-result"
 	// The workspace read: the daemon asking one role's shim whether the workspace every role of
 	// its issue shares holds work that no branch or tag on origin holds, and the shim's answer.
 	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
-	// The start of a next change's working copy: the daemon asking a role's shim to start its
-	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
-	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
-	TypeStartAtBranch       = "start-at-branch"
-	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
 	// that process's role why it is gone (INFRA-3557). The settings the guard runs by travel the
 	// other way, on the launcher_hello_ack (LauncherMemoryGuard).
@@ -1010,27 +1009,6 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
-// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path: the shim derives the working copy's directory from
-// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
-// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has.
-type AdoptWorkingCopy struct {
-	ID        string `json:"id"`
-	JJUser    string `json:"jjUser"`
-	JJEmail   string `json:"jjEmail"`
-	TimeoutMs int    `json:"timeoutMs"`
-	Branch    string `json:"branch,omitempty"`
-}
-
-// AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
-type AdoptWorkingCopyResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-}
-
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
 // on origin holds: a read, which moves no bytes of the work and writes only jj's snapshot of the
 // working copy. The daemon names the issue whose workspace it asks about, the budget and the final
@@ -1089,42 +1067,6 @@ type WorkspaceWorkResult struct {
 	SideHeads bool     `json:"sideHeads,omitempty"`
 }
 
-// StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
-// the issue's branch, for the issue's next change. Base is the branch the merge the next change
-// starts from went into (the newest merge of the run in the issue's own repository), and MergedHead
-// is the final head of that merge's pull request, not the merge or squash commit GitHub writes on
-// the base; it is required, the commit the start subtracts, without which the start cannot tell
-// that pull request's commits from work only the workspace holds (Validate,
-// workspace.StartAtBranch).
-// The daemon names the two branches, the merged head and the budget, never a command or a path: the
-// shim works in the one workspace its environment names, with the jj and the git credential its
-// role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
-// own branch (internal/shim's startsAtBranch): a task's branch has a working copy of its own, which
-// the adoption makes, and a branch of another issue is no branch of this shim's.
-type StartAtBranch struct {
-	ID         string `json:"id"`
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
-	TimeoutMs  int    `json:"timeoutMs"`
-}
-
-// StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
-// bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
-// working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
-// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
-// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
-// new local bookmark tracked at origin's commit.
-type StartAtBranchResult struct {
-	ID         string `json:"id"`
-	OK         bool   `json:"ok"`
-	Error      string `json:"error,omitempty"`
-	Moved      bool   `json:"moved"`
-	From       string `json:"from,omitempty"`
-	At         string `json:"at,omitempty"`
-	BehindBase bool   `json:"behindBase"`
-}
-
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
 // released pod's saved work into the pod that replaced it, and again on each later connection
 // until one carries it. Earlier daemons saved a released pod's unpushed work and sent it to the
@@ -1140,6 +1082,47 @@ type LauncherRestored struct {
 	Release int64  `json:"release,omitempty"`
 	OK      bool   `json:"ok"`
 	Error   string `json:"error,omitempty"`
+}
+
+// MaxReadUnpushedSessions bounds the frame and the work of evaluating the generated revset.
+// The shim puts the revset in a private file for Jujutsu, with one attribution term per name.
+// The bound leaves room for six roles to have 42 sessions each, counting a session's id and file
+// id once when they coincide.
+// The daemon reads no workspace whose issue's claims hold more, and asks the pod's roles
+// instead (internal/daemon's projectReleaser.unpushedRead): a list cut to the bound could
+// leave a commit of the issue uncounted.
+const MaxReadUnpushedSessions = 256
+
+// ReadUnpushed asks the shim whether the workspace it runs in holds the issue's unpushed work, for
+// a project release that is about to delete the pod with its disk. The daemon names the issue,
+// whether the record holds the issue's pull request merged (Merged), the session names the issue's
+// claims hold (Sessions: claim_sessions' `session` and `file-id` names that meet
+// claim.SessionIDRule), and the budget, never a command or a path: the shim reads the workspace
+// with the jj it already works in, and sends no commit and runs no git. Until the merge the shim
+// counts a commit whose `Omp-Session` trailer names one of Sessions, or whose `Dispatch` trailer
+// names Issue, as the issue's own (internal/shim's unpushedRevset). A frame with no `merged` member
+// reads as a pull request that has not merged, which counts more commits, never fewer.
+// MergedHeads carries stored final heads to exclude with their ancestors, as WorkspaceWork does.
+type ReadUnpushed struct {
+	ID          string   `json:"id"`
+	Issue       string   `json:"issue"`
+	Merged      bool     `json:"merged"`
+	Sessions    []string `json:"sessions,omitempty"`
+	MergedHeads []string `json:"mergedHeads,omitempty"`
+	TimeoutMs   int      `json:"timeoutMs"`
+}
+
+// ReadUnpushedResult answers ReadUnpushed with two facts and nothing of the work itself: Commits
+// is how many commits of the issue's unpushed work the workspace holds (internal/shim's
+// unpushedRevset), and WorkingCopyChanged is whether the shim's own working copy holds a change.
+// A refusal carries its reason and claims neither, so a shim that could not read the workspace
+// never answers that nothing is unpushed.
+type ReadUnpushedResult struct {
+	ID                 string `json:"id"`
+	OK                 bool   `json:"ok"`
+	Commits            int    `json:"commits"`
+	WorkingCopyChanged bool   `json:"workingCopyChanged"`
+	Error              string `json:"error,omitempty"`
 }
 
 // LauncherLeakCheck is one slice of the shared public leak check on its way to a pod's launcher:
@@ -1206,8 +1189,6 @@ func (ToolExecutionStart) FrameType() string           { return TypeToolExecutio
 func (ToolExecutionEnd) FrameType() string             { return TypeToolExecutionEnd }
 func (PromptResult) FrameType() string                 { return TypePromptResult }
 func (Shutdown) FrameType() string                     { return TypeShutdown }
-func (AdoptWorkingCopy) FrameType() string             { return TypeAdoptWorkingCopy }
-func (AdoptWorkingCopyResult) FrameType() string       { return TypeAdoptWorkingCopyResult }
 func (RPCChunk) FrameType() string                     { return TypeRPCChunk }
 func (r Raw) FrameType() string                        { return r.Type }
 func (Hello2) FrameType() string                       { return TypeHello2 }
@@ -1224,9 +1205,9 @@ func (LauncherStop) FrameType() string                 { return TypeLauncherStop
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
-func (StartAtBranch) FrameType() string                { return TypeStartAtBranch }
-func (StartAtBranchResult) FrameType() string          { return TypeStartAtBranchResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
+func (ReadUnpushed) FrameType() string                 { return TypeReadUnpushed }
+func (ReadUnpushedResult) FrameType() string           { return TypeReadUnpushedResult }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
@@ -1291,16 +1272,6 @@ func (f PromptResult) MarshalJSON() ([]byte, error) {
 }
 
 func (Shutdown) MarshalJSON() ([]byte, error) { return marshalFrame(TypeShutdown, struct{}{}) }
-
-func (f AdoptWorkingCopy) MarshalJSON() ([]byte, error) {
-	type plain AdoptWorkingCopy
-	return marshalFrame(TypeAdoptWorkingCopy, plain(f))
-}
-
-func (f AdoptWorkingCopyResult) MarshalJSON() ([]byte, error) {
-	type plain AdoptWorkingCopyResult
-	return marshalFrame(TypeAdoptWorkingCopyResult, plain(f))
-}
 
 func (f RPCChunk) MarshalJSON() ([]byte, error) {
 	type plain RPCChunk
@@ -1379,19 +1350,19 @@ func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
 }
 
-func (f StartAtBranch) MarshalJSON() ([]byte, error) {
-	type plain StartAtBranch
-	return marshalFrame(TypeStartAtBranch, plain(f))
-}
-
-func (f StartAtBranchResult) MarshalJSON() ([]byte, error) {
-	type plain StartAtBranchResult
-	return marshalFrame(TypeStartAtBranchResult, plain(f))
-}
-
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
+}
+
+func (f ReadUnpushed) MarshalJSON() ([]byte, error) {
+	type plain ReadUnpushed
+	return marshalFrame(TypeReadUnpushed, plain(f))
+}
+
+func (f ReadUnpushedResult) MarshalJSON() ([]byte, error) {
+	type plain ReadUnpushedResult
+	return marshalFrame(TypeReadUnpushedResult, plain(f))
 }
 
 func (f LauncherMemoryKill) MarshalJSON() ([]byte, error) {
@@ -1429,27 +1400,6 @@ func (f Hello) Validate() error {
 	return nil
 }
 
-// Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
-// a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim derives a directory from it.
-func (f AdoptWorkingCopy) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: adopt-working-copy carries no id", ErrMalformedFrame)
-	case f.JJUser == "" || f.JJEmail == "":
-		return fmt.Errorf("%w: adopt-working-copy carries no jj identity", ErrMalformedFrame)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	if f.Branch != "" {
-		if _, _, ok := claim.BranchTask(f.Branch); !ok {
-			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
-		}
-	}
-	return nil
-}
-
 // Validate refuses a handoff request Oh My Pi could not answer for this daemon: one with no
 // request id to correlate its response by, and one with no instructions, whose document would
 // not keep the reviewer's entry (Handoff).
@@ -1463,29 +1413,68 @@ func (f Handoff) Validate() error {
 	return nil
 }
 
-// issueKeyShape is a Dispatch issue key, the one shape an issue has. A workspace read names the
-// issue whose workspace the shim reads, so a frame whose issue is not one is refused here rather
-// than acted on.
-var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+// Validate refuses invalid issue keys and session ids before the shim uses them in a revset,
+// and refuses requests beyond MaxReadUnpushedSessions rather than truncating their attribution.
+func (f ReadUnpushed) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: read-unpushed carries no id", ErrMalformedFrame)
+	case !claim.IsIssueKey(f.Issue):
+		return fmt.Errorf("%w: read-unpushed issue %q is not an issue key", ErrMalformedFrame, f.Issue)
+	case f.TimeoutMs <= 0:
+		return fmt.Errorf("%w: read-unpushed timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	case len(f.Sessions) > MaxReadUnpushedSessions:
+		return fmt.Errorf("%w: read-unpushed names %d sessions, limit %d", ErrMalformedFrame, len(f.Sessions), MaxReadUnpushedSessions)
+	}
+	for _, session := range f.Sessions {
+		if !claim.SessionIDRule.MatchString(session) {
+			return fmt.Errorf("%w: read-unpushed session %q is not a session id", ErrMalformedFrame, session)
+		}
+	}
+	return validateWorkspaceMergedHeads("read-unpushed", f.MergedHeads)
+}
 
-// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
-// head is put into the read's jj revset and git command line (workspace.ReadWork,
+// Validate refuses a read result the daemon could not act on: one answering no request, a
+// negative count, a refusal with no reason, and a refusal that still counts work, which a reader
+// of the counts alone would take for a read.
+func (f ReadUnpushedResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: read-unpushed-result carries no id", ErrMalformedFrame)
+	case f.Commits < 0:
+		return fmt.Errorf("%w: read-unpushed-result counts %d commits", ErrMalformedFrame, f.Commits)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: read-unpushed-result refuses without a reason", ErrMalformedFrame)
+	case !f.OK && (f.Commits != 0 || f.WorkingCopyChanged):
+		return fmt.Errorf("%w: read-unpushed-result refuses and still counts unpushed work", ErrMalformedFrame)
+	}
+	return nil
+}
+
+// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. Its issue
+// is held to the issue-key shape (claim.IsIssueKey), since it names the issue whose workspace is
+// read. A merged head is put into the read's jj revset and git command line (workspace.ReadWork,
 // workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
 // MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: workspace-work carries no id", ErrMalformedFrame)
-	case !issueKeyShape.MatchString(f.Issue):
+	case !claim.IsIssueKey(f.Issue):
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
-		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
 	}
-	for i, head := range f.MergedHeads {
+	return validateWorkspaceMergedHeads("workspace-work", f.MergedHeads)
+}
+
+func validateWorkspaceMergedHeads(kind string, heads []string) error {
+	if len(heads) > MaxWorkspaceWorkMergedHeads {
+		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
+	}
+	for i, head := range heads {
 		if !commitIDShape.MatchString(head) {
-			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
+			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
 		}
 	}
 	return nil
@@ -1527,44 +1516,6 @@ func (f WorkspaceWorkResult) Validate() error {
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
 // digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
-// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
-// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
-// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
-// leftBehindRevset).
-func (f StartAtBranch) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
-	case f.Bookmark == "" || f.Base == "":
-		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
-	case f.MergedHead == "":
-		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
-	case !commitIDShape.MatchString(f.MergedHead):
-		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	return nil
-}
-
-// Validate refuses a start's answer the daemon could not act on: one answering no request, a
-// refusal with no reason, and a start whose commit before or after is not a commit id. The two
-// commits come from the jj of the role's workspace, and the daemon reads no other shape from it
-// (commitIDShape, runtime.StartedAt).
-func (f StartAtBranchResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: start-at-branch-result carries no id", ErrMalformedFrame)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: start-at-branch-result refuses without a reason", ErrMalformedFrame)
-	case f.OK && !commitIDShape.MatchString(f.From):
-		return fmt.Errorf("%w: start-at-branch-result from %q is not a commit id", ErrMalformedFrame, cutForError(f.From))
-	case f.OK && !commitIDShape.MatchString(f.At):
-		return fmt.Errorf("%w: start-at-branch-result at %q is not a commit id", ErrMalformedFrame, cutForError(f.At))
-	}
-	return nil
-}
 
 // cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
 // value stays one short line.
@@ -1949,10 +1900,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[PromptResult](trimmed)
 	case TypeShutdown:
 		return Shutdown{}, nil
-	case TypeAdoptWorkingCopy:
-		return decodeInto[AdoptWorkingCopy](trimmed)
-	case TypeAdoptWorkingCopyResult:
-		return decodeInto[AdoptWorkingCopyResult](trimmed)
 	case TypeRPCChunk:
 		return decodeInto[RPCChunk](trimmed)
 	case TypeHello2:
@@ -1983,12 +1930,12 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:
 		return decodeInto[WorkspaceWorkResult](trimmed)
-	case TypeStartAtBranch:
-		return decodeInto[StartAtBranch](trimmed)
-	case TypeStartAtBranchResult:
-		return decodeInto[StartAtBranchResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
+	case TypeReadUnpushed:
+		return decodeInto[ReadUnpushed](trimmed)
+	case TypeReadUnpushedResult:
+		return decodeInto[ReadUnpushedResult](trimmed)
 	case TypeLauncherMemoryKill:
 		return decodeInto[LauncherMemoryKill](trimmed)
 	case TypeLauncherVolumeReport:

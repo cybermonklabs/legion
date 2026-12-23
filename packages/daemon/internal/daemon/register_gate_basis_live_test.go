@@ -1,41 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3320's check k8 (R1): a root architect's own
-// `legion` tool makes the registration R1 takes. scripts/e2e/register-gate-basis.sh builds this
-// driver with `-tags e2e` and owns the nats-server it runs against, which it names in
-// LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.
-//
-// The rig is the person-handover proofs' (person_handover_scratch_dispatch_test.go): the real
-// Dispatch server built from the checkout LEGION_E2E_DISPATCH_ROOT names (this one by default), on
-// a database of its own, publishing its events on that broker, and the daemon in this process
-// reading them, with a person's act a request with the trusted identity header. The tool is the
-// one packages/pi-legion builds: a bun process (packages/pi-legion/test/register-gate-basis-driver.ts)
-// builds createLegionTool with the plugin's own daemon client at the daemon's API and
-// envoy-client's DispatchClient at the scratch Dispatch, and holds the claim the daemon registered
-// for the root's architect, as the root's pane holds it, so the tool mints each grant from that
-// claim's secret in its own process. Every assertion is a read of what the tool answered and the
-// requests it sent, of GET /legion/v1/state, of the daemon's own store, or of Dispatch.
-//
-// Across projects (LEGION_E2E_ACROSS_PROJECTS=1) the roots are issues of project LEGION, whose
-// daemon this is, and each issue they rest on is of a second project of the same Dispatch, OTHR,
-// which no daemon runs. R is set under P through Dispatch's own parent route, which a Dispatch
-// that takes no parent of another project refuses, so the run then fails at its first step; with
-// LEGION_E2E_PARENT_LINK=sql each such link is instead written straight into the scratch
-// Dispatch's database (linkAcross), as the daemon's own tests write it, which proves the daemon's
-// part on a Dispatch that refuses the link on every route. Two steps follow the refusal: pending,
-// where R2's step waits on the open approval request of P2 and opens at the first controller tick
-// after the person approves P2, and accepted, where R3's register_gate on P3 is refused once P3
-// stands in retro as the sign_off of P3's daemon writes it. The daemon then applies no controller
-// tick but the one the pending step hands it (overrides.controllerTicks).
-//
-// Once the daemon has stopped, the driver writes the scratch Dispatch's whole event log, one event
-// to a line as GET /api/v1/events/log serves it, to dispatch-events.jsonl beside the daemon's log
-// in the evidence directory: scripts/dispatch/cross-project-basis-census.ts reads it.
-//
-// What is stood in for lies outside the registration: GitHub (blockersGitHub), the Apps' tokens,
-// the runtime (the package's fake runtime launches each root's architect, and the rig registers
-// its session as the plugin's boot does), and Envoy's listener, which nothing answers, so every
-// notice stays in the daemon's outbox to be read.
 package daemon
 
 import (
@@ -61,74 +25,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
-// registerGateToolRootEnv names the checkout whose packages/pi-legion tool the run drives, its
-// driver file included; unset, the checkout the run builds from. The script sets it from
-// REGISTER_GATE_BASIS_TOOL_ROOT, which k8's negative control points at the commit the branch starts
-// from.
 const registerGateToolRootEnv = "LEGION_E2E_TOOL_ROOT"
 
-// registerGateDispatchRootEnv names the checkout whose packages/envoy the scratch Dispatch is built
-// from and runs in; unset, the checkout the run builds from. The script sets it from
-// REGISTER_GATE_BASIS_DISPATCH_ROOT, which the control of the run across projects points at a
-// Dispatch that takes no parent of another project.
 const registerGateDispatchRootEnv = "LEGION_E2E_DISPATCH_ROOT"
 
-// registerGateAcrossProjectsEnv, at 1, runs the proof across two projects. The script sets it from
-// REGISTER_GATE_BASIS_ACROSS_PROJECTS.
 const registerGateAcrossProjectsEnv = "LEGION_E2E_ACROSS_PROJECTS"
 
-// registerGateParentLinkEnv says how the run across projects sets a root under an issue of
-// another project: route or empty through Dispatch's own parent route, sql straight into the
-// scratch Dispatch's database. The script sets it from REGISTER_GATE_BASIS_LINK.
 const registerGateParentLinkEnv = "LEGION_E2E_PARENT_LINK"
 
-// The two projects of the run across projects: the roots' own, and that of the issues they rest
-// on.
 const (
 	registerGateRootProject  = "LEGION"
 	registerGateOtherProject = "OTHR"
 )
 
-// registerGateEventLog is the file of the evidence directory the scratch Dispatch's event log is
-// written to, and registerGateEventLogPage the page it is read in: the route's own maximum.
 const (
 	registerGateEventLog     = "dispatch-events.jsonl"
 	registerGateEventLogPage = 1000
 )
 
-// The architect's reason each root's calls carry: R's, R2's and R3's.
 const (
 	registerGateReason         = "R's one check serves P2 of P, whose spec the person approved at its latest version; R's spec holds no requirement of its own."
 	registerGatePendingReason  = "R2's one check serves Q1 of P2, whose spec waits on the person's approval of its latest version; R2's spec holds no requirement of its own."
 	registerGateAcceptedReason = "R3's one check serves U1 of P3, whose spec the person approved at its latest version; R3's spec holds no requirement of its own."
 )
 
-// registerGateToolDeadline bounds one run of the tool's driver: bun's start and the few requests
-// one call makes take seconds, so a driver past it is hung, and the run fails there rather than at
-// the go test timeout.
 const registerGateToolDeadline = 2 * time.Minute
 
-// registerGateBasisLive is one run of the proof: the rig, the checkout whose tool runs, the bun
-// that runs it and the home bun runs in, and the world the steps build.
 type registerGateBasisLive struct {
 	*personHandoverRig
-	toolRoot string
-	bun      string
-	home     string
-	// across is a run across projects, and ticks then the daemon's one source of controller ticks.
-	across bool
-	ticks  chan time.Time
-	// linkBySQL, across projects alone, writes each root's parent straight into the scratch
-	// Dispatch's database (linkAcross) instead of through Dispatch's parent route.
-	linkBySQL bool
-	// root is R, a root the daemon admitted, and parent is P, whose primary document the person
-	// approved at version approved.
+	toolRoot     string
+	bun          string
+	home         string
+	across       bool
+	ticks        chan time.Time
+	linkBySQL    bool
 	root, parent scratchIssue
 	approved     int
 }
 
-// registerGateAnswer is what the tool's driver printed: whether the tool's answer is an error, its
-// text, and every request it sent the daemon and Dispatch, as `<METHOD> <path>`.
 type registerGateAnswer struct {
 	IsError          bool     `json:"isError"`
 	Text             string   `json:"text"`
@@ -136,15 +70,10 @@ type registerGateAnswer struct {
 	DispatchRequests []string `json:"dispatchRequests"`
 }
 
-// registerGateSent is what a call that reached the daemon sent it: one grant and one registration.
 var registerGateSent = []string{"POST /legion/v1/grants", "POST /legion/v1/gates/register"}
 
-// TestRegisterGateBasisToolLive drives the proof's steps against one booted daemon and one
-// Dispatch; across projects, two more.
+//nolint:paralleltest // a live proof whose daemon and scratch Dispatch run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
 func TestRegisterGateBasisToolLive(t *testing.T) {
-	// Not parallel: a live proof whose daemon and scratch Dispatch run on the one NATS server
-	// LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the
-	// dispatch.log beside it, which a proof beside it would share.
 	r := newRegisterGateBasisLive(t)
 	r.step("world", "P is approved with requirement blocks, and R is a view under it", r.world)
 	r.step("registration", "the tool registers R's spec step on P's approval, and the daemon records the basis", r.registers)
@@ -156,18 +85,12 @@ func TestRegisterGateBasisToolLive(t *testing.T) {
 	r.step("accepted", "once P3 is accepted, R3's registration on it is refused", r.refusedOnAnAcceptedBasis)
 }
 
-// newRegisterGateBasisLive starts Dispatch on the script's broker and boots the daemon on the rig,
-// with a cap of two: R takes one slot, and P is never admitted. Across projects the cap is three,
-// one for each of R, R2 and R3, and the daemon is LEGION's, which admits no issue of OTHR.
 func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
 		t.Skipf("%s is unset, so there is no broker for Dispatch's events and the daemon's intake; scripts/e2e/register-gate-basis.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
-	// testbuild.RootEnv names the checkout the script runs from: the driver binary runs from the
-	// caller's directory, not the package's. Unset (a plain `go test -tags e2e`, which runs in the
-	// package directory), the checkout is four directories up.
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -187,8 +110,6 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	if dispatchRoot, err = filepath.Abs(dispatchRoot); err != nil {
 		t.Fatal(err)
 	}
-	// testbuild builds the packages/envoy of the checkout testbuild.RootEnv names, once for this
-	// process: named here, before the rig starts Dispatch, it builds dispatchRoot's.
 	t.Setenv(testbuild.RootEnv, dispatchRoot)
 	bun, err := hosttool.Path("bun")
 	if err != nil {
@@ -225,10 +146,6 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 		r.tune = func(o *overrides) { o.controllerTicks = r.ticks }
 	}
 	if daemonLog != "" {
-		// The rig keeps the daemon's log in memory, where its proofs read it. Registered before the
-		// boot, these cleanups run after the daemon has stopped and before Dispatch stops, whose
-		// cleanup the rig registered first: the file holds the whole log, and the event log holds
-		// every event the run made.
 		t.Cleanup(func() {
 			if err := os.WriteFile(daemonLog, []byte(r.logs.String()), 0o600); err != nil {
 				t.Errorf("write the daemon's log: %v", err)
@@ -251,8 +168,6 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	return r
 }
 
-// step runs one of the proof's steps between its `== name` and `ok name (<s>s)` lines, as the
-// repository's live proofs print them, with what it proves as its first line.
 func (r *registerGateBasisLive) step(name, proves string, body func()) {
 	r.t.Helper()
 	started := time.Now()
@@ -262,13 +177,10 @@ func (r *registerGateBasisLive) step(name, proves string, body func()) {
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 }
 
-// note prints what a step drove or read, under its heading.
 func (r *registerGateBasisLive) note(format string, args ...any) {
 	fmt.Printf("   "+format+"\n", args...)
 }
 
-// resting is fields with the project of the issues the roots rest on: OTHR across projects, and
-// the rig's own project otherwise, which create names when fields name none.
 func (r *registerGateBasisLive) resting(fields map[string]any) map[string]any {
 	if r.across {
 		fields["project"] = registerGateOtherProject
@@ -276,12 +188,6 @@ func (r *registerGateBasisLive) resting(fields map[string]any) map[string]any {
 	return fields
 }
 
-// setUnder sets parent as root's Dispatch parent as the person does at the dashboard, through
-// Dispatch's own route, and waits for the daemon to apply the link. root and parent are of two
-// projects, so a Dispatch that takes no parent of another project refuses the write, and the run
-// ends here with Dispatch's answer. With linkBySQL the link is written straight into the scratch
-// Dispatch's database instead, which makes no event: the daemon hears of it only where it reads
-// Dispatch, as at a registration and at a controller tick.
 func (r *registerGateBasisLive) setUnder(root, parent scratchIssue) {
 	t := r.t
 	t.Helper()
@@ -301,12 +207,6 @@ func (r *registerGateBasisLive) setUnder(root, parent scratchIssue) {
 	}
 }
 
-// Step 1. R, labelled by a session, is set todo by the person and admitted, and its architect is
-// launched and registered: R runs as a root of its own. P, labelled by a session and in progress,
-// so the daemon records nothing of it, marks p1 to p3 in its primary document, and the person
-// approves its latest version. The person sets P as R's parent, and R's one check serves P2.
-// Across projects P is of OTHR, which this daemon never records, and R is set under it through
-// Dispatch's parent route, or with linkBySQL in the scratch Dispatch's database.
 func (r *registerGateBasisLive) world() {
 	t := r.t
 	t.Helper()
@@ -339,11 +239,6 @@ func (r *registerGateBasisLive) world() {
 	r.note("%s is under %s, and the one check of its Verification document serves %s; its spec step is unregistered", r.root.Key, r.parent.Key, specBlock(r.parent.Key, "p2"))
 }
 
-// Step 2. R's architect's tool calls register_gate with step spec, R's primary document by its
-// reference and version, the basis dispatch://<P>/spec at P's approved version, and a reason. The
-// tool looks the basis up on P, mints a grant and registers; the daemon records R's spec step open
-// on P's approval (its gate row's basis, the state's open_on_basis) and R plans. Across projects,
-// the message that records the opening names P as the ancestor, as the census reads it.
 func (r *registerGateBasisLive) registers() {
 	t := r.t
 	t.Helper()
@@ -374,17 +269,11 @@ func (r *registerGateBasisLive) registers() {
 	r.note("the message the daemon posted on %s:\n%s", r.root.Key, message)
 }
 
-// Step 3. A session writes an ask block into R's spec, and Dispatch opens its ask. The same
-// call, at the version that holds the block, is refused by the tool, naming the block, with no
-// request sent to the daemon; the daemon's record of R, its gate rows, its gate facts and R's
-// Dispatch issue are as they were.
 func (r *registerGateBasisLive) refusesOverAnOpenBlock() {
 	t := r.t
 	t.Helper()
 	version := r.editDocument(r.root.PrimaryArtifactID, insertAtEnd(personHandoverBlock))
 	ask := r.blockAsk(r.root.Key, "wave")
-	// The daemon's own writes to Dispatch for R run first, so nothing of them lands between the
-	// two snapshots.
 	r.dispatchRowsDone(r.root.Key)
 	r.quiet(r.root.Key)
 	before := r.snapshot(r.root.Key)
@@ -405,13 +294,6 @@ func (r *registerGateBasisLive) refusesOverAnOpenBlock() {
 	r.note("the daemon's record of %s, its gate rows, its %d gate facts and its Dispatch issue are as they were", r.root.Key, before.gateFacts)
 }
 
-// Step 4, across projects. P2, of OTHR and labelled, marks q1 and q2, and its approval request of
-// version 1 is open on the person. R2, labelled and admitted, is set under P2, and its one check
-// serves Q1. R2's architect's tool registers on P2's requested version, and R2's step waits on that
-// request. The person approves P2; this daemon reads no event of OTHR, so a later event of R2,
-// applied, finds the step still waiting and no tick run. One controller tick reads P2 again, and
-// R2's step opens on the approval: R2 plans, its architect is told design-approved naming P2's
-// version, and the message on R2 names P2 as the ancestor.
 func (r *registerGateBasisLive) opensAtTheTick() {
 	t := r.t
 	t.Helper()
@@ -464,13 +346,6 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 	r.note("the message the daemon posted on %s:\n%s", root.Key, message)
 }
 
-// Step 5, across projects. P3, of OTHR, labelled and in progress, marks u1 and u2, and the person
-// approves its latest version. P3 is then accepted: its status is written retro as the sign_off of
-// P3's own daemon writes it (dispatch.HTTPClient.SetAcceptanceStatus, with
-// refuse_open_foreign_children), while no child stands under it. R3, labelled and admitted, is
-// then set under P3, and its one check serves U1. R3's architect's tool registers on P3's approved
-// version: the daemon answers 409 BASIS_ACCEPTED, naming P3 retro, and records nothing of R3's
-// gate.
 func (r *registerGateBasisLive) refusedOnAnAcceptedBasis() {
 	t := r.t
 	t.Helper()
@@ -478,7 +353,7 @@ func (r *registerGateBasisLive) refusedOnAnAcceptedBasis() {
 		"spec": requirementsMarkdown("Uplink", "u1", "u2")}))
 	r.setStatus(ancestor.Key, "in_progress")
 	approved := r.approve(ancestor.PrimaryArtifactID).Version
-	client := dispatch.New(r.baseURL, dispatch.BearerTransport(r.scratch.token, nil))
+	client := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
 	read, err := client.IssueRow(t.Context(), ancestor.Key)
 	if err != nil {
 		t.Fatalf("read %s before its acceptance: %v", ancestor.Key, err)
@@ -513,8 +388,6 @@ func (r *registerGateBasisLive) refusedOnAnAcceptedBasis() {
 	r.note("the daemon recorded no gate row and no gate fact of %s, and its spec step is unregistered", root.Key)
 }
 
-// readsTheBasis fails unless the tool's Dispatch requests read basis, where its reference
-// dispatch://<basis>/spec is looked up.
 func (r *registerGateBasisLive) readsTheBasis(answer registerGateAnswer, basis scratchIssue) {
 	r.t.Helper()
 	read := "GET /api/v1/issues/" + basis.Key
@@ -525,8 +398,6 @@ func (r *registerGateBasisLive) readsTheBasis(answer registerGateAnswer, basis s
 	}
 }
 
-// namesTheAncestor fails unless message, the one the daemon posted on root when its step opened,
-// names ancestor on the line scripts/dispatch/cross-project-basis-census.ts reads it from.
 func (r *registerGateBasisLive) namesTheAncestor(root, ancestor scratchIssue, message string) {
 	r.t.Helper()
 	if !strings.Contains(message, "\n- The ancestor is "+ancestor.Key+".") {
@@ -534,8 +405,6 @@ func (r *registerGateBasisLive) namesTheAncestor(root, ancestor scratchIssue, me
 	}
 }
 
-// call is the register_gate call of root's architect: root's primary document by its reference at
-// version, the spec step, and the basis dispatch://<basis>/spec at basisVersion with reason.
 func (r *registerGateBasisLive) call(root, basis scratchIssue, version, basisVersion int, reason string) map[string]any {
 	return map[string]any{
 		"op": "register_gate", "issue": root.Key, "artifactId": "spec", "version": version, "step": string(record.DesignStepSpec),
@@ -543,10 +412,6 @@ func (r *registerGateBasisLive) call(root, basis scratchIssue, version, basisVer
 	}
 }
 
-// tool runs one call of the legion tool as root's architect, through the driver under bun in the
-// tool's checkout, and answers what the driver printed. The claim's session and secret go on
-// stdin, never on a command line. Nothing of the caller's environment reaches bun but PATH: its
-// home and temporary directory are the run's own.
 func (r *registerGateBasisLive) tool(root scratchIssue, call map[string]any) registerGateAnswer {
 	t := r.t
 	t.Helper()
@@ -574,7 +439,6 @@ func (r *registerGateBasisLive) tool(root scratchIssue, call map[string]any) reg
 	ctx, cancel := context.WithTimeout(t.Context(), registerGateToolDeadline)
 	defer cancel()
 	command := exec.CommandContext(ctx, r.bun, filepath.Join(pane, "test", "register-gate-basis-driver.ts"))
-	// A child bun leaves holding the output pipes would hold Run past the kill; this bounds that.
 	command.WaitDelay = time.Second
 	command.Dir = pane
 	command.Env = []string{
@@ -602,11 +466,6 @@ func (r *registerGateBasisLive) tool(root scratchIssue, call map[string]any) reg
 	return answer
 }
 
-// saveEventLog writes the scratch Dispatch's whole event log to path: every page of GET
-// /api/v1/events/log from the first event, each event on a line of its own exactly as the route
-// served it. It runs as a cleanup, so a failure is an error of the test and leaves no file. An
-// empty log, or one whose ids do not rise, is a failure: the run made events, and the route pages
-// by id.
 func (r *registerGateBasisLive) saveEventLog(path string) {
 	t := r.t
 	var log bytes.Buffer

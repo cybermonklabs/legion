@@ -368,10 +368,9 @@ func TestRunLeavesOpensTemplateAndDropsTheBinarysOwn(t *testing.T) {
 // must name a template of the binary's own; afterwards that template and the clone must not be on
 // the server, the set's template must be; and the copy's last listing must name the set's template
 // alone.
+//
+//nolint:paralleltest // it and its copy make and drop templates (`create database … strategy file_copy`, `drop database`), each of which forces a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
 func TestRunEagerBuiltMakesItsTemplateBeforeTheTests(t *testing.T) {
-	// Not parallel: it and its copy make and drop templates (`create database … strategy file_copy`,
-	// `drop database`), each of which forces a checkpoint on the server's one checkpointer. The
-	// package's parallel template tests wait on each, so it runs in the serial phase, before them.
 	s := rowScheme(t)
 	admin := rowAdmin(t, s)
 	digest := rowDigest(t)

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// NeedsRunNumber reports whether the selected run checks any generated families.
 func NeedsRunNumber(models []selection.Model, depth string) bool {
 	return slices.ContainsFunc(models, func(m selection.Model) bool {
 		return m.RunsFamilies(depth)
@@ -109,7 +108,6 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		if i != 0 {
 			args[i] = strings.ReplaceAll(args[i], manifest.ShardToken, shardText)
 		}
-		// The generator's literal file arguments can live outside the model directory.
 		if (i != 0 || repoProgram) && manifest.RelativePath(args[i]) && manifest.RegularFile(filepath.Join(q.Root, args[i])) {
 			paths = append(paths, args[i])
 		}
@@ -127,7 +125,7 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		return fail(err)
 	}
 	defer root.Close()
-	limit, _ := time.ParseDuration(in.Timeout) // The manifest validates the duration.
+	limit, _ := time.ParseDuration(in.Timeout)
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	defer func() {
@@ -138,7 +136,6 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		}
 	}()
 	if len(args) != 0 {
-		// A generator must create this shard, even if the copy contains a committed one.
 		if info, err := root.Lstat(path); err == nil && !info.IsDir() {
 			if err := root.Remove(path); err != nil {
 				return fail(err)
@@ -168,7 +165,6 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		return fail(err)
 	}
 	c := check{flags: groupedFlags([]string{"--invariants"}, holds), tlc: holdCheck(holds)}
-	// A shard's own module is the main module of its one run, which transpiles the shard alone.
 	out, _ := q.capture(ctx, tree, main, module, c, in.Timeout, limit)
 	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
 	return row, nil

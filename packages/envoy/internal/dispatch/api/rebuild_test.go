@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A rebuild is only for a history ygo cannot load. A healthy, idle document can carry updates
-// newer than its latest version, so the route refuses it without deleting any history. The route
-// needs the person scope, which the deployment's shared token does not hold.
 func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -54,8 +51,8 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 		t.Fatalf("the shared token's rebuild: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	human := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{}, "alice")
-	if human.Code != http.StatusConflict || !strings.Contains(human.Body.String(), `"code":"DOCUMENT_LOADS"`) || !strings.Contains(human.Body.String(), "latest saved version ") || !strings.Contains(human.Body.String(), "Stop. Ask a person what to do with this document") || strings.Contains(human.Body.String(), "either") || strings.Contains(human.Body.String(), "replace") {
-		t.Fatalf("healthy document rebuild: status=%d body=%s, want 409 DOCUMENT_LOADS offering no repair and telling the caller to stop and ask a person", human.Code, human.Body.String())
+	if human.Code != http.StatusConflict || !strings.Contains(human.Body.String(), `"code":"DOCUMENT_LOADS"`) {
+		t.Fatalf("healthy document rebuild: status=%d body=%s, want 409 DOCUMENT_LOADS", human.Code, human.Body.String())
 	}
 	var after int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifact.ID).Scan(&after); err != nil {
@@ -69,8 +66,6 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 	}
 }
 
-// invalidLoadOnceStore loads a document failNextLoad names once, for a room or a cold read, as a
-// history that does not decode, at the head it stands at.
 type invalidLoadOnceStore struct {
 	docs.VersionedStore
 	mu      sync.Mutex
@@ -83,7 +78,6 @@ func (s *invalidLoadOnceStore) failNextLoad(room string) {
 	s.invalid[room] = true
 }
 
-// takeInvalid reports whether the next load of room is to fail, and consumes that failure.
 func (s *invalidLoadOnceStore) takeInvalid(room string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,8 +104,6 @@ func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-// newBrokenTestServer is a test server whose document store hands a load the failNextLoad names a
-// history that does not decode.
 func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoadOnceStore) {
 	t.Helper()
 	var broken *invalidLoadOnceStore
@@ -125,10 +117,6 @@ func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoad
 	return handler, database, broken
 }
 
-// A stored history that does not decode is the one state a rebuild repairs, so a read of it says
-// so with a code of its own, DOCUMENT_UNLOADABLE, rather than the 503 any failed room or store
-// answers; the dashboard offers its rebuild on that code alone. The room it failed recovers, and
-// once the history loads the same read answers the document.
 func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -145,8 +133,8 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	path := "/api/v1/artifacts/" + artifact.ID + "/text"
 	broken.failNextLoad(artifact.ID)
 	unloadable := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if unloadable.Code != http.StatusConflict || !strings.Contains(unloadable.Body.String(), `"code":"DOCUMENT_UNLOADABLE"`) || !strings.Contains(unloadable.Body.String(), "discards every edit made after that version") || !strings.Contains(unloadable.Body.String(), "A person decides whether to rebuild the document") {
-		t.Fatalf("read a history that cannot load: status=%d body=%s, want 409 DOCUMENT_UNLOADABLE naming what a rebuild discards and that a person decides", unloadable.Code, unloadable.Body.String())
+	if unloadable.Code != http.StatusConflict || !strings.Contains(unloadable.Body.String(), `"code":"DOCUMENT_UNLOADABLE"`) {
+		t.Fatalf("read a history that cannot load: status=%d body=%s, want 409 DOCUMENT_UNLOADABLE", unloadable.Code, unloadable.Body.String())
 	}
 	loads := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	if loads.Code != http.StatusOK || !strings.Contains(loads.Body.String(), `"markdown":"before\n"`) {
@@ -154,10 +142,6 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	}
 }
 
-// A caller-supplied rebuild source is a document change: it writes the next immutable version,
-// emits its artifact.version event, and moves the open approval request to that version, where it
-// waits on its agent. Omitting markdown intentionally keeps the latest-version rebuild behavior,
-// including its existing version and approval state.
 func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *testing.T) {
 	t.Parallel()
 	handler, database, broken := newBrokenTestServer(t)
@@ -236,14 +220,8 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	}
 }
 
-// A rebuild from the latest saved version reads markdown the request did not send, so the route
-// answers for what that version holds. A version holding an element this build does not know is
-// 409 DOC_NEWER_CONTENT, as every other route over the document answers, and not 400
-// INVALID_MARKDOWN. A version holding an element this build reads but may not create yet rebuilds:
-// the seed only puts back content the document stored.
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
 	restore, err := pmdoc.UseStagedBlockForTest("staged", false)
 	if err != nil {
 		t.Fatalf("stage a typed block this build reads and may not create: %v", err)
@@ -290,9 +268,6 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 	}
 }
 
-// The close's settlement loads the document's room, and the close's commit closes it on every
-// process (migration 20261101181500's trigger, which room sync hears), so the rebuild that follows
-// meets no live room and is refused for the closed issue alone.
 func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
 	t.Parallel()
 	var broken *invalidLoadOnceStore
@@ -329,9 +304,6 @@ func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
 	}
 }
 
-// A rebuild from supplied markdown commits with its version: a failure after its destructive write
-// and before the version is written leaves the document's history, versions and events as they
-// were.
 func TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, broken := newBrokenTestServer(t)

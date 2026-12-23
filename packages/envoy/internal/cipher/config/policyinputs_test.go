@@ -11,6 +11,7 @@ import (
 // shares with LoadPolicyInputs, byte for byte; the settings given no value are named as defaulted;
 // and the identity-only parts of the settings, which account proves a service and the audience a
 // provider checks, leave the descriptor as it is.
+// If this test fails because it is brittle, delete it.
 func TestPolicyInputsAndLoadShareOneResolvedDescriptor(t *testing.T) {
 	values := validEnv()
 	values["BROKER_SERVICES"] = "worker=system:serviceaccount:fixture:worker"
@@ -66,7 +67,9 @@ func TestPolicyInputsAndLoadShareOneResolvedDescriptor(t *testing.T) {
 // image's default (uppercaseNamesDefault), and a changed default changes the descriptor, in
 // LoadPolicyInputs and in Load alike, since both read the one parse.
 //
-// Not parallel: it writes the package variable uppercaseNamesDefault.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it writes the package variable uppercaseNamesDefault.
 func TestAnImageDefaultChangesTheSharedPolicyDescriptor(t *testing.T) {
 	previous := uppercaseNamesDefault
 	t.Cleanup(func() { uppercaseNamesDefault = previous })

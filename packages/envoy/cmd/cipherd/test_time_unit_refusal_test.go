@@ -150,8 +150,6 @@ type brokerRefusalRow struct {
 // the registry holds, and holds each start to its refusal.
 func brokerRefusesTheTestTimeUnit(t *testing.T, binary string) {
 	brokerRefusesOnEveryStore(t, binary, "", func(b secretstore.Backend) []brokerRefusalRow {
-		// A production store refuses each setting as a local stack's, whatever its value, and a
-		// blank one as a value it cannot read.
 		rows := []brokerRefusalRow{
 			{"test second 50ms", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 			{"test second 1s", []string{"BROKER_TEST_SECOND=1s"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
@@ -160,9 +158,6 @@ func brokerRefusesTheTestTimeUnit(t *testing.T, binary string) {
 			{"test second blank", []string{"BROKER_TEST_SECOND= "}, []string{"BROKER_TEST_SECOND", "1ms", "1s"}},
 			{"project access failure TTL blank", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL= "}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "1ms", "2s"}},
 		}
-		// The development store, which takes a local stack's settings, refuses each one as no
-		// ordinary build's outside a cluster, and in a cluster as KUBERNETES_SERVICE_HOST's, and
-		// the failure TTL with no Dispatch to ask as one that configures nothing.
 		if b.Development() {
 			rows = []brokerRefusalRow{
 				{"test second outside a cluster", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "for tests alone"}},
@@ -208,8 +203,6 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// The row names every setting it reads, the two test settings and the
-			// Dispatch included, so none comes from the environment the test runs in.
 			env := append([]string{
 				"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 				"BROKER_PUBLIC_URL=https://secrets.internal.example",
@@ -231,8 +224,6 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 					wrong = append(wrong, fmt.Sprintf("its output does not name %q", want))
 				}
 			}
-			// main logs how it signs in to its database just before it opens it, and
-			// names a failure to open it "open the database": a refusal is before both.
 			if len(recordsWith(out, "database sign-in", nil)) != 0 || strings.Contains(out, "open the database") {
 				wrong = append(wrong, "it reached for its database, which the refusal must come before")
 			}
@@ -283,16 +274,11 @@ func agentSecretsRefusesTheTestTimeUnit(t *testing.T, cli string) {
 			names: []string{renewTestSecondVar}, never: []string{"50ms"}},
 		{name: "the settings file sets the unit to a marker", settings: renewTestSecondVar + "=" + marker,
 			names: []string{renewTestSecondVar}, never: []string{marker}},
-		// The control: a key the file does not take is still left unnamed, since a token pasted
-		// into the file reads as a key up to its first '='.
 		{name: "the settings file sets an unknown key", settings: "ARBITRARY_UNKNOWN_SETTING=marker-of-the-value",
 			names: []string{"(not printed)"}, never: []string{"ARBITRARY_UNKNOWN_SETTING", "marker-of-the-value"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// A home of the row's own, with no sign-in, no machine cache and no settings file
-			// but the row's, and a pod's key dir, enrollment and projected token, so a renewer
-			// that took the row's setting would renew at the stand-in.
 			home := t.TempDir()
 			keyDir, args := "", []string{"renew", "--sign-in"}
 			if !row.signIn {
@@ -305,7 +291,6 @@ func agentSecretsRefusesTheTestTimeUnit(t *testing.T, cli string) {
 				writeWhole(t, filepath.Join(keyDir, "enrollment"), "enrollment-of-the-pod\n")
 				args = []string{"renew", "--pod-token-file", writeTempFile(t, "token", []byte("token-of-the-pod\n"))}
 			}
-			// Written after keygen, which reads the file too.
 			if row.settings != "" {
 				dir := filepath.Join(home, ".config", "agent-secrets")
 				if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -318,7 +303,6 @@ func agentSecretsRefusesTheTestTimeUnit(t *testing.T, cli string) {
 			stand := startNotLiveBroker(t)
 			env := append(agentSecretsEnv(stand.URL, keyDir), "HOME="+home, "XDG_STATE_HOME=", "KUBERNETES_SERVICE_HOST=")
 			ran := runAtStart(t, "agent-secrets "+strings.Join(args, " "), cli, append(env, row.env...), args...)
-			// Close waits for every request the stand-in took, so the count is whole.
 			stand.Close()
 			requests := stand.requests.Load()
 			var wrong []string

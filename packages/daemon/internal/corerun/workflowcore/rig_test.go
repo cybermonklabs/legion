@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -51,7 +52,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_workflowcore_test", m.Run))
+	os.Exit(testpg.Main("legion_workflowcore_test", func() int { return testwait.Run(m) }))
 }
 
 // issueKey is the one issue each test seeds, a root of its own tree, at generation 7 of the default
@@ -66,9 +67,9 @@ var epoch = time.Date(2027, 6, 1, 9, 0, 0, 0, time.UTC)
 type rig struct {
 	t    *testing.T
 	pool *pgxpool.Pool
-	// facts is pool through the daemon's counted hand-out (store.NewPool, as testpg.Counted gives
-	// it): a fact's lock needs a connection counted in facts, so each runner and each transaction
-	// that applies a fact takes it. Seeding and the outbox's own writes take no fact lock and read
+	// facts is pool as the daemon hands it out (testpg.ForProject): each runner and each transaction
+	// that applies a fact takes it, and so waits in its fact gate and takes the barrier of its project
+	// on a connection counted in facts. Seeding and the outbox's own writes take no barrier and read
 	// pool itself.
 	facts *store.Pool
 	clock *clocktest.Fake
@@ -85,7 +86,7 @@ func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
-	return &rig{t: t, pool: pool, facts: store.NewPool(pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
+	return &rig{t: t, pool: pool, facts: testpg.ForProject(pool).(*store.Pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 
 // seedEntry raises entry as role's on the issue, on the run of role's step (recordtest.SeedEntry).

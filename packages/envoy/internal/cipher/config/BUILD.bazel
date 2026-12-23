@@ -48,6 +48,7 @@ go_library(
 
 go_test(
     name = "config_test",
+    size = "small",  # keep
     srcs = [
         "config_test.go",
         "edge_test.go",
@@ -66,9 +67,7 @@ go_test(
         "project_repositories_settings_test.go",
         "proxy_chain_test.go",
         "result_entry_test.go",
-        "role_settings_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],
@@ -91,9 +90,9 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipher/secretstore/gcp",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/natscred",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",

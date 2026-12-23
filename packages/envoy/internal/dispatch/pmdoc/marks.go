@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/yuin/goldmark/util"
 )
 
@@ -722,7 +723,7 @@ func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 				break
 			}
 			trimmed := strings.TrimRight(run.Text, space)
-			beside.From -= len16(run.Text[len(trimmed):])
+			beside.From -= text.Units16(run.Text[len(trimmed):])
 			if trimmed != "" {
 				break
 			}
@@ -738,7 +739,7 @@ func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 				break
 			}
 			trimmed := strings.TrimLeft(run.Text, space)
-			beside.To += len16(run.Text[:len(run.Text)-len(trimmed)])
+			beside.To += text.Units16(run.Text[:len(run.Text)-len(trimmed)])
 			if trimmed != "" {
 				break
 			}

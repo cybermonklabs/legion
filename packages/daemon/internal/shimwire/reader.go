@@ -51,8 +51,15 @@ func NewReader(src io.Reader) *Reader {
 // The returned slice is valid until the next call, like bufio.Scanner's; a caller that keeps a
 // line past that copies it.
 func (r *Reader) ReadLine() ([]byte, error) {
+	line, _, err := r.ReadLineWithOriginal()
+	return line, err
+}
+
+// ReadLineWithOriginal also returns the same line before whitespace trimming, without its
+// newline delimiter. Both slices are valid until the next read.
+func (r *Reader) ReadLineWithOriginal() ([]byte, []byte, error) {
 	if r.err != nil {
-		return nil, r.err
+		return nil, nil, r.err
 	}
 	for {
 		slice, err := r.src.ReadSlice('\n')
@@ -60,7 +67,7 @@ func (r *Reader) ReadLine() ([]byte, error) {
 			if len(r.acc)+len(slice) > maxLineBytes {
 				r.err = fmt.Errorf("%w of %d bytes", ErrLineTooLong, MaxFrameBytes)
 				r.acc = nil
-				return nil, r.err
+				return nil, nil, r.err
 			}
 			r.acc = append(r.acc, slice...)
 			continue
@@ -68,14 +75,14 @@ func (r *Reader) ReadLine() ([]byte, error) {
 		if err != nil {
 			r.err = err
 			r.acc = nil
-			return nil, err
+			return nil, nil, err
 		}
 		line := slice
 		if len(r.acc) > 0 {
 			if len(r.acc)+len(slice) > maxLineBytes+1 {
 				r.err = fmt.Errorf("%w of %d bytes", ErrLineTooLong, MaxFrameBytes)
 				r.acc = nil
-				return nil, r.err
+				return nil, nil, r.err
 			}
 			r.acc = append(r.acc, slice...)
 			line = r.acc
@@ -83,8 +90,8 @@ func (r *Reader) ReadLine() ([]byte, error) {
 			// until the next call, which is the contract above.
 			r.acc = r.acc[:0]
 		}
-		if line = bytes.TrimSpace(line); len(line) > 0 {
-			return line, nil
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			return trimmed, line[:len(line)-1], nil
 		}
 	}
 }

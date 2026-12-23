@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -45,17 +46,11 @@ func TestACloseWebhookAppliedDuringTheStartReadQueuesOneBranchRead(t *testing.T)
 	testBootPullRequestRecovery(t, bootReadAfterWebhook)
 }
 
-// bootRead is how GitHub answers the start read of the closed pull request.
 type bootRead int
 
 const (
-	// bootReadAnswered answers at once.
 	bootReadAnswered bootRead = iota
-	// bootReadRateLimited refuses the first read with a rate limit, so a fallback read settles it.
 	bootReadRateLimited
-	// bootReadAfterWebhook holds the first read until the close webhook has been applied, then
-	// answers an updated_at four seconds after the webhook's, as GitHub does once the branch is
-	// deleted: the read looked the record up open and applies a close the record already holds.
 	bootReadAfterWebhook
 )
 
@@ -68,8 +63,6 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	livePool := isolatedOutboxPool(t)
 	cfg.PostgresDSN = bootPool.Config().ConnString()
 	at := time.Now().UTC().Truncate(time.Second)
-	// GitHub closed pull request #2 at closedAt; the webhook carries updated_at at, and a read
-	// carries readUpdated.
 	closedAt, readUpdated := at.Add(-time.Second), at
 	if mode == bootReadAfterWebhook {
 		readUpdated = at.Add(4 * time.Second)
@@ -83,6 +76,9 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 		t.Helper()
 		records := record.NewStore()
 		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			for i, key := range keys {
 				issue := runningRoot(key, phase.Merging)
 				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
@@ -108,8 +104,6 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	seed(bootPool)
 	seed(livePool)
 	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
-	// The live daemon meets the same facts in the same order: in bootReadAfterWebhook, the
-	// webhook's close (no closed_at) and then the read's.
 	readClose := intake.PullRequestClosed{Repo: "acme/widgets", Number: 2, HeadSHA: "closed-head", UpdatedAt: readUpdated, ClosedAt: closedAt}
 	live := []intake.Fact{intake.PullRequestMerged{Repo: "acme/widgets", Number: 1, HeadSHA: "merged-head", Base: "main", MergeSHA: "merge", MergedAt: at}}
 	if mode == bootReadAfterWebhook {
@@ -142,7 +136,6 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 			}
 			node := batchNode(2, "closed-head", "UNKNOWN", "UNKNOWN")
 			node["state"], node["updatedAt"] = "CLOSED", readUpdated
-			// GitHub answers only the fields a query asks for.
 			if strings.Contains(request.Query, "closedAt") {
 				node["closedAt"] = closedAt
 			} else {
@@ -197,9 +190,7 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.mergeStateRetry = 10 * time.Millisecond
 	o.githubAPI = server.URL
-	// Compare the immediate effect of the read with the live fact before either outbox runs.
 	o.holdOutbox = func(record.OutboxRow) bool { return true }
-	// The webhook has the listener's shape: no closed_at.
 	eventID := "close-webhook"
 	deliverWebhook := func() {
 		t.Helper()
@@ -304,7 +295,6 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	if mode == bootReadAfterWebhook {
 		return
 	}
-	// The close webhook arrives after the read applied the close, with the read's updated_at.
 	deliverWebhook()
 	branchReads("after the duplicate close webhook")
 	if got := readBranch(bootPool); got != wantPayload {
@@ -315,7 +305,6 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	}
 }
 
-// closedAnswer makes answer look closed at closedAt, with updated_at left as it was.
 func closedAnswer(t *testing.T, answer pullAnswer, closedAt time.Time) pullAnswer {
 	t.Helper()
 	var body map[string]any
@@ -336,8 +325,6 @@ func TestALinkReadCloseFollowedByItsWebhookQueuesOneBranchRead(t *testing.T) {
 	closedAt := captureHeadUpdated.Add(time.Minute)
 	rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return pullAnswer{} })
 	seedLinks(t, rig.pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86}})
-	// The issue links its own pull request, so a read of the link applies the close it found
-	// through linkReadOf: GitHub's closed_at T, and an updated_at T+10s from after the close.
 	applyFact(t, rig.pool, "github", "link-close", intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86,
 		State: record.PullRequestClosed, HeadSHA: "code", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Branch: "legion/CAPTURE-1",
 		Base: "main", UpdatedAt: closedAt.Add(10 * time.Second), ClosedAt: closedAt}, rig.w.handlers...)
@@ -348,8 +335,6 @@ func TestALinkReadCloseFollowedByItsWebhookQueuesOneBranchRead(t *testing.T) {
 	if got := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", kind); got != 1 {
 		t.Fatalf("the link read's close queued %d branch reads, want one", got)
 	}
-	// The close webhook arrives later, in the listener's shape: no closed_at, and updated_at T+1s,
-	// before the read's T+10s, so LateLifecycle drops it as late.
 	applyFact(t, rig.pool, "github", "webhook-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 86,
 		HeadSHA: "code", UpdatedAt: closedAt.Add(time.Second)}, rig.w.handlers...)
 	if got := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", kind); got != 1 {
@@ -357,9 +342,6 @@ func TestALinkReadCloseFollowedByItsWebhookQueuesOneBranchRead(t *testing.T) {
 	}
 }
 
-// A read looks the record up open, asks GitHub, then applies the close it read. A webhook or
-// another read can apply the same close in between, and GitHub's updated_at moves after the close
-// (when the branch is deleted), so only closed_at says the read's close is the one applied.
 func TestTwoObservationsOfOneCloseQueueOneBranchRead(t *testing.T) {
 	t.Parallel()
 	closedAt := captureHeadUpdated.Add(time.Minute)
@@ -389,7 +371,6 @@ func TestTwoObservationsOfOneCloseQueueOneBranchRead(t *testing.T) {
 			if err := tc.first(rig, open); err != nil {
 				t.Fatal(err)
 			}
-			// This read looked the record up while it was open, before the first close applied.
 			if err := rig.w.recordReadClose(context.Background(), open, readAt(closedAt.Add(5*time.Second)), "closed:late-read"); err != nil {
 				t.Fatal(err)
 			}
@@ -403,36 +384,57 @@ func TestTwoObservationsOfOneCloseQueueOneBranchRead(t *testing.T) {
 	}
 }
 
-func TestAClosedPullRequestFromBeforeTheRunIsNotAnInRunClose(t *testing.T) {
+func TestAClosedPullRequestFromBeforeTheRunIsTheTasksCloseOnlyAtItsMerge(t *testing.T) {
 	t.Parallel()
-	for _, reader := range []string{"per-issue", "ladder", "batch"} {
-		t.Run(reader, func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		seed   func(*testing.T, *store.Pool)
+		at     phase.Phase
+		reader string
+	}{
+		{"at its merge/per-issue", seedObservationMerge, phase.Merging, "per-issue"},
+		{"at its merge/ladder", seedObservationMerge, phase.Merging, "ladder"},
+		{"at its merge/batch", seedObservationMerge, phase.Merging, "batch"},
+		{"control: implementing/per-issue", func(t *testing.T, pool *store.Pool) {
+			seedCapture(t, pool, phase.Implementing, "in_progress")
+		}, phase.Implementing, "per-issue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			closedAt := captureHeadUpdated.Add(time.Hour)
 			startedAt := closedAt.Add(time.Hour)
 			updatedAt := startedAt.Add(time.Hour)
 			answer := closedAnswer(t, observedPull(t, cleanPull, "code", updatedAt, false), closedAt)
-			rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return answer })
+			rig := newReadRig(t, tc.seed, func(int32) pullAnswer { return answer })
 			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return record.NewStore().MarkRunStarted(ctx, tx, "CAPTURE-1", 1, "CAPTURE-1", startedAt, false)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := readObservationReader(context.Background(), rig, reader); err != nil {
+			if err := readObservationReader(context.Background(), rig, tc.reader); err != nil {
 				t.Fatal(err)
 			}
 			at, pr := capturePhase(t, rig.pool)
-			if pr != nil || at != phase.Merging {
-				t.Fatalf("a close before the run, updated after it: phase %s, pull request %+v; want the old row removed and phase unchanged", at, pr)
+			reads := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", record.OutboxKindPullRequestBranchRead)
+			if tc.at != phase.Merging {
+				if pr != nil || at != tc.at || reads != 0 {
+					t.Fatalf("a close before the run of a task in %s: phase %s, pull request %+v, %d branch reads; want the row removed, the phase unchanged and no read",
+						tc.at, at, pr, reads)
+				}
+				return
 			}
-			if got := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", record.OutboxKindPullRequestBranchRead); got != 0 {
-				t.Fatalf("a close before the run queued %d branch reads, want none", got)
+			if pr == nil || pr.State != record.PullRequestClosed || at != phase.Merging || reads != 1 {
+				t.Fatalf("a close before the run of a task at its merge: phase %s, pull request %+v, %d branch reads; want the row kept closed, merging and one branch read",
+					at, pr, reads)
+			}
+			applyFact(t, rig.pool, "outbox", "branch-read", intake.PullRequestBranchReadDone{Issue: "CAPTURE-1", Generation: 1,
+				Repo: "acme/widgets", Number: 86}, rig.w.handlers...)
+			if told := noticeReasons(t, rig.pool, "pr-closed-unmerged"); len(told) != 1 || !strings.Contains(told[0], "acme/widgets#86") {
+				t.Fatalf("the branch read's end told the architect %q; want one pr-closed-unmerged of acme/widgets#86", told)
 			}
 		})
 	}
 }
 
-// A batch read whose merge or close the record did not take keeps its one-read place, so the pull
-// request is read again rather than left unread until its next event.
 func TestAFailedFallbackApplyRemainsOwed(t *testing.T) {
 	t.Parallel()
 	at := captureHeadUpdated.Add(time.Minute)

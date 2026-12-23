@@ -9,13 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
-
-var errLandingWaits = errors.New("the landing waits for the next step")
 
 // landSurfaces is the landing's records, reads and writes, or an error where the bot was built
 // without one of them.
@@ -95,6 +94,9 @@ func (l *landing) step(ctx context.Context) error {
 	}
 	if found.waiting || !l.b.swept[l.s.Repo] {
 		return nil
+	}
+	if len(l.s.Pushes) > 0 && l.s.Pushes[len(l.s.Pushes)-1].isKeyedRetry() {
+		return l.end(ctx, "an earlier keyed retry cannot authorize this landing")
 	}
 	seen, judged := l.b.latest[l.s.Repo]
 	if !judged || seen.evaluation.InputFingerprint == "" || seen.snapshot.DefaultBranch == "" {
@@ -317,9 +319,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	for _, m := range rest {
 		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
-			if errors.Is(err, errLandingWaits) {
-				return false, "", nil
-			}
 			return false, "", l.failFor(ctx, m, err.Error())
 		}
 	}
@@ -671,14 +670,14 @@ func mergeBotPost(id int64, head string, success bool, reason string) githubapp.
 		return notMergedPost(head, externalID, reason)
 	}
 	title := "tested in its group; the merge bot merges it now"
-	return githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: head, ExternalID: externalID, Conclusion: "success", Title: title, Summary: title}
+	return githubapp.CheckRunPost{Name: checknames.MergeBotCheck, HeadSHA: head, ExternalID: externalID, Conclusion: "success", Title: title, Summary: title}
 }
 
 // notMergedPost is merge-bot failure on head, which says why its pull request did not merge and
 // what it waits for.
 func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
 	title := "not merged: " + strings.TrimSuffix(reason, ".")
-	return githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: head, ExternalID: externalID, Conclusion: "failure", Title: title,
+	return githubapp.CheckRunPost{Name: checknames.MergeBotCheck, HeadSHA: head, ExternalID: externalID, Conclusion: "failure", Title: title,
 		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
 }
 

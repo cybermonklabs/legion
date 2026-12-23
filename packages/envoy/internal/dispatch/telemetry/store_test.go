@@ -13,13 +13,14 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var sharedStore telemetrytest.SharedStore
 
 func TestMain(m *testing.M) {
-	status := m.Run()
+	status := testwait.Run(m)
 	if err := sharedStore.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, "remove the shared event store:", err)
 		status = 1
@@ -32,6 +33,17 @@ func TestMain(m *testing.M) {
 func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.Migrate(t)
+	store.GrantReaders(t)
+	return store
+}
+
+// migratedStoreWith is migratedStore on servers of its own, which telemetrytest.Start makes with
+// options: for a test whose store needs another size than the shared servers'
+// (telemetrytest.Options.ClickHouseMemory).
+func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
+	t.Helper()
+	store := telemetrytest.Start(t, options)
 	store.Migrate(t)
 	store.GrantReaders(t)
 	return store
@@ -89,8 +101,7 @@ func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 	})
 }
 
-// reaches reports whether a publish on lane is stored: the CI stream's lane always, and a
-// notification lane where the listener's stream, as testnatsstream.Provision makes it, captures it.
+// reaches reports whether the test store's stream and durable accept a publish on the lane.
 func reaches(store *telemetrytest.Store, lane string) bool {
 	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
 }
@@ -100,15 +111,20 @@ func reaches(store *telemetrytest.Store, lane string) bool {
 // case fails on). Then, from the counts the subtests answer: the daemon's events keyed on the
 // envelope's event_id count twice their owner ids, since each publish carries a new one, and keyed
 // on their content count fewer, since the case holds two events of one content; Dispatch's events
-// keyed on their content count fewer than their owner ids; each typed table whose lane the stream
-// captures is reached by some case; and the store holds none of the copy and match tables. A count
-// that is missing or zero fails: a subtest that stopped early answers none. A table whose lane the
-// stream does not capture yet is named in the log: its case comes with the change that adds the
-// lane.
+// keyed on their content count fewer than their owner ids; every typed table is reached by
+// some case; and the store holds none of the copy and match tables. A count that is missing
+// or zero fails: a subtest that stopped early answers none. The test stream adds the refused
+// delivery lane; it does not change what the listener's own stream captures.
 func TestOneRecord(t *testing.T) {
-	store := migratedStore(t)
+	const refusedLane = "notifications.envoy.refused_message_end.>"
+	options := telemetrytest.EnvOptions()
+	options.NotificationLanes = []string{refusedLane}
+	store := sharedStore.Start(t, options)
+	store.Migrate(t)
+	store.GrantReaders(t)
 	counts := map[string]telemetrytest.CaseCounts{}
-	for _, dir := range caseDirs(t) {
+	dirs := append(caseDirs(t), absolute(t, filepath.Join("testdata", "refused-message-end")))
+	for _, dir := range dirs {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			loaded, err := telemetrytest.LoadCase(dir)
 			if err != nil {
@@ -137,7 +153,7 @@ func TestOneRecord(t *testing.T) {
 	for _, table := range slices.Sorted(maps.Keys(telemetrytest.TypedTables)) {
 		switch lane := telemetrytest.TypedTables[table].Lane; {
 		case !reaches(store, lane):
-			t.Logf("events.%s: the listener's stream does not capture %s at this head, so no case reaches it", table, lane)
+			t.Errorf("events.%s: the test stream does not capture %s", table, lane)
 		case !reached[table]:
 			t.Errorf("events.%s: no case reaches it, so its check reads nothing", table)
 		}
@@ -161,7 +177,9 @@ func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, t
 }
 
 // caseDirs are the cases under testdata/one-record and the one TELEMETRY_RIG_EVENTS names
-// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths.
+// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths: the named case
+// is one of those where it holds the same files (telemetrytest.SameCase), as a case under Bazel's
+// runfiles does the checkout's.
 func caseDirs(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("testdata", "one-record"))
@@ -181,7 +199,7 @@ func caseDirs(t *testing.T) []string {
 		if !filepath.IsAbs(named) {
 			t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not an absolute path, and go test runs in the package's directory", named)
 		}
-		if named = filepath.Clean(named); !slices.Contains(dirs, named) {
+		if named = filepath.Clean(named); !slices.ContainsFunc(dirs, func(dir string) bool { return telemetrytest.SameCase(dir, named) }) {
 			dirs = append(dirs, named)
 		}
 	}

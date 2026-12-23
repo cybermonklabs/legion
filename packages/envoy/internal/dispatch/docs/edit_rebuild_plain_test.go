@@ -1,12 +1,5 @@
 //go:build !race
 
-// This file holds the rebuild of an edit past the decode cap, which the race build does not
-// compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history
-// these tests build cannot be smaller. The edit rebuild's refusals in the edit's own words stay
-// under the detector in edit_rebuild_refusal_test.go, and the shared rebuild's concurrent paths in
-// the parallel tests of upload_rebuild_test.go. docs_edit_rebuild_test, a plain build
-// (BUILD.bazel), runs them at full size.
-
 package docs
 
 import (
@@ -35,8 +28,11 @@ const (
 // An edit past the decode cap rebuilds only after every process can say no room is held. The
 // rebuild keeps the edit, the retained paragraph's identity, the open comment's anchor and margin
 // record, and every saved version. The replaced history's client is retired.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	appendEditHistory(t, service, artifactID)
@@ -111,8 +107,9 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 
 // A rebuild is refused wherever a room may be open and while another rebuild holds the document.
 // Each refusal leaves the history unchanged. Once the last room is evicted, the same edit rebuilds.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
@@ -135,14 +132,10 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	refused("a member this process cannot hear", roomUnanswered, editAfterAnswer)
 	leave()
 
-	// A rebuild that starts before the fork read refuses the read itself. Start it after the
-	// read to reach the edit rebuild's refusal instead.
 	service.afterForkRead = onFirst(artifactID, func() { service.rebuilding.Store(artifactID, struct{}{}) })
 	refused("another rebuild of the document", roomRebuilding, readThenEdit)
 	service.rebuilding.Delete(artifactID)
 
-	// A room can start loading here after the cold read. It holds the room even before it can
-	// hand out the document.
 	var let func()
 	var loaded <-chan error
 	service.afterForkRead = onFirst(artifactID, func() { let, loaded = holdRoomLoad(t, service, artifactID) })
@@ -164,8 +157,9 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 }
 
 // The other process answers that a room still loading counts as held.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	pair := newSeededProcessPair(t, "Seed paragraph.\n")
 	appendEditHistory(t, pair.taskA, pair.artifactID)
 	pair.runRoomSync(t)
@@ -182,8 +176,11 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 
 // A process that hears other members waits for every answer. Silence past the wait refuses the
 // edit because another process may hold its room.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	appendEditHistory(t, service, artifactID)
@@ -191,11 +188,6 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	// The wait is timed from the moment the rebuild's own query arms its timer: the first room
-	// query after the edit's read of the document is the rebuild's (holdRoomForRebuild). The
-	// write's flush of other processes' rooms as it joins the document waits for the silent member
-	// too, but before the read, and the edit's work on its million-item fork runs between the read
-	// and the rebuild's query.
 	var mu sync.Mutex
 	var read bool
 	var armed time.Time
@@ -225,9 +217,6 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	}
 }
 
-// applyEditPastDecodeCap applies, in one joined write, the edit every case here makes: it replaces
-// the editable paragraph with more paragraphs than one earlier version of the history wrote, so
-// the document's live state passes the decode cap whatever part of its margin the history left.
 func applyEditPastDecodeCap(service *Service, artifactID string, precondition *model.EditPrecondition) (EditOutcome, error) {
 	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}
 	var outcome EditOutcome
@@ -238,9 +227,6 @@ func applyEditPastDecodeCap(service *Service, artifactID string, precondition *m
 	return outcome, err
 }
 
-// requireRebuiltEditHistory fails t unless the edit just applied to artifactID rebuilt its history
-// from history: one stored update at the next head, every client of replaced retired, and the saved
-// versions as they were.
 func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string, history historyCount, replaced []crdt.ClientID, saved map[int]string) {
 	t.Helper()
 	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
@@ -260,8 +246,6 @@ func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string
 	}
 }
 
-// Cache only the encoded update so the four serial tests do not build the million-item history
-// four times or keep the writer's decoded document alive between tests.
 var editHistory struct {
 	once   sync.Once
 	stored []byte

@@ -4,8 +4,6 @@ import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { blockOffsets, blockPlacements, composerKindFor, markPlacements } from "./marks";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -96,7 +94,6 @@ test("blockPlacements reports each stable block's position and offset", () => {
   ]);
 });
 
-// happy-dom lays nothing out, so each box is the one stated, every top a different one.
 test("blockOffsets gives each block inside a fold its hidden block's top, reading that box once and not its own", () => {
   const root = document.createElement("div");
   root.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;

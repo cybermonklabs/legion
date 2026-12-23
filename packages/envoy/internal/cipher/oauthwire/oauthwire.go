@@ -76,6 +76,9 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
+	// ScopeSettings permits changing Dispatch settings. It is read on a consented token before the
+	// sign-in flow can grant it, so it stays out of ConsentableScopes.
+	ScopeSettings = "settings"
 	// ScopeIssueCreate lets a credential create issues within its existing project access, without
 	// granting person or bypassing the P0 rules. Where DISPATCH_ISSUE_CREATE_SCOPE is on, Dispatch
 	// lets a credential that holds it or ScopePerson create an issue, and holds one that holds it
@@ -99,12 +102,13 @@ const (
 	// issues under and calls the Envoy listener as: legion-daemon:<PROJECT>. The broker marks an
 	// entry that fixes it for its own project as a Legion daemon's own
 	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
-	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
-	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
-	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller): one spelling
-	// for every end of this module. The daemon's DaemonSession
-	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
-	// together with this one.
+	// entry (exchange.DaemonNamed). Dispatch's API reads it through ciphertoken.LegionDaemonSessionPrefix.
+	// The listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
+	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller).
+	// Dispatch packages that cannot import Cipher read the copy in internal/contracts.
+	// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
+	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), in a separate Go
+	// module, must use the same prefix.
 	LegionDaemonSessionPrefix = "legion-daemon:"
 	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
 	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:
@@ -278,8 +282,8 @@ type AirlockRelease struct {
 	// and each of BROKER_PROXY_RELEASE_ROOTS_FILE. The proxy signs a certificate for each host it
 	// carries a request to.
 	CACertificate string `json:"ca_certificate"`
-	// The password every proxy connection authenticates with: one of this grant's own
-	// placeholders, the first (name, slot) pair in sorted order.
+	// Use this password to authenticate to the proxy, independently of the
+	// placeholders the command presents to the service.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
 	Names map[string]AirlockName `json:"names"`

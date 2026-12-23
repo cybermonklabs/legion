@@ -52,8 +52,6 @@ func openSignInApprove(ctx context.Context, tx pgx.Tx, in SignInTrade) (*Approve
 		if err != nil {
 			return nil, err
 		}
-		// Skip a code held by a machine-login record. The unique index handles concurrent
-		// inserts into the approve requests table without aborting the trade on a collision.
 		err = tx.QueryRow(ctx, `insert into person_signin_approve_requests (id, person, thumbprint, code, expires_at)
 			select $1, $2, $3, $4, now() + interval '1 hour'
 			where not exists (select 1 from credential_requests where code = $4)

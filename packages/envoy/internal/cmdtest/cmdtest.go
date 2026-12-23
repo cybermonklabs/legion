@@ -31,26 +31,21 @@ import (
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
-// builds is the directory Run made for this test process's binaries, empty outside Run.
 var builds string
 
-// processDirPrefix begins the name of each test process's directory of builds (builds), followed
-// by its pid and a dash. The process holds a flock on its directory while it runs (makeProcessDir),
-// and Run removes those of this user's directories whose lock no process holds and whose pid runs
-// nowhere here: the ones go test's alarm leaves behind, since the alarm ends the process before
-// Run can remove its own.
 const processDirPrefix = "cmdtest-"
 
 // Main runs the package's tests and then removes every binary they built. A package whose tests
 // call BuildCommand, Build or BuildStamped uses it as its TestMain:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, and Run makes the directory before it
-// and removes it after, as Main does:
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, and Run makes the
+// directory before it and removes it after, as Main does:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }.
 // Before the tests, it removes the directories of builds that this user's ended test processes
 // left behind (removeBuildsOfEndedProcesses).
@@ -98,7 +93,6 @@ func StampedCommand(name, commit string, tags ...string) Command {
 	return Command{Name: name, Flags: append(tagFlags(tags), "-ldflags", "-X main.buildCommit="+commit)}
 }
 
-// tagFlags is go build's flag for the build tags tags, or none when tags is empty.
 func tagFlags(tags []string) []string {
 	if len(tags) == 0 {
 		return nil
@@ -118,30 +112,19 @@ type Command struct {
 	Env    []string
 }
 
-// built is every binary this test process has built, by the build's key (buildEntry).
-// go build relinks the whole binary into every -o path it is given, even with nothing to compile:
-// 7 to 9 s for the broker on a loaded dev box, and cmd/cipherd's tests start brokers from 29
-// buildBroker call sites and 66 startBroker calls, so each command is built once per test process
-// and every test that asks for that same build is handed the same binary. Main removes them all
-// once the package's tests end.
 var built sync.Map
 
-// builtBinary is one memoised build: once runs it and makes callers wait for its result.
-// path is what it wrote, empty where it failed, and failure is why.
 type builtBinary struct {
 	once    sync.Once
 	path    string
 	failure string
 }
 
-// buildCount numbers the builds, so each is written into a directory of its own: two builds of
-// one name with other flags or environments are two binaries.
 var buildCount struct {
 	sync.Mutex
 	n int
 }
 
-// prebuiltFlag rejects JSON null instead of decoding it as an empty Go string.
 type prebuiltFlag string
 
 func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
@@ -151,8 +134,6 @@ func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*string)(f))
 }
 
-// prebuiltEntry is one command's declared binaries in ENVOY_TEST_BINARIES: the command's name and,
-// for each set of build flags a test asks for, the runfile Bazel built with them.
 type prebuiltEntry struct {
 	Command  string `json:"command"`
 	Binaries []struct {
@@ -161,8 +142,6 @@ type prebuiltEntry struct {
 	} `json:"binaries"`
 }
 
-// prebuiltEntries parses ENVOY_TEST_BINARIES: one command's entry, or a JSON array of entries
-// that names each command at most once.
 func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
 	text := bytes.TrimSpace([]byte(raw))
 	var entries []prebuiltEntry
@@ -189,13 +168,6 @@ func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
 	return entries, nil
 }
 
-// prebuiltCommand resolves a declared command and its flag-to-runfile variants from
-// ENVOY_TEST_BINARIES (prebuiltEntries), by the command's name. A configured manifest with no entry
-// for the name, or no binary for its flags, is a failure, not permission to build from the host
-// checkout. The entry stands for the command whatever its Dir and Target, which only say where the
-// host go finds the package: the test target's BUILD file names the go_binary instead. An
-// environment or an overlay changes how the package is built, which no declared binary records, so
-// either is refused.
 func prebuiltCommand(c Command) (string, bool, error) {
 	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
 	if !configured {
@@ -267,7 +239,6 @@ func BuildCommand(t testing.TB, c Command) string {
 // and returns a function that does nothing.
 func StartBuild(c Command) func() {
 	if _, configured, _ := prebuiltCommand(c); configured {
-		// BuildCommand reports a missing or refused declared binary to the test that asks for it.
 		return func() {}
 	}
 	copyEnv := c.Env != nil
@@ -297,16 +268,12 @@ func StartBuild(c Command) func() {
 	return do
 }
 
-// buildEntry resolves the command and finds the memo entry for its exact build inputs.
 func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	if builds == "" {
 		return c, "", nil, fmt.Errorf("the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, " +
 			"which make the directory the binary is written into")
 	}
 	if !filepath.IsAbs(c.Dir) {
-		// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
-		// the working directory is the package's directory of the runfiles tree, which holds no module
-		// (testcheckout), so filepath.Abs would name that one.
 		source, err := testcheckout.Find()
 		if err != nil {
 			return c, "", nil, err
@@ -317,22 +284,12 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 		c.Env = os.Environ()
 	}
 	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
-	// The count of the flags stands between them and the environment, so a value that moves from
-	// one of the two to the other is another key rather than the same one.
 	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
 	key := strings.Join(append(parts, c.Env...), "\x00")
 	entry, _ := built.LoadOrStore(key, &builtBinary{})
 	return c, overlay, entry.(*builtBinary), nil
 }
 
-// runBuild is one go build of c, into a binary named c.Name under a directory of its own in
-// builds. It returns the binary's path, or the empty path and why the build failed. It builds with
-// -buildvcs=false, so the binary records no commit whether the checkout is clean, as CI's is, or
-// changed, as a developer's often is: internal/buildversion names a connection's build from that
-// record, and a test that reads a connection's name or a log line's name field would otherwise
-// pass on one checkout and fail on the other. A test that needs a stamped build passes its
-// -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
-// runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
 func runBuild(c Command, overlay string, niced bool) (string, string) {
 	buildCount.Lock()
 	buildCount.n++
@@ -368,23 +325,17 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	procgroup.Prepare(cmd)
 	cmd.WaitDelay = testwait.CleanupShare
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	// A parent-death signal follows the thread that starts the child. Keep it until Wait
-	// returns, then end any compiler or linker left in the owned process group.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	err := cmd.Start()
-	if err == nil {
-		pid := cmd.Process.Pid
-		err = cmd.Wait()
-		procgroup.KillLeft(pid)
+	_, err := testgo.Output(cmd)
+	if cmd.Process != nil {
+		procgroup.KillLeft(cmd.Process.Pid)
 	}
 	if err != nil && ctx.Err() != nil {
-		err = fmt.Errorf("build canceled: %w", ctx.Err())
+		err = fmt.Errorf("build canceled: %w: %w", ctx.Err(), err)
 	}
 	if err != nil {
-		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out.Bytes())
+		return "", fmt.Sprintf("%v (go build in %s)", err, cmd.Dir)
 	}
 	return binary, ""
 }
@@ -393,11 +344,8 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 type Process struct {
 	Cmd    *exec.Cmd
 	Output *LockedBuffer
-	// Exited is closed once the process has exited, Cmd.ProcessState is set and the afterExit
-	// StartThen was given has returned.
 	Exited <-chan struct{}
-	// name is what failures call the process.
-	name string
+	name   string
 }
 
 // Start starts cmd, which failures call name, with its standard output and error captured in
@@ -422,13 +370,6 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
-	// A process that leads a group of its own (procgroup.Leads) ends with that group, whose id is
-	// its pid, which names nothing else until the process is reaped. So the group is killed only
-	// under mu while the leader is not released, and the waiter releases it under mu before its
-	// wait reaps it: on Linux it first holds the exited leader unreaped (procgroup.HoldExit) and
-	// kills the group then, which ends what the leader left in it. Where a wait cannot hold the
-	// leader, the waiter releases it at once. The leader's parent-death signal follows the thread
-	// that started it, so the waiter starts it and keeps that thread until it has reaped it.
 	leads := procgroup.Leads(cmd)
 	if leads {
 		procgroup.EndWithParent(cmd)
@@ -466,7 +407,6 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 		t.Fatalf("start %s: %v", name, err)
 	}
 	t.Cleanup(func() {
-		// kill reports whether it also killed the process group the process leads.
 		kill := func() (group bool) {
 			mu.Lock()
 			if !released {
@@ -494,19 +434,10 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	return process
 }
 
-// stopWait is how long the end of a test waits for a process StartThen started to be reported
-// exited (Exited) once it has killed it, before it kills it again: testwait.CleanupShare, the
-// share of the margin before go test's alarm that a cleanup may wait for what it has just ended.
 const stopWait = testwait.CleanupShare
 
-// secondKillWait is how long the end of a test waits after its second kill of a process before it
-// fails the test naming the process. A SIGKILL ends a process at once, so what still holds Exited
-// then is no process of its group: a child that left the group holding the process's output, or
-// afterExit.
 const secondKillWait = 2 * time.Second
 
-// exitedWithin reports whether exited is closed within d on the wall clock, which a process's exit
-// is measured on, and not on the step clock a child test's waits read (testwait.SetUpDone).
 func exitedWithin(exited <-chan struct{}, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -567,7 +498,6 @@ func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 			}
 			select {
 			case <-p.Exited:
-				// Exited closes only once the output is whole, so this read is final.
 				if output = p.Output.String(); strings.Contains(output, line) {
 					return "", true
 				}
@@ -587,11 +517,8 @@ func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 // HoldPort returns until the process the test passes it to serves on it, so no other program can
 // take the port in between.
 type HeldPort struct {
-	// Port is the port the kernel chose.
 	Port int
-	// Addr is the address the socket listens on, 127.0.0.1:Port.
 	Addr string
-	// file holds the listening socket until Start has handed it to the process.
 	file *os.File
 }
 
@@ -604,14 +531,11 @@ func HoldPort(t testing.TB) *HeldPort {
 	if err != nil {
 		t.Fatalf("hold a loopback port: %v", err)
 	}
-	// The file is a descriptor of its own for the socket, so the socket stays listening once the
-	// listener is closed.
 	file, err := listener.(*net.TCPListener).File()
 	_ = listener.Close()
 	if err != nil {
 		t.Fatalf("hold a loopback port: take the listening socket's descriptor: %v", err)
 	}
-	// A File closed twice closes its descriptor once, so this is safe after Start has closed it.
 	t.Cleanup(func() { _ = file.Close() })
 	addr := listener.Addr().(*net.TCPAddr)
 	return &HeldPort{Port: addr.Port, Addr: addr.String(), file: file}
@@ -625,27 +549,8 @@ func (h *HeldPort) Pass(cmd *exec.Cmd, envName string) {
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
-	// ExtraFiles entry i is descriptor 3+i in the process.
 	cmd.Env = append(cmd.Env, envName+"="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 	cmd.ExtraFiles = append(cmd.ExtraFiles, h.file)
-}
-
-// SocketListens reports whether /proc/net/tcp lists a listening socket of inode, on any address:
-// the inode names a socket whoever holds a descriptor of it, where its port is any program's to
-// bind once the socket is closed. A line's fourth field is its state, 0A for LISTEN, and its
-// tenth the socket's inode.
-func SocketListens(t testing.TB, inode string) bool {
-	t.Helper()
-	table, err := os.ReadFile("/proc/net/tcp")
-	if err != nil {
-		t.Fatalf("read the listening sockets: %v", err)
-	}
-	for line := range strings.SplitSeq(string(table), "\n") {
-		if fields := strings.Fields(line); len(fields) > 9 && fields[3] == "0A" && fields[9] == inode {
-			return true
-		}
-	}
-	return false
 }
 
 // LockedBuffer is a buffer a process's output, or a logger, writes from more than one goroutine

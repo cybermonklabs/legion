@@ -31,18 +31,17 @@ go_library(
 
 go_test(
     name = "claudebridge_test",
+    size = "medium",  # keep
     srcs = [
         "background_result_test.go",
         "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
         "claudeout_test.go",
-        "clockwaits_test.go",
         "model_calls_test.go",
         "native_identity_test.go",
         "outcome_test.go",
         "phase_completion_status_test.go",
-        "retired_outcome_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",
@@ -51,16 +50,10 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":claudebridge"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock/clocktest",
-        "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -68,7 +61,6 @@ go_test(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
-        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

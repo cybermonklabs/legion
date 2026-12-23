@@ -19,15 +19,6 @@ import (
 // DrainLimit leaves two seconds before Cloud Run sends SIGKILL.
 const DrainLimit = 8 * time.Second
 
-// maxRequestHeaderBytes bounds the request line and headers the public server reads
-// (http.Server.MaxHeaderBytes). The observer records Go's HTTP/1 refusal.
-// GitHub's X-GitHub-Event, X-GitHub-Hook-ID and
-// X-GitHub-Hook-Installation-Target-Type become headers of the stored delivery, whose block
-// nats-server refuses above 65,535 bytes. net/http reads up to 8 KiB past the bound: 4,096 bytes
-// of its own slop (initialReadLimitSize), and on a kept-alive connection up to 4,096 bytes of the
-// next request that it reads ahead before it arms the bound. A stored delivery's headers that copy
-// nothing from the request take under 1 KiB (delivery.Message), so every request net/http reads
-// gives a block within 57 KiB. GitHub's and Slack's own request heads take under 1 KiB.
 const maxRequestHeaderBytes = 48 << 10
 
 // Server owns the receiver's listeners and service-specific stop order. The
@@ -150,8 +141,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-// recordServerRefusal reports an HTTP/1 refusal from requestConnection.
-// Before Ready installs a counter, it writes the refusal line only.
 func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 	s.mu.RLock()
 	refused := s.refusedByServer

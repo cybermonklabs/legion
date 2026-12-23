@@ -107,10 +107,13 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 //     createPriority, patchPriority, deletePriority) appends `priority.updated` after writing
 //     its priority_nodes row: a create's insert, which a second create of the same id waits on
 //     through the row's (kind, id) key and then finds written, and the update of a rename, a
-//     rank move or a delete, which holds the row locked until the transaction ends. A
-//     per-session or per-priority lock would add no order these row locks do not give, only
-//     deadlock cycles: the accept path would take it before the message row and a pending
-//     delivery after, and a broadcast one per recipient in no sorted order.
+//     rank move or a delete, which holds the row locked until the transaction ends. A Legion
+//     record write (api/steps.go commitRecordWrite) appends `step.recorded` or `plan.recorded`
+//     after workflowstore's putNode locked the record's workflow_nodes row for update and wrote
+//     it, so two writes of one run commit in event id order. A per-session or per-priority lock
+//     would add no order these row locks do not give, only deadlock cycles: the accept path
+//     would take it before the message row and a pending delivery after, and a broadcast one
+//     per recipient in no sorted order.
 func (b *Broker) Append(ctx context.Context, tx pgx.Tx, e model.Event) (model.Event, error) {
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -332,15 +335,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	return nil
 }
 
-// SessionAccessChannel is the Postgres channel each write of what the session content rule reads
-// (access.SessionContentClause) notifies inside its own statement, when the statement wrote a row,
-// so every Dispatch process hears it once the write commits and none hears a write that did not:
-// the tie and the reached projects a broker-issued token is to record (access.TieSession,
-// access.RecordListedReach, which no code in this tree calls yet), and the writes later slices
-// add, of a session's tie to a person or a project it wrote in and of a stored listener answer. It
-// carries no payload. A later slice moves each process's document access epoch on it, so a
-// document socket asks its rule again before its next frame; a project's owner, visibility or
-// access list and a group announce on store.AccessChangedChannel instead.
+// SessionAccessChannel is the Postgres channel the tie of a session to its person notifies
+// (access.TieSession, which api's recordSessionToken writes for a broker-issued token), inside its
+// own statement and only when the statement wrote a row, so every Dispatch process hears it once
+// the write commits and none hears a write that did not. It carries no payload. A project's owner,
+// visibility or access list and a group announce on store.AccessChangedChannel instead.
 const SessionAccessChannel = "dispatch_session_access_changed"
 
 // AnnounceSessionAccess is the notification on SessionAccessChannel as an SQL expression, for the
@@ -352,11 +351,14 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
 // is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
 // a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; a
-// late document index's publication, keyed "references:<artifact>"; or a GitHub event's end of
+// late document index's publication, keyed "references:<artifact>"; a GitHub event's end of
 // repositories' authority, keyed "github_repository:<ids>", since a repository belongs to no
-// project. Their typed payloads supply their keys. Any other ownerless event is refused, so there
-// is still no ownerless event for a plain configuration change: a cross-project singleton settings
-// table (no project, issue, or artifact of its own) has nothing valid to pass here. See
+// project; or a Legion record of a run of an issue (step.recorded, plan.recorded), keyed
+// "record:<issue>", which is the run's fact rather than the issue's and so
+// never takes the issue's sequence. Their typed payloads supply their keys. Any other ownerless
+// event is refused, so there is still no ownerless event for a plain configuration change: a
+// cross-project singleton settings table (no project, issue, or artifact of its own) has
+// nothing valid to pass here. See
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
 // checked this directly and deliberately skips appending an event rather than inventing an owner.
 //
@@ -404,6 +406,10 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "github_repository:*", nil
 			}
 			return "github_repository:" + strings.Join(payload.RepositoryIDs, ","), nil
+		case model.StepRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
+		case model.PlanRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -421,6 +427,16 @@ func eventOwnerKey(e model.Event) (string, error) {
 		return artifactOwnerPrefix + *e.ArtifactID, nil
 	}
 	return "project:" + *e.ProjectKey, nil
+}
+
+// recordOwnerKey is the owner key of a record event, "record:" + its issue: a row no
+// issue owns, so its append moves no issue's last_seq, and which the outbox publishes on the
+// record family (contracts.DispatchRecordSubject) by the issue its payload names.
+func recordOwnerKey(eventType, want, issue string) (string, error) {
+	if eventType != want || issue == "" {
+		return "", fmt.Errorf("ownerless record event requires type %s and an issue", want)
+	}
+	return "record:" + issue, nil
 }
 
 func agentEventSessionID(e model.Event) (string, error) {
@@ -574,7 +590,8 @@ func Quiet(e model.Event) bool {
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
-		model.GitHubRepositoryInvalidatedEvent:
+		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
+		model.StepRecordedEventType, model.PlanRecordedEventType:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -584,8 +601,16 @@ func Quiet(e model.Event) bool {
 		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
 		// Legion daemon's own record of which session it gave each role: a reader of the issue's
 		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
-		// repository's invalidation withdraws an open page's snippets of those repositories, and it
-		// asks nobody anything. This build writes no settings.repo_project.updated; the case stays for
+		// step record (step.recorded) and a plan (plan.recorded) are the same daemon's record of
+		// its own run, which the event store reads off the record family; the daemon writes
+		// several per step, so nobody is woken by one, and a session sees one only where it
+		// subscribed to that family. A repository's invalidation withdraws an open page's snippets
+		// of those repositories, and it asks nobody anything. A deploy's write on each project that
+		// names its repository records the deploy for the log's readers; the open issues that check
+		// its program live hear of it by deploy.recorded. A merge bot group's record and a change of
+		// the merge window's stack lending, on each project that names the repository, record which
+		// pull request waited for which, for the log's readers; the window's check runs tell the pull
+		// requests themselves. This build writes no settings.repo_project.updated; the case stays for
 		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":

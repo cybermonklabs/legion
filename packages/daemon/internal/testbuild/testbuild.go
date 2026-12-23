@@ -6,6 +6,7 @@ package testbuild
 
 import (
 	"debug/buildinfo"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // RootEnv names the checkout whose packages/envoy is built. A driver that runs one checkout's
@@ -34,16 +36,15 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 // tests build the command.
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
-// dispatchCommand is the Dispatch server's command, which a test starts only as the test build:
-// `go build -tags dispatchTestTag`, the build that holds the test hooks.
+// dispatchCommand is the Dispatch server's command.
 const (
 	dispatchCommand = "./cmd/dispatch"
 	dispatchTestTag = "testhooks"
 )
 
 // shared is this test process's build directory and the build of each command. Main sets main
-// before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
-// the directory.
+// before the package's tests run; EnvoyBinary and Dir refuse to run without it, since only Main
+// removes the directory.
 var shared struct {
 	main bool
 
@@ -64,7 +65,7 @@ type build struct {
 func EnvoyBinary(t testing.TB, command string) string {
 	t.Helper()
 	if !shared.main {
-		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testwait.Run(m) })) }")
 	}
 	built := memo(command)
 	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
@@ -72,6 +73,16 @@ func EnvoyBinary(t testing.TB, command string) string {
 		t.Fatal(built.err)
 	}
 	return built.path
+}
+
+// Dir is the one directory this process builds into, made on first use and removed by Main. It
+// refuses with an error when Main does not run the package's tests, as EnvoyBinary refuses, since
+// only Main removes the directory.
+func Dir() (string, error) {
+	if !shared.main {
+		return "", errors.New("testbuild.Dir needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+	}
+	return buildDir()
 }
 
 // Main runs a package's tests and removes the directory their binaries were built into, answering
@@ -139,12 +150,12 @@ func buildEnvoy(command string) (string, error) {
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
 	if command == dispatchCommand {
-		// A Dispatch server a test starts is the testhooks build, as every launcher of one builds it.
+		// The Dispatch this builds is the testhooks build.
 		args = append(args, "-tags", dispatchTestTag)
 	}
 	build := exec.Command("go", append(args, command)...)
-	if output, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("build %s in %s: %v", command, module, err)
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
 	return binary, nil
@@ -186,13 +197,15 @@ func builtWithTesthooks(info *debug.BuildInfo) bool {
 }
 
 // bazelBinary resolves commands declared by a Bazel test. Once enabled, a missing
-// declaration is an error rather than a host build of undeclared source.
+// declaration is an error rather than a host build of undeclared source. RootEnv may name only the
+// test's own copy of its declared files (ownTree): a live proof's Bazel target runs its script from
+// such a copy, and the script names it as the checkout the driver reads.
 func bazelBinary(command string, getenv func(string) string) (string, bool, error) {
 	if getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		return "", false, nil
 	}
-	if getenv(RootEnv) != "" {
-		return "", true, fmt.Errorf("%s selects a checkout, but Bazel uses binaries from its own tree; run the live proof outside Bazel", RootEnv)
+	if root := getenv(RootEnv); root != "" && !ownTree(root, getenv("TEST_TMPDIR")) {
+		return "", true, fmt.Errorf("%s selects the checkout %s, but Bazel uses binaries from its own tree; run the live proof outside Bazel, or name the test's own copy of its files under TEST_TMPDIR", RootEnv, root)
 	}
 	if getenv(PrebuiltEnv) != "" {
 		return "", true, fmt.Errorf("%s selects other binaries, but Bazel uses binaries from its own tree", PrebuiltEnv)
@@ -221,6 +234,17 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 		return "", true, fmt.Errorf("Bazel runfile for %s: %w", command, err)
 	}
 	return binary, true, nil
+}
+
+// ownTree reports whether root lies inside tmp, the test's TEST_TMPDIR, where a Bazel test keeps
+// its own copy of the files its target declares (bazel/sh/harness.sh's root, the source_tree
+// tool's checkout). Such a tree is Bazel's own, so its declared binaries are built from it.
+func ownTree(root, tmp string) bool {
+	if tmp == "" || !filepath.IsAbs(root) {
+		return false
+	}
+	relative, err := filepath.Rel(filepath.Clean(tmp), filepath.Clean(root))
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 // Runfile is the executable file relative names under root, a Bazel test's TEST_SRCDIR: the two

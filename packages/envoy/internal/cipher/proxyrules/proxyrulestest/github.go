@@ -259,6 +259,27 @@ type GitHubStand struct {
 	// graphQLSpent answers every GraphQL request from SpendGraphQL on as GitHub answers one whose
 	// installation spent its GraphQL budget: 200, no data, a RATE_LIMITED error.
 	graphQLSpent bool
+	// used counts, by installation and rate resource (githubRateResource), the API calls each
+	// installation's tokens made, which every answer to one names as GitHub's rate headers do.
+	used map[githubRateKey]int64
+}
+
+// githubRateLimit is the hourly limit the stand's rate headers count down from.
+const githubRateLimit = 5000
+
+// githubRateKey is one installation's count of one rate resource.
+type githubRateKey struct {
+	installation int64
+	resource     string
+}
+
+// githubRateResource is the rate resource GitHub counts a call under: graphql for POST /graphql,
+// core for every other API call.
+func githubRateResource(seen Request) string {
+	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
+		return "graphql"
+	}
+	return "core"
 }
 
 // NewGitHubStand makes a stand-in for the given App and installations.
@@ -362,9 +383,22 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Reques
 			call.Installation = g.options.Installations[scope.owner]
 		}
 	}
+	if call.Minted && githubCredential(seen) != "" {
+		resource := githubRateResource(seen)
+		g.mu.Lock()
+		if g.used == nil {
+			g.used = map[githubRateKey]int64{}
+		}
+		key := githubRateKey{call.Installation, resource}
+		g.used[key]++
+		used := g.used[key]
+		g.mu.Unlock()
+		w.Header().Set("X-RateLimit-Resource", resource)
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(githubRateLimit))
+		w.Header().Set("X-RateLimit-Used", strconv.FormatInt(used, 10))
+		w.Header().Set("X-RateLimit-Remaining", strconv.FormatInt(githubRateLimit-used, 10))
+	}
 	status := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-	// Recorded however the answer ends: a write whose answer the stand cuts (DropNextWrite) ends
-	// the handler by panicking, and the call is still one the stand made.
 	defer func() {
 		call.Status = status.status
 		if call.Dropped {
@@ -520,16 +554,11 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 	answering := g.answering()
 	asked := githubTokenRequest(seen)
 	if answering.Mode == GitHubTokensFailOnce {
-		// GitHub's own 503, which mints nothing. The minter retries it (secrets.Retry), and
-		// answering has already put the stand back to the ordinary mint, so the retry is minted.
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Service Unavailable", "status": "503"})
 		return
 	}
 	if answering.refuses(asked) || !g.holdsAll(owner, asked.Permissions) {
-		// GitHub's own 422, which mints nothing. One body serves whichever part the answer
-		// refuses: the minter reads the status alone and quotes none of GitHub's text (secrets'
-		// refusal), which it writes from the request it sent.
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"message":           "The permissions requested are not granted to this installation.",
@@ -574,8 +603,6 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 		}
 		answer["repositories"] = named
 	}
-	// 201 and an expires_at: the minter refuses any other status and refuses a token with no
-	// expiry, so an answer short of both is no answer at all.
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(answer)
 }
@@ -702,7 +729,6 @@ func (g *GitHubStand) answerGit(w http.ResponseWriter, r *http.Request, seen Req
 		return
 	}
 	w.Header().Del("Content-Type")
-	// The Service has read the body already, so the backend reads the recorded one.
 	request := r.WithContext(r.Context())
 	request.Body = io.NopCloser(strings.NewReader(seen.Body))
 	request.ContentLength = int64(len(seen.Body))
@@ -867,9 +893,6 @@ func (g *GitHubStand) route(seen Request) githubRoute {
 	if owner, rest, ok := strings.Cut(strings.TrimPrefix(seen.Path, "/"), "/"); ok && owner != "" && (seen.Method == http.MethodGet || seen.Method == http.MethodPost) {
 		repository, _, _ := strings.Cut(rest, "/")
 		if name, isGit := strings.CutSuffix(repository, ".git"); isGit && name != "" {
-			// GitHub's git service asks contents at read of a clone, a fetch or an ls-remote and at
-			// write of a push: git-receive-pack, whose refs git asks for at
-			// info/refs?service=git-receive-pack and whose pack it posts to /git-receive-pack.
 			level := "read"
 			if query, _ := url.ParseQuery(seen.Query); strings.HasSuffix(seen.Path, "/git-receive-pack") || query.Get("service") == "git-receive-pack" {
 				level = "write"

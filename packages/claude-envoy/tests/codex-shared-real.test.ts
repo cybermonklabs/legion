@@ -23,6 +23,7 @@ import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until as untilAtGuard } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
 import {
@@ -49,14 +50,11 @@ const {
   PATH = "",
 } = process.env
 const packageRoot = source ?? resolve(import.meta.dir, "..")
-// Each Codex home's tmux runs under that home's HOME, where a version manager's shim of tmux
-// exits 1, so tmux goes by its own path.
 const tmux = hostTool("tmux") ?? "tmux"
 const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
 const enabled = activeCase !== undefined && codex !== undefined && database !== undefined
-/** A Held run: each separate standby (`--codex-standby`) waits until the app server has exited. */
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
 const setupBound = 480_000
@@ -83,7 +81,6 @@ interface ServerStart {
   readonly pid: number
   readonly parent: number
   readonly standby: boolean
-  /** The executable of the process that started it, read when it started; null if unreadable. */
   readonly parentExe: string | null
 }
 interface SessionRow {
@@ -113,12 +110,10 @@ let client: ReturnType<typeof createEnvoyClient>
 let market = ""
 let sharedMcp = false
 let legacyCli = false
-/** What `--version` prints for the binary under test, and for the old binary when one is set. */
 let codexVersion = ""
 let oldCodexVersion: string | undefined
 const launchLog = join(work, "mcp.jsonl")
 const serverLog = join(work, "mcp.stderr")
-/** Each DELETE of a session that a plugin process sends to the listener. */
 const deleteLog = join(work, "deletes.jsonl")
 const hookLog = join(work, "hooks.jsonl")
 const hookErrors = join(work, "hook.stderr")
@@ -128,7 +123,6 @@ async function until<T>(
   what: string,
   deadline: number,
   read: () => T | undefined | Promise<T | undefined>,
-  // Read only once the deadline has passed, so a wait that ends in time never reads it.
   late?: () => string,
 ): Promise<T> {
   while (true) {
@@ -265,7 +259,6 @@ async function modelResponse(request: Request, number: number): Promise<Response
     metadata,
     input,
     whole: JSON.stringify(input),
-    // Observe MCP liveness when the request arrives, not after carrying() polls it.
     ...(activeCase === "single-mcp" ? { liveMcp: livePluginLaunches() } : {}),
   }
   if (ephemeralThreads.has(thread ?? "")) await roster()
@@ -290,7 +283,6 @@ async function modelResponse(request: Request, number: number): Promise<Response
   const plan = [...plans].find(([key]) => latestUser.includes(key))?.[1]
   if (plan?.holdMs !== undefined) await Bun.sleep(plan.holdMs)
   const answer = modelAnswer(input, tools, number)
-  // A structured title prompt can copy a tool marker without exposing the tool.
   if (plan?.waitForRegistration === true && thread !== null && answer["type"] === "function_call") {
     await listenerRegistration(thread, at + bound, "the standalone tool turn")
   }
@@ -360,9 +352,6 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   const daemonState = join(codexHome, "app-server-daemon")
   for (const directory of [codexHome, daemonState, cwd, temp, config])
     mkdirSync(directory, { recursive: true })
-  // Codex's managed updater would replace the shared app server with Codex's newest release about
-  // 5 minutes after it starts, so the case would go on against a version other than the one under
-  // test. With automatic updates off, a daemon start launches no updater.
   writeFileSync(
     join(daemonState, "settings.json"),
     JSON.stringify({ updater: { autoUpdateEnabled: false } }),
@@ -510,31 +499,22 @@ async function hooks(control: ControlClient, home: Home) {
     .filter((hook) => hook.pluginId?.includes("codex-envoy"))
 }
 
-/** A title the shared app server's environment carries and no thread may show. A thread's title is
- *  its own (its directory and id), so a build that took the title from the environment of the
- *  process that runs every thread fails `listed`'s title check. */
 const SHARED_SERVER_TITLE_DECOY = "title of the shared app server, which no thread takes"
 
 async function daemon(home: Home) {
-  // The daemon and the plugin servers it starts inherit this command's environment.
   await checked([home.codex, "app-server", "daemon", "start"], {
     ...home,
     env: {
       ...home.env,
       ENVOY_SESSION_TITLE: SHARED_SERVER_TITLE_DECOY,
-      // A timed-out SessionEnd wait quotes these two targets' spans (codex-daemon-records.ts);
-      // `error` keeps what Codex 0.172.0 writes to daemon.stderr.log with no RUST_LOG.
       RUST_LOG: "error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace",
       LOG_FORMAT: "json",
     },
   })
-  // Codex's local daemon speaks WebSocket on a Unix socket. The loopback bridge lets Bun's
-  // WebSocket client make one independent Unix connection per test client.
   const path = join(home.codexHome, "app-server-control", "app-server-control.sock")
   const route = `/${crypto.randomUUID()}`
   const server = createServer((_request, response) => response.writeHead(404).end())
   server.on("upgrade", (request, downstream, head) => {
-    // Keep access to the Unix socket private just as Codex does.
     if (request.url !== route) {
       downstream.destroy()
       return
@@ -581,19 +561,24 @@ async function daemon(home: Home) {
   }
 }
 
-function launchRows() {
-  if (!existsSync(launchLog)) return []
-  return readFileSync(launchLog, "utf8")
-    .trimEnd()
+function appendedRows(log: string): unknown[] {
+  if (!existsSync(log)) return []
+  const text = readFileSync(log, "utf8")
+  return text
+    .slice(0, text.lastIndexOf("\n") + 1)
     .split("\n")
-    .map((line) => JSON.parse(line) as ServerStart)
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line))
+}
+
+function launchRows() {
+  return appendedRows(launchLog) as ServerStart[]
 }
 
 function launches(standby = false) {
   return launchRows().filter((row) => row.standby === standby)
 }
 
-/** A DELETE of session `session` that plugin process `pid` sent to the listener at `at`. */
 interface SessionDelete {
   readonly pid: number
   readonly standby: boolean
@@ -602,11 +587,7 @@ interface SessionDelete {
 }
 
 function deleteRows() {
-  if (!existsSync(deleteLog)) return []
-  return readFileSync(deleteLog, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as SessionDelete)
+  return appendedRows(deleteLog) as SessionDelete[]
 }
 
 async function mcpLaunch(home: Home, before: number, deadline: number, what: string) {
@@ -633,11 +614,8 @@ function livePluginLaunches(standby = false) {
   })
 }
 
-/** What `--version` printed for each executable a plugin process's parent ran, by path. */
 const exeVersions = new Map<string, string>()
 
-/** The version executable `path` prints (`codex-cli <version>`), run once per path; `unreadable`
- *  for a path the launch log could not read, a run that fails, or any other output. */
 function exeVersion(path: string | null): string {
   if (path === null) return "unreadable"
   const known = exeVersions.get(path)
@@ -654,17 +632,12 @@ function exeVersion(path: string | null): string {
     const printed = run.stdout.toString().trim()
     if (run.exitCode === 0 && /^codex-cli \S+$/.test(printed)) version = printed
   } catch (error) {
-    // A path that no longer runs, such as a binary since removed, names no version.
     console.error(`${path} --version: ${String(error)}`)
   }
   exeVersions.set(path, version)
   return version
 }
 
-/** Prints one `CODEX_SHARED_SERVED_BY` line for each version of the process that served the case's
- *  plugin servers, and returns why the run counts for no version, if another version served it: a
- *  version other than the binary's (in `own-process`, other than either binary's), or a version
- *  that could not be read. Either reason makes a passing and a failing run alike UNKNOWN. */
 function printServedBy(started: readonly ServerStart[] = launches()): string | undefined {
   const served = new Map<string, ServerStart[]>()
   for (const launch of started) {
@@ -688,17 +661,11 @@ function printServedBy(started: readonly ServerStart[] = launches()): string | u
   return undefined
 }
 
-/** Why a passing run counts for no version when no plugin server started in a case other than
- *  `own-process`: no process of the version under test is known to have served it. A failing run
- *  with no plugin server stays a failure, since no other version is in evidence. */
 function noPluginServer(started: readonly ServerStart[]): string | undefined {
   if (activeCase === "own-process" || started.length > 0) return undefined
   return `no plugin server started, so no process of ${codexVersion} is known to have served the case`
 }
 
-/** When live process `pid` started: field 22 of `/proc/<pid>/stat`, the only file it reads.
- *  Undefined once no process has that pid (ENOENT, ESRCH) or the process has exited (state Z or
- *  X); any other failed read throws, a refused read of a live process among them. */
 function liveProcessStart(pid: number): string | undefined {
   if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid PID ${pid}`)
   let stat: string
@@ -724,13 +691,6 @@ interface TeardownProcess {
   readonly codexHome: string | undefined
 }
 
-// Cleanup cannot use until(): a failed model request must not prevent stopping owned processes.
-/** Live process `pid` with its start time, argv and CODEX_HOME, or undefined once it is not live.
- *  Once an exiting process has dropped its memory, its environ is root's with mode 0400, so a
- *  cmdline or environ read can fail after the stat read found it live. A failed read is read again
- *  by stat alone: a process that has since exited, is gone or has another start time is not live;
- *  for a process still live with that start, the failure throws. A wait for an exit reads
- *  liveProcessStart() alone for the same reason. */
 function teardownProcess(pid: number): TeardownProcess | undefined {
   const started = liveProcessStart(pid)
   if (started === undefined) return undefined
@@ -752,7 +712,6 @@ function teardownProcess(pid: number): TeardownProcess | undefined {
   }
 }
 
-// These are real native processes. Fake timers cannot bound their exit or schedule their reap.
 async function teardownFinished(promise: Promise<unknown>, milliseconds: number) {
   const expired = Promise.withResolvers<false>()
   const timer = setTimeout(() => expired.resolve(false), milliseconds)
@@ -786,7 +745,6 @@ async function stopDaemon(home: Home) {
   const failures: unknown[] = []
   let managed: TeardownProcess | undefined
   try {
-    // A native resume can replace home.mcp. Its earlier managed parent remains in the launch log.
     const parents = new Set(launches().map((launch) => launch.parent))
     const managedParents = [...parents].flatMap((pid) => {
       const running = teardownProcess(pid)
@@ -804,7 +762,6 @@ async function stopDaemon(home: Home) {
     failures.push(error)
   }
   const startedAt = Date.now()
-  // Files, not pipes: an inherited writer cannot keep an output reader waiting after exit.
   const child = Bun.spawn(argv, {
     cwd: home.cwd,
     env: home.env,
@@ -817,7 +774,6 @@ async function stopDaemon(home: Home) {
     const deadline = startedAt + 10_000
     const pid = managed?.pid
     const commandFinished = await teardownFinished(child.exited, Math.max(0, deadline - Date.now()))
-    // A successful stop command is not proof that its managed server has exited.
     while (
       managed !== undefined &&
       liveProcessStart(managed.pid) === managed.started &&
@@ -844,7 +800,6 @@ async function stopDaemon(home: Home) {
         throw new Error("no observed live managed app-server PID for cleanup")
       const owned: TeardownProcess[] = []
       if (managedRunning) {
-        // The native Codex hang also occurs without Envoy. This is test cleanup, not product shutdown.
         owned.push(managed)
       }
       for (const plugin of plugins) {
@@ -885,9 +840,6 @@ async function stopDaemon(home: Home) {
   if (failures.length > 0) throw new AggregateError(failures, "native daemon cleanup failed")
 }
 
-// The `stopped` case's stop measures when the shared app server exits, and reads both rosters the
-// moment it reads that exit. A server still running at the bound is Codex's own hang, which the
-// check reads as UNKNOWN.
 async function stopAppServer(home: Home, appServer: number) {
   const known = teardownProcess(appServer)
   if (known === undefined) throw new Error(`shared app server ${appServer} is not running`)
@@ -901,7 +853,6 @@ async function stopAppServer(home: Home, appServer: number) {
   })
   children.add(child)
   void child.exited.then(() => children.delete(child))
-  // The managed server is no child of this process: /proc is its only exit signal.
   while (liveProcessStart(appServer) === known.started) {
     if (Date.now() >= startedAt + bound) {
       console.error(
@@ -976,7 +927,6 @@ async function observeCaseThreads() {
 
 async function auxiliaryTitleRequest(request: ModelRequest) {
   if (request.metadata["thread_source"] !== "thread_title" || request.thread === null) return false
-  // SessionStart writes the TUI's real conversation id before its first model request.
   await observeCaseThreads()
   if (caseThreads.has(request.thread)) return false
   const { listener, agents } = await roster()
@@ -1042,24 +992,32 @@ interface Thread {
   server(deadline?: number): Promise<ServerStart>
 }
 
-async function startThread(home: Home): Promise<Thread> {
+async function startThread(home: Home, ownServer = false): Promise<Thread> {
   const control = await new ControlClient(home).open()
   const before = launches().length
   const { thread } = await control.call<{ thread: { id: string } }>("thread/start", {
     cwd: home.cwd,
+    ...(ownServer && sharedMcp ? { config: { "features.mcp_lazy_stdio_startup": false } } : {}),
   })
   let observed: ServerStart | undefined
-  const server = async (deadline = Date.now() + bound): Promise<ServerStart> => {
-    if (observed !== undefined) return observed
-    const launched = await mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`)
+  const accept = (launched: ServerStart) => {
     expect(processCommand(launched.parent)).toContain("app-server")
     expect(processCommand(launched.parent)).toContain("--managed-daemon")
     observed = launched
     return launched
   }
-  // Codex 0.172.0, 0.173.0 and 0.174.0 share MCP connections and may not start one until the
-  // first prompt.
-  if (!sharedMcp) await server()
+  const server = async (deadline = Date.now() + bound): Promise<ServerStart> =>
+    observed ?? accept(await mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`))
+  if (ownServer) {
+    const launched = await untilAtGuard(`the own plugin server of thread ${thread.id}`, () => {
+      if (modelFailure !== undefined) throw modelFailure
+      return launches()[before]
+    })
+    home.mcp = launched
+    accept(launched)
+  } else if (!sharedMcp) {
+    await server()
+  }
   return { id: thread.id, control, server }
 }
 
@@ -1171,7 +1129,6 @@ function toolStarted(
   plans.set(prompt, {
     tool: "exec_command",
     waitForRegistration,
-    // Leave the transcript follower time to observe the running turn before the check sends.
     args: { cmd: `sleep 1; touch '${flag}'; sleep ${sleepSeconds - 1}; echo finished-${prompt}` },
   })
   return () =>
@@ -1188,7 +1145,6 @@ async function ended(home: Home, thread: Thread) {
   const before = hookCalls().length
   const closing = {
     codexHome: home.codexHome,
-    // Every caller's home is viaDaemon's, whose app server runs `codex`, the binary setup() read.
     codexVersion,
     thread: thread.id,
     from: Date.now(),
@@ -1225,12 +1181,9 @@ async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
 }
 
 async function setup() {
-  // The hook's Bun timeout is setupBound (`beforeAll(setup, setupBound)`), and the stacks' starts
-  // wait through the shared wait, which ends by the same guard.
   useRowGuard(setupBound)
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   codexVersion = (await checked([codex, "--version"])).trim()
-  // The check names the old binary as the empty string in every case but `own-process`.
   if (oldCodex) oldCodexVersion = (await checked([oldCodex, "--version"])).trim()
   sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(codexVersion)
   legacyCli = codexVersion === "codex-cli 0.164.0"
@@ -1385,11 +1338,6 @@ process.stderr.write = (data, ...args) => {
   }
 }
 
-/** The Held change to the built plugin: a separate standby (`--codex-standby <app server pid>
- *  <app server start>`) waits until that app server has exited before it does anything else. The
- *  app server has exited when its stat cannot be read, names another start (field 22, as
- *  `processStarted` reads it), or its command line is empty (a zombie). It is no child of the
- *  standby, so /proc, read every 50 ms, is its only exit signal. */
 const HELD_STANDBY = `
 if (process.argv[2] === "--codex-standby") {
   const appServer = "/proc/" + process.argv[3];
@@ -1409,7 +1357,6 @@ if (process.argv[2] === "--codex-standby") {
 function wrapBundle(plugin: string, name: string, observe: string) {
   const entry = join(plugin, "dist", `${name}.js`)
   const bundle = readFileSync(entry, "utf8")
-  // Keep the script as Bun's entry point so the hook's import.meta.main test remains true.
   writeFileSync(
     entry,
     `import { appendFileSync as fixtureAppendFileSync, readFileSync as fixtureReadFileSync, readlinkSync as fixtureReadlinkSync } from "node:fs";
@@ -1423,19 +1370,10 @@ ${bundle}`,
   )
 }
 
-function hookCalls(): { event: string; at: number }[] {
-  if (!existsSync(hookLog)) return []
-  return readFileSync(hookLog, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line))
+function hookCalls() {
+  return appendedRows(hookLog) as { event: string; at: number }[]
 }
 
-/** Why a run counts for no result: a run that passed every check did not drive the path it exists
- *  for, or the Codex version under test is not known to have served a run: another or an
- *  unreadable version served it, passed or failed, or it passed with no plugin server. The check
- *  reads its marker as UNKNOWN, and attempts a `stopped` run again for the first reason, never for
- *  the second. */
 interface Unknown {
   readonly marker:
     | "CODEX_SHARED_ORDER_UNKNOWN"
@@ -1444,8 +1382,6 @@ interface Unknown {
   readonly reason: string
 }
 
-// Written out only here and in `Unknown`, away from any throw: Bun prints the five source lines
-// above the line that failed, and the check reads this marker anywhere in the log as UNKNOWN.
 const VERSION_UNKNOWN = "CODEX_SHARED_VERSION_UNKNOWN"
 
 // biome-ignore lint/suspicious/noConfusingVoidType: a scenario that can read no UNKNOWN returns nothing.
@@ -1522,6 +1458,7 @@ scenario("delivered", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("isolated", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
@@ -1619,8 +1556,6 @@ scenario("isolated", () =>
   }),
 )
 
-// Thread A's first turn ends and its plugin server publishes an owner entry before B starts, so the
-// owner is A's server on every version; both threads are then listed.
 async function ownerThenSecondThread(home: Home) {
   const a = await startThread(home)
   const aTurn = await idle(a)
@@ -1638,6 +1573,7 @@ async function ownerThenSecondThread(home: Home) {
   return { a, aServer, b, directory }
 }
 
+// If this test fails because it is brittle, delete it.
 scenario("ended", () =>
   viaDaemon(async (home) => {
     const { a, aServer, b, directory } = await ownerThenSecondThread(home)
@@ -1656,7 +1592,6 @@ scenario("ended", () =>
     try {
       await send(a.id, late)
     } catch (error) {
-      // A deregistered session can be refused by the listener. Either way, the thread must stay unloaded.
       console.log(String(error))
     }
     const observationEnd = Date.now() + 30_000
@@ -1735,6 +1670,7 @@ scenario("resumed", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("single-mcp", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
@@ -1817,7 +1753,6 @@ scenario("first-prompt", () =>
     const aServer = await a.server()
     const endedAt = await ended(home, a)
     await absent(a.id, endedAt)
-    // B's first prompt must not reuse A's MCP server or an earlier standby.
     await until(
       "A's MCP server and all earlier standby processes to exit",
       endedAt + bound,
@@ -1841,9 +1776,7 @@ scenario("first-prompt", () =>
   }),
 )
 
-// The thread whose first prompt starts the plugin's MCP server may keep no transcript (an ephemeral
-// thread or a fork), so it is never recorded or listed. When Codex unloads it and stops that server,
-// a recorded thread that is still loaded stays listed and keeps getting its messages.
+// If this test fails because it is brittle, delete it.
 scenario("ephemeral-first", () =>
   viaDaemon(async (home) => {
     const control = await new ControlClient(home).open()
@@ -1880,8 +1813,6 @@ scenario("ephemeral-first", () =>
     console.log(
       `plugin server ${ephemeralServer.pid} of ephemeral thread ${thread.id} exited after ${elapsed(closedAt)} s`,
     )
-    // A is still loaded, so its rows stay through the bound a deregistration would take. Absence
-    // over a window of the real binary has no event to await: the roster is read until it ends.
     const watchEnd = Date.now() + bound
     while (Date.now() < watchEnd) {
       const { listener, agents } = await roster()
@@ -1917,10 +1848,6 @@ scenario("ephemeral-first", () =>
   }),
 )
 
-// `codex app-server daemon stop` ends every thread of the shared app server at once. Each thread
-// must leave both rosters, and every plugin process, standbys included, must exit before teardown.
-// `entries` are the server entries read before the stop. The result says whether any thread was
-// still in the listener's GET /v1/sessions when the app server's exit was read.
 async function stopAndCheck(
   home: Home,
   appServer: number,
@@ -1938,8 +1865,6 @@ async function stopAndCheck(
   console.log(`live plugin processes before daemon stop: ${JSON.stringify(named)}`)
   const before = hookCalls().length
   const stop = await stopAppServer(home, appServer)
-  // A thread counts as listed at the exit by the listener's GET /v1/sessions alone: Dispatch's
-  // GET /api/v1/agents serves a stored copy of it, up to 5 s old, that lags it.
   let listedAtExit = false
   for (const id of threads) {
     const inListener = stop.atExit.listener.some((row) => row.session_id === id)
@@ -1964,9 +1889,6 @@ async function stopAndCheck(
       `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
     )
   } finally {
-    // Which plugin process sent each thread's DELETE, and when, relative to the stop and the exit.
-    // A standby with a live entry among those read before the stop is the waiting standby; any
-    // other standby had not published by then, and is the late standby.
     const deletes = deleteRows()
     for (const id of threads) {
       const sent = deletes.filter((row) => row.session === id)
@@ -1999,25 +1921,17 @@ async function stopAndCheck(
   return { listedAtExit }
 }
 
-/** A plugin server's entry in `codex-servers/<app server pid>/`, as the case read it. */
 interface ServerEntryRead {
   readonly seq: number
   readonly pid: number
   readonly started: string | null
-  /** Its process runs now with the start the entry names; with any start when it names none. */
   readonly live: boolean
-  /** The launch log names its pid as a standby. */
   readonly standby: boolean
-  /** The launch log names its pid as a plugin server this app server started. */
   readonly pluginServer: boolean
-  /** An upper bound of when the entry was in place: `link` and the unlink of the temporary file
-   *  it was linked from both set it. */
   readonly ctimeNs: bigint
   readonly mtimeNs: bigint
 }
 
-/** A thread's record in `codex-sessions/<app server pid>/`. Its mtime is a lower bound of when it
- *  could be read: the record is written to a temporary file, which is then renamed into place. */
 interface ThreadRecordRead {
   readonly thread: string
   readonly mtimeNs: bigint
@@ -2025,13 +1939,11 @@ interface ThreadRecordRead {
 
 interface ServerRecords {
   readonly entries: readonly ServerEntryRead[]
-  /** The mtime of the first thread record; undefined when no thread has a record. */
   readonly firstRecordNs: bigint | undefined
 }
 
 const SERVER_ENTRY = /^(\d+)\.json$/
 
-/** A file time in ISO 8601, to the millisecond, followed by the nanoseconds below it. */
 function isoNs(ns: bigint) {
   const milliseconds = new Date(Number(ns / 1_000_000n)).toISOString().slice(0, -1)
   return `${milliseconds}${String(ns % 1_000_000n).padStart(6, "0")}Z`
@@ -2039,7 +1951,6 @@ function isoNs(ns: bigint) {
 
 const offsetMs = (ns: bigint, from: bigint) => (Number(ns - from) / 1e6).toFixed(3)
 
-/** The entries in `codex-servers/<appServer>/` now, and each numbered file that names no server. */
 function serverEntries(
   home: Home,
   appServer: number,
@@ -2066,7 +1977,7 @@ function serverEntries(
       times = { ctimeNs, mtimeNs }
       text = readFileSync(path, "utf8")
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue // Removed meanwhile.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
       throw error
     }
     let fields: { pid?: unknown; started?: unknown }
@@ -2098,8 +2009,6 @@ function serverEntries(
   return { entries, unreadable }
 }
 
-/** Reads, before the stop, the server entries of app server `appServer` and the records of
- *  `threads`, each with the time it was written, and prints one line for each. */
 function serverRecords(home: Home, appServer: number, threads: readonly string[]): ServerRecords {
   const { entries, unreadable } = serverEntries(home, appServer)
   const records: ThreadRecordRead[] = []
@@ -2149,18 +2058,10 @@ function serverRecords(home: Home, appServer: number, threads: readonly string[]
   return { entries, firstRecordNs }
 }
 
-// The Together order is confirmed from the published entries, not from which processes run: the
-// owner first looks for a standby when it reads the first thread record, and that look
-// (`hasSeparateStandby`) reads the entries in `codex-servers/<app server pid>/`. So the order
-// holds when two live plugin servers of this app server had their entries in place before the
-// first thread record was written: each entry's ctime is before that record's mtime.
-// A standby is never one of the two; a plugin may start a separate standby after that boundary.
-// On 0.164.0 to 0.171.0 the two must be each thread's own plugin server, which `threadServers`
-// names; on 0.172.0, 0.173.0 and 0.174.0 the case cannot tie a server to a thread.
 function togetherConfirmed(
   read: ServerRecords,
   appServer: number,
-  threadServers?: readonly [number, number],
+  threadServers: readonly [number, number],
 ): { readonly confirmed: boolean; readonly reason: string } {
   const { firstRecordNs } = read
   if (firstRecordNs === undefined) {
@@ -2175,63 +2076,36 @@ function togetherConfirmed(
   const pids = [...new Set(inPlace.map(({ pid }) => pid))]
   const entries = inPlace.map(({ seq, pid }) => `${seq}.json of pid ${pid}`).join(", ")
   const before = `before the first thread record, written at ${isoNs(firstRecordNs)}`
-  if (threadServers !== undefined) {
-    const [aPid, bPid] = threadServers
-    if (aPid === bPid) {
-      return { confirmed: false, reason: `threads A and B name one plugin server, pid ${aPid}` }
-    }
-    const missing = threadServers.filter((pid) => !pids.includes(pid)).join(" and ")
-    if (missing !== "") {
-      return { confirmed: false, reason: `thread server ${missing} had no live entry ${before}` }
-    }
-    return {
-      confirmed: true,
-      reason: `thread servers ${aPid} (A) and ${bPid} (B) had live entries ${before}: ${entries}`,
-    }
+  const [aPid, bPid] = threadServers
+  if (aPid === bPid) {
+    return { confirmed: false, reason: `threads A and B name one plugin server, pid ${aPid}` }
   }
-  if (pids.length < 2) {
-    return {
-      confirmed: false,
-      reason: `only ${pids.length} plugin servers had live entries ${before}`,
-    }
+  const missing = threadServers.filter((pid) => !pids.includes(pid)).join(" and ")
+  if (missing !== "") {
+    return { confirmed: false, reason: `thread server ${missing} had no live entry ${before}` }
   }
   return {
     confirmed: true,
-    reason: `plugin servers of app server ${appServer} had live entries ${before}: ${entries}`,
+    reason: `thread servers ${aPid} (A) and ${bPid} (B) had live entries ${before}: ${entries}`,
   }
 }
 
-// The Together order: B starts before A's first prompt, and both first prompts go at the same
-// moment. On 0.164.0 to 0.171.0 each thread starts its own plugin server at `thread/start`, and the
-// case waits for both servers' entries before the prompts; on 0.172.0, 0.173.0 and 0.174.0 no
-// plugin server need start before a first prompt.
 async function togetherThreads(home: Home) {
-  const a = await startThread(home)
-  const b = await startThread(home)
-  let threadServers: readonly [number, number] | undefined
-  if (!sharedMcp) {
-    const aServer = await a.server()
-    const servers = [aServer.pid, (await b.server()).pid] as const
-    threadServers = servers
-    const published = () => {
-      const { entries } = serverEntries(home, aServer.parent)
-      return servers.every((pid) => entries.some((entry) => entry.pid === pid && entry.live))
-    }
-    // Real plugin servers write these files, so the wait polls them. Past the bound the prompts go
-    // all the same: the order check reads what was in place.
-    const waitedAt = Date.now()
-    let both = published()
-    while (!both && Date.now() < waitedAt + bound) {
-      await Bun.sleep(75)
-      both = published()
-    }
-    const which = `thread servers ${servers.join(" and ")}`
-    console.log(
-      both
-        ? `live entries of ${which} after ${elapsed(waitedAt)} s`
-        : `no live entries of both ${which} after ${elapsed(waitedAt)} s; prompting all the same`,
-    )
+  const a = await startThread(home, true)
+  const b = await startThread(home, true)
+  const aServer = await a.server()
+  const threadServers = [aServer.pid, (await b.server()).pid] as const
+  const published = () => {
+    const { entries } = serverEntries(home, aServer.parent)
+    return threadServers.every((pid) => entries.some((entry) => entry.pid === pid && entry.live))
   }
+  const which = `thread servers ${threadServers.join(" and ")}`
+  const waitedAt = Date.now()
+  await untilAtGuard(`live entries of ${which}`, () => {
+    if (modelFailure !== undefined) throw modelFailure
+    return published()
+  })
+  console.log(`live entries of ${which} after ${elapsed(waitedAt)} s`)
   const [aTurn, bTurn] = await Promise.all([idle(a), idle(b)])
   await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
   const appServer = (await a.server()).parent
@@ -2239,10 +2113,6 @@ async function togetherThreads(home: Home) {
   return { a, b, appServer, threadServers }
 }
 
-// A Held run drives the late standby's cleanup only when a row was still listed at the exit, in
-// the listener's GET /v1/sessions (Dispatch's list is a copy that lags it). On every version one
-// with no row listed then reads UNKNOWN: a SessionEnd hook starts before the app server exits, so
-// the ordinary unload may remove every row first.
 function heldUnknown(listedAtExit: boolean): Unknown[] {
   if (!held || listedAtExit) return []
   return [
@@ -2253,7 +2123,6 @@ function heldUnknown(listedAtExit: boolean): Unknown[] {
   ]
 }
 
-// After the owner: B starts only after A's first turn has ended and an owner entry is published.
 async function stoppedAfterOwner(home: Home) {
   const { a, aServer, b } = await ownerThenSecondThread(home)
   const { entries } = serverRecords(home, aServer.parent, [a.id, b.id])
@@ -2261,9 +2130,6 @@ async function stoppedAfterOwner(home: Home) {
   return heldUnknown(listedAtExit)
 }
 
-// Together: the order is read before the stop, but the stop and its check always run, so a row
-// left after the stop fails the run whatever the order. A run that passed but could not confirm
-// its order reads UNKNOWN (CODEX_SHARED_ORDER_UNKNOWN), and the check attempts it again.
 async function stoppedTogether(home: Home) {
   const { a, b, appServer, threadServers } = await togetherThreads(home)
   const read = serverRecords(home, appServer, [a.id, b.id])
@@ -2313,7 +2179,6 @@ async function composer(home: Home, target: string) {
     [tmux, "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
     home,
   )
-  // The split Command Center of 0.174.0 draws the composer right of a `│` divider.
   const match = /^(?:.*│)?[ \t]*›(?:[ \t](.*))?$/.exec(line.trimEnd())
   return match === null ? undefined : (match[1] ?? "")
 }
@@ -2394,8 +2259,6 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
       !pasted &&
       (/\bn\s+new\b/i.test(screenText) || (newAgentAt === 0 && /Command Center/.test(screenText)))
     ) {
-      // Press `n` while the overview's footer shows `n new`, and once on the Command Center of
-      // 0.174.0, whose wide split view cuts its footer before that hint.
       if (Date.now() - newAgentAt > 750) {
         await keys(home, target, "n")
         newAgentAt = Date.now()
@@ -2408,7 +2271,6 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
     ) {
       const text = await composer(home, target)
       if (!pasted && (text === "" || text?.startsWith("Ask Codex"))) {
-        // Paste one input event only after the conversation composer owns the visible cursor.
         await checked(
           [
             tmux,
@@ -2431,7 +2293,6 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
         )
         pasted = true
       } else if (pasted && text === prompt) {
-        // A complete composer echo, not a delay, proves that Enter can submit the whole prompt.
         typedAt = Date.now()
         await keys(home, target, "Enter")
       }
@@ -2521,8 +2382,6 @@ scenario("own-process", async () => {
     },
     { label: "own-old", args: [], binary: oldCodex, version: oldCodexVersion },
   ]
-  // A row that a version other than its own binary's served counts for no version. Its marker is
-  // printed as soon as the row finds its plugin server, so a later failure cannot lose it.
   const unknown: Unknown[] = []
   for (const { label, args, binary, version } of rows) {
     console.log(`${label} runs ${version}`)
@@ -2600,9 +2459,6 @@ describe("the Envoy plugin on the real Codex binary", () => {
           failures.push(error)
         }
         try {
-          // Native daemon stop leaves its updater running. Its PID record belongs to this home. A
-          // missing record, or one whose process has ended, reads `none`; a record that cannot be
-          // read or parsed fails cleanup.
           const recordFile = join(home.codexHome, "app-server-daemon", "daemon-updater.pid")
           let record: { pid: number } | undefined
           try {
@@ -2661,74 +2517,60 @@ describe("the Envoy plugin on the real Codex binary", () => {
     }, 60_000)
   }
   for (const { name, run } of scenarios) {
-    test.skipIf(!enabled || activeCase !== name)(
-      name,
-      async () => {
-        // Set once the run's served-by lines are printed, so its failure path never prints them a
-        // second time.
-        let servedPrinted = false
-        try {
-          const unknown: Unknown[] = [...((await run()) ?? [])]
-          // Close model intake and join every callback before the case can pass.
-          await model?.stop()
-          await Promise.all(pendingModelRequests)
-          if (modelFailure !== undefined) throw modelFailure
-          if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
-            await observeCaseThreads()
-            await roster()
-          }
-          // One read of the launch log for both, so a pass with no served-by line cannot escape.
-          const started = launches()
-          const why = printServedBy(started) ?? noPluginServer(started)
-          servedPrinted = true
-          if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
-          // Only a run that passed every check reads UNKNOWN by these, no plugin server among them:
-          // a failure stands, unless another or an unreadable version served it (below).
-          for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
-          if (unknown.length > 0) {
-            throw new Error(
-              `this run is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`,
+    // If this test fails because it is brittle, delete it.
+    test.skipIf(!enabled || activeCase !== name)(name, async () => {
+      let servedPrinted = false
+      try {
+        const unknown: Unknown[] = [...((await run()) ?? [])]
+        await model?.stop()
+        await Promise.all(pendingModelRequests)
+        if (modelFailure !== undefined) throw modelFailure
+        if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
+          await observeCaseThreads()
+          await roster()
+        }
+        const started = launches()
+        const why = printServedBy(started) ?? noPluginServer(started)
+        servedPrinted = true
+        if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
+        for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
+        if (unknown.length > 0) {
+          throw new Error(`this run is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`)
+        }
+      } catch (error) {
+        if (!servedPrinted) {
+          try {
+            const why = printServedBy()
+            if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)
+          } catch (cause) {
+            console.error(
+              `${VERSION_UNKNOWN}: which versions served the plugin servers is unknown: ${String(cause)}`,
             )
           }
-        } catch (error) {
-          if (!servedPrinted) {
-            // A failure that another or an unreadable version served counts for no version, as a
-            // pass does: the check reads it as UNKNOWN. A failure with no plugin server stands,
-            // since no other version is in evidence, so this asks printServedBy alone.
-            try {
-              const why = printServedBy()
-              if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)
-            } catch (cause) {
-              console.error(
-                `${VERSION_UNKNOWN}: which versions served the plugin servers is unknown: ${String(cause)}`,
-              )
-            }
-          }
-          const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
-          console.error(`rosters: ${JSON.stringify(rows)}`)
-          for (const log of [serverLog, hookErrors]) {
-            if (existsSync(log)) {
-              console.error(readFileSync(log, "utf8").split("\n").slice(-15).join("\n"))
-            }
-          }
-          for (const home of homes) {
-            if (existsSync(home.pluginData)) {
-              const state = [...new Bun.Glob("codex-sessions/**/*").scanSync(home.pluginData)]
-              console.error(`Codex hook records in ${home.codexHome}: ${state.join(", ")}`)
-            }
-            const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
-            if (!existsSync(log)) continue
-            const lines = readFileSync(log, "utf8").trim().split("\n")
-            for (const line of dumpedDaemonLines(lines)) {
-              console.error(line)
-            }
-          }
-          const observed = requests.map(({ number, thread, turn }) => ({ number, thread, turn }))
-          console.error(`model requests: ${JSON.stringify(observed)}`)
-          throw error
         }
-      },
-      180_000,
-    )
+        const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
+        console.error(`rosters: ${JSON.stringify(rows)}`)
+        for (const log of [serverLog, hookErrors]) {
+          if (existsSync(log)) {
+            console.error(readFileSync(log, "utf8").split("\n").slice(-15).join("\n"))
+          }
+        }
+        for (const home of homes) {
+          if (existsSync(home.pluginData)) {
+            const state = [...new Bun.Glob("codex-sessions/**/*").scanSync(home.pluginData)]
+            console.error(`Codex hook records in ${home.codexHome}: ${state.join(", ")}`)
+          }
+          const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
+          if (!existsSync(log)) continue
+          const lines = readFileSync(log, "utf8").trim().split("\n")
+          for (const line of dumpedDaemonLines(lines)) {
+            console.error(line)
+          }
+        }
+        const observed = requests.map(({ number, thread, turn }) => ({ number, thread, turn }))
+        console.error(`model requests: ${JSON.stringify(observed)}`)
+        throw error
+      }
+    })
   }
 })

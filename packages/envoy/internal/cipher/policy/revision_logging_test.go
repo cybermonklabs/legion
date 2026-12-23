@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures Current's process-wide adoption logger.
 func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures Current's process-wide adoption logger.
 	r := newRevisionRig(t)
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -58,8 +60,10 @@ func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the reload ticker's process-wide logger.
 func TestAMovedHeadIsNotLoggedAsAStoreFailure(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the reload ticker's process-wide logger.
 	r := newRevisionRig(t)
 	view := &policytest.StaleStore{Store: r.secrets}
 	loader := r.loader
@@ -72,8 +76,6 @@ func TestAMovedHeadIsNotLoggedAsAStoreFailure(t *testing.T) {
 	published := current.Get()
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	// FirstList runs on the reload ticker's goroutine, so the peer's refresh sends its error here
-	// for the test's own goroutine to fail on.
 	refreshed := make(chan error, 1)
 	view.FirstList = func() {
 		r.retag("OTHER", policy.TagGuidance, "a peer changed the head")

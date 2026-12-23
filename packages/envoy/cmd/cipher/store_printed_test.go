@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/store_printed_test.go
-//
-// What the secret forms print of the store's own answer and of the broker's settings. A store's
-// refusal carries a message the store writes what it likes in, an echo of what the call sent among
-// it: AWS's ValidationException quotes the field it refused, and Secret Manager's status message
-// is the server's text. The broker's settings are text whoever answered AGENT_SECRETS_URL wrote,
-// and beside an address that carries a credential that text can repeat it. So a refusal names the
-// call and the code the store answered, and a settings field prints as the broker's address lets
-// its answer print (cipheraddr.Address.Words).
 package main
 
 import (
@@ -55,8 +46,9 @@ func (e echoingList) ListSecrets(context.Context, *secretsmanager.ListSecretsInp
 // chooses it, so a code that is a made-up secret prints as "an AWS error". A listed code, a listed
 // permission and a message with no permission in it are the controls: the check sees the store's
 // answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "storeecho-" + "4b1f"
 	const arn = "arn:aws:iam::111122223333:user/"
 	hex64 := strings.Repeat("a1b2c3d4", 4) + strings.Repeat("e5f6a7b8", 4)
@@ -136,9 +128,6 @@ func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
 			wantNamedNotPrinted(t, "stderr", stderr, []string{row.says}, forbidden...)
 		})
 	}
-	// A create's cleanup deletes the empty secret it made (deleteOutright's DeleteSecret), which
-	// needs secretmanager.secrets.delete: its refusal names that permission, through the
-	// interceptor every Secret Manager call goes through.
 	t.Run("GCP Secret Manager, a refused DeleteSecret", func(t *testing.T) {
 		refused := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 			return status.Error(codes.PermissionDenied, "Permission 'secretmanager.secrets.delete' denied on resource 'projects/100000000001/secrets/x'; echo: "+planted)

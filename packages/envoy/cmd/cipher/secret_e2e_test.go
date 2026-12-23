@@ -1,13 +1,3 @@
-// packages/envoy/cmd/cipher/secret_e2e_test.go
-//
-// The secret forms against the real broker (ciphertest.NewRig: real handlers, real Postgres) on
-// three stores: AWS, over the awstest.Local standing in for Secrets Manager as the CLI's AWS; the
-// memory store, a file the rig's broker follows and the CLI writes; and 1Password, over
-// onepasswordtest's fake client, which the rig's broker reads and the CLI's 1Password writer
-// writes, or, under -tags onepasswordlive, the test vault (secret_e2e_onepassword*_test.go). They
-// skip without BROKER_TEST_DATABASE_URL, as every rig test does, except on the test vault, where a
-// skip would count as a failed live run. Every form runs through runE2E: in-process, or, with
-// CIPHER_E2E_AGENT_SECRETS_BIN, as that binary in a child process.
 package main
 
 import (
@@ -362,7 +352,6 @@ func TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 			steps = append(steps, step{args: []string{"restore", "TEST_AUTO_SECRET"}, stdout: "broker: serving TEST_AUTO_SECRET"})
 		} else {
 			steps = append(steps, step{args: []string{"restore", "TEST_AUTO_SECRET"}, code: 1, stderr: "from the 1Password app's Archive"})
-			// TEST_AUTO_SECRET stays deleted, so the retag is of TEST_SECRET, human tier until now.
 			retag = []string{"retag", "TEST_SECRET", "--tier", "agent"}
 		}
 		steps = append(steps, step{args: retag, stdout: "broker: serving " + retag[1]})
@@ -381,8 +370,6 @@ func TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 				}
 			}
 		}
-		// A secret the store holds with no value is one the broker refuses: the CLI's write stands
-		// and the broker's refusal is reported, exit 1.
 		held.put(policytest.Secret("NO_VALUE_KEY", rig.Operator, policy.TierAgent, ""))
 		stdout, stderr, code := runE2E(t, stores, "retag", "NO_VALUE_KEY", "--tier", "human")
 		if code != 1 || !strings.Contains(stdout, "broker: refusing NO_VALUE_KEY from ") || !strings.Contains(stdout, "(reason=no-current-value)") {

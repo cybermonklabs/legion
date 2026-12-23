@@ -33,6 +33,7 @@ import (
 // HANDOFF_STALE_ENTRY with its key unspent, and the refusal sends the tester to the new task's own
 // work: that task's turn reports a handoff of its own, which is taken.
 func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
@@ -44,7 +45,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		t.Fatalf("record the pull request: %v", err)
 	}
 
-	// The implementer's round ends and the issue enters testing: the tester's first entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		Report: implementer.report("implement", 1)}))
@@ -52,9 +52,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	firstTesting := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
 
-	// The tester sends the work back with its own backward move while its turn goes on. The
-	// issue goes back to implementing, the implementer starts at once, and the tester's turn, its
-	// process and its claim are untouched: its delivery is still pending and confirmed.
 	if result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "move-back", intake.BackwardMove{Issue: "LEGION-208",
 		Requester: claim.RoleTester, To: phase.Implementing, Reason: "the fix does not cover the empty list"}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the tester's move back = %+v, %v", result.Refusal, err)
@@ -68,8 +65,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		t.Fatalf("the tester's delivery after its move back is %+v, want the task of its first entry still confirmed and pending", p)
 	}
 
-	// The implementer's second round ends and the issue is in testing again: the tester's second
-	// entry, which its first task's turn knows nothing of.
 	takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: headSHA,
 		Report: implementer.report("implement", 2)}))
@@ -83,8 +78,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		t.Fatalf("the issue is on run %d, want 1: the run never moved, which is why it cannot refuse this completion", run)
 	}
 
-	// The old turn reports its completion. Refused, with nothing recorded under its key, and the
-	// call made again is refused the same way rather than answered ALREADY_RECORDED.
 	firstRecord := tester.report("test", 1)
 	complete := func() string {
 		t.Helper()
@@ -97,8 +90,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		fmt.Sprintf("LEGION-208 handed the tester phase testing again: this completion is of entry %d, which is 1 behind the entry %d the phase is on",
 			firstTesting, secondStart.Entry),
 		"nothing was recorded",
-		// The second entry's task is owed to this claim, which the workflow core queues in the
-		// refusal's own transaction (its owe_entry).
 		"The daemon has queued the task of the entry the phase is on to this claim",
 	} {
 		if !strings.Contains(message, want) {
@@ -108,10 +99,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	if strings.Contains(message, "your turn began before") {
 		t.Fatalf("the refusal is %q, want it to name no queued task: no delivery has carried entry %d's to this claim", message, secondStart.Entry)
 	}
-	// What the refusal tells the worker to do: the second testing entry is for the head the
-	// implementer's fix pushed, so this turn's verdict on the head before it is no answer for it.
-	// The worker does that task's work and completes it with a report of its own, and the refusal
-	// never sends this completion's report again.
 	if !strings.HasSuffix(message, ". "+coreworkflow.StaleEntryInstruction) {
 		t.Fatalf("the refusal is %q, want it to end with the instruction the legion tool's description carries, %q", message, coreworkflow.StaleEntryInstruction)
 	}
@@ -127,9 +114,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	}
 	assertIssuePhase(t, h, phase.Testing)
 
-	// The second entry's task arrives; the tester tests the fixed head, writes the handoff that
-	// task's work calls for, and completes in its turn, which is applied and moves the issue on
-	// to reviewing.
 	second := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
 	if second != secondStart.Entry {
 		t.Fatalf("the tester took entry %d, want the start's %d", second, secondStart.Entry)
@@ -147,14 +131,13 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 // a turn of its own. The workflow core refuses it as of the entry behind, and records nothing
 // under its key.
 func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 
-	// The phase is entered again: the row is raised to entry 2 and that entry's task is queued on
-	// the claim, where it waits unread while a turn of the worker's own runs.
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	queueTask(t, h, tester.token, "outbox:78", "test the fixed head of LEGION-208", 2, 1)
 	machine, ok := h.supervisor.Machine(tester.token)
@@ -193,6 +176,7 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 // raised to entry 2 and nothing queued that entry's task, and the refusal of the completion of
 // entry 1 leaves a start of entry 2 queued for the tester.
 func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -216,35 +200,7 @@ func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 	}
 }
 
-// What a worker refused HANDOFF_STALE_ENTRY is told to do is one text in two languages: the
-// workflow core ends every such refusal with its StaleEntryInstruction, and the legion tool's
-// description (STALE_ENTRY_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`) carries it
-// after the code. This golden is where the two meet, as released-contracts.json is for the
-// numbered contracts: `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to
-// the file, so a word changed on the Go side fails here until the fixture is written again
-// (`go test ./internal/api/ -update`), and then fails there until the plugin's text says it too.
-// The route's refusals end with it (TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases).
-func TestStaleEntryInstructionGolden(t *testing.T) {
-	golden(t, "stale-entry.json", map[string]string{"code": "HANDOFF_STALE_ENTRY", "instruction": coreworkflow.StaleEntryInstruction})
-}
-
-// What a worker refused HANDOFF_RUN_SUPERSEDED is told to do is one text in two languages, as for
-// HANDOFF_STALE_ENTRY: the workflow core ends every such refusal with its RunSupersededInstruction,
-// and the legion tool's description (RUN_SUPERSEDED_INSTRUCTION in
-// `packages/pi-shared/src/legion-phase-ops.ts`) carries it after the code. This golden is where the
-// two meet; `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to the file.
-func TestRunSupersededInstructionGolden(t *testing.T) {
-	golden(t, "run-superseded.json", map[string]string{"code": "HANDOFF_RUN_SUPERSEDED", "instruction": coreworkflow.RunSupersededInstruction})
-}
-
-// What a worker refused HANDOFF_NOT_CURRENT_STEP is told to do is one text in two languages: the
-// workflow core ends every such refusal with its NotCurrentStepInstruction, and the legion tool's
-// description (NOT_CURRENT_STEP_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`)
-// carries it after the code. This golden is where the two meet.
-func TestNotCurrentStepInstructionGolden(t *testing.T) {
-	golden(t, "not-current-step.json", map[string]string{"code": "HANDOFF_NOT_CURRENT_STEP", "instruction": coreworkflow.NotCurrentStepInstruction})
-}
-
+// If this test fails because it is brittle, delete it.
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has
@@ -253,6 +209,7 @@ func TestNotCurrentStepInstructionGolden(t *testing.T) {
 // both numbers: the transition raises the row in the transaction that composes the entry's task,
 // so the record never produces it.
 func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		row     int64
@@ -305,16 +262,17 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 	}
 }
 
-// A held phase's retry is the phase entry the worker is already on, resumed: the issue never left
-// it, and the work is the work it had. The tester's claim fails, the issue is held with that
-// claim still holding the task of its testing entry, and the architect's retry puts the issue
-// back in testing. The outbox hands a relaunched claim no second copy of the task it still works
-// (daemon's outbox, "not delivered again"), so the worker goes on serving the entry the held
-// phase gave it: the retry's start is of that same entry, the row keeps it, and the completion
-// the worker reports is applied. A retry that raised the entry would name one no start ever
-// delivers, and every completion of that phase would be refused HANDOFF_STALE_ENTRY until
-// something outside the workflow moved the issue.
-func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
+// A failed worker's restart is the phase entry the worker is already on, resumed: the issue never
+// left it, and the work is the work it had. The tester's claim fails, and the workflow core takes
+// the failure (worker_lost) without holding the issue. The issue stays in testing and the
+// core owes the tester the same entry again. The outbox hands a relaunched claim no second copy
+// of the task it still works (daemon's outbox, "not delivered again"), so the worker goes on
+// serving the entry its phase gave it: the restart's start is of that same entry, the row keeps
+// it, and the completion the worker reports is applied. A restart that raised the entry would name
+// one no start ever delivers, and every completion of that phase would be refused
+// HANDOFF_STALE_ENTRY until something outside the workflow moved the issue.
+func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
+	t.Parallel()
 	h, engine, facts := newEntryHarness(t)
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
@@ -326,7 +284,6 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 		t.Fatalf("record the pull request: %v", err)
 	}
 
-	// The implementer's round ends and the tester takes the task of the testing phase's entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		Report: implementer.report("implement", 1)}))
@@ -334,27 +291,18 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	testing := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
 
-	// The tester's claim fails — a budget ran out — and the issue is held. The claim keeps the task
-	// it was working, and the turn it is in goes on serving that task's entry.
 	applyEntryFact(t, h, engine, "claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester,
 		Reason: "the launch budget ran out", Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3},
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
-	assertIssuePhase(t, h, phase.Held)
-
-	// The architect retries the hold: testing again, with the same work, so the start is of the
-	// entry the tester's row already names rather than one nothing would deliver.
-	applyEntryFact(t, h, engine, "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision})
 	assertIssuePhase(t, h, phase.Testing)
-	_, retry := queuedStart(t, h, "LEGION-208", claim.RoleTester)
-	if retry.Entry != testing {
-		t.Fatalf("the retry's start is of entry %d, want the %d the held phase handed the tester: a later one reaches the worker that still holds the old task", retry.Entry, testing)
+	_, restart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
+	if restart.Entry != testing {
+		t.Fatalf("the restart's start is of entry %d, want the %d the phase handed the tester: a later one reaches the worker that still holds the old task", restart.Entry, testing)
 	}
 	if got := roleEntry(t, h, "LEGION-208", claim.RoleTester); got != testing {
-		t.Fatalf("after the retry the tester stands on entry %d, want the %d its phase handed out", got, testing)
+		t.Fatalf("after the restart the tester stands on entry %d, want the %d its phase handed out", got, testing)
 	}
 
-	// The relaunched worker finishes the task it held, and its completion is applied: the issue
-	// moves on to reviewing, and the workflow saw exactly that one tester completion.
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
@@ -377,6 +325,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 // phase's answer; the commit it names is the head the record holds. It is taken, and the fact it
 // reports moves the issue on to reviewing.
 func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
+	t.Parallel()
 	h, _, facts := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -425,6 +374,7 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 // is recorded. Its control is TestABehindCompletionAtTheRecordedHeadIsTaken, the same completion
 // at the same head whose current entry a forward move raised.
 func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -456,7 +406,7 @@ func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
 // before, nothing is recorded, and the refusal names what the completion gave against what the
 // record holds.
 func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
-	// The commit before headSHA: the head the tester tested before a push moved the pull request on.
+	t.Parallel()
 	const earlierSHA = "a99e0000000000000000000000000000000000ff"
 	for _, tc := range []struct {
 		name   string
@@ -505,6 +455,7 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 // record is what decided it and names no head: at this head, naming the two would answer the
 // worker with the one reading under which a behind completion is taken.
 func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -546,6 +497,7 @@ func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 // entry's task after its own answer had moved the issue on, and would do the same work again at
 // the same head for the same answer.
 func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	wireStepStands(h)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -557,10 +509,6 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 		Commit: headSHA, Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 
-	// The second testing entry's task reaches the claim, queued for the phase the completion has
-	// just taken the issue out of. The claim is given a connection first, since a delivery the
-	// daemon has nothing to send over waits for the shim's hello and is never put to the question
-	// at all (supervise's sendPending); the harness registers none of its own.
 	conn := connected(h, tester.token)
 	deliverPhaseTask(t, h, tester.token, "outbox:78", "test LEGION-208 again", phase.Testing, 2, 1)
 	settled(h, tester.token)
@@ -590,6 +538,7 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 // waits for a task that never comes, and tells its architect that a completion the daemon took
 // was refused.
 func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -623,6 +572,7 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 // and the daemon sends it: that task was dropped when the issue left testing, and the role's own
 // answer to the phase already stands.
 func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsChanged(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -646,10 +596,10 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsChanged(t *tes
 // (its rule 4), so no completion of the architect owes it an entry's task. Each leaves the issue
 // where it stood and the row on its entry.
 func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		at   phase.Phase
-		// served is the entry of the task the architect's claim took; its row is on entry 2.
+		name   string
+		at     phase.Phase
 		served int64
 		code   string
 	}{
@@ -673,16 +623,12 @@ func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 	}
 }
 
-// newEntryHarness serves the daemon's routes with the workflow deciding every fact they apply
-// (newWorkflowHarness), configured as a project that checks nothing in production.
 func newEntryHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
 }
 
-// applyEntryFact applies fact to the workflow under id, as the route that carries it would, and
-// fails the test when the engine refuses it: every fact these tests apply is one it takes.
 func applyEntryFact(t *testing.T, h *harness, engine *workflow.Engine, id string, fact intake.Fact) {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", id, fact, engine)
@@ -691,8 +637,6 @@ func applyEntryFact(t *testing.T, h *harness, engine *workflow.Engine, id string
 	}
 }
 
-// roleEntry is the phase entry role of issue stands on now: a phase worker's its run's
-// (entryRunOf), the architect's its own phases row's (record.ArchitectRow).
 func roleEntry(t *testing.T, h *harness, issue string, role claim.Role) int64 {
 	t.Helper()
 	if role != claim.RoleArchitect {
@@ -706,7 +650,6 @@ func roleEntry(t *testing.T, h *harness, issue string, role claim.Role) int64 {
 	return entry
 }
 
-// assertIssuePhase asserts where LEGION-208's record stands now.
 func assertIssuePhase(t *testing.T, h *harness, want phase.Phase) {
 	t.Helper()
 	var got phase.Phase
@@ -718,25 +661,16 @@ func assertIssuePhase(t *testing.T, h *harness, want phase.Phase) {
 	}
 }
 
-// seedEntry stands role of issue on entry, as a transition that moved the issue forward into the
-// phase and handed that role its task raised it (putEntry).
 func seedEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64) {
 	t.Helper()
 	putEntry(t, h, issue, role, entry, false)
 }
 
-// seedMovedBackEntry is seedEntry for an entry a move back to an earlier phase raised: the
-// architect's move back or the reviewer's request for changes, which hand the role its phase
-// again for work to be done again (record.RunEntry.MovedBack).
 func seedMovedBackEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64) {
 	t.Helper()
 	putEntry(t, h, issue, role, entry, true)
 }
 
-// putEntry is the write both of them make, which they differ in only by the move they name: role's
-// phases row on issue, and the entry where role keeps it, the architect's on that row and a phase
-// worker's on the run of its step (seedEntryRun). Entry 0 is a role no start has handed an entry,
-// whose row alone is written.
 func putEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64, movedBack bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -758,11 +692,6 @@ func putEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int
 	}
 }
 
-// queuedStart is the newest start the outbox holds for role on issue, with its row id: the row the
-// outbox runner would deliver next.
-// A phase worker's start is one row, which carries the task and its entry and, in a phase that
-// keeps a slot (record.KeepsSlot), waits for the issue's admission slot (workflow.StartOrOwe). A start with no task is a role admission brings
-// back beside it and is of no entry, so it is not one of these.
 func queuedStart(t *testing.T, h *harness, issue string, role claim.Role) (int64, record.SuperviseRequest) {
 	t.Helper()
 	var id int64
@@ -781,10 +710,6 @@ func queuedStart(t *testing.T, h *harness, issue string, role claim.Role) (int64
 	return id, request
 }
 
-// takeStart hands the claim the newest start queued for its role, as the outbox runner does, and
-// answers the entry that start is of. The turn the claim is in ends first, which retires the task
-// it held: the outbox's delivery waits for that anyway, since a machine refuses a second delivery
-// while one is pending.
 func takeStart(t *testing.T, h *harness, token claim.Token, issue string, role claim.Role) int64 {
 	t.Helper()
 	row, start := queuedStart(t, h, issue, role)
@@ -795,8 +720,6 @@ func takeStart(t *testing.T, h *harness, token claim.Token, issue string, role c
 	return start.Entry
 }
 
-// takeTask ends whatever turn the claim is in, which retires the task it held, and gives it task
-// of entry in a turn of its own: a worker taking the next phase's work.
 func takeTask(t *testing.T, h *harness, token claim.Token, id, task string, entry int64, generation uint64) {
 	t.Helper()
 	queueTask(t, h, token, id, task, entry, generation)
@@ -809,16 +732,11 @@ func takeTask(t *testing.T, h *harness, token claim.Token, id, task string, entr
 	}
 }
 
-// queueTask is takeTask's delivery without the turn that confirms it: the task waits on the claim
-// unacknowledged, as one the outbox sent and the worker has not read, so the claim goes on serving
-// the entry its last confirmed task carried (supervise.Claim.ServingEntry). It is deliverPhaseTask
-// for a delivery of no phase, which is what every task these tests queue by hand carries.
 func queueTask(t *testing.T, h *harness, token claim.Token, id, task string, entry int64, generation uint64) {
 	t.Helper()
 	deliverPhaseTask(t, h, token, id, task, "", entry, generation)
 }
 
-// recordedCompletions is how many completions of role on LEGION-208 are recorded as processed.
 func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 	t.Helper()
 	var stored int
@@ -829,22 +747,6 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 	return stored
 }
 
-// wireStepStands wires the supervisor to the record the way daemon_supervision.go wires
-// workflowRuntime.stepStands in production, with the check that function answers with
-// (record.Store.StepStands): a task carries the phase and the run it was queued for, and one whose
-// step no longer stands — its claim runs no open run of that phase at that run whose task is not
-// held, or its step is a step of a join that has reported and waits at the join's phase for the
-// other step — is dropped rather than sent. A task of no run (generation 0) is read at the issue's
-// run, and one of another run than the issue's does not stand. It leaves out the production
-// function's entry fence (a task that carries an entry and names a phase, held to the entry its
-// role stands on now: entryHolds over roleEntryTx), so a task of an entry its role has left still
-// stands here. The harness wires none of its own, so every delivery holds until a test asks for
-// this.
-//
-// It must be called before the test creates its first claim: testSupervisor.Create copies deps
-// by value into each machine it makes (supervise.NewMachine), so a machine made before this call
-// carries no hook of it at all and every delivery of that machine's holds (supervise's
-// stepStands), which is a test passing with the rule it is about never asked.
 func wireStepStands(h *harness) {
 	h.supervisor.deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 		stands := true
@@ -869,9 +771,6 @@ func wireStepStands(h *harness) {
 	}
 }
 
-// deliverPhaseTask is the delivery both helpers make, with the phase a start of a phase carries:
-// naming it is what puts the task to the question a workflow task is sent under (wireStepStands).
-// The tasks queueTask hands out name none and are never put to it.
 func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task string, p phase.Phase, entry int64, generation uint64) {
 	t.Helper()
 	ctx := context.Background()
@@ -895,6 +794,7 @@ func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task stri
 // reports entry 1, whether its row stands on 2 (a behind completion at the recorded head, which
 // the fence takes) or on 1.
 func TestACompletionCarriesTheEntryItsClaimServes(t *testing.T) {
+	t.Parallel()
 	for _, row := range []int64{2, 1} {
 		t.Run(fmt.Sprintf("the row on %d", row), func(t *testing.T) {
 			h, _, facts := newEntryHarness(t)

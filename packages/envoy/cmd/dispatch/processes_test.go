@@ -54,6 +54,10 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, url)
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision private-projects bucket: %v", err)
+	}
 	return server, url
 }
 
@@ -68,7 +72,7 @@ type dispatchPair struct {
 	a, b     *dispatchProcess
 	database *store.Store
 	// natsServer is the server nats names, for a row that reads the server's own connection
-	// listing rather than a client's view; nil for a pair started without one (startHookPair).
+	// listing rather than a client's view; nil for a pair started without one.
 	natsServer *testnats.Server
 	nats       string
 	proxies    map[*dispatchProcess]*testnats.Proxy

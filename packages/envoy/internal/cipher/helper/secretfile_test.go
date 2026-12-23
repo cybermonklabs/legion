@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/secretfile_test.go
 //go:build linux
 
 package helper
@@ -163,8 +162,6 @@ func TestTheMachineFileIsNamedBySettingNeverByPath(t *testing.T) {
 		wantNamedNotPrinted(t, "the start error", err.Error(), named, secret)
 	})
 
-	// The control: a file that is not there is still os.ErrNotExist, and a whole login still
-	// loads, from the same directory.
 	if _, err := LoadMachineFile(filepath.Join(dir, "absent.json")); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "no such file or directory") {
 		t.Errorf("LoadMachineFile of a file that is not there = %v; want os.ErrNotExist, saying so", err)
 	}
@@ -215,7 +212,6 @@ func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 			t.Errorf("%s's machine_file is %q; want the setting that names it", what, field)
 		}
 	}
-	// The control: the errors still say what the system answered.
 	for what, rec := range map[string]map[string]any{"the stuck save": stuck, "the temp cleanup": cleanup} {
 		if text, _ := rec["error"].(string); !strings.Contains(text, "permission denied") {
 			t.Errorf("%s's error %q does not say why", what, text)
@@ -253,7 +249,6 @@ func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 			wantNamedNotPrinted(t, "the login error", err.Error(), []string{"AGENT_SECRETS_OPERATOR_FILE", c.reason}, secret)
 		})
 	}
-	// The control: an operator file with a login in it, in the same directory, lets the login start.
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: filepath.Join(dir, "operator"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if err := os.WriteFile(b.OperatorFile, []byte("ada@example.com\n"), 0o600); err != nil {
@@ -319,7 +314,6 @@ func TestTheIdentityKeyIsNamedNeverByPath(t *testing.T) {
 			wantNamedNotPrinted(t, "the error", err.Error(), append(named, c.reason), secret, "x509:", "asn1:")
 		})
 	}
-	// The control: the key it kept loads back, unmade.
 	again, made, err := LoadOrMakeIdentityKey(path)
 	if err != nil || made || !again.Equal(key) {
 		t.Fatalf("the second LoadOrMakeIdentityKey = made %v, %v; want the key the first kept", made, err)
@@ -377,7 +371,6 @@ func TestTheSessionRecordsAreNamedBySettingNeverByPath(t *testing.T) {
 	}
 	wantNamedNotPrinted(t, "the save error", err.Error(), append(named, "not a directory"), secret)
 
-	// The control: records saved in the same directory load back.
 	good := filepath.Join(dir, "good.json")
 	reg = NewRegistry(good)
 	reg.Add(sess)
@@ -406,7 +399,6 @@ func TestARecordedKeyThatDoesNotParseIsFixedText(t *testing.T) {
 			wantNamedNotPrinted(t, "the key error", err.Error(), []string{"rt-1", "key"}, "hunter2pw", "illegal base64", "x509:", "asn1:")
 		})
 	}
-	// The control: a recorded key reads back.
 	key, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)

@@ -27,11 +27,16 @@ func (b policyRetryBroker) RoundTrip(req *http.Request) (*http.Response, error) 
 	return w.Result(), nil
 }
 
+// If this test fails because it is brittle, delete it.
 // The production client must keep trying past its per-attempt timeout. The fake broker verifies
 // the signed request object's minute of freshness before answering, as the API does.
 func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
-	for _, stalePath := range []string{"/v1/requests", "/v1/grants/grant/values"} {
-		t.Run(stalePath, func(t *testing.T) {
+	for _, tc := range []struct{ name, stalePath, replaces string }{
+		{"/v1/requests", "/v1/requests", ""},
+		{"/v1/grants/grant/values", "/v1/grants/grant/values", ""},
+		{"renewal", "/v1/requests", "previous-grant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const broker = "https://broker.example.test"
 				key, err := proof.NewKey()
@@ -53,11 +58,14 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 							t.Fatal(err)
 						}
+						if body.Replaces != tc.replaces {
+							t.Errorf("request predecessor = %q, want %q", body.Replaces, tc.replaces)
+						}
 						if _, err := record.VerifyRequestObject(body.Request, broker, time.Minute, time.Now()); err != nil {
 							t.Fatalf("broker refused the request object's signature or age: %v", err)
 						}
 					}
-					if r.URL.Path == stalePath {
+					if r.URL.Path == tc.stalePath {
 						if began.IsZero() {
 							began = time.Now()
 						}
@@ -73,7 +81,12 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 						fmt.Fprint(w, `{"airlock":{"proxy_password":"fixture-pass","names":{"PROFILE":{"value":"fixture-placeholder"}}}}`)
 					}
 				})
-				request, _, err := c.CreateRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil)
+				var request RequestResult
+				if tc.replaces == "" {
+					request, _, err = c.CreateRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil)
+				} else {
+					request, _, err = c.createRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil, tc.replaces)
+				}
 				if err != nil || request.GrantID == nil {
 					t.Fatalf("create during a 130 s rollout: %v, want a grant", err)
 				}
@@ -91,11 +104,14 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 
 func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 	t.Parallel()
-	binary := buildAgentSecrets(t)
+	binary := buildStampedAgentSecrets(t)
 	key := newProofKey(t)
 	var creates, releases atomic.Int32
 	var broker *httptest.Server
 	broker = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.UserAgent(); got != "legion-cipher/9.9.9" {
+			t.Errorf("%s %s User-Agent = %q, want legion-cipher/9.9.9", r.Method, r.URL.Path, got)
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/settings" {
 			fmt.Fprint(w, `{"store":"memory"}`)
 			return

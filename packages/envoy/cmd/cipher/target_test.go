@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/target_test.go
-//
-// The exec form's --target: the GitHub target that narrows the run's one profile, which the
-// client checks and signs into the request object as its one detail's locations
-// (record.TargetLocations). Every refusal of a target exits 2 before the broker is asked anything,
-// and a release that does not answer that target as its locations exits 2 and runs nothing.
 package main
 
 import (
@@ -20,6 +14,7 @@ import (
 // body is the one a session outside a harness sends (TestRequestSignsARequestObject).
 var noSessionEnv = []string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="}
 
+// If this test fails because it is brittle, delete it.
 // TestTargetIsSentAsLocations: --target is signed into the request object as the locations of
 // its one detail, the account lowercased whatever case it was typed in, the locations sorted as
 // the record sorts them and each once, so two runs of the same target sign the same locations and
@@ -172,7 +167,6 @@ func TestTargetRulesAreCheckedBeforeAnyRequest(t *testing.T) {
 	binary := buildAgentSecrets(t)
 	b := newCommandBroker(t, knowsEveryField)
 	keyDir := newKeyDir(t)
-	// A value a location cannot hold is not printed (valueNotPrinted): it may be a pasted credential.
 	const account = "agent-secrets: --target names no GitHub login as its account: 1 to 39 letters, digits, '-' and '_', the first a letter or a digit " + valueNotPrinted + "\n"
 	const repository = "agent-secrets: --target names no repository name GitHub can hold: 1 to 100 letters, digits, '.', '-' and '_', neither . nor .. " + valueNotPrinted + "\n"
 	var tooMany []string

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "launcher",
@@ -19,6 +20,7 @@ go_library(
         "roleinit_other.go",
         "sessionpeer.go",
         "testpg.go",
+        "virtual.go",
         "volumedelete.go",
         "volumedir.go",
         "volumedir_linux.go",
@@ -51,6 +53,7 @@ go_library(
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/volumestat",
+        "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/tlstimeout",
         "@org_golang_x_oauth2//:oauth2",
@@ -67,9 +70,17 @@ go_library(
     }),
 )
 
+filegroup(
+    name = "postgres_locale",
+    srcs = select({
+        "@platforms//cpu:aarch64": ["@postgresql_aarch64//:locale"],
+        "@platforms//cpu:x86_64": ["@postgresql_x86_64//:locale"],
+    }),
+)
+
 go_test(
     name = "launcher_test",
-    timeout = "eternal",  # keep
+    size = "large",  # keep
     srcs = [
         "childstarts_test.go",
         "claude_opening_test.go",
@@ -99,6 +110,7 @@ go_test(
         "process_linux_test.go",
         "reaporphans_test.go",
         "redial_test.go",
+        "roleinit_admin_test.go",
         "roleinit_fork_test.go",
         "roleinit_group_test.go",
         "roleinit_microvm_helpers_test.go",
@@ -117,6 +129,7 @@ go_test(
         "testpg_disk_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
+        "virtual_test.go",
         "volumedelete_deleter_test.go",
         "volumedelete_reply_test.go",
         "volumedelete_shipped_test.go",
@@ -134,27 +147,22 @@ go_test(
         "watchman_env_test.go",
         "watchman_test.go",
         "workspace_all_heads_test.go",
+        "workspaceread_admin_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":launcher"],
-    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
-    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
-    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
-    # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
-    # runs without, it is writable).
-    env_inherit = ["HOME"],  # keep
+    env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    services = ["postgres"],  # keep
     tags = [
-        "no-sandbox",
-        "requires-network",
         "requires-userns",
         "x86_64",
     ],  # keep
@@ -163,6 +171,8 @@ go_test(
     # //bazel/postgres, so no leg installs one. The pod's watchman's test runs the watchman the
     # worker image pins, first on PATH, as the launcher finds it in a pod.
     tools = [
+        "git",
+        "jj",
         "postgresql_server",
         "watchman",
     ],  # keep
@@ -201,21 +211,25 @@ go_test(
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/vwsclient",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/execfile",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/vwsclient",
         ],
         "//conditions:default": [],
     }),
 )
 
-# The one test the race build cannot run (//go:build !race), in a build without the race detector.
-# Its own tags: launcher_test's, and resources:memory: its processes held 3,169 MB at once (run
-# 50601219288's test-x86_64 (10), its leg's `ci-leg: machine` line at 08:31:23Z), with a tenth
-# more (INFRA-6469).
+# The one test the race build cannot run (//go:build !race), in a build without the race detector:
+# the call-graph check of every child the launcher's process starts. It loads the launcher's
+# packages from their sources with the declared Go and module proxy (go/packages, which runs go
+# list), so its data are those sources (:listed_go_srcs) and it reads no checkout and no network.
+# resources:memory: its processes held 3,169 MB at once (run 50601219288's test-x86_64 (10), its
+# leg's `ci-leg: machine` line at 08:31:23Z), with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -224,12 +238,25 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
+    data = [":listed_go_srcs"],
     deadline = 900,
+    env = {},
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "no-test-services",
         "requires-userns",
         "resources:memory:3500",
         "x86_64",
     ],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# The sources of this package and of every package of this repository it imports, which
+# launcher_norace_test's go/packages load reads (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [":launcher"],
 )

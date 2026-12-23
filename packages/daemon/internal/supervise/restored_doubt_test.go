@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The tests of a confirmation in doubt after a build from the store: after the daemon builds a
@@ -91,7 +91,7 @@ func refuseTheBusyTakeBack(h *harness, s *refusingStore, gated *gatedConn) {
 	s.refuseWhere(refuseDeliveryWrites)
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 	s.refuseWhere(nil)
 	gated.FailPrompt(nil)
 	for range 4 {
@@ -264,53 +264,49 @@ func wantRetiredOnce(h *harness, id string, prompts int) {
 	wantNoLine(h, ResentInDoubtLine)
 }
 
-// firstAdoptionGate holds the first adoption of the working copy until the test answers it, and
-// lets every later one through, where gatedAdoption holds each: the send a rebuild forgets waits
-// at its adoption, and the send after the bound adopts at once. The answer is the held adoption's
-// error, nil to let it through to the runtime.
-type firstAdoptionGate struct {
-	*fake.Runtime
+// firstPromptGate holds the first prompt written to its connection until the test answers it, and
+// lets every later one through, where gatedConn holds each: the send a rebuild forgets waits at its
+// prompt, and the send after the bound goes at once. The answer is the held prompt's fate: an
+// error loses it on the way, before the connection takes it, and nil lets it through to the
+// connection. The hold outlasts the prompt's own wait, as long as the test does (done).
+type firstPromptGate struct {
+	runtime.Conn
 	entered chan string
 	answer  chan error
+	done    <-chan struct{}
 	calls   atomic.Int32
 }
 
-func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (g *firstPromptGate) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	if g.calls.Add(1) == 1 {
-		g.entered <- string(loc.Claim)
+		g.entered <- send.Delivery
 		select {
 		case err := <-g.answer:
 			if err != nil {
 				return err
 			}
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-g.done:
+			return context.Canceled
 		}
 	}
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
+	return g.Conn.Prompt(ctx, send, message)
 }
 
-// adoptingInDoubt is a phase task whose send waits at its adoption of the working copy
-// (firstAdoptionGate) when a turn starts: the turn is taken for the task's and confirms it with the
-// send in flight, and then a claim write of another decision is refused (refuseAReady), so the
-// machine is built again over the stored row, which holds the confirmation, with the send
-// forgotten (giveBackHeld). The adoption is still held. It answers the delivery in doubt.
-func adoptingInDoubt(t *testing.T) (*harness, *firstAdoptionGate, string) {
+// heldInDoubt is a task whose send waits at its prompt (firstPromptGate, before h's own connection
+// takes it) when a turn starts: the turn is taken for the task's and confirms it with the send in
+// flight, and then a claim write of another decision is refused (refuseAReady), so the machine is
+// built again over the stored row, which holds the confirmation, with the send forgotten
+// (giveBackHeld). The prompt is still held. It answers the delivery in doubt.
+func heldInDoubt(t *testing.T) (*harness, *firstPromptGate, string) {
 	t.Helper()
-	gate := &firstAdoptionGate{entered: make(chan string, 1), answer: make(chan error, 1)}
-	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
-		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
-		}
-		gate.Runtime = h.rt
-		h.deps.Runtime = gate
-	})
+	h, s := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)
+	gate := &firstPromptGate{Conn: h.conn, entered: make(chan string, 1), answer: make(chan error, 1), done: h.ctx.Done()}
+	h.conns.Register(h.token, gate)
 	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Phase: phase.Implementing, Generation: 7}); err != nil {
 		t.Fatalf("queue the phase task: %v", err)
 	}
-	waitFor(t, "the task's adoption of the working copy", gate.entered)
-	doubt := h.pending().ID
+	doubt := waitFor(t, "the task's prompt", gate.entered)
 	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
 		t.Fatalf("the turn's start: %v", err)
 	}
@@ -346,9 +342,9 @@ func restartedInDoubt(h *harness, deliver RequestDeliver) string {
 //   - restart after the turn: the turn ends before its prompt's result, so the row is idle and
 //     confirmed at the restart; nothing is sent before the hello, and the bound runs from the
 //     hello.
-//   - refused write while the send adopts: a turn starts while a phase task's send adopts the
-//     working copy, and an unrelated claim write is refused, so the send is forgotten; the turn
-//     ends and the adoption stays held past the bound.
+//   - refused write while the send is on its way: a turn starts while a task's send waits ahead of
+//     its prompt, and an unrelated claim write is refused, so the send is forgotten; the turn ends
+//     and the prompt stays held past the bound, and is lost on the way then.
 //   - the forgotten send lands inside the bound, the control of the row above: the forgotten
 //     send's acknowledgement adds a real wait, and its result retires the task, one prompt in all.
 //
@@ -390,7 +386,7 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		gated := gateConn(h)
 		doubt := confirmWhileTheSendWaits(h, gated, deliver)
 		gated.release <- struct{}{} // the send's acknowledgement lands: the prompt waits on its result
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		restartInTheTurn(h)
 		before := len(h.prompts())
 
@@ -407,7 +403,7 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		gated := gateConn(h)
 		doubt := confirmWhileTheSendWaits(h, gated, deliver)
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		// The turn ends before its prompt's result, so nothing retires it (resultPending).
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		if stored := h.store.load(h.token); stored.State != StateIdle {
@@ -427,26 +423,26 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
-	t.Run("refused write while the send adopts", func(t *testing.T) {
-		h, gate, doubt := adoptingInDoubt(t)
+	t.Run("refused write while the send is on its way", func(t *testing.T) {
+		h, gate, doubt := heldInDoubt(t)
 		before := len(h.prompts())
 
-		// The forgotten send still waits at its adoption, so no decision here waits for it.
+		// The forgotten send still waits ahead of its prompt, so no decision here waits for it.
 		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, doubt, "the turn's end")
 		h.clock.Advance(pastTheWindowsBound)
-		gate.answer <- adoptRefusal("the adoption held past the bound is answered at last")
+		gate.answer <- errBoom // the prompt held past the bound is lost on the way at last
 		h.settle(h.m)
 
 		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
 	})
 
 	t.Run("the forgotten send lands inside the bound", func(t *testing.T) {
-		h, gate, doubt := adoptingInDoubt(t)
+		h, gate, doubt := heldInDoubt(t)
 
 		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, doubt, "the turn's end")
-		gate.answer <- nil // the forgotten send's adoption goes through, and its prompt is acknowledged
+		gate.answer <- nil // the forgotten send's prompt goes through, and is acknowledged
 		h.settle(h.m)
 		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != doubt {
 			t.Fatalf("fixture: the forgotten send went out as %+v, want under the delivery in doubt %s", sent, doubt)
@@ -1353,8 +1349,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 // starts while the send waits there and confirms the task (confirmWhileTheSendWaits); the task's
 // clean result comes while the claim still works, so the stored row holds Ran; and then a claim
 // write of another decision is refused (refuseAReady), so the machine is built again over that row
-// with the send forgotten, as adoptingInDoubt forgets its gated adoption. Then the forgotten send
-// lands.
+// with the send forgotten, as heldInDoubt forgets its held prompt. Then the forgotten send lands.
 //
 //   - late acknowledgement: the send's acknowledgement adds no wait: the turn's end retires the
 //     task, and one prompt went out in all.
@@ -1900,10 +1895,10 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		}
 
 		release()
-		if err := <-compacted; err != nil {
+		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 			t.Fatalf("compact: %v", err)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		// The claim is idle again, and a bound that has passed is due at once.
 		h.advance(boundSlack)
 
@@ -2033,7 +2028,7 @@ func toldWhileTheSendWaits(h *harness, deliver RequestDeliver) (string, EndedWor
 	wantStoredConfirmed(h, doubt)
 	h.wantEndedTold(true, doubt, "fixture: once the turn that started while the task's send waited confirmed it")
 	gated.release <- struct{}{} // the send's acknowledgement lands: the prompt waits on its result
-	h.m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 	for range 4 {
 		gated.release <- struct{}{}
 	}
@@ -2166,7 +2161,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 			doubt := confirmWhileTheSendWaits(h, gated, deliver)
 			h.wantAbandonedToldBy(doubt, "fixture: once the turn that started while the task's send waited confirmed it")
 			gated.release <- struct{}{} // the send's acknowledgement lands: the prompt waits on its result
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			for range 4 {
 				gated.release <- struct{}{}
 			}
@@ -2200,7 +2195,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 			gated := gateConn(h)
 			doubt := confirmWhileTheSendWaits(h, gated, RequestDeliver{Claim: testToken, Task: "the second task"})
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			for range 4 {
 				gated.release <- struct{}{}
 			}
@@ -2459,7 +2454,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		}
 
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.conns.Register(h.token, h.conn)
 
 		// Acknowledged, the prompt waits on its result: its turn is the session's next, and a newer

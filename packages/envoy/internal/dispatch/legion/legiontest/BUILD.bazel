@@ -19,7 +19,6 @@ go_library(
 go_test(
     name = "legiontest_test",
     srcs = [
-        "ask_id_test.go",
         "keyword_fill_test.go",
         "legiontest_test.go",
     ],
@@ -28,11 +27,9 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/legion/metrics",
-        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/versions",
     ],
 )

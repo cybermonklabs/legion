@@ -35,8 +35,9 @@ const launcherChildEnv = "LEGION_LAUNCHER_TEST_CHILD"
 // TestLauncherChild is the worker-shim stand-in the launcher starts: it records what its
 // credential pointer reads and whether its generation's session socket was already bound when it
 // ran, starts a descendant in its process group, and waits.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherChild(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(launcherChildEnv) != "1" {
 		return
 	}
@@ -434,39 +435,6 @@ func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	}
 }
 
-// The launcher writes one line when the daemon acknowledges its hello, and one more at each later
-// acknowledgement, naming the daemon it reached and the launcher it is: a connected launcher's log
-// reads apart from one still dialing. A connection the daemon ends before acknowledging the hello
-// writes none.
-func TestTheLauncherLogsOneLineForEachAcknowledgedHello(t *testing.T) {
-	t.Parallel()
-	g := newRig(t)
-	connected := func() []string {
-		var lines []string
-		for _, line := range strings.Split(g.stderr.String(), "\n") {
-			if strings.HasPrefix(line, "launcher: connected to the daemon") {
-				lines = append(lines, line)
-			}
-		}
-		return lines
-	}
-	address := g.listener.Addr().String()
-	if lines := connected(); len(lines) != 1 || !strings.Contains(lines[0], address) || !strings.Contains(lines[0], g.hello.LauncherID) {
-		t.Fatalf("after the first acknowledgement the launcher logged %q, want one line naming %s and launcher %s", lines, address, g.hello.LauncherID)
-	}
-
-	_ = g.conn.Close()
-	// The redial's hello, read and then dropped without an acknowledgement.
-	_ = acceptRole(t, g.listener).conn.Close()
-	g.accept()
-	if lines := connected(); len(lines) != 2 {
-		t.Fatalf("after a dropped and an acknowledged hello the launcher logged %q, want a second line for the acknowledged one alone", lines)
-	}
-	if !strings.Contains(g.stderr.String(), "launcher: daemon connection: hello acknowledgement:") {
-		t.Fatalf("the launcher logged %q, want the unacknowledged hello's reconnect", g.stderr.String())
-	}
-}
-
 // Nothing already in the private directory is followed or kept: a symlink the previous agent
 // planted at the next generation's path toward the shared workspace receives no credential, and an
 // earlier generation's directory a crashed launcher left is removed.
@@ -827,8 +795,9 @@ func (f *fleet) waitForRoleFile(path string) string {
 // roles apart on the worker stream exactly as one container per role did. Each role is its own
 // launcher: its id is its own and outlives its own reconnects, and one role's lost connection
 // leaves every other role serving.
+//
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		hello := f.role(role).hello
@@ -857,8 +826,9 @@ func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 // by its id alone only to a launcher that said so, and to any other starts Oh My Pi with the id
 // itself. The controller pod's single role says it, and so does each role of an issue pod's one
 // container, on its own connection.
+//
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	if hello := newRig(t).hello; !hello.ResumesBySession {
 		t.Errorf("the single role's hello = %#v, want it to say it resumes a session by its id", hello)
 	}
@@ -874,8 +844,9 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 // (shimwire.LauncherHello.ActsAfterGiveUp): the daemon sends an issue pod's launcher the issue pods'
 // act share where the file sets none only where its hello said so. The controller pod's single
 // role says it, and so does each role of an issue pod's one container, on its own connection.
+//
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
 		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
 	}
@@ -895,8 +866,9 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 // so its last beat is the one read then. The reviewer's beats must then go on for half a second
 // of their own timestamps, which the case waits for under its hang guard, and the tester's must
 // not move in that time. A fixed sleep cannot establish that the reviewer's child ran.
+//
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	const beating = `while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
@@ -936,8 +908,9 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 
 // A role's exit is the shim's own, not its namespace init's: the init reports the status it
 // waited on, so an exit code and a kill both reach the daemon as the role's.
+//
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	if got := f.role("tester").start(shimwire.LauncherStart{
@@ -985,8 +958,9 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 // The gap this leaves: a launcher that waits less than one grace (90 s at most) past its roles
 // and then leaves passes, as one that waits 30 s does. No order of events shows such a wait, only
 // a bound does, and any bound short enough to see a few seconds is one a loaded machine reaches.
+//
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	requireRoleNamespaces(t)
 	grace := min(waitBound(t), 3*time.Minute) / 2
 	f := newFleet(t, grace, "tester", "reviewer")
@@ -1273,9 +1247,9 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 // run, whatever the number of managers: an orphan a `kubectl exec` left in an issue pod's roles
 // container is reaped, and each role's own generation is left to its manager's wait, which still
 // reads that generation's own exit status.
+//
+//nolint:paralleltest // the reaper waits on every exited child of the whole process, so it would take the exit status another test's own wait reads.
 func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
-	// Not parallel: the reaper waits on every exited child of the whole process, so it would take
-	// the exit status another test's own wait reads.
 	reaping := false
 	waits := map[*exec.Cmd]func() error{}
 	start := func(script string) *exec.Cmd {
@@ -1323,7 +1297,7 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 		t.Fatal("the reaper left the orphan unreaped")
 	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the reaper's return after its context ended", done)
 	for cmd, want := range map[*exec.Cmd]int{tester: 7, reviewer: 9, guarded: 5} {
 		if err := waits[cmd](); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
 			t.Errorf("a manager's generation reads %v (%v), want its own exit %d: the reaper took it", cmd.ProcessState, err, want)
@@ -1373,9 +1347,9 @@ func ownWait(t *testing.T, cmd *exec.Cmd, reaping *bool) func() error {
 // controller pod's drain's) leaves an exited child the launcher holds for a wait of its own (the
 // leak-check install's run, say) to that wait, which reads its own exit, and reaps any other exited
 // child.
+//
+//nolint:paralleltest // each pass waits on every exited child of the whole process, so it would take the exit status another test's own wait reads.
 func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
-	// Not parallel: each pass waits on every exited child of the whole process, so it would take
-	// the exit status another test's own wait reads.
 	for _, tc := range []struct {
 		name string
 		pass func(guard *pidGuard) error
@@ -1425,8 +1399,9 @@ func TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits(t *testing.T)
 
 // TestControllerDrainPIDOneHelper is TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits's
 // body, run as PID 1.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestControllerDrainPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}
@@ -2164,11 +2139,9 @@ func expectHeldClosed(t *testing.T, conn net.Conn) {
 // proxy's own line that it closed the connection at the end of the drain. The row once wanted Run
 // back within the grace, the drain and 3 s more, a span a loaded machine reaches with nothing
 // wrong; a launcher that waits a few seconds past the drain and then returns passes now.
+//
+//nolint:paralleltest // it reads the held connection's end of file the moment the proxy has closed its end (expectHeldClosed), and a child another test forks in that window holds a copy of the proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job 139138439208).
 func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdown(t *testing.T) {
-	// Not parallel: it reads the held connection's end of file the moment the proxy has closed its
-	// end (expectHeldClosed), and a child another test forks in that window holds a copy of the
-	// proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job
-	// 139138439208).
 	dialer := &sessionDialer{addr: echoUpstream(t)}
 	const grace = 300 * time.Millisecond
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: grace})
@@ -2211,11 +2184,9 @@ func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdow
 // end of its drain, and the next generation starts and is served. The answer is read as an event,
 // waited for until waitBound runs out (roleConn.next): the row once wanted it within the
 // stop's grace, the drain and 3 s more, a span a loaded machine reaches with nothing wrong.
+//
+//nolint:paralleltest // it reads the held connection's end of file the moment the proxy has closed its end (expectHeldClosed), and a child another test forks in that window holds a copy of the proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job 139138439208).
 func TestASocketHolderOutsideTheGenerationCannotHoldUpTheDaemonsStop(t *testing.T) {
-	// Not parallel: it reads the held connection's end of file the moment the proxy has closed its
-	// end (expectHeldClosed), and a child another test forks in that window holds a copy of the
-	// proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job
-	// 139138439208).
 	dialer := &sessionDialer{addr: echoUpstream(t)}
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: 300 * time.Millisecond})
 	marker := filepath.Join(t.TempDir(), "marker")

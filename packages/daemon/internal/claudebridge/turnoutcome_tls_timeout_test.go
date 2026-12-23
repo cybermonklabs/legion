@@ -22,8 +22,9 @@ import (
 // the error the report's client with no record (&http.Client{}) gives the same report, and the
 // record under it (turnTLSTimeouts) writes one line naming legion, the host and port alone and the
 // handshake timeout as its event, with neither the boot token the report carries nor its path.
+//
+//nolint:paralleltest // it sets the package variable turnTLSTimeouts.
 func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable turnTLSTimeouts.
 	var stderr testlog.Buffer
 	dir := t.TempDir()
 	previous := turnTLSTimeouts

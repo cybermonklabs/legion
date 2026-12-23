@@ -30,8 +30,6 @@ const (
 	otherFile = "package model\n\n// Other is the package's other file's.\nfunc Other() string { return \"other\" }\n"
 )
 
-// modelMap splits pkg/model/model.go into part files beside the package's other files, which
-// pkg/model/model_*.go selects, with split.go and join.go, each built with common.go.
 func modelMap() manifest.Manifest {
 	program := func(name string) []string {
 		return []string{"go", "run", name, "common.go", "-local", "example.com/m", "table", modelFile}
@@ -45,9 +43,6 @@ func modelMap() manifest.Manifest {
 	}
 }
 
-// commitMove commits, on the branch checked out in dir, modelMap with split.go, join.go,
-// common.go and the table tab in its registry directory, as a map author copies them there, then
-// the move that applies it, and checks the move out.
 func commitMove(t *testing.T, dir, tab string) {
 	t.Helper()
 	ctx := context.Background()
@@ -83,8 +78,6 @@ func commitMove(t *testing.T, dir, tab string) {
 	testrepo.Git(t, dir, "reset", "-q", "--hard", move)
 }
 
-// carryClean carries the branch checked out in dir across main, and fails t unless the carry is
-// clean. It returns what the carry printed.
 func carryClean(t *testing.T, dir string) string {
 	t.Helper()
 	var stdout, printed bytes.Buffer
@@ -95,7 +88,6 @@ func carryClean(t *testing.T, dir string) string {
 	return stdout.String()
 }
 
-// carried checks that HEAD of dir holds under pkg/ the files of want alone, each with its content.
 func carried(t *testing.T, dir string, want map[string]string) {
 	t.Helper()
 	var paths []string
@@ -114,10 +106,6 @@ func carried(t *testing.T, dir string, want map[string]string) {
 	}
 }
 
-// A carry across a move made with split.go and join.go, which a map author copied into the map's
-// registry directory beside its table, takes the branch's edit inside one run of the shared
-// file to that run's part file, with the import the branch added for it, and keeps main's edit
-// of another part made after the move. The carried package compiles.
 func TestCarryAcrossAGoSplit(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{
@@ -156,10 +144,6 @@ func TestCarryAcrossAGoSplit(t *testing.T) {
 	testrepo.GoBuildVet(t, dir)
 }
 
-// The whole-file merge anchors at the start of each run of a part, not only at its first. A
-// branch renames the start declaration of a part's later run, which the split then gives to the
-// run above it, while main edits that declaration's lines in the part: the carry merges the shared
-// file whole, with no conflict, and the renamed declaration goes with the declaration above it.
 func TestCarryMergesWholeAtALaterRunOfAPart(t *testing.T) {
 	testrepo.Isolate(t)
 	const (
@@ -197,11 +181,6 @@ func TestCarryMergesWholeAtALaterRunOfAPart(t *testing.T) {
 	})
 }
 
-// A carry across a move whose table cuts a var block between parts takes a code the branch adds
-// inside the block, for which gofmt realigns the block's other codes, to the part of the code above
-// it, and keeps main's edit of that part made after the move: each part is aligned on its own, so
-// the realignment touches no other part and the carry merges the parts one by one. The carried
-// package compiles.
 func TestCarryAcrossACutBlock(t *testing.T) {
 	testrepo.Isolate(t)
 	const (

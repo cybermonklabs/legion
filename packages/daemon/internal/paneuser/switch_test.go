@@ -289,7 +289,7 @@ const slowExit = 3
 // delay, the helper is ended before it and the error names the end, not the bound. The row fails
 // where the helper did not answer within the bound, which reaches no released helper.
 //
-// Not parallel: it gives the self-test a bound of its own (paneusertest.Bound).
+//nolint:paralleltest // it gives the self-test a bound of its own (paneusertest.Bound).
 func TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpSelfTest, releasedBound)
 	helper := paneusertest.StandIn(t, paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()},

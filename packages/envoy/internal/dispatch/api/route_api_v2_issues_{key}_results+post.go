@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/results", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
@@ -17,9 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +
-			"proven sessions (PATCH /api/v2/projects/<project>), a session's role is taken only from a credential " +
-			"that proves that session, and a credential that proves no session, such as the shared token, records " +
-			"with no role whatever session it names. A role the request names is at most 32 characters of a-z, 0-9 and -, " +
+			"proven sessions (PATCH /api/v2/projects/<project>), a credential must prove the session and the daemon " +
+			"must have published the holder with its own proof. Otherwise Dispatch records with no role. " +
+			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
 			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
 			"to 0; a pass counting any failed, skipped or " +
 			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
@@ -43,11 +44,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"after_merge or default_branch check and any fail may leave it empty. A check reworded by a document " +
 			"version at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, " +
-			"line the pull-request body line the result implies, and appends result.recorded on the " +
+			"line the result line Dispatch writes for the result, and appends result.recorded on the " +
 			"check's issue; the answer carries role_notice where the request named a role, saying which role " +
-			"Dispatch recorded instead, and where a session's result is stored with no role, saying why (the " +
-			"project's proven-sessions setting where the credential does not prove the session, else that the session " +
-			"is not among the role holders the Legion daemon last published) and when a second record helps; " +
+			"Dispatch recorded instead, and where a session's result is stored with no role, saying why: the " +
+			"caller must prove the session, the daemon must republish the holder with proof, or the daemon " +
+			"has not listed the session. " +
 			"role_not_taken is the named role where it is not the role stored. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  s.recordIssueResultV2,

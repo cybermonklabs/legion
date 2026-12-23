@@ -157,6 +157,19 @@ func TestAKindsPrefixOpensAPlaceholderOnlyWhole(t *testing.T) {
 	}
 }
 
+func TestTheMaskHidesTheProxyPasswordWithoutAConfiguredPrefix(t *testing.T) {
+	credential := "airlock-" + strings.Repeat("A", 32)
+	for _, lead := range []string{"proxy: ", "embedded"} {
+		if _, _, got := valueThrough(t, lead+credential); got != lead+Mark {
+			t.Fatal("the log kept the proxy password")
+		}
+	}
+	ordinary := "proxy: " + credential[:len(credential)-1]
+	if _, _, got := valueThrough(t, ordinary); got != ordinary {
+		t.Fatal("the log masked text that was not a whole proxy password")
+	}
+}
+
 // TestPlaceholdersOfDifferentPrefixesWrittenTogetherAreEachMasked: each placeholder is a Mark of
 // its own whichever prefix it opens with, and none leaves a character of another in clear. A
 // kind's placeholder written right after another placeholder has a letter or digit before it,
@@ -220,6 +233,7 @@ func TestAKindsPrefixHeldInAJSONEscapeIsMasked(t *testing.T) {
 // default's, is read string by string. A kind's prefix that holds a slash makes a line with any
 // escape read, and one that holds the Kelvin sign is looked for as the k an ASCII line holds,
 // which Go's case folding reads it as, so that line's placeholder is masked.
+// If this test fails because it is brittle, delete it.
 func TestALineThatHoldsNoPrefixIsReadNoFurther(t *testing.T) {
 	withPrefixes(t, tinker, second)
 	for _, c := range []struct {

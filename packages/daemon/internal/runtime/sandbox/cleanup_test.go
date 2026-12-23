@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -327,6 +328,70 @@ func TestTheSweepKeepsTheSandboxOfAnIssueWhoseHomeIsTheTreeItIsLabelledWith(t *t
 	}
 	if s := g.sandbox(name); s != nil {
 		t.Fatalf("the Sandbox of %s = %+v, want it swept once the issue belonged to no tree", childIssue, s)
+	}
+}
+
+func TestReconcileOrphansRetiresProjectRulesFromKeptSandbox(t *testing.T) {
+	t.Parallel()
+	const configMap = "example-config"
+
+	name := "legion-legion-legion-209"
+	labels := map[string]string{labelProject: testProject, labelTree: childIssue, labelIssue: childIssue}
+	want := withKeptTemplate(t, sandboxObject(t, name, "uid-sandbox-child", modeSuspended, labels,
+		condition(conditionSuspended, "True", "PodTerminated", 2)), true)
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name: workerContainer, Image: "example.com/worker:1",
+			VolumeMounts: []corev1.VolumeMount{{Name: issueVolume, MountPath: TreeRoot}, {Name: "scratch", MountPath: "/scratch"}},
+		}},
+		Volumes: []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+	}
+	setPodSpec := func(obj *unstructured.Unstructured, spec *corev1.PodSpec) {
+		raw, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedMap(obj.Object, raw, "spec", "podTemplate", "spec"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPodSpec(want, podSpec)
+	held := want.DeepCopy()
+	podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{Name: "project-rules", VolumeSource: corev1.VolumeSource{
+		ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: configMap},
+			Items:                []corev1.KeyToPath{{Key: "rules.md", Path: "rules.md"}},
+		},
+	}})
+	podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name: "project-rules", MountPath: HomeMountsDir + "/.omp/profiles/legion/agent/RULES.md", SubPath: "rules.md", ReadOnly: true,
+	})
+	setPodSpec(held, podSpec)
+
+	g := newRig(t, []k8sruntime.Object{held}, withoutController(), withOptions(func(o *Options) {
+		o.RetireProjectRulesConfigMap = configMap
+		o.RetireProjectRulesApply = true
+	}))
+	g.store.close(childIssue)
+	g.store.homes[childIssue] = childIssue
+	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := g.r.sandboxClient().Get(g.ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("read the kept Sandbox after reconciliation: %v", err)
+	}
+	if got.GetUID() != want.GetUID() || got.GetDeletionTimestamp() != nil {
+		t.Fatalf("the kept Sandbox has UID %q and deletion timestamp %v, want UID %q and no deletion timestamp",
+			got.GetUID(), got.GetDeletionTimestamp(), want.GetUID())
+	}
+	if !reflect.DeepEqual(got.Object["status"], want.Object["status"]) {
+		t.Errorf("stored Sandbox status = %v, want unchanged %v", got.Object["status"], want.Object["status"])
+	}
+	if !reflect.DeepEqual(got.Object["spec"], want.Object["spec"]) {
+		t.Errorf("stored Sandbox spec = %v, want the same spec without the project-rules volume and mount: %v",
+			got.Object["spec"], want.Object["spec"])
 	}
 }
 

@@ -521,7 +521,7 @@ func TestTarServesTheCheckedSnapshotWhileARepackIsCheckedWhole(t *testing.T) {
 		default:
 			close(release)
 		}
-		<-checked
+		testwait.Receive(t, "the end of the cache's check of the repacked history", checked)
 	})
 	testwait.Receive(t, "the cache's check of the repacked history", started)
 	if head, vouched := tarHead(t, server.URL); head != before || vouched != first.Digest {

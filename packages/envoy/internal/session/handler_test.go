@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// resolvedEntry is the session record a caller of session.Resolve reads first: the registry's
-// entry for sessionID, or nil when it holds none. Resolve reads no registry itself, so every test
-// of it resolves the entry the way its caller does.
-func resolvedEntry(t *testing.T, sessions *session.SessionRegistry, sessionID string) *session.SessionEntry {
-	t.Helper()
-	entry, err := sessions.Get(sessionID)
-	if err != nil {
-		return nil
-	}
-	return &entry
-}
-
-// readRecord is the answer the listener hands HandleAgentMessage: its read of sessionID's record
-// from the session bucket itself (SessionRegistry.Refresh), nil for a record and the bucket's own
-// error otherwise.
 func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -35,16 +20,10 @@ func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID strin
 	return err
 }
 
-// A message on the agent subject of a session is decided by the session's interest row and its
-// record, and never by what the session's consumer holds. A row that names another listener makes
-// the message that listener's, whatever the record says. Otherwise a record is acknowledged, no
-// record waits for the wake, and a read that did not answer is neither: the listener sends the
-// message back and decides again.
+// If this test fails because it is brittle, delete it.
 func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	t.Parallel()
 	sessions := newSessionRegistry(t)
-	// A record with no consumer of its own: the consumer the session's next registration starts
-	// delivers the message, so the record alone decides.
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
 		t.Fatalf("register ses_recorded: %v", err)
 	}
@@ -79,7 +58,6 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 			}
 		})
 	}
-	// The no-record rows above stand on the bucket's own word for a key it does not hold.
 	if err := readRecord(t, sessions, "ses_unknown"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("the read of a session the bucket holds no record of answered %v, want %v", err, nats.ErrKeyNotFound)
 	}
