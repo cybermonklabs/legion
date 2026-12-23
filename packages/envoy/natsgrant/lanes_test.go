@@ -125,6 +125,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // step-down service's, the OSS Verify find-index runner's or the grant of the Job that makes its
 // durable. The webhook listener's grants differ from the listener's in that deny and in the CI
 // events stream's calls after the listener's publish list (webhook_ci_stream_test.go holds those).
+// If this test fails because it is brittle, delete it.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
