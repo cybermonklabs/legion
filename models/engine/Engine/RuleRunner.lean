@@ -589,6 +589,27 @@ private theorem keepsReflectedMode (s : State) (i : IssueId) (next : OpaqueModeD
   obtain ⟨row, found, _, _⟩ := before
   exact reflectModeObserves ⟨row, found⟩ _
 
+/-- A buffered stop may reconnect and reconcile at the same runner sample.
+Only the snapshot-loss fault acknowledges without reading current facts. -/
+def Rules.stopGap (rules : Rules) (s : State) : Option GapControls.Cursor :=
+  s.gap.map fun cursor =>
+    if cursor.connected then cursor
+    else if rules.gap = .losesGapSnapshot then
+      { cursor with connected := true, acknowledged := cursor.published }
+    else (cursor.withFleet s.fleet).reconcile.cursor
+
+/-- The original applies the exact Dispatch receipt. The faulty replay knows
+only the older issue epoch in its stale view, so it cannot retire the newly
+obsolete attempts that a full read would expose. -/
+def Rules.stopFromView (rules : Rules) (s : State) (stop : StopReceipt) : StopReceipt :=
+  if rules.gap = .losesGapSnapshot then
+    match rules.stopGap s with
+    | none => stop
+    | some cursor =>
+      let seen := (cursor.observed.issues stop.stopped.issue).map Prod.snd
+      { stop with newEpoch := min stop.newEpoch (seen.getD 0) }
+  else stop
+
 def Rules.authorizesReady (rules : Rules) (s : State) (ticket : StartClock) : Prop :=
   s.fleet.current ticket.key ∨
     (rules.fleet = .startsBeforeGrant ∧ ticket.role = .architect ∧ s.fleet.grantInFlight ticket.key)
@@ -685,7 +706,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | applyStop (s : State) (stop : StopReceipt)
       (buffered : s.native.pendingInput = some (.stopFeed stop)) :
       Step rules s .daemon (.applyStop stop) { s with
-        fleet := NativeTiming.applyStop s.fleet stop
+        fleet := NativeTiming.applyStop s.fleet (rules.stopFromView s stop)
+        gap := rules.stopGap s
         native := { s.native with pendingInput := none } }
   | expireQueue (s : State) (id : SessionId) (ticket : StartClock)
       (priority : rules.allowsNormal s.native) (openRelease : s.fleet.fleet.startsOpen)
@@ -946,12 +968,21 @@ theorem Step.readyReceiptUsesSend {rules : Rules} {s t : State} {p id}
   subst attempt
   exact ⟨ticket, pending, sent, requested⟩
 
-theorem Step.appliesStopReceipt {rules : Rules} {s t : State} {p stop}
+theorem Step.appliesObservedStop {rules : Rules} {s t : State} {p stop}
     (move : Step rules s p (.applyStop stop) t) :
     p = .daemon ∧ s.native.pendingInput = some (.stopFeed stop) ∧
-      t.fleet = NativeTiming.applyStop s.fleet stop ∧ t.native.pendingInput = none := by
+      t.fleet = NativeTiming.applyStop s.fleet (rules.stopFromView s stop) ∧
+      t.gap = rules.stopGap s ∧ t.native.pendingInput = none := by
   cases move
-  exact ⟨rfl, by assumption, rfl, rfl⟩
+  exact ⟨rfl, by assumption, rfl, rfl, rfl⟩
+
+theorem Step.appliesStopReceipt {rules : Rules} {s t : State} {p stop}
+    (move : Step rules s p (.applyStop stop) t)
+    (original : rules.gap ≠ .losesGapSnapshot := by decide) :
+    p = .daemon ∧ s.native.pendingInput = some (.stopFeed stop) ∧
+      t.fleet = NativeTiming.applyStop s.fleet stop ∧ t.native.pendingInput = none := by
+  obtain ⟨owner, buffered, applied, _, consumed⟩ := move.appliesObservedStop
+  exact ⟨owner, buffered, by simpa [Rules.stopFromView, original] using applied, consumed⟩
 
 theorem Step.workerClockEffect {rules : Rules} {s t : State} {p e}
     (move : Step rules s p (.workerClock e) t) :

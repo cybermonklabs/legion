@@ -267,6 +267,7 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
     let buffered := ingest arrival (.stopFeed receipt)
     let applied := { buffered with
       fleet := NativeTiming.applyStop buffered.fleet receipt
+      gap := ({} : Rules).stopGap buffered
       native := { buffered.native with pendingInput := none } }
     refine ⟨buffered, applied, path, time, .ingress _ _ unbuffered, .applyStop _ _ rfl,
       rfl, attempt, ?_, issue, older⟩
