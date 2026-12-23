@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `envoy-catchup` sends a dead letter's notice on the sender's notice lane,
+  `notifications.envoy.notice.<project>.<sid>` (`native.NoticeSubject`), under the refused copy's
+  origin project or `_` where it names none, in place of the sender's agent subject, with the
+  `Nats-Msg-Id` `notice.catchup.<nonce>` (`native.NoticeCatchupMessageID`) of the nonce its
+  dead-letter record holds; the envelope's `event_id` stays that nonce. ENVOY_NOTIFICATIONS stores
+  the notice only where it captures `notifications.envoy.notice.>`, and catch-up's storage
+  identity needs a publish grant there.
+time: 2026-12-23T07:35:42Z
+custom:
+    Issue: INFRA-8632

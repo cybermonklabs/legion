@@ -1941,21 +1941,21 @@ export const CATCHUP_SHAPES = {
         go: "NoticeSubject",
         type: { of: "subject" },
         optional: true,
-        doc: "The sender's direct subject the notice goes to; with notice_nonce, absent for a copy that names no sender.",
+        doc: "The sender's notice lane the notice goes to, notifications.envoy.notice.<project>.<sid>; with notice_nonce, absent for a copy that names no sender.",
       },
       {
         name: "notice_nonce",
         go: "NoticeNonce",
         type: { of: "random_id" },
         optional: true,
-        doc: "The notice's Nats-Msg-Id, stored before its first publish and read from here for every later one; with notice_subject.",
+        doc: "The nonce of the notice's Nats-Msg-Id, notice.catchup.<nonce>, and its event_id, stored before its first publish and read from here for every later one; with notice_subject.",
       },
     ],
   },
   CatchupDeadLetterNotice: {
     kind: "record",
     maxBytes: CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
-    doc: "The payload of a dead letter's notice to its sender: an envelope from source CatchupDeadLetterNoticeSource on the sender's direct subject, under CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of its payload. Its encoding is at most CatchupDeadLetterNoticeMaxBytes.",
+    doc: "The payload of a dead letter's notice to its sender: an envelope from source CatchupDeadLetterNoticeSource on the sender's notice lane, under CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of its payload. Its encoding is at most CatchupDeadLetterNoticeMaxBytes.",
     fields: [
       {
         name: "recipient_session_id",

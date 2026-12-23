@@ -46,9 +46,11 @@ const controlSubjects = "notifications.envoy.control.>"
 //     age limit, per-message TTLs, every subject under notifications.envoy.mailbox., and its
 //     identity under the metadata key envoy_stream_id.
 //   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
-//     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
-//     (context, authority and dead-letter records, the copy fences, the agent-input cut and the
-//     partition owners' retirement requests), with its identity under the same key, and no
+//     today (bus.StreamCarriedSubjects), the per-session lanes its row captures beside them (the
+//     secrets broker's wake lane and the notice lane, which a held streams update adds and no
+//     listener carries), and the native families the parent design stores in it (context,
+//     authority and dead-letter records, the copy fences, the agent-input cut and the partition
+//     owners' retirement requests), with its identity under the same key, and no
 //     max_msg_size, so its source limit is the server's max_payload; and its durable
 //     catchup-retirements, as topology declares it and storage provisions it. None of its
 //     subjects falls under notifications.envoy.control., which ENVOY_CONTROL captures.
@@ -68,6 +70,8 @@ const controlSubjects = "notifications.envoy.control.>"
 //   - envoy_session_positions and envoy_sender_budget, as topology declares them.
 func Stores() []topology.Store {
 	notifications := append(bus.StreamCarriedSubjects(),
+		native.BrokerWakePrefix+">",
+		native.NoticePrefix+">",
 		native.ContextPrefix+">",
 		native.AuthorityRecordPrefix+">",
 		native.AuthorityPassSubject,

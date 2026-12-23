@@ -1640,16 +1640,16 @@ type CatchupDeadLetterRecord struct {
 	Reason string `json:"reason"`
 	// More of why.
 	Detail string `json:"detail,omitempty"`
-	// The sender's direct subject the notice goes to; with notice_nonce, absent for a copy that names
-	// no sender.
+	// The sender's notice lane the notice goes to, notifications.envoy.notice.<project>.<sid>; with
+	// notice_nonce, absent for a copy that names no sender.
 	NoticeSubject string `json:"notice_subject,omitempty"`
-	// The notice's Nats-Msg-Id, stored before its first publish and read from here for every later
-	// one; with notice_subject.
+	// The nonce of the notice's Nats-Msg-Id, notice.catchup.<nonce>, and its event_id, stored before
+	// its first publish and read from here for every later one; with notice_subject.
 	NoticeNonce string `json:"notice_nonce,omitempty"`
 }
 
 // CatchupDeadLetterNotice is the payload of a dead letter's notice to its sender: an envelope from
-// source CatchupDeadLetterNoticeSource on the sender's direct subject, under
+// source CatchupDeadLetterNoticeSource on the sender's notice lane, under
 // CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of
 // its payload. Its encoding is at most CatchupDeadLetterNoticeMaxBytes. Compatibility: it carries
 // protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another

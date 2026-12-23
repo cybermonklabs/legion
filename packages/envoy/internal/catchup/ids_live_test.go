@@ -54,11 +54,12 @@ func derivedIDs(t *testing.T, sid, ctx string, kind listenerwire.CatchupContextR
 // here; it walks only the context record kinds catch-up writes, so the owner's retirement, which
 // fan-out writes and catch-up never does, has none. After each write, before its answer is
 // checked, catch-up has published no context record directly. The dead-letter record, a record
-// type of its own beside that list, is the inventory's next row. Each of catch-up's writes of the
-// context's head key, the creation record, the commits, the registration's confirmation and the
-// collection record among them, is an update on the key's revision with no Nats-Msg-Id, and so is
-// each write of a predecessor-progress key: the inherited read's create and the progress report's
-// update.
+// type of its own beside that list, is the inventory's next row, and its notice lands under
+// catch-up's notice id of the record's nonce although the session first took the notice id built
+// from the copy's publication digest. Each of catch-up's writes of the context's head key, the
+// creation record, the commits, the registration's confirmation and the collection record among
+// them, is an update on the key's revision with no Nats-Msg-Id, and so is each write of a
+// predecessor-progress key: the inherited read's create and the progress report's update.
 func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	const successor, predecessor = "ses_ids_successor", "ses_ids_predecessor"
 	r := newRig(t, rigConfig{sessions: []string{successor}})
@@ -162,9 +163,11 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the dead letter at %d: %v", letterSeq, err)
 	}
-	if record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data); err != nil || record.PublicationDigest != digest || record.MailboxSeq != seq {
-		t.Errorf("the record at %d is %+v (%v), want the dead letter of the copy %s at %d", letterSeq, record, err, digest, seq)
+	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data)
+	if err != nil || record.PublicationDigest != digest || record.MailboxSeq != seq {
+		t.Fatalf("the record at %d is %+v (%v), want the dead letter of the copy %s at %d", letterSeq, record, err, digest, seq)
 	}
+	letters.oneNotice("the notice of the dead letter whose derived ids the session took first", letterNotice, storedLetter{seq: letterSeq, record: record})
 	if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 		t.Errorf("the dead letter carries the Nats-Msg-Id %v, want none", ids)
 	}
@@ -450,8 +453,9 @@ func readFenceStoresWithNoMsgId(t *testing.T) {
 
 // derivedLetterIDs are the Nats-Msg-Id values a writer that derives a dead letter's id from what
 // it names would set for the dead letter request asks of context c, of the copy whose publication
-// digest is digest: the request's id, the copy's mailbox sequence and digest, and the notice's
-// dedupe key, each of which the session that sends the request knows.
+// digest is digest: the request's id, the copy's mailbox sequence and digest, the notice's dedupe
+// key, and catch-up's notice id built from the digest in place of the record's nonce, each of
+// which the session that sends the request knows.
 func derivedLetterIDs(t *testing.T, c *contextClient, request listenerwire.CatchupDeadLetterRequest, digest string) []string {
 	t.Helper()
 	subject := c.deadLetterSubject()
@@ -467,6 +471,7 @@ func derivedLetterIDs(t *testing.T, c *contextClient, request listenerwire.Catch
 		c.sid + "." + c.ctx + "." + seq,
 		subject + "." + seq,
 		c.letterKey(digest),
+		"notice.catchup." + digest,
 	}
 }
 

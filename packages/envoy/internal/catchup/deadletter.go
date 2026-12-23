@@ -23,9 +23,10 @@ import (
 // goes on the context's dead-letter subject of ENVOY_NOTIFICATIONS (native.DeadLetterSubject) with
 // no Nats-Msg-Id, conditional on the subject's last sequence (storeDeadLetter), and holds the
 // notice's subject and a 128-bit nonce before the notice is first published. The notice is a
-// write of an envelope on the sender's direct subject, conditional on that subject's last sequence,
-// whose Nats-Msg-Id and envelope event_id are the nonce the stored record holds, read from that
-// record for every publish (publishNotice), so however many times a refusal is sent, on any
+// write of an envelope on the sender's notice lane (native.NoticeSubject), conditional on that
+// subject's last sequence, whose envelope event_id is the nonce the stored record holds and whose
+// Nats-Msg-Id is catch-up's notice id of that nonce (native.NoticeCatchupMessageID), both read from
+// that record for every publish (publishNotice), so however many times a refusal is sent, on any
 // replica, the sender holds one notice; and since the nonce is drawn at random and kept in a
 // subject no session publishes on, no session can take either of the notice's ids first. Both
 // writes go on the replica's pinned connection, each goes through the guard (createIfAbsent) where
@@ -73,8 +74,8 @@ func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, 
 // deadLetter records that context cid of session sid refused the copy request names, with the
 // request's reason, and tells the copy's sender, and answers the sequence of the record: the copy
 // as the service read it (refusedCopy) makes the record, stored once (storeDeadLetter); a copy
-// whose body names a sender gets a notice on that sender's direct subject, under the copy's
-// origin project or the project-less token, sent under the stored record's nonce (sendNotice) once
+// whose body names a sender gets a notice on that sender's notice lane, under the copy's origin
+// project or the project-less token, sent under the stored record's nonce (sendNotice) once
 // the record is durable. A nonce another message took first makes a new record with a new nonce,
 // which the notice is sent under, and is counted. So the answer comes only once the record is
 // durable and the sender holds its notice; at ctx's end it is unavailable, and the notice is still
@@ -101,7 +102,10 @@ func (s *Service) deadLetter(ctx context.Context, sid, cid string, request liste
 		Detail:             request.Detail,
 	}
 	if refused.sender != "" {
-		record.NoticeSubject = contracts.AgentSubject(cmp.Or(refused.copy.OriginProject, contracts.NoProject), refused.sender)
+		record.NoticeSubject, err = native.NoticeSubject(cmp.Or(refused.copy.OriginProject, contracts.NoProject), refused.sender)
+		if err != nil {
+			return 0, err
+		}
 	}
 	taken := ""
 	for {
@@ -336,9 +340,10 @@ func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject st
 
 // publishNotice sends the notice of record (noticeEnvelope, encoded once) on record.NoticeSubject
 // until ENVOY_NOTIFICATIONS holds it, and reports whether it does. Each attempt goes on the pinned
-// connection that stands at it, under record.NoticeNonce, the nonce the stored record holds, as
-// its Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequenceWithID). It first reads the last message
-// of the notice's subject at the leader on that connection (readKey): a value makes the send
+// connection that stands at it, with catch-up's notice id of record.NoticeNonce, the nonce the
+// stored record holds, as its Nats-Msg-Id (native.NoticeCatchupMessageID,
+// bus.Client.PublishIfLastSubjectSequenceWithID). It first reads the last message of the notice's
+// subject at the leader on that connection (readKey): a value makes the send
 // conditional on its sequence, and a delete or purge marker, or "no message" on a subject the
 // leader's index does not list, makes it an expect-empty write through the guard (createIfAbsent),
 // which sends nothing over a record the leader cannot read; a subject the index lists whose two
@@ -346,11 +351,11 @@ func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject st
 // again and is sent again, and so is one whose guard found a value, or found none once its write
 // was refused. One the full stream refused, one whose acknowledgement did not come within
 // noticeAttemptWait, one with no pinned connection standing, one whose subject the leader cannot
-// read and one whose read or connection failed are sent again under the same nonce, after
+// read and one whose read or connection failed are sent again under the same id, after
 // retryPause where they failed at once, so one that did land is answered as a duplicate. A
 // duplicate answer is read, never taken as stored: the message at the sequence it names is the
 // notice when it is on the notice's subject and names the same refused message (noticeAt); any
-// other message took the nonce first, which reports false. A read that finds no message there, a
+// other message took the id first, which reports false. A read that finds no message there, a
 // refusal that no resend changes and ctx's end are errors, and so is an envelope past
 // listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes, before any send.
 func (s *Service) publishNotice(ctx context.Context, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
@@ -366,7 +371,11 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 		return false, fmt.Errorf("the dead letter's notice on %s encodes to %d bytes, past %d", record.NoticeSubject, len(data), listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
 	}
 	write := bus.SubjectWrite{Subject: record.NoticeSubject, Data: data}
-	nonce := bus.PublicationID(record.NoticeNonce)
+	msgID, err := native.NoticeCatchupMessageID(record.NoticeNonce)
+	if err != nil {
+		return false, fmt.Errorf("the dead letter's notice on %s: %w", record.NoticeSubject, err)
+	}
+	publication := bus.PublicationID(msgID)
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, err)
@@ -388,7 +397,7 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 			attempt, cancel := context.WithTimeout(ctx, noticeAttemptWait)
 			defer cancel()
 			var err error
-			ack, err = conn.PublishIfLastSubjectSequenceWithID(attempt, bus.Stream, write, "", expected, nonce)
+			ack, err = conn.PublishIfLastSubjectSequenceWithID(attempt, bus.Stream, write, "", expected, publication)
 			failedAtOnce = attempt.Err() == nil
 			return ack.Sequence, err
 		}
@@ -441,10 +450,11 @@ func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.
 // (cmd/listener, keptRoleDeadLetter): an envelope from source
 // listenerwire.CatchupDeadLetterNoticeSource on record's notice subject, with no source_session of
 // its own, under the dedupe key listenerwire.CatchupDeadLetterDedupeKey of the recipient's
-// session and context and the copy's publication digest. Its event_id is the record's nonce, the
-// Nats-Msg-Id every publish of the notice is sent under, so the sender's host takes every publish
-// of it, one the stream stores again after a restore among them, as one event, and no session can
-// take that id first, as it could one derived from what the notice names. Its source_event_id
+// session and context and the copy's publication digest. Its event_id is the record's nonce, which
+// the Nats-Msg-Id every publish of the notice is sent under carries after catch-up's prefix
+// (native.NoticeCatchupMessageID), so the sender's host takes every publish of it, one the stream
+// stores again after a restore among them, as one event, and no session can take that id first,
+// as it could one derived from what the notice names. Its source_event_id
 // names the refused message's envelope, eventID, where that is at most
 // listenerwire.CatchupDeadLetterSourceEventIDMaxBytes, and the copy's digest where the copy names
 // none, a longer one or one of white space alone, which Validate refuses as a source_event_id

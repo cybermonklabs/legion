@@ -178,7 +178,7 @@ func (r *rig) messagesOn(subject string) []*jetstream.RawStreamMsg {
 	}
 }
 
-// notice is a dead letter's notice as a sender's direct subject holds it.
+// notice is a dead letter's notice as a sender's notice lane holds it.
 type notice struct {
 	seq      uint64
 	msgID    string
@@ -187,7 +187,7 @@ type notice struct {
 	raw      []byte
 }
 
-// notices is every notice on subject, a sender's direct subject, under dedupe key key: each
+// notices is every notice on subject, a sender's notice lane, under dedupe key key: each
 // message there whose body is an envelope from Envoy under that key, whose payload must decode as
 // a dead letter's notice.
 func (r *rig) notices(subject, key string) []notice {
@@ -217,39 +217,61 @@ func (c *contextClient) letterKey(digest string) string {
 	return key
 }
 
-// oneNotice fails the test unless subject holds exactly one notice of the context's dead letter
-// letter, published under the nonce that letter holds as its Nats-Msg-Id and its envelope's
-// event_id, and returns it.
+// oneNotice fails the test unless subject is a subject of the notice lane and the one letter, a
+// dead letter of the context, names, and holds exactly one notice of letter, published under
+// catch-up's notice id of the nonce letter holds, notice.catchup.<nonce>, as its Nats-Msg-Id, an id
+// the lanes' rule takes on that subject and refuses on the sender's broker wake lane, and with that
+// nonce as its envelope's event_id; and returns the notice.
 func (c *contextClient) oneNotice(what, subject string, letter storedLetter) notice {
 	c.t.Helper()
+	_, sender, onLane := native.ParseNoticeSubject(subject)
+	if !onLane || letter.record.NoticeSubject != subject {
+		c.t.Fatalf("%s: the dead letter at %d names the notice subject %q, want %s, a subject of the notice lane", what, letter.seq, letter.record.NoticeSubject, subject)
+	}
 	notices := c.r.notices(subject, c.letterKey(letter.record.PublicationDigest))
 	if len(notices) != 1 {
-		c.t.Fatalf("%s: the sender's subject %s holds %d notices of the dead letter at %d, want one", what, subject, len(notices), letter.seq)
+		c.t.Fatalf("%s: the sender's notice lane %s holds %d notices of the dead letter at %d, want one", what, subject, len(notices), letter.seq)
 	}
-	if got := notices[0]; got.msgID != letter.record.NoticeNonce {
-		c.t.Errorf("%s: the notice at %d was published under the Nats-Msg-Id %q, want the nonce %q its stored record at %d holds", what, got.seq, got.msgID, letter.record.NoticeNonce, letter.seq)
+	want, err := native.NoticeCatchupMessageID(letter.record.NoticeNonce)
+	if err != nil {
+		c.t.Fatalf("%s: catch-up's notice id of the nonce the dead letter at %d holds: %v", what, letter.seq, err)
 	}
-	if got := notices[0]; got.envelope.EventID != letter.record.NoticeNonce {
+	wake, err := native.BrokerWakeSubject(sender)
+	if err != nil {
+		c.t.Fatalf("%s: the broker wake lane of %s: %v", what, sender, err)
+	}
+	got := notices[0]
+	if got.msgID != want {
+		c.t.Errorf("%s: the notice at %d was published under the Nats-Msg-Id %q, want %q, catch-up's notice id of the nonce its stored record at %d holds", what, got.seq, got.msgID, want, letter.seq)
+	}
+	if !native.LaneMessageIDAllowed(subject, got.msgID) {
+		c.t.Errorf("%s: the lanes' rule refuses the notice's Nats-Msg-Id %q on its subject %s, want it taken", what, got.msgID, subject)
+	}
+	if native.LaneMessageIDAllowed(wake, got.msgID) {
+		c.t.Errorf("%s: the lanes' rule takes the notice's Nats-Msg-Id %q on the sender's broker wake lane %s, want it refused", what, got.msgID, wake)
+	}
+	if got.envelope.EventID != letter.record.NoticeNonce {
 		c.t.Errorf("%s: the notice at %d carries the event_id %q, want the nonce %q its stored record at %d holds", what, got.seq, got.envelope.EventID, letter.record.NoticeNonce, letter.seq)
 	}
-	return notices[0]
+	return got
 }
 
-// letterNotice is the direct subject of letterSender under catchuptest.CopyProject, where the
-// notice of a copy of these tests goes.
-var letterNotice = contracts.AgentSubject(catchuptest.CopyProject, letterSender)
+// letterNotice is the notice lane of letterSender under catchuptest.CopyProject, where the notice
+// of a copy of these tests goes.
+var letterNotice = must(native.NoticeSubject(catchuptest.CopyProject, letterSender))
 
 // A permanent refusal names its copy by its mailbox sequence alone, and the service builds the dead
 // letter and its notice from the copy it reads: a body that names another sender, digest and
 // origin in fields no request has changes neither. The dead letter, on the context's dead-letter
 // subject with no Nats-Msg-Id, holds the copy's identity, its origin, the refusal's reason and the
-// notice's subject and nonce; the notice reaches the sender's direct subject under the copy's
-// origin project as an envelope from Envoy under the dead letter's dedupe key and the record's
-// nonce, naming the refused message, its recipient and why, and no word of its payload. It is
-// stored although a session first stored messages there under each id a writer that derives the
-// notice's id from what it names would give it. A copy of a project-less direct message tells its
-// sender on the sender's project-less subject, and a copy whose body names no sender is recorded
-// with no notice.
+// notice's subject and nonce; the notice reaches the sender's notice lane under the copy's origin
+// project as an envelope from Envoy under the dead letter's dedupe key and the record's nonce,
+// naming the refused message, its recipient and why, and no word of its payload. It is stored
+// although a session first stored messages there under each id a writer that derives the notice's
+// id from what it names would give it. A copy whose origin project is not the project its body was
+// addressed under tells its sender under the origin project; a copy of a project-less direct
+// message tells its sender on the sender's project-less notice lane; and a copy whose body names
+// no sender is recorded with no notice.
 func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -257,7 +279,7 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 	const payload = "the words of the refused message"
 	seq, digest := r.letterCopy(c.ctx, "", payload)
 	key := c.letterKey(digest)
-	for _, taken := range []string{key, digest, rigSession + "." + c.ctx + "." + digest, letterNotice + "." + digest} {
+	for _, taken := range []string{key, digest, rigSession + "." + c.ctx + "." + digest, letterNotice + "." + digest, "notice.catchup." + digest} {
 		r.writer.NotificationUnderID(letterNotice, taken, []byte(`{"taken":"`+taken+`"}`))
 	}
 	request := refusal(seq)
@@ -327,11 +349,22 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 		t.Errorf("the notice %s copies the refused message's payload", got.raw)
 	}
 
-	// A copy of a message to the session's project-less direct subject.
-	projectless := contracts.AgentSubject(contracts.NoProject, letterSender)
-	seq, digest = r.letterCopy(c.ctx, contracts.AgentSubject(contracts.NoProject, rigSession), payload)
+	// A copy of a message to the session's direct subject under another project than the one its
+	// body's envelope names.
+	underOrigin := must(native.NoticeSubject(otherProject, letterSender))
+	seq, digest = r.letterCopy(c.ctx, contracts.AgentSubject(otherProject, rigSession), payload)
 	c.deadLettered(refusal(seq))
 	ofCopy := lettersOf(c.deadLetters(), digest)
+	if len(ofCopy) != 1 || ofCopy[0].record.OriginProject != otherProject || ofCopy[0].record.NoticeSubject != underOrigin {
+		t.Fatalf("the dead letters of the copy from %s are %+v, want one of origin project %s whose notice goes to %s", otherProject, ofCopy, otherProject, underOrigin)
+	}
+	c.oneNotice("the notice of the copy from another project", underOrigin, ofCopy[0])
+
+	// A copy of a message to the session's project-less direct subject.
+	projectless := must(native.NoticeSubject(contracts.NoProject, letterSender))
+	seq, digest = r.letterCopy(c.ctx, contracts.AgentSubject(contracts.NoProject, rigSession), payload)
+	c.deadLettered(refusal(seq))
+	ofCopy = lettersOf(c.deadLetters(), digest)
 	if len(ofCopy) != 1 || ofCopy[0].record.OriginProject != "" || ofCopy[0].record.NoticeSubject != projectless {
 		t.Fatalf("the project-less copy's dead letters are %+v, want one of no origin project whose notice goes to %s", ofCopy, projectless)
 	}
@@ -720,11 +753,11 @@ func TestANoticeStoredAgainAfterARestoreCarriesItsRecordsNonceAsItsEventID(t *te
 }
 
 // A notice whose nonce another message took first is stored under a new record's nonce: before the
-// notice's first publish, a session stores a message on another subject under the nonce the dead
-// letter holds, so the publish is answered as its duplicate; the service reads the sequence that
-// answer names, finds another message, stores a new dead letter of the same copy with a new nonce,
-// publishes the notice under it and counts the event. The sender holds one notice, under the new
-// record's nonce, and the answer names the new record.
+// notice's first publish, a session stores a message on another subject under catch-up's notice id
+// of the nonce the dead letter holds, so the publish is answered as its duplicate; the service
+// reads the sequence that answer names, finds another message, stores a new dead letter of the
+// same copy with a new nonce, publishes the notice under it and counts the event. The sender holds
+// one notice, under the new record's nonce, and the answer names the new record.
 func TestANoticeNonceAnotherMessageTookIsReplacedByANewRecordAndNonce(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	arrived := make(chan struct{})
@@ -751,8 +784,9 @@ func TestANoticeNonceAnotherMessageTookIsReplacedByANewRecordAndNonce(t *testing
 		t.Fatalf("the dead-letter subject holds %+v before the notice's first publish, want its record", letters)
 	}
 	taken := letters[0].record.NoticeNonce
+	takenID := must(native.NoticeCatchupMessageID(taken))
 	other := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
-	takenSeq := r.writer.NotificationUnderID(other, taken, []byte(`{"took":"the notice's nonce"}`))
+	takenSeq := r.writer.NotificationUnderID(other, takenID, []byte(`{"took":"the notice's id"}`))
 	close(proceed)
 	got := testwait.Receive(t, "the dead letter's answer", answers)
 	if got.err != nil {
@@ -760,7 +794,7 @@ func TestANoticeNonceAnotherMessageTookIsReplacedByANewRecordAndNonce(t *testing
 	}
 	recordSeq := stored(t, "the dead letter whose notice's nonce was taken", got.answer.Result, got.answer.Refusal)
 	if notices := r.notices(letterNotice, c.letterKey(digest)); len(notices) != 1 {
-		t.Errorf("the sender's subject %s holds %d notices of the refused copy after the session took the nonce, want one", letterNotice, len(notices))
+		t.Errorf("the sender's notice lane %s holds %d notices of the refused copy after the session took the notice's id, want one", letterNotice, len(notices))
 	}
 	letters = lettersOf(c.deadLetters(), digest)
 	if len(letters) != 2 || letters[1].seq != recordSeq || letters[1].record.NoticeNonce == taken || letters[1].record.NoticeNonce == "" {
@@ -770,8 +804,8 @@ func TestANoticeNonceAnotherMessageTookIsReplacedByANewRecordAndNonce(t *testing
 	if n := counter(t, a.service, "envoy_catchup_dead_letter_notice_nonce_taken_total"); n != 1 {
 		t.Errorf("the service counted %d notices whose nonce was taken, want 1", n)
 	}
-	if held := r.messagesOn(other); len(held) == 0 || held[len(held)-1].Sequence != takenSeq || held[len(held)-1].Header.Get(jetstream.MsgIDHeader) != taken {
-		t.Errorf("the other subject %s holds %d messages, want the session's message under the taken nonce at %d", other, len(held), takenSeq)
+	if held := r.messagesOn(other); len(held) == 0 || held[len(held)-1].Sequence != takenSeq || held[len(held)-1].Header.Get(jetstream.MsgIDHeader) != takenID {
+		t.Errorf("the other subject %s holds %d messages, want the session's message under the taken id %s at %d", other, len(held), takenID, takenSeq)
 	}
 }
 
@@ -1153,8 +1187,8 @@ func TestANoticeRefusedWhileItsGuardReadsItsSubjectAsEmptyIsSentAgain(t *testing
 // longest: a recipient session id of native.NativeSessionIDMaxBytes, a context id and a digest of
 // 64, a mailbox sequence at native.JSONSequenceMax, a reason of CatchupReasonMaxBytes, and an
 // origin subject of native.SubjectMaxBytes and a detail of CatchupDetailMaxBytes with a `<`, which
-// json.Marshal writes as a six-byte escape, at every byte. Its notice subject is a sender's direct
-// subject, notifications.agent.<project>.<sid>, the only subject catch-up sends a notice on, of
+// json.Marshal writes as a six-byte escape, at every byte. Its notice subject is under the notice
+// lane, notifications.envoy.notice.<project>.<sid>, the only subject catch-up sends a notice on, of
 // native.SubjectMaxBytes with a `<` at every byte of its last two tokens. shortfall is how many
 // bytes its envelope, at issued_at native.JSONSequenceMax with a source_event_id of 256 control
 // characters, falls short of CatchupDeadLetterNoticeEnvelopeMaxBytes, which counts a `<` at every
@@ -1168,7 +1202,7 @@ func longestNotice(t *testing.T) (record listenerwire.CatchupDeadLetterRecord, s
 		t.Fatal(err)
 	}
 	project := strings.Repeat("<", 10)
-	unescaped := len(contracts.AgentSubject(project, "")) - len(project)
+	unescaped := len(native.NoticePrefix+project+".") - len(project)
 	return listenerwire.CatchupDeadLetterRecord{
 		RecipientSessionID: sid,
 		RecipientContextID: ctx,
@@ -1180,7 +1214,7 @@ func longestNotice(t *testing.T) (record listenerwire.CatchupDeadLetterRecord, s
 		OriginProject:      "PROJECTKEY",
 		Reason:             strings.Repeat("r", listenerwire.CatchupReasonMaxBytes),
 		Detail:             strings.Repeat("<", listenerwire.CatchupDetailMaxBytes),
-		NoticeSubject:      contracts.AgentSubject(project, strings.Repeat("<", native.SubjectMaxBytes-unescaped-len(project))),
+		NoticeSubject:      native.NoticePrefix + project + "." + strings.Repeat("<", native.SubjectMaxBytes-unescaped-len(project)),
 		NoticeNonce:        strings.Repeat("f", 32),
 	}, 5 * unescaped
 }
@@ -1232,8 +1266,8 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 			t.Fatal(err)
 		}
 		landed := r.notices(record.NoticeSubject, key)
-		if len(landed) != 1 || landed[0].msgID != record.NoticeNonce {
-			t.Fatalf("the notice of the copy whose event_id is %s landed as %d notices, want one under its record's nonce %s", copied.what, len(landed), record.NoticeNonce)
+		if want := must(native.NoticeCatchupMessageID(record.NoticeNonce)); len(landed) != 1 || landed[0].msgID != want {
+			t.Fatalf("the notice of the copy whose event_id is %s landed as %d notices, want one under %s, catch-up's notice id of its record's nonce", copied.what, len(landed), want)
 		}
 		want := copied.eventID
 		if len(copied.eventID) > limit {
@@ -1276,7 +1310,7 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 // and one byte more of detail. The notice is the largest legal one, with a source_event_id of 256
 // control characters, whose envelope encodes at CatchupDeadLetterNoticeEnvelopeMaxBytes, sent at a
 // time whose issued_at is one digit longer than native.JSONSequenceMax. The same notice on a
-// sender's direct subject of native.SubjectMaxBytes, at issued_at native.JSONSequenceMax, passes
+// notice subject of native.SubjectMaxBytes, at issued_at native.JSONSequenceMax, passes
 // the check and lands under that id: its envelope is within the 1,280 bytes that a maximum counting
 // the id at 256 bytes would lose.
 func TestADeadLetterOrNoticeAboveItsMaximumIsRefusedBeforeItIsSent(t *testing.T) {

@@ -332,7 +332,7 @@ const catchupPing = "$SRV.PING.envoy-catchup"
 // CatchupStorageGrant is the grant the catch-up cluster's callout gives a storage user
 // (natscred.CatchupStoreUser): it publishes the live subjects, the queue subjects of
 // topology.CatchupRequestsStream with the acknowledgements of its durable, the
-// context and dead-letter records, the dead-letter notice on a sender's direct subject, catch-up's
+// context and dead-letter records, the dead-letter notice on the notice lane, catch-up's
 // witness and confirmation record in ENVOY_CONTROL, the JetStream API calls catch-up makes on its
 // stores and the KV subjects it writes, and envoy_fanout's stream message get alone, through which
 // it reads fan-out's readiness entry, and subscribes to JetStream's answers and under
@@ -355,9 +355,9 @@ func CatchupStorageGrant() Grant {
 			"$JS.ACK.*.*." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".*.*.*.*.>",
 			native.ContextPrefix + ">",
 			native.DeadLetterPrefix + ">",
-			// The dead-letter notice goes to the sender's direct subject,
-			// notifications.agent.<project>.<sender sid>.
-			contracts.AgentSubject("*", "*"),
+			// The dead-letter notice goes to the sender's notice lane,
+			// notifications.envoy.notice.<project>.<sender sid>.
+			native.NoticePrefix + ">",
 			native.CatchupWitnessSubject,
 			native.CatchupVisibilitySubject,
 			// The JetStream API calls of internal/bus that catch-up makes, stream by stream: a

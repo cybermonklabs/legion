@@ -79,9 +79,9 @@ type hooks struct {
 	// subject from a script of its own.
 	guardReads func(api bus.JetStreamAPI) bus.JetStreamAPI
 	// noticePublishing is called once a dead-letter record that names a notice is durable, before
-	// the service publishes the notice under the nonce that record holds, with the dead-letter
-	// subject: a message stored here under that nonce is one the notice's publish is answered as a
-	// duplicate of.
+	// the service publishes the notice under catch-up's notice id of the nonce that record holds
+	// (native.NoticeCatchupMessageID), with the dead-letter subject: a message stored here under
+	// that id is one the notice's publish is answered as a duplicate of.
 	noticePublishing func(ctx context.Context, subject string)
 	// landingReading is called in a landing wait (awaitLanding) before each read of the head
 	// subject's newest record, and in the tail check's landing (landedByReads) before each read of
