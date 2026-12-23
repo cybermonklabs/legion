@@ -122,6 +122,11 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := roleWorkspace(stop); err != nil {
 		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 	}
+	if cfg.RoleCover.AdminDir != "" {
+		if err := verifyAdminSocketCover(cfg.RoleCover.AdminDir); err != nil {
+			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
+		}
+	}
 	if err := runRoleShim(stop, cfg, exits); err != nil {
 		return endFailedSetup(cfg, err)
 	}
@@ -133,8 +138,8 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 // starts, its read credential fills any launch commit the shared object store lacks
 // (prepareReviewObjects), each git of that fetch in the role's own unprivileged user namespace, as
 // the role's shim runs (enterRoleUserNamespace), where the covers role-init made are locked. A
-// review role is the reviewer or each role of type review that the deployment or the issue's plan
-// defines (the plan's type decides for a name both define): the runtime tells such a role alone
+// review role is the reviewer or each role of type review that the issue's plan defines: the
+// runtime tells such a role alone
 // the recorded head (internal/runtime/sandbox's agentEnv), a variable no operator or
 // spec sets, and role-init reads that, not RoleInitConfig.Role, which is the pod slot: an agent
 // such as reviewer-2, or one running another role's step, need not have the step's role as its
@@ -365,6 +370,8 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			if err := mountTmpfs(path, "size=1m,mode=0755"); err != nil {
 				return fmt.Errorf("cover %s: %w", path, err)
 			}
+		case roleAdmin:
+			return hideAdminSocket(path)
 		case roleProc:
 			// A microVM role keeps the container's /proc, as it shares the container's PID
 			// namespace: the guest kernel refuses a new procfs while the container's has masked
@@ -1254,6 +1261,52 @@ func privateMounts() error {
 	return unix.Mount("none", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")
 }
 
+// hideAdminSocket puts an empty read-only filesystem over dir, the directory vwsd serves its admin
+// socket in, in a namespace of a virtual-mode pod built from its cover (RoleCover.AdminDir): each
+// role's, and each launcher child's that runs a tool over role-written files (containCovered).
+// Every process of the pod runs as the one uid, so vwsd can tell no role from workspace-init or
+// the launcher by its peer, and the socket's unmount and move_base would take the workspace from
+// under every role; a program a role's configuration names, which a launcher child's jj or git
+// can run, is the role's as much as the role's own. The cover is over the directory, not the
+// socket: vwsd makes only the socket again when it restarts, and a mount over the socket file
+// would go with the file. The namespace still reaches record.sock beside it.
+func hideAdminSocket(dir string) error {
+	if err := coverAdminDir(dir); err != nil {
+		return fmt.Errorf("hide vwsd's admin socket: cover %s: %w", dir, err)
+	}
+	return verifyAdminSocketCover(dir)
+}
+
+func mountAdminDir(dir string) error {
+	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
+}
+
+func verifyAdminSocketCover(dir string) error {
+	var cover, parent unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, dir, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &cover); err != nil {
+		return fmt.Errorf("inspect admin socket cover: %w", err)
+	}
+	if err := unix.Statx(unix.AT_FDCWD, filepath.Dir(dir), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &parent); err != nil {
+		return fmt.Errorf("inspect admin socket cover parent: %w", err)
+	}
+	if cover.Mask&unix.STATX_MNT_ID == 0 || parent.Mask&unix.STATX_MNT_ID == 0 || cover.Mnt_id == parent.Mnt_id {
+		return fmt.Errorf("admin socket cover at %s is not a separate mount", dir)
+	}
+	var stat unix.Statfs_t
+	if err := unix.Statfs(dir, &stat); err != nil {
+		return fmt.Errorf("verify admin socket cover: %w", err)
+	}
+	const flags = unix.ST_RDONLY | unix.ST_NOSUID | unix.ST_NODEV | unix.ST_NOEXEC
+	if stat.Type != unix.TMPFS_MAGIC || stat.Flags&flags != flags {
+		return fmt.Errorf("admin socket cover at %s is not a restricted tmpfs", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		return fmt.Errorf("admin socket cover at %s is not empty: %v", dir, err)
+	}
+	return nil
+}
+
 // containDeletions is the cache trimmer's deleter put where it sees no more than a role sees:
 // this process's mounts held to itself, then an empty filesystem over every path a role's own
 // namespace replaces, a procfs of its own PID namespace where a gVisor pod's role is given one,
@@ -1316,14 +1369,18 @@ const (
 )
 
 // containCovered is containDeletions' containment with proc at /proc: this process's mounts held
-// to itself, an empty filesystem over every other path a role's own namespace replaces, and its
+// to itself, an empty filesystem over every other path a role's own namespace replaces, vwsd's
+// admin directory behind the read-only cover a role is given there (hideAdminSocket), and its
 // working directory at the root of its own namespace.
 func containCovered(cover RoleCover, proc procCover) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold the deletions' mounts to themselves: %w", err)
 	}
 	if err := eachReplaced(cover, func(replaced roleReplacement, path string) error {
-		if replaced.kind == roleProc {
+		switch {
+		case replaced.kind == roleAdmin:
+			return hideAdminSocket(path)
+		case replaced.kind == roleProc:
 			switch proc {
 			case procContainer:
 				return nil
@@ -1412,8 +1469,9 @@ func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home strin
 }
 
 // workspaceReadHome is the options of the read's home's own filesystem: room for the repository
-// and workspace configuration jj generates there and its state, which the covers' 1 MiB filesystem
-// would not hold, and no one but the read's own user.
+// and workspace configuration jj generates there and its state, and for the revision-set file of
+// each command of the read that takes one (readWith), which the covers' 1 MiB filesystem would not
+// hold, and no one but the read's own user.
 const workspaceReadHome = "size=64m,mode=0700"
 
 // nestedReadStarter starts each jj of the launcher's workspace read in the role's own unprivileged

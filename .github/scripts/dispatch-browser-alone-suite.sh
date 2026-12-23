@@ -114,11 +114,21 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # gives: a `--reporter` on the command line replaces the config's list, so a leg that did not
 # name it would record no row and keep its run directory whether it passed or failed.
 #
+# `junit` beside them where Bazel names the target's test.xml (XML_OUTPUT_FILE), for that reason
+# too, with the options dispatch-browser-shard-suite.sh gives: the daily flaky-test reading reads
+# the target's cases, each with its project and its failed tries, from that file.
+#
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length, and its traces under
 # e2e/test-results/<target> (`--output`), for the reason that script gives too.
+reporters=list,blob,./e2e/failure-reporter.ts
+junit_env=()
+if [ -n "${XML_OUTPUT_FILE:-}" ]; then
+  reporters+=,junit
+  junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
+fi
 rm -f "$work/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" env "${junit_env[@]}" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter="$reporters" 2>&1 ||
     echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
 [ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")

@@ -93,14 +93,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- Fake docker: reports dispatch-pg already running on dev-postgres.sh's pinned image (so
-# dev-postgres.sh reuses it) or, with DEV_BROKER_TEST_PG_IMAGE_ID set, on that other image (so
-# dev-postgres.sh refuses it), answers every "exec ... pg_isready"/"exec ... psql -c ..." with
-# success, answers dev-postgres.sh's read of the reused server's shared_preload_libraries with
-# pg_stat_statements,pg_textsearch and of its pg_textsearch.compress_segments with off (what it
-# requires to reuse a container), and records the exact
-# command line of every invocation to the caller's own DEV_BROKER_TEST_DOCKER_CALL_FILE (each
-# instance below gets its own, so two concurrent instances' calls never interleave in one file).
+# --- Fake docker: reports dispatch-pg already running on dev-postgres.sh's pinned image with
+# 1 GiB of /dev/shm (or on DEV_BROKER_TEST_PG_IMAGE_ID for the wrong-image case). It reports
+# both preloaded libraries, compression off, and capacity for 10 prepared transactions.
+# It records each invocation in the instance's own DEV_BROKER_TEST_DOCKER_CALL_FILE, so calls
+# from concurrent instances do not interleave.
 # With DEV_BROKER_TEST_PG_FRESH=<n> there is no dispatch-pg, so dev-postgres.sh runs one, and the
 # new container's first start serves its setup server for the first <n> probes over TCP: the probe
 # over the socket answers at once, and the one over TCP exits 2 (no response, as pg_isready does
@@ -122,6 +119,7 @@ case "$1 $2" in
     case "$*" in
       *"{{.Image}}"*) printf '%s\n' "${DEV_BROKER_TEST_PG_IMAGE_ID:-$pinned_id}" ;;
       *"{{.State.Running}}"*) printf 'true\n' ;;
+      *"{{.HostConfig.ShmSize}}"*) printf '1073741824\n' ;;
       *"{{.Config.Image}}"*) printf 'postgres:16\n' ;;
     esac
     ;;
@@ -129,6 +127,7 @@ case "$1 $2" in
   "exec dispatch-pg")
     case "$*" in
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show max_prepared_transactions") printf '10\n' ;;
       *" psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments") printf 'off\n' ;;
       *" pg_isready -h 127.0.0.1 -U postgres")
         if [ -n "${DEV_BROKER_TEST_PG_FRESH:-}" ] &&

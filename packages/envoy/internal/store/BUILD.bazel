@@ -14,6 +14,8 @@ go_library(
         "reaper.go",
         "role_claim.go",
         "role_claim_repair.go",
+        "role_epoch.go",
+        "role_epoch_raise.go",
         "role_release.go",
         "role_renewal.go",
         "roles.go",
@@ -63,7 +65,6 @@ go_test(
         "legacy_topics_test.go",
         "list_matching_twenty_thousand_test.go",
         "loops_test.go",
-        "match_bench_test.go",
         "read_test.go",
         "reaper_context_test.go",
         "reaper_test.go",
@@ -83,6 +84,7 @@ go_test(
         "role_claim_sweep_ownership_test.go",
         "role_claim_sweep_test.go",
         "role_claim_sweep_unreadable_test.go",
+        "role_epoch_test.go",
         "role_holders_test.go",
         "role_release_interest_test.go",
         "role_release_set_test.go",
@@ -94,6 +96,7 @@ go_test(
         "topic_matcher_test.go",
     ],
     data = [
+        "//packages/contracts:fixtures/github-named-only-follow.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     deadline = 1800,  # keep
@@ -108,6 +111,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",

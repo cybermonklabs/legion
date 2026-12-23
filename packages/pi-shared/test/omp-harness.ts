@@ -966,7 +966,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2478-2512` and `:3920-3930` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2481-2515` and `:3923-3933` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1086,12 +1086,39 @@ const ANSWERS_FAILURE_LINE =
 const ANSWERS_LIST_END =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
 
+/** The first line of the notice an update of earlier lists ends with (`answersDelta`,
+ *  packages/pi-envoy/src/session-answers-delta.ts), as this file's own bytes. */
+const ANSWERS_UPDATE_START =
+  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.";
+
+/** The read's status, the line after that first one. */
+const ANSWERS_UPDATE_STATUS =
+  /^This read (succeeded; it replaces earlier read-failure lines|failed; the cached-read line above replaces earlier read-failure lines)\.$/;
+
+/** The lines that can follow the status: the items gone from the read, the items changed but not
+ *  shown. */
+const ANSWERS_UPDATE_ITEMS =
+  /^(Items no longer in the latest read: .+\.|Items changed but not shown here: .+\. Do not use their earlier versions\.)$/;
+
+/** Whether `text` ends with an update's notice, and with nothing after it. */
+function endsWithUpdateNotice(text: string): boolean {
+  const start = `\n${ANSWERS_UPDATE_START}\n`;
+  const at = text.lastIndexOf(start);
+  if (at === -1) return false;
+  const [status, ...items] = text.slice(at + start.length).split("\n");
+  return (
+    status !== undefined &&
+    ANSWERS_UPDATE_STATUS.test(status) &&
+    items.every((line) => ANSWERS_UPDATE_ITEMS.test(line))
+  );
+}
+
 /**
  * Whether `message` is people's answers as pi-envoy appends them after a request's newest message
  * (`withSessionAnswers`): a user message whose whole text, its string or its text blocks one per
- * line, is the failure line or a list from its marker (`SESSION_ANSWERS_MARKER`) to its closing
- * sentence. Any other message, one that only begins like them among them, is a message a turn can
- * start on.
+ * line, is the failure line, a list from its marker (`SESSION_ANSWERS_MARKER`) to its closing
+ * sentence, or an update of earlier lists from that marker to its notice. Any other message, one
+ * that only begins like them among them, is a message a turn can start on.
  */
 function isPeoplesAnswers(message: unknown): boolean {
   if (typeof message !== "object" || message === null || !("role" in message)) return false;
@@ -1119,7 +1146,8 @@ function isPeoplesAnswers(message: unknown): boolean {
   }
   return (
     ANSWERS_FAILURE_LINE.test(text) ||
-    (text.startsWith(SESSION_ANSWERS_MARKER) && text.endsWith(ANSWERS_LIST_END))
+    (text.startsWith(SESSION_ANSWERS_MARKER) &&
+      (text.endsWith(ANSWERS_LIST_END) || endsWithUpdateNotice(text)))
   );
 }
 

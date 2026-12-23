@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // composedPreviousReaderOverlay is the one _test.go file scripts/e2e/composed-workflows.sh adds to
@@ -32,10 +33,8 @@ import (
 // reader case; the driver records its hash apart from the production sources.
 const composedPreviousReaderOverlay = "packages/daemon/internal/dispatch/composed_previous_reader_test.go"
 
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's
-	// and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names,
-	// which a proof beside it would share.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skip("scripts/e2e/composed-workflows.sh supplies the real services")
 	}
@@ -166,7 +165,7 @@ func composedReaders(t *testing.T) {
 	if !issueFound || !stepsFound {
 		t.Fatalf("actual version lost issue or older attributes: %s", body)
 	}
-	read, err := dispatch.New(r.baseURL, dispatch.BearerTransport(r.scratch.token, nil)).PlanDocument(context.Background(), artifact, 1)
+	read, err := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil)).PlanDocument(context.Background(), artifact, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +247,7 @@ func composedReaders(t *testing.T) {
 	// with only composedPreviousReaderOverlay added. The scratch agent token reaches it through its
 	// private environment, never an argument or a capture.
 	decoded := filepath.Join(t.TempDir(), "previous-plan-document.json")
-	reader := exec.CommandContext(t.Context(), previousReader, "-test.run", "^TestComposedWorkflowsPreviousPlanDocument$", "-test.count", "1", "-test.v")
+	reader := exec.CommandContext(testwait.Context(t), previousReader, "-test.run", "^TestComposedWorkflowsPreviousPlanDocument$", "-test.count", "1", "-test.v")
 	reader.Dir = filepath.Join(previousRoot, "packages", "daemon", "internal", "dispatch")
 	reader.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
@@ -300,7 +299,7 @@ func composedReaders(t *testing.T) {
 	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 	composedCapture(t, "readers-complete.json", map[string]any{
 		"case": "readers", "complete": true, "reader_schema": schema.Version, "creatable_since": issueCreatableSince,
-		"writer":            "the production binary under test, which creates the issue scalar",
+		"writer":            "the testhooks server binary, which creates the issue scalar without a test hook",
 		"previous_producer": composedPinnedWriter, "execution_writers": false,
 		"database_created_by":                composedPinnedWriter,
 		"previous_readers_on_current_server": []string{"dispatch doc-read", "dispatch doc-read --blocks", "daemon dispatch.PlanDocument"},

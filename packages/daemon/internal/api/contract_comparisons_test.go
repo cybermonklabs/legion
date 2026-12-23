@@ -79,6 +79,7 @@ var contractComparisonRows = []contractComparisonRow{
 	// answer, as the two refusals' rows take their bodies' newer parts off.
 	{row: "The pause and plan refusals", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < pauseContract"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(projectReleaseContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < OwnerPlanContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(severalTasksContract)"),
@@ -141,8 +142,8 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
 	}},
-	{row: "A plan rating is required", compares: []comparisonSite{
-		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
+	{row: "A stopped claim's identity", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
 	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.
@@ -211,12 +212,12 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
 	}},
-	// A claim of a role the deployment defines that registers from a plugin below
+	// A claim of a role the issue's plan defines that registers from a plugin below
 	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused
 	// before its machine records it, since the answer's role is read with an enumeration of
 	// Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
-	{row: "A deployment role's registration", compares: []comparisonSite{
-		comparedIn("internal/api/claims.go", "server.refusedDeploymentRole", "pluginContract >= first"),
+	{row: "A plan role's registration", compares: []comparisonSite{
+		comparedIn("internal/api/claims.go", "server.refusedPlanRole", "pluginContract >= first"),
 	}},
 }
 
@@ -344,6 +345,9 @@ func walkContractComparisons(t *testing.T, root string) contractWalk {
 		t.Fatalf("read the Go files under %s: %v", root, err)
 	}
 	ids := entryIDConstants(files)
+	if len(ids) == 0 {
+		t.Fatal("the walk found no entry's id constant (an untyped 14-digit constant of an internal/api contract_<id>_<slug>.go file), so it would list no comparison with one whatever the code compares")
+	}
 	walk := contractWalk{declared: map[string]map[string]bool{}}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		walk.declared[rel] = map[string]bool{}
@@ -529,7 +533,7 @@ func entryIDOperand(e ast.Expr, ids map[string]bool) string {
 			return e.Name
 		}
 	case *ast.CallExpr:
-		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && !(isIdent && fun.Name == "entryNumber") {
+		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && (!isIdent || fun.Name != "entryNumber") {
 			return entryIDOperand(e.Args[0], ids)
 		}
 	}

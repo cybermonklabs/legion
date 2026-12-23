@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// r9RoutedInputs are the inputs of R9's list that the composed step takes through the workflow core,
-// each as the routed comparison's fixed cases and seeds must reach it (INFRA-6532 spec R9 and R10):
-// each event the core takes (a Dispatch issue event's settle, a session that starts or stops as the
-// agent's word, GitHub's pull request events), the closes and withdrawals those core events make
-// reach the table ("close started ends its entry" is the agent's word that a start began, not the
-// start's own work point), and late or repeated results and points.
+// r9RoutedInputs covers the events the composed step takes through the workflow
+// core and the operations those events route to the obligation table.
 var r9RoutedInputs = []string{
 	"core event report", "core event delivered", "core event pull_request", "core event work_point",
 	"core event settle", "core event settle_start", "core event agent_available", "core event await_agent",
@@ -63,7 +59,7 @@ func r9RoutedReach(seen map[string]bool, delivered map[core.EffectID]bool, befor
 		}
 		switch e.Workflow.Kind {
 		case workflow.EventPullRequest:
-			if e.Workflow.PullRequest.Own && e.Workflow.PullRequest.PullRequest.State == workflow.PullRequestMerged {
+			if p := e.Workflow.PullRequest.PullRequest; is.OwnsPullRequest(p) && p.State == workflow.PullRequestMerged {
 				seen["pull request event of a merged pull request"] = true
 			}
 		case workflow.EventDelivered:
@@ -98,8 +94,7 @@ func r9RoutedReach(seen map[string]bool, delivered map[core.EffectID]bool, befor
 	}
 }
 
-// The routed comparison's fixed cases and seeds (TestWorkflowStepAgreesWithLean) reach each input
-// of R9 that the composed step takes through the workflow core.
+// The fixed cases and seeds reach each required input through the composed step.
 func TestFixedSeedsReachEveryRoutedR9Input(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}

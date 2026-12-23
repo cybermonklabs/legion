@@ -246,16 +246,18 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
 /** The specs of the verified OIDC two-process profile beside `e2e/signin.multiprocess.e2e.ts`,
  *  each by the part of its file name that is its own: the GitHub line snippets' access and
- *  display rows, the account-link rows and the shared-cache rows. Each needs a verified issuer
- *  and subject, two Dispatch processes behind the round-robin proxy and the fake GitHub's OAuth,
- *  so it runs only under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2`
- *  (e2e/harness-signin.ts), and every other project ignores it: the one-process projects, which
- *  would otherwise see the snippet spec, and the dev-sign-in two-process project, which would see
- *  the other two. A row then runs in one profile, never in two. */
+ *  display rows, the account-link rows, the shared-cache rows and the GitHub-body rows of the real
+ *  webhook listener. Each needs a verified issuer and subject, two Dispatch processes behind the
+ *  round-robin proxy and the fake GitHub's OAuth or the real listener, so it runs only under
+ *  `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2` (e2e/harness-signin.ts), and every
+ *  other project ignores it: the one-process projects, which would otherwise see the snippet
+ *  spec, and the dev-sign-in two-process project, which would see the other three. A row then
+ *  runs in one profile, never in two. */
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",
   "github-snippet-cache.multiprocess",
+  "github-bodies.multiprocess",
 ];
 
 export const verifiedGithubSpecs = new RegExp(
@@ -413,8 +415,8 @@ export const busSpecPattern = new RegExp(
   `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** The complete nesting-layout specs, which `chromium-layout` alone runs, in the full lane's
- *  layout target: the `testMatch` of that project in `e2e/playwright.config.ts` and the `testIgnore`
+/** The nesting-layout specs, which only `chromium-layout` runs, split over the layout targets.
+ *  This is that project's `testMatch` in `e2e/playwright.config.ts` and the `testIgnore`
  *  of `chromium`, `iphone`, `webkit` and `firefox`, so the files the one takes are the files the
  *  others drop. The tests that check that ownership read a listed row's file with this one value.
  *  The pattern matches a whole file name, after a `/` or at the start of the path. */
@@ -422,7 +424,7 @@ export const nestingLayoutSpecs =
   /(?:^|\/)(?:deep-layout|margin-ask-layout|shallow-layout)\.e2e\.ts$/;
 
 /** The one project of `nestingLayoutSpecs`: the name `e2e/playwright.config.ts` gives it, the
- *  project the layout target runs, and one of the projects `e2e/harness-real-broker.ts` knows
+ *  project the layout targets run, and one of the projects `e2e/harness-real-broker.ts` knows
  *  select no row of its spec. */
 export const nestingLayoutProjectName = "chromium-layout";
 

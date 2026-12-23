@@ -44,8 +44,8 @@ type reasonRun struct {
 	localEnded func() error
 }
 
+//nolint:paralleltest // each case exclusively takes and empties the external testnats broker.
 func TestANewCheckJoinsTheSameChangeProcessLive(t *testing.T) {
-	// Not parallel: each case exclusively takes and empties the external testnats broker.
 	if os.Getenv("NEXT_CHANGE_REASONS_EXTERNAL") != "1" {
 		t.Skip("run scripts/e2e/next-change-reasons.sh in an isolated external Job")
 	}
@@ -167,8 +167,8 @@ func reasonProcess(t *testing.T, cmd *exec.Cmd, output io.Writer) (stop func(), 
 // reasonOutput waits for the first non-empty contents of path. ended is nil when this test
 // process writes path itself. For another writer, ended answers nil while that writer may still
 // write path, and otherwise why it cannot. If path is missing or empty, the wait then fails at
-// once with that reason, not at the test binary's deadline. ended is asked before path is read,
-// so a readable non-empty file still passes even if its writer has ended.
+// once with that reason, not when testwait.Eventually gives up. ended is asked before path is
+// read, so a readable non-empty file still passes even if its writer has ended.
 func reasonOutput(t *testing.T, path string, ended func() error) []byte {
 	t.Helper()
 	var data []byte
@@ -251,15 +251,11 @@ func (r *reasonRun) startWrapper() {
 		}
 		// The wrapper and the daemon it starts run tmux by name under the case's own HOME, where a
 		// mise shim of tmux exits before tmux starts.
-		tmux, err := hosttool.Path("tmux")
-		if err != nil {
-			t.Fatal(err)
-		}
-		hostTmux := tmuxOnlyDir(t, tmux)
+		tmuxLinkDir, _ := hosttool.LinkDir(t, "tmux")
 		wrapper := filepath.Join(r.root, "scripts/e2e/lib/next-change-reasons-image.py")
 		cmd := exec.Command(r.python, wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
 		cmd.Dir = r.shared
-		cmd.Env = []string{"PATH=" + hostTmux + string(os.PathListSeparator) + os.Getenv("PATH")}
+		cmd.Env = []string{"PATH=" + tmuxLinkDir + string(os.PathListSeparator) + os.Getenv("PATH")}
 		stop, ended := reasonProcess(t, cmd, evidenceFile(t, filepath.Join(r.evidence, "wrapper.log")))
 		r.localEnded = ended
 		// Request normal wrapper exit before its forced-stop fallback runs. A wrapper that has

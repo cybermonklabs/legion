@@ -76,6 +76,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/internal/dispatch/versions",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -85,6 +86,7 @@ go_library(
 
 go_test(
     name = "refs_test",
+    size = "large",  # keep
     timeout = "long",  # keep
     srcs = [
         "ask_anchor_artifact_test.go",
@@ -143,7 +145,6 @@ go_test(
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
-        "parallel_rule_test.go",
         "prefix_test.go",
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
@@ -154,7 +155,6 @@ go_test(
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
-        "refstest_copies_test.go",
         "repos_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
@@ -162,7 +162,6 @@ go_test(
         "scope_test.go",
         "statement_reads_test.go",
         "statement_timing_test.go",
-        "store_arm_kinds_test.go",
         "target_of_test.go",
         "version_texts_test.go",
         "visibility_census_author_test.go",
@@ -192,6 +191,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
@@ -208,13 +208,13 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -249,4 +249,11 @@ filegroup(
     name = "reads_contracts",
     srcs = ["testdata/github-repository-names.json"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/github-repository-names.json"],
+    visibility = ["//packages/envoy/internal/dispatch/githubapi:__pkg__"],
 )

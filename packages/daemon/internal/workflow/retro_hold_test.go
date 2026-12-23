@@ -261,8 +261,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 		}
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
+		if record.Accepted(*issueRecord(t, pool, "LEGION-208")) {
+			t.Fatalf("the parent held before retro reads as accepted")
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
 			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)
@@ -494,7 +494,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 	})
 }
 
-// A parent whose last step is of a role the deployment defines, `implementer checker`, passes it
+// A parent whose last step is of a role the issue's plan defines, `implementer checker`, passes it
 // while a child is in the workflow beneath it and is held before its retro. The child's leave starts
 // the implementer's retro once, with the report of the checker's step, the role of the task's last
 // step, as the pass into the retro would have given it: its commit and its verdict, under the
@@ -600,7 +600,7 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
@@ -619,7 +619,7 @@ func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine
 	return pool, engine
 }
 
-// A parent whose task's last step is a role the deployment defines, `implementer checker`, passes
+// A parent whose task's last step is a role the issue's plan defines, `implementer checker`, passes
 // that step while an issue beneath it is in the workflow, so Legion holds it before its retro. The
 // child's leave starts the retro with the task the pass into the retro would have started it with,
 // which names the checker's report by its step and role: ` Step 2 (checker) reported: pass.` and

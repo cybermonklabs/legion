@@ -66,9 +66,9 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 }
 
 // assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
-// Legion takes (plan.Refusals, over the deployment of Legion's own roles). seedKeyed writes a plan
-// through the store, past the check register_plan makes, so a fixture that must state a plan
-// Legion carries out checks it here.
+// Legion takes as an issue's first plan (plan.Refusals and plan.Unattested, over the deployment of
+// Legion's own roles). seedKeyed writes a plan through the store, past the checks register_plan
+// makes, so a fixture that must state a plan Legion carries out checks it here.
 func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -85,7 +85,7 @@ func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generatio
 			task.Steps = record.NamedSteps(stored.Steps[row.Task])
 			given.Tasks = append(given.Tasks, task)
 		}
-		if refusals := plan.Refusals(given, record.BuiltinDeployment); len(refusals) != 0 {
+		if refusals := append(plan.Refusals(given, record.BuiltinDeployment), plan.Unattested(given, record.BuiltinDeployment)...); len(refusals) != 0 {
 			t.Fatalf("the plan of %s is not one Legion takes: %+v", key, refusals)
 		}
 		return nil
@@ -500,16 +500,17 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
 // running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
 // boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
-// claim of k (failedClaimOf) holds m and leaves a waiting.
+// claim of k (failedClaimOf) is m's lost worker: worker_lost holds nothing. m stays running on
+// its queued start, and a still waits without a start.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
 // name too.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
-// read as k's: the failed claim holds a, whose step never started, and k's completion makes a
-// done and leaves m at work), and a boot that reads the owner of a step of one of several tasks
-// from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
+// read as k's: the lost worker owes a's entry, whose step never started, and k's completion
+// makes a done and leaves m at work), and a boot that reads the owner of a step of one of several
+// tasks from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
 // under which the boot names the implementer's own claim, which works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()
@@ -528,8 +529,18 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 
 		mustTake(t, "the failure of k", applyFacts(t, pool, engine)("k-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "k")))
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertHeld(t, tasks, "m", stepPlace(1), "")
+		assertTask(t, tasks, "m", record.TaskRunning, stepPlace(1))
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
+		// m's start, still queued, carries m's entry, so the lost worker's owe adds no second start
+		// (record.Store.EnqueueStart: one start per wait); nothing starts a, whose step never started.
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+		named := make([]string, 0, len(starts))
+		for _, start := range starts {
+			named = append(named, start.PlanTask)
+		}
+		if len(starts) == 0 || slices.Contains(named, "a") || named[len(named)-1] != "m" {
+			t.Fatalf("the implementer's starts after k's failure name %v, want m's and none of a's", named)
+		}
 	})
 
 	t.Run("k's completion moves m", func(t *testing.T) {
@@ -607,7 +618,7 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 
 // A start held on the workflow core's wait for its agent is released only by the core's settle
 // (its agent_available, the start after the wait, StartWaitedStep), never by a hand-off of the
-// same step (the copy's held start leaves agentWaiters only so): y waits for k on
+// same step: y waits for k on
 // the core's wait, opened while h's step held k (coreWait), and h's step leaves k with no fact of
 // the issue. A fact then hands the core y's start again. The core makes nothing of that hand-off,
 // since its wait of y stands, and logs so; the same fact's settle hands k to y, which starts once,

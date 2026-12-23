@@ -21,7 +21,10 @@ import (
 
 // newStaleHarness is a harness with its log captured so a test can read the Warn line a
 // stale-caller or an undecodable-body refusal writes (LEGION-164). Its supervise deps can
-// relaunch a stale-plugin process (newHarness's default).
+// relaunch a stale-plugin process (newHarness's default). It serves the project release's two
+// routes over a release that never ran (fakeProjectRelease), so a test that walks every route
+// (TestNoRouteTakesABodyStringHoldingANul) reaches each one's own answer rather than the 500 of
+// a daemon that serves no release.
 func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
@@ -32,16 +35,17 @@ func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 		PromptAgents: testPromptAgents, PluginRelaunchable: true,
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		Log: slog.New(slog.NewJSONHandler(logs, nil)),
+		Log:            slog.New(slog.NewJSONHandler(logs, nil)),
+		ProjectRelease: &fakeProjectRelease{},
 	}).Handler
 	return h, logs
 }
 
 // newNoInstallHarness is a harness whose daemon knows which claims a launch installs no plugin
-// for (Options.NoPluginInstall, the daemon's noPluginInstall over the harness of each claim's
-// role, which the plan of its issue decides for a role the plan defines), relaunchable like
-// newStaleHarness's so the rest of the stale-caller rule still applies.
-func newNoInstallHarness(t *testing.T, noInstall func(context.Context, supervise.Claim) (bool, error)) *harness {
+// for (Options.NoPluginInstall, the daemon's noPluginInstall over the harness `worker_backends`
+// names for each claim's role), relaunchable like newStaleHarness's so the rest of the
+// stale-caller rule still applies.
+func newNoInstallHarness(t *testing.T, noInstall func(supervise.Claim) bool) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -50,25 +54,6 @@ func newNoInstallHarness(t *testing.T, noInstall func(context.Context, supervise
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 		PromptAgents: testPromptAgents, PluginRelaunchable: true, NoPluginInstall: noInstall,
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
-	}).Handler
-	return h
-}
-
-// newCheckerHarnessInstallingNothing is newNoInstallHarness under a deployment that defines the
-// checker (checkerDeployment, newHarnessIn), on a daemon that can relaunch a stale-plugin process
-// or relaunches onto no plugin (relaunchable, wired onto supervise.Deps and Options alike), whose
-// daemon knows which claims a launch installs no plugin for (Options.NoPluginInstall).
-func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInstall func(context.Context, supervise.Claim) (bool, error)) *harness {
-	t.Helper()
-	h := newHarnessIn(t, relaunchable, checkerDeployment())
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		PromptAgents: testPromptAgents, PluginRelaunchable: relaunchable, NoPluginInstall: noInstall,
-		Deployment: checkerDeployment(),
-		State:      fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	}).Handler
 	return h
@@ -86,7 +71,7 @@ func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInsta
 // window, and the 409 the stale-caller rule has always answered.
 func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T) {
 	claudeRole := claim.RoleImplementer
-	h := newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claudeRole, nil })
+	h := newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claudeRole })
 	stale := DaemonAPIVersion() - 1
 
 	for _, tc := range []struct {

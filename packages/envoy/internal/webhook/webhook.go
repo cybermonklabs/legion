@@ -66,25 +66,46 @@ func WithSlackRoomWait(wait time.Duration) HandlerOption {
 // loss took its first send's answer, which may have stored that very copy. It reports the
 // envelope's own topic, and any copy it publishes beside it (ghrename.Publisher's copy under a
 // repository's former name). The GitHub route logs one `github published` line for each.
+//
+// MaxPayload is the max payload of the hub it publishes to, and whether it could read one
+// (*bus.Client.MaxPayload): the GitHub route weighs an envelope that carries GitHub's body against
+// it before the publish, and sends the body's marker in its place when the envelope is within
+// contracts.GithubBodyHeadroom of it.
 type Publisher interface {
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
+	MaxPayload(ctx context.Context) (int64, bool)
 }
 
 // deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
-// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). A Slack
-// delivery logs it on every attempt; a GitHub delivery logs it once (failedDeliveries).
-func deliveryFailed(w http.ResponseWriter, action string, err error) {
+// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome), naming the
+// delivery as on (failedOn). A Slack delivery logs it on every attempt; a GitHub delivery logs it
+// once (failedDeliveries).
+func deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
 	result, status, answer := failureOutcome(err)
-	log.Print(failureLine(action, result, err))
+	log.Print(failureLine(action, result, err, on))
 	http.Error(w, answer, status)
 }
 
-// failureLine is the line a failed delivery logs, `<action> <result>: <error>`, whose `refused`
-// and `failed` results the listener's `webhook-refused` and `publish-failure` alarms count. A
-// GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
-// prefix (*failedDeliveries.deliveryFailed), which no alarm counts, so both lines are written here.
-func failureLine(action, result string, err error) string {
-	return fmt.Sprintf("%s %s: %v", action, result, err)
+// failedOn names the delivery a failure line is about: the sender's id of it (GitHub's
+// X-GitHub-Delivery, Slack's event_id), its event, and the topic whose publish failed, empty where
+// the failure is no publish of one topic (a CI record, a delivery refused before its envelope was
+// built).
+type failedOn struct{ delivery, event, topic string }
+
+// failureLine is the line a failed delivery logs, `<action> <result>: <error>` and then on's
+// fields, `delivery="<id>" event="<event>"` and `topic=<topic>` where on names one. The event is
+// quoted, as the identity line quotes it: a sender sets X-GitHub-Event, which no signature covers,
+// so a quoted value cannot add a field of its own to the line. Its `refused` and `failed` results
+// are what the listener's `webhook-refused` and `publish-failure` alarms count, which read the
+// line's first words, so on's fields come after the error, never before.
+// A GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
+// prefix (*failedDeliveries.logFailure), which no alarm counts, so both lines are written here.
+func failureLine(action, result string, err error, on failedOn) string {
+	line := fmt.Sprintf("%s %s: %v delivery=%q event=%q", action, result, err, on.delivery, on.event)
+	if on.topic != "" {
+		line += " topic=" + on.topic
+	}
+	return line
 }
 
 // failureOutcome is how a delivery whose envelope, or CI observation, the listener did not publish

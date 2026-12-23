@@ -148,8 +148,10 @@ type listenerDeliveryHandlerConfig struct {
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
 	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
 	// keep (bus.KeptCopyDispatchKept), a copy a Legion daemon asked a keep time for counting as
-	// the listener's; and stale, true for a copy no walk had claimed whose
-	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
+	// the listener's; and stale, true for a copy no walk had claimed that the
+	// stream stored more than its window and an hour before the walk that dropped it
+	// (roleKeepStaleAfter): its own store time, not when its message was first kept, so a
+	// takeover's copy of an old frame is not stale at the first walk after it.
 	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
 	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
 	// stale, a copy of its delivery of a post (bus.KeptCopyDispatchDelivery) among them.
@@ -165,6 +167,12 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
+	// roleReceipts counts the receipts this listener's relays sent the sender of a role message
+	// whose holder's session answered the frame done (envoy_role_receipts_total,
+	// settleOwedReceipt), under the label result: stored for one the stream took, refused for one
+	// it refused for good, which is not sent again, and not_stored for one that still failed at the
+	// frame's relayReceiptDeliveries-th delivery.
+	roleReceipts *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
 	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery
@@ -207,12 +215,13 @@ type listenerDeliveryHandlerConfig struct {
 	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckKeptFor,
 	// while a test that answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
-	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
-	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, and returns the stream's
-	// refusal or failure; a duplicate the stream drops is no error (endKeptCopyWithDeadLetter).
-	// main.go sets it to client.PublishStoredAs, and so does every test that builds a config,
-	// while a test that must fail a dead letter's publish alone, with the cursor's writes going
-	// through, replaces it on its copy.
+	// publishDeadLetter stores one of Envoy's own reports to the sender of a role message, item, on
+	// subject, the sender's agent subject, under the Nats-Msg-Id msgID, and returns the stream's
+	// refusal or failure; a duplicate the stream drops is no error. The reports are the dead letter
+	// of a kept copy a walk dropped (endKeptCopyWithDeadLetter) and the receipt of a frame whose
+	// holder's session answered it done to its relay (settleOwedReceipt). main.go sets it to
+	// client.PublishStoredAs, and so does every test that builds a config, while a test that must
+	// fail such a publish alone, with the cursor's writes going through, replaces it on its copy.
 	publishDeadLetter func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	// publishExpiryNotice stores notice, the expiry notice of a copy Dispatch answers for that a
 	// walk dropped (an outbox copy, or a copy of Dispatch's delivery of a post), on its role's
@@ -808,7 +817,8 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 }
 
 // resolveCoreRoleHolder resolves the current live holder for a role-lane delivery
-// (roles.ResolveHolder, which reads the role's claim record from the role bucket), applying the
+// (roles.ResolveHolder, which reads the role's claim record from the role bucket), with the holder
+// epoch of the claim that one read found (roles.Resolution.HolderEpoch), applying the
 // terminal outcome itself and reporting ok=false when there is nobody to deliver to. A resolution
 // that found no live holder keeps the message for the role's next live holder first
 // (keepRoleLaneMessage), in one decision for both give-up branches: roleKeptReason says which
@@ -842,7 +852,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // context.Background(), and each of its two reads is bounded on its own: the claim read by
 // roleLaneClaims (listenerClaimReadTimeout) and the holder's session read by
 // roleHolderSessions.Holder (roleHolderReadTimeout).
-func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, bool) {
+func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, uint64, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
@@ -854,10 +864,10 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	if err == nil {
 		if resolved.State == roles.Live {
-			return sessionID, resolved.Entry, true
+			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
 		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, reason, sessionID) {
-			return "", session.SessionEntry{}, false
+			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
 			applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -867,7 +877,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 				},
 				exceptionReason: "no_holder",
 			})
-			return "", session.SessionEntry{}, false
+			return "", 0, session.SessionEntry{}, false
 		}
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -877,7 +887,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 			},
 			exceptionReason: "delivery_failed",
 		})
-		return "", session.SessionEntry{}, false
+		return "", 0, session.SessionEntry{}, false
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
@@ -886,7 +896,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
 				slog.String("error", failure.Err.Error()))
-			return "", session.SessionEntry{}, false
+			return "", 0, session.SessionEntry{}, false
 		}
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			metricStatus: "failed",
@@ -907,7 +917,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 			exceptionReason: "delivery_failed",
 		})
 	}
-	return "", session.SessionEntry{}, false
+	return "", 0, session.SessionEntry{}, false
 }
 
 // roleTopicDelivery arbitrates a role-lane envelope to whichever session
@@ -951,7 +961,8 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // resolveRoleForward resolves the holder of item's role, judges the forward to it by the lane's
 // rules (resolveCoreRoleHolder, beforeForward) with the dedupe and attempt caches as the record of
 // what the holder already took, reports a refusal with the lane's own lines, and returns the
-// forward to make, stamped with when its resolution started (roleForward.resolvedAt), and whether
+// forward to make, stamped with when its resolution started (roleForward.resolvedAt) and with the
+// holder epoch of the claim that resolution read (roleForward.holderEpoch), and whether
 // to make one. The lane names its role in either form; the claim it resolves is the one that name
 // is keyed by (roleOfLaneTopic, store.RoleClaimKeyOf): the bare name, or <project>.<role> for a
 // free-form role under a project. A Legion role named under a project it does not work for
@@ -974,7 +985,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	}
 	role, _ := roleOfLaneTopic(item.Topic)
 	resolvedAt := cfg.now()
-	sessionID, holder, ok := resolveCoreRoleHolder(cfg, item, role)
+	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role)
 	if !ok {
 		return roleForward{}, false
 	}
@@ -986,7 +997,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)
-	return roleForward{item: item, sessionID: sessionID, resolvedAt: resolvedAt}, true
+	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt}, true
 }
 
 // roleLaneProjectError is why a role lane named in the form that names a project

@@ -322,14 +322,16 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 
 // A later version adds, changes and removes tasks by the state of each, whatever the roles of
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
-// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
-// task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
-// and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
-// Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
-// changes the steps of the running a and is refused with the one reason that names a, and a keeps
-// the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
-// done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts.
+// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z tester:zt`, needing g
+// and k, the task that merges), version 2 adds f (`implementer:f tester:f`, needing g, which z now
+// needs in place of g and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of
+// which has started: z's own tester attests it, so the change of z's needs is no change of a task
+// no step attests (plan.UnattestedSince), and Legion takes it, f and g wait, g with its two steps,
+// and k is gone, never started.
+// Version 3 changes the steps of the running a and is refused with the one reason that names a, and
+// a keeps the steps it started with: its review approved, a is done at step 2, its last. g, whose
+// need is done, starts and runs its changed steps, its tester's pass moving it to its new review; no
+// tester of k ever starts.
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // every change of a running task, under which version 3 is taken and the assertion of the refusal
@@ -343,12 +345,12 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+		planTask{id: "z", steps: []string{"implementer:z", "tester:zt"}, agents: []claim.Agent{"implementer", "test-z"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f"}, "g")
+	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"}, "g")
 	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
-	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f")
+	zBlock := keyed(t, "z", "", []string{"implementer:z", "tester:zt"}, "f")
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 
@@ -391,20 +393,20 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	}
 }
 
-// A failed claim holds the task of its role's step and no other, while a task of another role
-// goes on: tasks a, `implementer reviewer`, and b, `planner implementer:b`, run at their first
-// steps, and c, which needs both, waits (twoRunning). The implementer's claim fails: a is held at
-// its step for the failed claim, b runs on, the issue stands in planning with no hold, and the
-// owner's held notice names the task and the step, `task a, step 1`. The owner's escalation holds
-// a for that reason and names a again, and a retry that names no claim releases it. With the
-// planner's claim and the implementer's both failed, a and b are both held and the issue stands
-// held; a retry that names no task is refused TASK_REQUIRED, naming a and b, and changes nothing,
-// and retries naming a and then b release each held task and start each one's role again, told the
-// retry's reason.
+// A stored failed-claim hold (heldByFailure) holds one task while a task of another role
+// keeps working. Tasks a, `implementer reviewer`, and b, `planner implementer:b`, run at their
+// first steps; c, which needs both, waits (twoRunning). The implementer's hold keeps a at its
+// step while b keeps the issue in planning without an issue hold. An escalation updates a's hold
+// reason and writes a held notice naming `task a, step 1`. A retry that names no claim releases a.
+// When a is held for the implementer's claim and b for the planner's, the issue stands held.
+// A retry that names no task changes nothing and returns TASK_REQUIRED naming both tasks.
+// Retries naming a and then b release each held task and start each one's
+// role again, told the retry's reason.
 //
-// The fault it catches is a failed claim that holds every task of the issue (its control: a held or
-// stopped task holds the issue whatever task runs, under which the issue stands held while b runs).
-func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
+// The fault it catches is a hold of a task that holds every task of the issue (its control: a held
+// or stopped task holds the issue whatever task runs, under which the issue stands held while b
+// runs).
+func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -412,22 +414,18 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 	twoRunning(t, pool, engine, root)
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertRuns(t, tasks, "b", stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Planning || issue.Hold != nil {
-		t.Fatalf("%s after a's implementer failed stands in %s (hold %+v), want planning with no hold: b runs on", root.Key, issue.Phase, issue.Hold)
-	}
-	held := noticesOfKind(t, pool, root.Key, "held")
-	if len(held) != 1 || held[0].Role != claim.RoleImplementer || held[0].Phase != phase.Implementing || held[0].Summary != "task a, step 1" || held[0].Reason != "" {
-		t.Fatalf("the held notices of %s = %+v, want one of the implementer's hold from implementing naming task a, step 1, with no reason", root.Key, held)
+		t.Fatalf("%s with a held stands in %s (hold %+v), want planning with no hold: b runs on", root.Key, issue.Phase, issue.Hold)
 	}
 
 	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.HoldEscalated)
-	held = noticesOfKind(t, pool, root.Key, "held")
+	held := noticesOfKind(t, pool, root.Key, "held")
 	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" || last.Summary != "task a, step 1" {
 		t.Fatalf("the newest held notice of %s = %+v, want the escalation of task a, step 1, for %q", root.Key, last, "a keeps failing")
 	}
@@ -436,8 +434,8 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 	assertRuns(t, tasks, "a", stepPlace(1))
 	assertRuns(t, tasks, "b", stepPlace(1))
 
-	mustTake(t, "the failure of b's planner", apply("planner-failed", failedClaim(root.Key, claim.RolePlanner)))
-	mustTake(t, "the second failure of a's implementer", apply("implementer-failed-again", failedClaim(root.Key, claim.RoleImplementer)))
+	heldByFailure(t, pool, engine, root.Key, claim.RolePlanner, "")
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertHeld(t, tasks, "b", stepPlace(1), "")
@@ -616,7 +614,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 }
 
-// A work-back hook on a plan of several tasks prompts a role the deployment defines where the task
+// A work-back hook on a plan of several tasks prompts a role the issue's plan defines where the task
 // whose return fired it has a step of that role: of tasks a, `implementer checker`, at the
 // checker's step, and b, `implementer tester`, at its test, with c needing both, the checker's fail
 // of a fires a hook on every move back that names the implementer, the checker and the tester. The
@@ -624,13 +622,13 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 // tester step.
 //
 // The fault it catches is a hook that reads the role of a step on the phase the step runs as, which
-// for a role the deployment defines is step and names no role, so the checker is never prompted
+// for a role the issue's plan defines is step and names no role, so the checker is never prompted
 // (its control: taskWorks reading phase.RoleFor over the line, under which the implementer alone is
 // prompted).
 func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := withDeployment(stepEngine(nil))
+	engine := stepEngine(nil)
 	engine.cfg.Hooks = []Hook{{Name: "nudge", On: HookEventWorkBack, Every: 1,
 		Roles: []claim.Role{claim.RoleImplementer, "checker", claim.RoleTester}, Prompt: "Look again."}}
 	root := stepRoot(t, pool, phase.Step)
@@ -653,16 +651,14 @@ func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	}
 }
 
-// The new text of one of two running tasks reaches the retry of the failed claim of that task's
-// role: while a and b run at steps of different roles (twoRunning), a version changes only a's
-// text; the claim of the implementer, a's role, then fails, which holds a at its step and leaves b
-// running, and the operator's retry releases a and starts its implementer again, told the new text
-// and not the old.
+// While a and b run at steps of different roles (twoRunning), a new plan version changes only
+// a's text. A stored failed-claim hold (heldByFailure) holds a in place and leaves b running.
+// The retry releases a and starts its implementer with the new text, not the old.
 //
 // The fault it catches is a later start that reads the text of the version its task started with
 // (its control: the version keeping the stored text of a running task whose text alone it changes,
 // under which the retry is told "Do a.").
-func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesFailedClaim(t *testing.T) {
+func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -670,7 +666,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesFailedClaim(t *testin
 	twoRunning(t, pool, engine, root)
 	retextA(t, pool, engine, root, 2)
 	apply := applyFacts(t, pool, engine)
-	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertRuns(t, tasks, "b", stepPlace(1))

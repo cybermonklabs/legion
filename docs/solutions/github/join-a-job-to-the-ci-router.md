@@ -44,7 +44,7 @@ So a test joins CI by being a Bazel test target, and by nothing else.
      the train and the daily run run the others.
      A run's `ci-targets` artifact holds `pr-left-out.json`, each reached test the pull request
      left out and why.
-   - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; the Lean deep runs use this tag.
+   - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.
    - `release-comparison`: run on the release route, which a release dispatches.

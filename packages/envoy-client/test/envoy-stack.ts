@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
@@ -13,7 +14,15 @@ import { z } from "zod";
 // (.github/scripts/ci-leg.sh prepare) builds them once as //packages/envoy:envoy_stack_binaries,
 // before any test runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that
 // inherit it, so no suite compiles them beside rows that read real clocks.
-const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
+const {
+  LEGION_E2E_ENVOY_STACK,
+  LEGION_ENVOY_STACK_BIN: configuredStackBin,
+  TEST_SRCDIR,
+  BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES: stackRunfile,
+} = process.env;
+const LEGION_ENVOY_STACK_BIN =
+  configuredStackBin ||
+  (TEST_SRCDIR && stackRunfile ? path.join(TEST_SRCDIR, stackRunfile) : undefined);
 
 /**
  * Whether to run the live stack tests: `LEGION_E2E_ENVOY_STACK=1` requires either prebuilt
@@ -95,6 +104,8 @@ export interface EnvoyStackOptions {
    * is the only way to cross them in a test's seconds rather than the deployment's hour.
    */
   readonly listenerEnv?: Readonly<Record<string, string>>;
+  /** Config for natsd, passed as -c. With NKey auth, provisioning uses the listener's seed file. */
+  readonly natsConfig?: string;
   /** Called with each port the stack chooses, before the server it is for starts. */
   readonly portChosen?: PortChosen;
   /**
@@ -176,23 +187,25 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   }
   const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
-  // after the package's directory.
-  const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
-    cwd: module,
-    ...(build.env === undefined ? {} : { env: { ...build.env } }),
-    stdout: "pipe",
-    stderr: "pipe",
-    // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
-    // SIGINT, not SIGTERM: cmd/go handles it, waiting for its compile and link and removing $WORK.
-    ...(build.signal === undefined ? {} : { signal: build.signal, killSignal: "SIGINT" }),
-  });
-  const [stderr, code] = await Promise.all([new Response(spawned.stderr).text(), spawned.exited]);
+  // after the package's directory. The build has testhooks: a stack's Dispatch server holds the
+  // test hooks and DISPATCH_TEST_* settings the stacks set. This one build gives the tag to every
+  // binary it makes, where Bazel's stack bundle tags only the server; the others are unchanged by it.
+  const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  let failure: unknown;
+  try {
+    await goOutput(args, {
+      cwd: module,
+      // Each left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+      ...(build.env === undefined ? {} : { env: build.env }),
+      ...(build.signal === undefined ? {} : { signal: build.signal }),
+    });
+  } catch (error) {
+    failure = error;
+  }
   if (build.signal?.aborted === true) {
     throw new Error(`go build ${build.packages.join(" ")} was stopped: its start was stopped`);
   }
-  if (code !== 0) {
-    throw new Error(`go build ${build.packages.join(" ")} in ${module} exited ${code}: ${stderr}`);
-  }
+  if (failure !== undefined) throw failure;
 }
 
 /**
@@ -493,8 +506,8 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
  * listener copies, and starts the listener on loopback. Resolves once the listener's /healthz
  * answers healthy and natsd holds `ENVOY_NOTIFICATIONS`. Invalid prebuilt binary paths, failed
  * builds, failed provisioning and startup failures reject with the cause.
- * The NATS server has no authorization, and the listener holds the grant this checkout's
- * `infra/core.ListenerPermissions` renders, which answers every registration `consumer`.
+ * By default NATS has no authorization. A caller may pass an authorization config and a listener
+ * seed file whose user can provision the copied buckets and give each registration a consumer.
  *
  * `options.listenerEnv` is merged over the listener's own environment, which is how a caller
  * shortens the session windows the session states are judged by.
@@ -541,6 +554,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     // kernel chooses, and logs them. A -p of 0 would mean the default 4222, and an -m of 0 no
     // monitoring at all.
     const natsArgs = ["-p", "-1", "-m", "-1", "-store_dir", path.join(work, "nats-store")];
+    if (options.natsConfig !== undefined) natsArgs.push("-c", options.natsConfig);
     const natsd = startServer({
       command: [path.join(bin, "natsd"), ...natsArgs],
       env: { ...bunCacheOff, PATH, HOME: natsHome },
@@ -572,8 +586,13 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const monitor = `http://${addresses.monitor}`;
     // No listener creates a bucket it copies: the stack's own natsd is given them first.
     options.signal?.throwIfAborted();
+    // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+    const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
     const provision = Bun.spawn([path.join(bin, "fixturebuckets"), "-url", natsUrl], {
-      env: { PATH },
+      env: {
+        PATH,
+        ...(seedFile === undefined ? {} : { FIXTUREBUCKETS_NKEY_SEED_FILE: seedFile }),
+      },
       stdout: "ignore",
       stderr: "pipe",
       ...stopping,
@@ -584,7 +603,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     ]);
     options.signal?.throwIfAborted();
     if (provisionCode !== 0) {
-      throw new Error(`fixturebuckets -url ${natsUrl} exited ${provisionCode}: ${provisionError}`);
+      throw new Error(
+        `fixturebuckets -url ${natsUrl} exited ${provisionCode}: ${provisionError}\n${tail(natsLog, TAIL_LINES)}`
+      );
     }
 
     const listenerLog = path.join(work, "listener.log");

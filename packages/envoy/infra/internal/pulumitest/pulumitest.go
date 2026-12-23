@@ -18,7 +18,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // localRun is how to run the live tests by hand, from the repository root.
@@ -41,7 +43,7 @@ const localRun = "From the repository root, build the listener image, then the h
 	".github/workflows/ci.yaml builds both images (//packages/envoy:smoke_image and " +
 	"//packages/envoy/infra/host/heldportwrapper:heldport_image), fetches the plugin " +
 	"(.github/actions/install-docker-plugin) and runs the tests as " +
-	"//packages/envoy/infra/host:host_pulumilive_test."
+	"//packages/envoy/infra/host:host_pulumilive_test"
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -88,7 +90,7 @@ var (
 // Plugin calls it from TestMain: os.Exit(pulumitest.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
-	code := m.Run()
+	code := testwait.Run(m)
 	for _, shared := range []struct{ what, dir string }{{"PULUMI_HOME", home}, {"plugin build", pluginDir}} {
 		if shared.dir == "" {
 			continue
@@ -210,8 +212,8 @@ func buildPlugin() (string, error) {
 	}
 	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
 		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
-	if out, err := build.CombinedOutput(); err != nil {
-		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return dir, fmt.Errorf("build the plugin: %v", err)
 	}
 	return dir, nil
 }

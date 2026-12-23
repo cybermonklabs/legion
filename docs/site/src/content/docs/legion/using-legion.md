@@ -118,20 +118,23 @@ and why. The pull request appears under the issue's external links, and its body
 ## Review the pull request
 
 You can read the pull request at any time. Legion's implementer writes its description from a fixed
-template, and the later phases fill in their own lines:
+template when it opens the pull request and again at its handoff, not after each result, and the
+later phases fill in their own lines:
 
 - **Outcome** and **Why**: what changes for a user, and the issue it answers.
-- **Proven by** and **Checks**: one line per check of the issue's Verification document, each the
-  line Dispatch printed when the result was recorded — the check, when it runs, the verdict, the
-  commit it ran at and the role that ran it.
+- **Proven by**: the run that shows the change works.
+- **Checks**: one line that names `dispatch results --issue <KEY>` and the pull request's full head
+  commit, in place of a line per check. That command prints each check of the issue's Verification
+  document with its results: the check, when it runs, the verdict, the commit it ran at and the
+  role that ran it.
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
-- Each check that runs after the merge, recorded by the role your project's `production_check`
-  names — the tester, unless the setting is `off`, where no production check opens — once your
-  deploy carries the change. Its line reads `not yet run` until then. On the production check's
-  last look, a requirement still unobserved is `pending`, which closes the production check as not
-  run, and one observed as not met is a `fail`.
+- Each check that runs after the merge, in that same read, recorded by the role your project's
+  `production_check` names — the tester, unless the setting is `off`, where no production check
+  opens — once your deploy carries the change. The read shows it with no result until then. On the
+  production check's last look, a requirement still unobserved is `pending`, which closes the
+  production check as not run, and one observed as not met is a `fail`.
   Legion keeps a separate production check for each eligible merge of the issue, including a linked pull request's merge.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
@@ -180,7 +183,7 @@ Repository work needs a new pull request on the same branch.
 A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Only a new version of the Verification document that you approve removes or rewords a check.
 Where the issue's task has the architect's acceptance step, the architect accepted the change before the merge (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted after its children.
-After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge, with each result's line on the pull request, so look in both places.
+After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge; `dispatch results --issue <KEY>`, which the pull request's `Checks` line names, shows them.
 Each look that finds the deploy missing says when it wants to look again.
 The named time, the check's bound and the retry of an unreported look start looks.
 The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
@@ -245,7 +248,7 @@ the status of the phase the issue stands in, at each boot and then every
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
-| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
+| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the issue's plan defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |

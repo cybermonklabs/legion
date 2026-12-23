@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The NATS auth service accepts one `consumer-drill/-/*=<account>` entry in
+  `BROKER_NATS_SERVICES`. The grant manages only `clickhouse-drill` on `ENVOY_NOTIFICATIONS`,
+  reads that stream's info and stored messages, and subscribes only under
+  `_INBOX_envoy._consumer_drill`. It does not grant direct notification publishing, pulls or
+  acknowledgements. Stored-message reads include bodies, and a create request can set the
+  consumer's delivery subject. Deploy a broker that knows this kind before adding the entry.
+time: 2026-12-21T08:52:34Z
+custom:
+    Issue: pr11567

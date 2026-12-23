@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  MergeBotLeftOutV2's reason adds `dispatch_claim_unknown_issue`: the pull request's standalone
+  `Dispatch: KEY` line names an issue that Dispatch confirms does not exist, so the merge bot leaves
+  out that pull request alone.
+time: 2026-12-21T12:06:02Z
+custom:
+  Issue: INFRA-7964
