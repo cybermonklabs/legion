@@ -165,6 +165,7 @@ bun_build(
 
 bun_script_test(
     name = "typecheck_app",
+    size = "small",
     before = "chmod u+w packages/dispatch/typecheck_app_checkpoint/app.tsbuildinfo",
     command = [
         "bun",
