@@ -1507,8 +1507,8 @@ gave them back.
 A change of a user's allow alone, or of the name of a user with no deny, leaves the lines, the
 digest and the pods as they were, and the reloader applies it. A
 `gcp:NatsHub` needs none of this: its configuration is the instance template's `user-data`
-(`gcp/natshub.go:907`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
-`RECREATE`: `gcp/natshub.go:934-940`), so any configuration change restarts its server already.
+metadata (`gcp/natshub.go`), and the group replaces its VM on a new template (its update policy:
+`PROACTIVE`, `REPLACE`, `RECREATE`), so any configuration change restarts its server already.
 
 ### The account layout
 

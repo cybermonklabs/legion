@@ -142,7 +142,7 @@ func serviceGrantRefusal(u User) (field, entry string, wide bool) {
 // is an edit of calloutPingLines itself (reload.go:2419-2422), which each connection applies when
 // its timer next re-arms, within one interval of 20 s (reload.go:1171-1173 only logs;
 // client.go:6280-6300). A change of the server tags alone does reload, and closes every callout
-// connection (privateProjectsTagLines). A component that reloads its servers rolls them when this
+// connection. A component that reloads its servers rolls them when this
 // text changes, so every server takes a change at one known moment, its restart, after the
 // component has written the new text (the clustered hub's ConfigMap), with each connection's timer
 // started fresh; a reload of the tags comes whenever the file on a server changes (the kubelet's
