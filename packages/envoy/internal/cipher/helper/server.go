@@ -57,7 +57,7 @@ func (s *Server) clock() clock.Clock {
 
 func (s *Server) exchangeBound() time.Duration {
 	if s.ExchangeBound > 0 {
-		return s.ExchangeBound
+		return min(s.ExchangeBound, maxExchangeBound)
 	}
 	return DefaultExchangeBound
 }
@@ -144,6 +144,11 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	var resp Response
 	switch req.Op {
 	case "register":
+		if req.WaitSeconds < 0 || int64(req.WaitSeconds) > MaxWaitSeconds {
+			peer.Close()
+			resp = Response{Code: CodeBadRequest, Error: fmt.Sprintf("wait_seconds is out of range: a register waits 0 to %d seconds", MaxWaitSeconds)}
+			break
+		}
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
 			deadline.set(wait + s.exchangeBound())
