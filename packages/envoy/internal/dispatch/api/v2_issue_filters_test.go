@@ -2563,6 +2563,35 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	})
 }
 
+// TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound holds GET /api/v2/projects/{key}/issues
+// to 404 PROJECT_NOT_FOUND for a project that does not exist, plain and with changed_after=0, read
+// by a person in a deployment with no private project. The sight gate passes such a reader on
+// without a read of the project, so listProjectIssuesV2's own check of the reader's projects is
+// what answers it; the reader's own project answers 200.
+func TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, next_number) values ('P01', 'One public project', 'alice', 10)`); err != nil {
+		t.Fatalf("write the project: %v", err)
+	}
+	handler, _, _ := newTestServer(t, testServerOptions{store: database, clock: clocktest.Held(), settle: pastTheRun})
+	for _, read := range []struct {
+		target string
+		status int
+		code   string
+	}{
+		{"/api/v2/projects/NOPE/issues", http.StatusNotFound, "PROJECT_NOT_FOUND"},
+		{"/api/v2/projects/NOPE/issues?changed_after=0", http.StatusNotFound, "PROJECT_NOT_FOUND"},
+		{"/api/v2/projects/P01/issues", http.StatusOK, ""},
+	} {
+		response := httptest.NewRecorder()
+		underTheSharedWait(t, "GET "+read.target, handler).ServeHTTP(response, newDispatchRequest(t, http.MethodGet, read.target, nil, "alice"))
+		if response.Code != read.status || responseCode(t, response) != read.code {
+			t.Errorf("GET %s as alice answered %d %s, want %d %s", read.target, response.Code, response.Body.String(), read.status, read.code)
+		}
+	}
+}
+
 // TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain and
 // with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
 // read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
