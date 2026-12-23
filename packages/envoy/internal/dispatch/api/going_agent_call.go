@@ -64,16 +64,35 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	return answer, nil
 }
 
+// authorizeCall resolves the caller a call acts for with no transaction open, confirming the
+// person's membership as it goes (goingGrantCaller).
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
-	return a.authorizeCallOn(ctx, a.s.deps.Store.Pool, request, false)
-}
-
-func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *agentwire.Error) {
+	q := a.s.deps.Store.Pool
 	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
 	if err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	caller, err := a.s.goingGrantCallerOn(ctx, q, request.Run, lease.BudgetEnds, hold)
+	caller, err := a.s.goingGrantCaller(ctx, request.Run, lease.BudgetEnds)
+	return callerOfLease(ctx, q, request, lease, caller, err)
+}
+
+// authorizeLeasedCall is authorizeCall inside a storing call's leased transaction, tx: it holds
+// the grant's rows and reads, through tx, the rows the earlier confirmation rested on
+// (goingGrantCallerHeld), so nothing it does leaves Postgres.
+func (a *AgentListener) authorizeLeasedCall(ctx context.Context, tx queryer, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
+	lease, err := goingrun.ReadLease(ctx, tx, request.Run, request.LeaseToken)
+	if err != nil {
+		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	caller, err := a.s.goingGrantCallerHeld(ctx, tx, request.Run, lease.BudgetEnds)
+	return callerOfLease(ctx, tx, request, lease, caller, err)
+}
+
+// callerOfLease answers the caller its grant resolved, with err, when it is the run's owner and the
+// lease still stands, and the call's refusal otherwise.
+func callerOfLease(
+	ctx context.Context, q queryer, request agentwire.CallRequest, lease goingrun.ActiveLease, caller resolvedCaller, err error,
+) (resolvedCaller, *agentwire.Error) {
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):

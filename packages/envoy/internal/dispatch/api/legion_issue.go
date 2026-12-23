@@ -156,8 +156,8 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 // readLegionIssue is GET /api/v1/issues/{key}/legion's body for key, and the legion member GET
 // /api/v2/issues/{key} answers with include=legion (getIssueV2), computed from the key alone, so
 // the routes and the live view of one issue answer one body through one function. Every read it
-// makes is one read-only, repeatable-read transaction, as the board's readSampled is, so
-// `configured`, the state and the read answer one moment:
+// makes is in one read-only, repeatable-read transaction (store.Pool.Snapshot), as the board's
+// readSampled is, so `configured`, the state and the read answer one moment:
 //
 //   - for a request, first, what its caller sees, read in that snapshot (snapshotViewerOf), which
 //     the state is held to (holdLegionIssueToSight): the sight gate read it before the request's
@@ -178,7 +178,7 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //     rows and the project's admission row and no other issue's);
 //   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
 func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.Issue) (legionIssueResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return legionIssueResponse{}, err
 	}

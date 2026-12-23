@@ -119,6 +119,9 @@ func TestXidWindowRigKeepsItsOwnWorkOutOfTheGaps(t *testing.T) {
 	xidwindowtest.RequireXidGapJudgment(t)
 	_, database, tracer := xidService(t)
 	long := "SELECT 1 /* " + strings.Repeat("Rig Work ", 1<<19) + "*/"
+	// Class the fixture before measuring so the store's first scan cannot be mistaken for
+	// work the rig did in the gap. The rig still does its own work on the long statement.
+	store.ClassOf(long)
 	report := tracer.Measure(t, database.Pool, func() {
 		ctx := xidwindowtest.MarkXid(context.Background())
 		tx, err := database.Pool.Begin(ctx)

@@ -206,7 +206,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 						continue
 					}
 				}
-				if _, err := lease.Exec(ctx, `update check_run_verdicts set decision_revision=$4
+				if err := execLeaseWrite(ctx, lease, `update check_run_verdicts set decision_revision=$4
 					where repo=$1 and head_sha=$2 and check_name=$3 and check_run_id=$5`, repo, post.Head, j.checkName, post.Revision, row.id); err != nil {
 					return PublishOutcome{}, err
 				}

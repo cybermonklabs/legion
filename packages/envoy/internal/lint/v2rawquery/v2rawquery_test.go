@@ -13,10 +13,13 @@ import (
 
 // serverFile is the testdata's file of api's handlers, whose functions the rows' census names, and
 // moreFile the file of the handler that parses the form, the session's reader and a writer the
-// census does not name.
+// census does not name; recoveryFile holds the writer factories of the routes a Recovery binding
+// serves, and formsFile the handler that clears the form.
 const (
-	serverFile = "internal/dispatch/api/server.go"
-	moreFile   = "internal/dispatch/api/server_more.go"
+	serverFile   = "internal/dispatch/api/server.go"
+	moreFile     = "internal/dispatch/api/server_more.go"
+	recoveryFile = "internal/dispatch/api/server_recovery.go"
+	formsFile    = "internal/dispatch/api/server_forms.go"
 )
 
 // census is the rows' census: the decoder and readSession readers, the writer only linkSuccessor
@@ -49,18 +52,27 @@ func reads(root string) []string {
 		at(serverFile, 55, "api.stray reads the raw query (Query), and no handler reaches it: list it in v2rawquery.RawQueryReaders"),
 		at(moreFile, 8, "api.server.readFormsV2 reads the raw query (ParseForm), and a /api/v2 handler reaches it"),
 		at(moreFile, 25, "api.queryWriter.WriteHeader reads the raw query (RawQuery), and a /api/v2 handler reaches it"),
+		at(recoveryFile, 25, "the function literal at internal/dispatch/api/server_recovery.go:24 in api.server.createUploadV2 reads the raw query (FormValue), and a /api/v2 handler reaches it"),
+		at(formsFile, 10, "api.server.clearFormV2 reads the raw query (Form), and a /api/v2 handler reaches it"),
+		at(formsFile, 11, "api.server.clearFormV2 reads the raw query (Form), and a /api/v2 handler reaches it"),
+		at(formsFile, 12, "api.server.clearFormV2 reads the raw query (RawQuery), and a /api/v2 handler reaches it"),
 	}
 }
 
 // In each root that holds api: a read
 // the index's handler hands a call in a function literal, the plant in
 // listUsersV2, a read of a helper a /api/v2 handler calls, one a /api/v1 handler and a /api/v2 one
-// both reach, one no handler reaches, a /api/v2 handler's ParseForm, and the read of a method of a
+// both reach, one no handler reaches, a /api/v2 handler's ParseForm, the read of a method of a
 // writer the census does not name, which a /api/v2 handler's WriteHeader reaches through
-// http.ResponseWriter, are reported where they are. What the rule leaves is not: the decoder the
-// census lists, a read in a function literal of a reader the census lists, a /api/v1 handler's
-// read, a test hook's, the read of a row of the INFRA-979 tree, the read of a method of a writer
-// only a /api/v1 chain builds, and a route and a read that api's own test file declares.
+// http.ResponseWriter, the read in the function literal a /api/v2 row's Recovery binding's writer
+// factory returns, which serves the row, and a /api/v2 handler's index of the form on the left of
+// an assignment, its assignment of another value to the form and of an empty raw query, are
+// reported where they are. What the rule leaves is not: the decoder the census lists, a read in a
+// function literal of a reader the census lists, a /api/v1 handler's read, the read of the literal
+// a /api/v1 route's binding returns, a test hook's, the read of a row of the INFRA-979 tree, the
+// read of a method of a writer only a /api/v1 chain builds, a /api/v2 handler's clearing of the
+// form with nil, alone or beside another field, and a route and a read that api's own test file
+// declares.
 func TestEachRawQueryReadAV2HandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -115,7 +127,7 @@ func TestAnIndexTheRuleDoesNotReachStopsIt(t *testing.T) {
 	unreached := census
 	unreached.Index = Function{serverFile, "server.listIssues"}
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(unreached), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
-		"cmd/server: internal/dispatch/api/server.go:17: v2rawquery: the rule reads 3 /api/v2 handlers and does not reach api.server.listIssues, GET /api/v2's (v2rawquery.Index)")
+		"cmd/server: internal/dispatch/api/server.go:17: v2rawquery: the rule reads 5 /api/v2 handlers and does not reach api.server.listIssues, GET /api/v2's (v2rawquery.Index)")
 }
 
 // A route declaration whose method, pattern, handler, test-hook mark, versions or INFRA-979 mark

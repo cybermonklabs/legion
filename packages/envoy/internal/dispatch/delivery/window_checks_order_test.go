@@ -249,7 +249,7 @@ func (s *windowChecksSettlement) begin() {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.tx, s.pid = tx, tx.Conn().PgConn().PID()
+	s.tx, s.pid = tx, store.BackendPID(tx)
 }
 
 func (s *windowChecksSettlement) observe() {

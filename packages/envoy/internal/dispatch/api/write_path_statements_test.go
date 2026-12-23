@@ -60,23 +60,23 @@ type writePathCount struct {
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {45, 68},
-		"create-spec":    {49, 84},
+		"create-title":   {46, 69},
+		"create-spec":    {50, 85},
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},
 		"decline":        {12, 30},
 		"patch-priority": {20, 23},
 		"patch-status":   {17, 20},
-		"status-change":  {30, 33},
+		"status-change":  {29, 32},
 		"dismiss":        {15, 17},
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
 		"document-read":  {5, 7},
-		"close-asks-0":   {59, 67},
-		"close-asks-5":   {73, 107},
-		"close-asks-20":  {88, 197},
-		"close-docs-50":  {527, 582},
+		"close-asks-0":   {57, 65},
+		"close-asks-5":   {71, 105},
+		"close-asks-20":  {86, 195},
+		"close-docs-50":  {526, 581},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))

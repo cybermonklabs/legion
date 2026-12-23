@@ -105,7 +105,9 @@
 // The caller lookup returns 401 NO_IDENTITY if there is no sign-in, 503 SIGNIN_UNAVAILABLE if
 // issuer confirmation is unavailable, and 500 IDENTITY_ERROR if identity lookup fails.
 //
-// Logout returns 500 SESSION_FAILED if it cannot end the sessions.
+// Logout returns 500 SESSION_FAILED if it cannot end the sessions, and 503 WRITE_CONFLICT with
+// Retry-After: 1 when its store write conflicts with another transaction on each of its three
+// attempts.
 //
 // For a cookie-authenticated logout, the origin guard returns 403 ORIGIN_REFUSED for an untrusted
 // origin.
@@ -204,7 +206,8 @@
 // has a sign-in issuer, and 403 BROWSER_SIGN_IN_REQUIRED where it has none.
 //
 // If Dispatch cannot sign the state or the flow cookie, or record the pending flow, it returns 500
-// GITHUB_LINK_START_FAILED.
+// GITHUB_LINK_START_FAILED. A pending flow whose write conflicts with another transaction on each
+// of its three attempts returns 503 WRITE_CONFLICT with Retry-After: 1.
 //
 // GET /auth/github/callback needs no credential.
 //
@@ -245,9 +248,9 @@
 // POST /auth/github/complete resolves a browser session or an IAP assertion and needs a verified
 // browser principal. The form carries code and state.
 //
-// Every answer the route's handler writes clears the dispatch_github_link cookie and sets
-// Cache-Control: no-store and Referrer-Policy: no-referrer; the origin guard's refusal (below)
-// does none of these. No answer carries a token.
+// Every answer of the route clears the dispatch_github_link cookie and sets Cache-Control: no-store
+// and Referrer-Policy: no-referrer, the attempt runner's 503 WRITE_CONFLICT included; the origin
+// guard's refusal (below) does none of these. No answer carries a token.
 //
 // Before it asks GitHub anything, the completion proves, in order: the request's verified browser
 // principal; the code and the state; the flow cookie and the state, each verified for its own
@@ -292,6 +295,9 @@
 // connection that the database cannot read or write returns 500 GITHUB_LINK_FAILED. A connection
 // write whose COMMIT answered an error, and whose outcome the database could not then be asked,
 // returns 500 GITHUB_LINK_OUTCOME_UNKNOWN: the account may be linked, and Settings shows whether.
+// A take of the pending row that conflicts with another transaction on each of its three attempts
+// returns 503 WRITE_CONFLICT with Retry-After: 1, having exchanged no code; the flow ends with it,
+// so the person starts the link again in Settings.
 //
 // The origin guard runs before the start and the completion, and an Authorization header does not
 // skip it. For a request that carries a session cookie or an IAP assertion, it returns 403

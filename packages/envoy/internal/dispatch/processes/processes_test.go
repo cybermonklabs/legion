@@ -1680,6 +1680,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = recovery.Rollback(context.Background()) })
+	recoveryPID := store.BackendPID(recovery)
 	type readResult struct {
 		shape int
 		err   error
@@ -1689,7 +1690,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		got, err := LiveGoingRunShape(ctx, recovery)
 		read <- readResult{got, err}
 	}()
-	if result, returned := storetest.WaitForQueuedBehind(t, gate, recovery.Conn().PgConn().PID(), read); returned {
+	if result, returned := storetest.WaitForQueuedBehind(t, gate, recoveryPID, read); returned {
 		t.Fatalf("capability read returned before registration released the gate: %+v", result)
 	}
 	if err := gate.Commit(ctx); err != nil {

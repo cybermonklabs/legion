@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -455,6 +456,51 @@ func putUnseenRefusal(t *testing.T, database *store.Store, id, title string) {
 	`); err != nil {
 		t.Fatalf("make the refusal's write err: %v", err)
 	}
+}
+
+// A refusal's row whose COMMIT got no answer may have landed (CutAfterCommit forwards the COMMIT),
+// so it makes the request's attempt durable, and no new attempt follows it with a create under
+// another row id. A refusal's row whose write timed out before its COMMIT landed nothing, and the
+// attempt stays free to run again.
+func TestNearCopyChecksARefusalRowWhoseCommitHadNoAnswerMakesTheAttemptDurable(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
+	createDuplicateTestProject(t, handler, "TEST")
+	readMS := 5
+	check := &nearCopyCheck{outcome: nearCopyRefused, readMS: &readMS, readStage: nearCopyStageScore}
+	row := func(id string) nearCopyCheckRow {
+		return newNearCopyCheckRow(id, "TEST", model.Actor{Kind: "user", ID: "alice"},
+			"Astrolabe calibration drifts after a reseat", duplicateSpecAstrolabe, "", check)
+	}
+	t.Run("unanswered commit", func(t *testing.T) {
+		cut := &server{deps: Deps{Store: &store.Store{Pool: storetest.CutAfterCommit(t, database)}}}
+		ctx, attempt := store.WithAttempt(t.Context())
+		if cut.recordNearCopyRefusal(ctx, row("8b3c4d5e-6f7a-4b2c-8d3e-4f5a6b7c8d9e"), check) {
+			t.Fatal("a refusal whose COMMIT had no answer was reported landed")
+		}
+		durable, reasons := attempt.Durable()
+		if !durable || !slices.ContainsFunc(reasons, func(reason string) bool { return strings.Contains(reason, "COMMIT had no answer") }) {
+			t.Fatalf("attempt durable=%t %q, want it durable for the row's unanswered COMMIT", durable, reasons)
+		}
+	})
+	t.Run("write timed out before its commit", func(t *testing.T) {
+		lock, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback(context.Background())
+		if _, err := lock.Exec(t.Context(), "lock table near_copy_checks in access exclusive mode"); err != nil {
+			t.Fatal(err)
+		}
+		served := &server{deps: Deps{Store: database}}
+		ctx, attempt := store.WithAttempt(t.Context())
+		if served.recordNearCopyRefusal(ctx, row("9c4d5e6f-7a8b-4c3d-9e4f-5a6b7c8d9e0f"), check) {
+			t.Fatal("a refusal whose insert timed out was reported landed")
+		}
+		if durable, reasons := attempt.Durable(); durable {
+			t.Fatalf("attempt durable for %q, want it free to run again after a write that landed nothing", reasons)
+		}
+	})
 }
 
 // The create let in past a refusal it could not confirm writes its row in its own transaction:

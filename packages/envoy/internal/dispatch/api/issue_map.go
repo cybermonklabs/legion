@@ -97,7 +97,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	pool := s.deps.Store.Pool
 	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
 	// must not leave a card in its old lane with the priority or links of its new tree.
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return issueMapRows{}, err
 	}

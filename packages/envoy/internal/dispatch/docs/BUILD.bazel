@@ -553,6 +553,7 @@ go_test(
         "waits_on_person_test.go",
         "websocket_test.go",
         "workspace_room_test.go",
+        "write_attempt_recovery_test.go",
         "write_corpus_reads_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",

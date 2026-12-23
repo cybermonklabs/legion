@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,19 +39,20 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer blocker.Exec(context.Background(), `select pg_advisory_unlock($1)`, gate)
-			if _, err := db.Pool.Exec(ctx, `create function public.test_copy_old_project(p_gate bigint) returns void language plpgsql as $$
+			// A DO block, not a function the test creates: the store classes a call of a function no
+			// migration defines as a Read, so the transaction would record no write for the copy's
+			// insert. Its statements each take a snapshot of their own, as a volatile function's do.
+			copyOldProject := fmt.Sprintf(`do $$
 				declare old_project text;
 				begin
 				 select project_key into old_project from public.issues where key='LABL-1';
-				 perform pg_advisory_lock(p_gate);
-				 perform pg_advisory_unlock(p_gate);
+				 perform pg_advisory_lock(%[1]d);
+				 perform pg_advisory_unlock(%[1]d);
 				 insert into public.meaning_vectors(project_key,kind,id,owner_id,author_kind,model,embedding)
 				 select old_project,'issue','LABL-1','LABL-1','user',model,embedding::halfvec(1536)
 				 from public.embeddings where kind='issue' and id='LABL-1'
 				 on conflict(project_key,kind,id) do nothing;
-				end $$`); err != nil {
-				t.Fatal(err)
-			}
+				end $$`, gate)
 			writer, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -68,7 +70,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 			if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
 				t.Fatal(err)
 			}
-			go func() { _, err := writer.Exec(ctx, `select public.test_copy_old_project($1)`, gate); written <- err }()
+			go func() { _, err := writer.Exec(ctx, copyOldProject); written <- err }()
 			started = true
 			testwait.Eventually(t, "copy to read the old project and wait before its write", func() bool {
 				var blocked bool

@@ -263,7 +263,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
-	ledger := &Ledger{service: s, ownTx: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomWaitAttempt(parent)}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
@@ -450,7 +450,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 	}
 	if len(st.slots) > 0 {
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
-		st.service.failRoom(st.room, err)
+		st.service.failRoomForAttempt(st.room, err, st.ledger.attempt)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.stoppedShort(err)
@@ -549,7 +549,7 @@ func (st *settlement) roomRefusedUpdate() bool {
 // update of fails too, and reloads the durable document whichever way the commit went.
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	if advanced && len(st.slots) == 0 {
-		st.service.failRoom(st.room, err)
+		st.service.failRoomForAttempt(st.room, err, st.ledger.attempt)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.abandon(err)

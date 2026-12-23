@@ -55,7 +55,7 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 // putProjectAccess answers PUT /projects/{key}/access: the project's new visibility, then its new
 // owner, written in one transaction, and the project's access as the write left it.
 func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
-	by, ok := s.projectAccessWriter(w, r)
+	writer, ok := s.projectAccessWriter(w, r)
 	if !ok {
 		return
 	}
@@ -68,18 +68,18 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
 		return
 	}
-	s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, writer, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
-			written, event, err := access.SetVisibility(ctx, tx, s.deps.Events, key, *input.Visibility, by)
+			written, event, err := access.SetVisibility(ctx, tx, s.deps.Events, key, *input.Visibility, writer.by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
 			answer, appended = written, append(appended, event)
 		}
 		if input.Owner != nil {
-			written, event, err := access.SetOwner(ctx, tx, s.deps.Events, key, *input.Owner, by)
+			written, event, err := access.SetOwner(ctx, tx, s.deps.Events, key, *input.Owner, writer.by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
@@ -108,7 +108,7 @@ func (s *server) deleteProjectAccessPerson(w http.ResponseWriter, r *http.Reques
 // and while an approval of theirs is being relayed to the secrets broker the removal is refused 409
 // MACHINE_LOGIN_APPROVAL_IN_FLIGHT, writing nothing.
 func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request, remove bool) {
-	by, ok := s.projectAccessWriter(w, r)
+	writer, ok := s.projectAccessWriter(w, r)
 	if !ok {
 		return
 	}
@@ -121,16 +121,16 @@ func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	if remove {
 		removed = person
 	}
-	s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, writer, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
-			answer, event, err := access.AddPrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, by)
+			answer, event, err := access.AddPrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, writer.by)
 			return answer, []model.Event{event}, err
 		}
 		owes, err := access.RemovalOwes(ctx, tx, key, person)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
 		}
-		answer, event, err := access.RemovePrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, by)
+		answer, event, err := access.RemovePrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, writer.by)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
 		}
@@ -143,42 +143,53 @@ func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// projectAccessWriter is the person an access write of r's project acts for, where they may change
-// it (mayChangeAccess); it writes the refusal and answers false where they may not. It reads the
+// accessWriter is the person an access write acts for, and what of their access the request fixes:
+// whether they are a restricted member, and whether they act as an administrator over the project
+// (adminReaches). Both are read before the write's transaction, since resolving a bearer caller
+// can reach the token broker over HTTP, which no write transaction may wait on.
+type accessWriter struct {
+	by         model.Actor
+	restricted bool
+	admin      bool
+}
+
+// projectAccessWriter is the writer of an access write of r's project, where they may change it
+// (mayChangeAccess); it writes the refusal and answers false where they may not. It reads the
 // project's owner before any lock, so a refused write holds up no other write of the project;
 // writeProjectAccess reads it again under the project's lock, and only that read decides.
-func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (accessWriter, bool) {
 	by, ok := s.actingPerson(w, r)
 	if !ok {
-		return model.Actor{}, false
+		return accessWriter{}, false
 	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Actor{}, false
+		return accessWriter{}, false
 	}
 	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
-	return by, s.mayChangeAccess(w, r, by, owner, err)
-}
-
-// mayChangeAccess reports whether by changes the access of the project whose owner is owner, as a
-// read that answered err read it, and writes the refusal where they do not: a key no project holds
-// is 404 PROJECT_NOT_FOUND (the sight gate answered a project the caller does not see already), and
-// a caller who is a restricted member, or neither an administrator nor the project's owner, is 403
-// PROJECT_OWNER_REQUIRED. The caller's own member kind, as the request's viewer reads it, decides
-// the first: a stored owner who is now a restricted member, as the access migration's fill may
-// store one, is refused as any restricted caller is.
-func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error) bool {
 	if err != nil {
 		s.writeAccessError(w, r, err)
-		return false
+		return accessWriter{}, false
 	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return false
+		return accessWriter{}, false
 	}
-	if viewer.Restricted || !s.adminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
+	writer := accessWriter{by: by, restricted: viewer.Restricted, admin: s.adminReaches(r, viewer, r.PathValue("key"))}
+	return writer, mayChangeAccess(w, r, writer, owner)
+}
+
+// mayChangeAccess reports whether writer changes the access of the project whose owner is owner,
+// and writes the refusal where they do not: a caller who is a restricted member, or neither an
+// administrator nor the project's owner, is 403 PROJECT_OWNER_REQUIRED. The caller's own member
+// kind, as the request's viewer reads it, decides the first: a stored owner who is now a
+// restricted member, as the access migration's fill may store one, is refused as any restricted
+// caller is. A key no project holds is refused before, 404 PROJECT_NOT_FOUND, by the read of its
+// owner (the sight gate answered a project the caller does not see already).
+func mayChangeAccess(w http.ResponseWriter, r *http.Request, writer accessWriter, owner *string) bool {
+	if writer.restricted || !writer.admin && (owner == nil || *owner != writer.by.ID) {
 		writeError(w, r, apicode.ProjectOwnerRequired,
 			"only the project's owner or an administrator of this Dispatch changes who may see it")
 		return false
@@ -188,9 +199,10 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 
 // writeProjectAccess runs write, one access write of r's project, in a transaction of its own, after
 // the locks an access write takes (access.LockForAccessWrite; removed is the person a removal takes
-// off the list, empty for any other write), under which it holds by to mayChangeAccess again. Once
-// the transaction commits it publishes the events write appended and answers what write answered.
-func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
+// off the list, empty for any other write), under which it holds writer to mayChangeAccess again.
+// Once the transaction commits it publishes the events write appended and answers what write
+// answered.
+func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, writer accessWriter, removed string,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) {
 	ctx, key := r.Context(), r.PathValue("key")
 	tx, err := s.begin(ctx)
@@ -200,7 +212,11 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	}
 	defer tx.Rollback(ctx)
 	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
-	if !s.mayChangeAccess(w, r, by, owner, err) {
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return
+	}
+	if !mayChangeAccess(w, r, writer, owner) {
 		return
 	}
 	answer, appended, err := write(ctx, tx, key)

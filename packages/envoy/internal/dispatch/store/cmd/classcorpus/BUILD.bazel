@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "classcorpus_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/classcorpus",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/internal/sqlclass",
+        "//packages/envoy/internal/dispatch/store/internal/sqlparse",
+        "//packages/envoy/internal/dispatch/store/internal/txrecord",
+    ],
+)
+
+go_binary(
+    name = "classcorpus",
+    embed = [":classcorpus_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "classcorpus_test",
+    srcs = ["main_test.go"],
+    embed = [":classcorpus_lib"],
+)

@@ -20,6 +20,12 @@ type serverWriteState struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// beforeGoingMembershipRecheck is called as a going call's write transaction rechecks the
+	// membership of the person its run acts for (goingMembershipRecorded), with that person's
+	// login, before it reads anything; nil, which every server the deployment builds leaves it,
+	// calls nothing. Only a test sets it, to end the person's sign-in or access while the
+	// transaction stands at that point.
+	beforeGoingMembershipRecheck func(ctx context.Context, login string)
 	// unguardedReplacements counts the document replacements stored naming no token
 	// (noteUnguardedReplacement), documentRepairs the repairs of documents outside the Proof
 	// schema (noteDocumentRepair), and unguardedFileReplacements the file and picture
@@ -93,6 +99,14 @@ type serverWriteState struct {
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
 	slowWriteRuns sync.Map
+	// conflictHook holds the private fault cases and attempt traces, only with TestHooksEnabled.
+	conflictHook *writeConflictHook
+	// writeAttemptsRetried counts extra handler runs after a database conflict, by route.
+	writeAttemptsRetried *metrics.Counter
+	// writeConflicts counts requests answered with WRITE_CONFLICT, by route.
+	writeConflicts *metrics.Counter
+	// writeAttemptDelay lets tests choose the wait before another attempt.
+	writeAttemptDelay func() time.Duration
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two

@@ -121,7 +121,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401,
-      "VISIBILITY_WIDER_THAN_PARENT": 400
+      "VISIBILITY_WIDER_THAN_PARENT": 400,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

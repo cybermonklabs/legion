@@ -1486,10 +1486,6 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	return read, nil
 }
 
-// searchBM25BroadenedSavepoint is the savepoint readBM25Broadened opens around the second read and
-// releases on both paths it answers by, so the search's transaction holds no subtransaction then.
-const searchBM25BroadenedSavepoint = "search_broadened_read"
-
 // searchBroadenedReadEndedLine is the warning readBM25Broadened writes where Postgres ended the
 // second read at its bound and the search answered the first read's answer: the search's record
 // shows that answer as an ordinary empty read, so this line is what counts how often the half the
@@ -1508,24 +1504,31 @@ const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at i
 // answers what it would have with no second read rather than 503 SEARCH_TIMEOUT. The savepoint is
 // released on both paths; any other failure is the search's, whose transaction its caller rolls
 // back. The statement timeout set inside the savepoint goes with it on the rollback, and readBM25
-// sets the timeout after the read in either case.
+// sets the timeout after the read in either case. The savepoint is the store transaction's own
+// (tx.Begin), released by its Commit or rolled back and released by store.RollbackAndRelease, so
+// that the search's transaction holds no subtransaction on either path. The type sends the
+// SAVEPOINT alone and the timeout as the next statement, a round trip more than one list of both.
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
-	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened)
+	if _, err := savepoint.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
+		return searchBM25Read{path: first.path}, err
+	}
+	read, _, err := readBM25As(ctx, savepoint, parameters, broadened)
 	if err != nil {
 		if !searchStatementEnded(err) || ctx.Err() != nil {
 			return read, err
 		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return searchBM25Read{path: first.path}, err
 		}
 		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", searchTraceOf(ctx).recordID(),
 			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.logKey)
 		return first, nil
 	}
-	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+	if err := savepoint.Commit(ctx); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	if len(read.ids) == 0 {

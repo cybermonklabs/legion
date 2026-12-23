@@ -104,6 +104,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -469,6 +470,9 @@ func (x *XidTracer) openWindow(ctx context.Context) {
 
 // TraceQueryStart implements pgx.QueryTracer.
 func (x *XidTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if storetest.HiddenObservation(data.SQL) {
+		return ctx
+	}
 	return x.begin(ctx, conn, data.SQL)
 }
 
@@ -482,6 +486,9 @@ func (x *XidTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pg
 	ctx = x.begin(ctx, conn, "batch")
 	if span, ok := ctx.Value(xidSpanKey{}).(*xidSpan); ok && data.Batch != nil {
 		for _, queued := range data.Batch.QueuedQueries {
+			if storetest.HiddenObservation(queued.SQL) {
+				continue
+			}
 			span.sql = append(span.sql, queued.SQL)
 		}
 	}

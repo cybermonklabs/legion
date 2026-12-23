@@ -639,6 +639,37 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
+/** The upload-recovery glue, the program's call of Dispatch's upload handler, uploadArtifactFor,
+ *  for a refusal it makes before it stores anything (skillScenariosUploadArtifact, which
+ *  SkillScenariosReadUpload calls), by how a commit's api package declares that method:
+ *  dispatch-blocks-api-with-upload-recovery.go, for a package whose handler takes the recovery
+ *  handle a keyed upload commits its version through, passes the zero handle, which the handler
+ *  reads only in the step that stores a version, after every refusal the program asks it for;
+ *  dispatch-blocks-api-without-upload-recovery.go, for one whose handler takes none, passes the
+ *  request and the target alone. */
+export const UPLOAD_RECOVERY_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_upload_recovery.go",
+  declarations: { "server.uploadArtifactFor": declaredFunction("server.uploadArtifactFor") },
+  forms: {
+    withRecovery: {
+      source: "dispatch-blocks-api-with-upload-recovery.go",
+      declares: {
+        "server.uploadArtifactFor":
+          /^func \(\w+ \*server\) uploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ artifactTarget, \w+ recoveryHandle\[uploadRecovery\]\)/,
+      },
+    },
+    withoutRecovery: {
+      source: "dispatch-blocks-api-without-upload-recovery.go",
+      declares: {
+        "server.uploadArtifactFor":
+          /^func \(\w+ \*server\) uploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ artifactTarget\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("upload-recovery glue"),
+} as const satisfies Glue;
+
 /** The block-id glue, the program's read and write of a node's block id
  *  (pmdoc.SkillScenariosBlockID and SkillScenariosSetBlockID, which dispatch-blocks.go and
  *  dispatch-blocks-docs.go call), by how a commit's pmdoc package declares Attrs:
@@ -748,6 +779,7 @@ type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
+type UploadRecoveryGlue = SourceOf<typeof UPLOAD_RECOVERY_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
@@ -832,6 +864,16 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
+/** The form of the upload-recovery glue (UPLOAD_RECOVERY_GLUE) `module` at `commit` takes, whose
+ *  api package's code is `api`. */
+export function uploadRecoveryGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): UploadRecoveryGlue {
+  return formSource(UPLOAD_RECOVERY_GLUE, module, commit, api);
+}
+
 /** The form of the block-id glue (BLOCK_ID_GLUE) `module` at `commit` takes, whose pmdoc
  *  package's code is `pmdoc`. */
 export function blockIdGlue(
@@ -876,6 +918,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
   DOCUMENT_TEXT_GLUE,
+  UPLOAD_RECOVERY_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
@@ -899,6 +942,7 @@ export type ParserBuildForms = {
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
   documentTextGlue: DocumentTextGlue;
+  uploadRecoveryGlue: UploadRecoveryGlue;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
@@ -945,6 +989,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
+      uploadRecoveryGlue: uploadRecoveryGlue(module, commit, code.api),
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
@@ -977,6 +1022,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
+    placed(UPLOAD_RECOVERY_GLUE.placed, forms.uploadRecoveryGlue),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),

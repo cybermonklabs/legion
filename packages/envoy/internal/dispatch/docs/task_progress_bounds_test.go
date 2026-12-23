@@ -22,6 +22,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A transaction of the reconciliation runs from its first statement as READ COMMITTED, under every
+// bound of taskProgressLimits (runTaskProgressTransaction, taskProgressBounds.settings).
+func TestATaskProgressTransactionRunsReadCommittedUnderItsBounds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, _ := taskProgressService(t, database)
+	var isolation string
+	var transaction, statement, lock, idle int64
+	if err := service.runTaskProgressTransaction(context.Background(), "snapshot", 0, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select current_setting('transaction_isolation'),
+			(select setting::bigint from pg_settings where name = 'transaction_timeout'),
+			(select setting::bigint from pg_settings where name = 'statement_timeout'),
+			(select setting::bigint from pg_settings where name = 'lock_timeout'),
+			(select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout')`).
+			Scan(&isolation, &transaction, &statement, &lock, &idle)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{taskProgressLimits.transaction.Milliseconds(), store.StatementTimeout(taskProgressLimits.statement).Milliseconds(),
+		taskProgressLimits.lock.Milliseconds(), taskProgressLimits.idle.Milliseconds()}
+	if got := []int64{transaction, statement, lock, idle}; isolation != "read committed" || !slices.Equal(got, want) {
+		t.Fatalf("the reconciliation's transaction runs at isolation %q under transaction, statement, lock and idle timeouts %v ms, want read committed and %v",
+			isolation, got, want)
+	}
+}
+
 // Each transaction a batch opens ends within five seconds of its start, by the worker's own begin
 // and end and by pg_stat_activity, whatever holds it: no transaction waits on a lock another
 // process holds longer than the lock timeout, and the statement, idle and transaction bounds end

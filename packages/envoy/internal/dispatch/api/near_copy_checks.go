@@ -207,14 +207,23 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // own, outside every transaction of the create: a refusal's row, before the 409 it answers
 // (recordNearCopyRefusal), and the row of a create that went in, after the create's commit
 // (recordNearCopyCheck). The row is the gate's record of a create and no part of the create, so its
-// transaction takes no commit step a keyed request's context carries (store.WithoutBeforeCommit),
-// as a related-item check's rows do (insertRelatedChecks). Were a refusal's row to mark the
-// request's Idempotency-Key committed, a repeat after a crash before the 409 was kept would be
-// answered 409 KEY_COMMITTED, a create that landed and lost its answer, for a create that was
-// refused and made nothing; unmarked, the repeat runs the gate again and is answered as the gate
-// answers then. A create's row follows the create's own commit, which has marked the key already.
+// transaction carries no attempt (store.WithoutAttempt) and takes no commit step of the request's.
+// Were a refusal's row to mark the request's Idempotency-Key committed, a repeat after a crash
+// before the 409 was kept would be answered 409 KEY_COMMITTED, a create that landed and lost its
+// answer, for a create that was refused and made nothing; unmarked, the repeat runs the gate again
+// and is answered as the gate answers then. A create's row follows the create's own commit, which
+// has marked the key already.
+//
+// A COMMIT that got no answer (store.CommitHadNoAnswer) may have landed the row. Each attempt of a
+// create chooses a new row id, so a later attempt's create would leave such a refused row beside
+// its issue: that COMMIT makes the request's attempt durable, though its transaction carries no
+// attempt. A write that failed before its COMMIT landed nothing, and the attempt may run again.
 func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	pool := s.deps.Store.Pool
+	if s.nearCopyRecordPool != nil {
+		pool = s.nearCopyRecordPool
+	}
+	tx, err := pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}
@@ -222,7 +231,11 @@ func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 	if err := s.writeNearCopyCheck(ctx, tx, row, check); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if store.CommitHadNoAnswer(err) {
+		store.AttemptFrom(ctx).RecordDurable("the near-copy check's row may have landed: its COMMIT had no answer")
+	}
+	return err
 }
 
 // recordNearCopyRefusal writes the row of a refusal, check, in a transaction of its own
@@ -259,7 +272,7 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 

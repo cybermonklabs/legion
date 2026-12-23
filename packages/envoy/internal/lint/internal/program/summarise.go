@@ -152,11 +152,14 @@ type call struct {
 }
 
 // target is a function a call names or a value is: one of the package's bodies, a function of
-// another package (or one of this package's that has no body), or an interface method.
+// another package (or one of this package's that has no body), or an interface method. via is,
+// for an interface method selected on a value of another interface type than the one that
+// declares it (an interface that embeds it), that value's type, which the call is resolved at.
 type target struct {
 	node  *node
 	fn    *types.Func
 	iface *types.Func
+	via   types.Type
 }
 
 // summarise builds the summary of the pass's package from its non-test files, or nil where it has
@@ -339,6 +342,7 @@ func (b *builder) resolveCall(c *call) {
 	info := b.pass.TypesInfo
 	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
+	var selection *types.Selection
 	switch f := fun.(type) {
 	case *ast.FuncLit:
 		if lit := b.literals[f]; lit != nil {
@@ -347,9 +351,9 @@ func (b *builder) resolveCall(c *call) {
 	case *ast.Ident:
 		object = info.Uses[f]
 	case *ast.SelectorExpr:
-		if selection, ok := info.Selections[f]; ok {
-			object = selection.Obj()
-			if selection.Kind() == types.MethodVal {
+		if selected, ok := info.Selections[f]; ok {
+			object, selection = selected.Obj(), selected
+			if selected.Kind() == types.MethodVal {
 				c.field = b.fieldOf(f.X)
 			}
 		} else {
@@ -358,7 +362,7 @@ func (b *builder) resolveCall(c *call) {
 	}
 	switch object := object.(type) {
 	case *types.Func:
-		c.names = b.targetOf(object)
+		c.names = b.selected(object, selection)
 	case *types.Var:
 		c.variable = object.Origin()
 	}
@@ -439,6 +443,24 @@ func (b *builder) targetOf(fn *types.Func) target {
 	return target{fn: fn}
 }
 
+// selected is what a call of fn runs where selection, when not nil, selects it on a value or a
+// type (targetOf): an interface method resolves at the interface type of that value, where that
+// is an interface that embeds the one that declares the method, so a call reaches the types that
+// implement the interface it is made through. Selected on a value of any other type (a struct
+// that embeds the interface, a type parameter), it resolves at the interface that declares it.
+func (b *builder) selected(fn *types.Func, selection *types.Selection) target {
+	t := b.targetOf(fn)
+	if t.iface == nil || selection == nil {
+		return t
+	}
+	recv := selection.Recv()
+	if _, parameter := recv.(*types.TypeParam); parameter || !types.IsInterface(recv) || types.Identical(recv, t.iface.Signature().Recv().Type()) {
+		return t
+	}
+	t.via = recv
+	return t
+}
+
 // functionValue is what calling value would run: a function literal, or a function or method
 // named as a value, instantiated or not.
 func (b *builder) functionValue(value ast.Expr) []target {
@@ -455,7 +477,7 @@ func (b *builder) functionValue(value ast.Expr) []target {
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[v]; ok {
 			if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
-				return []target{b.targetOf(fn)}
+				return []target{b.selected(fn, selection)}
 			}
 		} else if fn, ok := info.Uses[v.Sel].(*types.Func); ok {
 			return []target{b.targetOf(fn)}
@@ -530,12 +552,26 @@ func (b *builder) readEffects(n *node) {
 	// with them, and no package-level declaration.
 	projections := n.object != nil || n.declaring != nil
 	inner := map[*ast.BinaryExpr]bool{}
+	// cleared is each selector that is the whole left side of a plain assignment of the universe's
+	// nil (r.Form = nil): it empties what it selects and reads nothing of it, where an index of it
+	// on the left (r.Form["key"] = nil) or a read on the right still reads it.
+	cleared := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
 			return false
+		case *ast.AssignStmt:
+			if x.Tok == token.ASSIGN && len(x.Lhs) == len(x.Rhs) {
+				for index, left := range x.Lhs {
+					selector, isSelector := left.(*ast.SelectorExpr)
+					value, isName := ast.Unparen(x.Rhs[index]).(*ast.Ident)
+					if isSelector && isName && b.pass.TypesInfo.Uses[value] == types.Universe.Lookup("nil") {
+						cleared[selector] = true
+					}
+				}
+			}
 		case *ast.SelectorExpr:
-			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && selection.Obj().Pkg() != nil &&
+			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && !cleared[x] && selection.Obj().Pkg() != nil &&
 				slices.Contains(rawQueryReads, selection.Obj().Pkg().Path()+"."+selection.Obj().Name()) {
 				fn.RawQueries = append(fn.RawQueries, Selector{At: b.pos(x.Pos()), Name: x.Sel.Name})
 			}
@@ -676,17 +712,22 @@ func readOnly(c *ast.CallExpr) bool {
 	return read
 }
 
-// markHandlers marks each method that serves a route of package api, on api's pass.
+// markHandlers marks each function that serves a route of package api, on api's pass: a method,
+// or the function literal a Recovery binding's writer factory returns.
 func (b *builder) markHandlers() {
 	read, ok := b.pass.ResultOf[routes.Analyzer].(*routes.Result)
 	if !ok {
 		return
 	}
 	for _, declared := range read.Declared {
-		if declared.Handler == nil {
-			continue
+		var n *node
+		switch {
+		case declared.Literal != nil:
+			n = b.literals[declared.Literal]
+		case declared.Handler != nil:
+			n = b.declared[declared.Handler.Origin()]
 		}
-		if n := b.declared[declared.Handler.Origin()]; n != nil {
+		if n != nil {
 			n.handler = true
 		}
 	}
@@ -941,7 +982,7 @@ func (b *builder) value(t target) (Value, bool) {
 	case t.fn != nil && t.fn.Pkg() != nil:
 		return Value{Func: -(b.ref(Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}) + 1)}, true
 	case t.iface != nil:
-		return b.interfaceMethod(t.iface), true
+		return b.interfaceMethod(t), true
 	}
 	return Value{}, false
 }
@@ -1000,10 +1041,14 @@ func (b *builder) inSource(p token.Pos) bool {
 	return file != nil && strings.HasSuffix(file.Name(), ".go") && !strings.HasSuffix(file.Name(), "_test.go")
 }
 
-// interfaceMethod writes the interface method fn as a Value, adding its interface to Interfaces
-// once.
-func (b *builder) interfaceMethod(fn *types.Func) Value {
-	recv := fn.Signature().Recv().Type()
+// interfaceMethod writes t, an interface method, as a Value of the interface it resolves at: the
+// interface type it is selected on (t.via), or the one that declares it. It adds that interface to
+// Interfaces once.
+func (b *builder) interfaceMethod(t target) Value {
+	fn, recv := t.iface, t.via
+	if recv == nil {
+		recv = fn.Signature().Recv().Type()
+	}
 	key := types.TypeString(recv, nil)
 	index, ok := b.ifaces[key]
 	if !ok {
@@ -1058,8 +1103,10 @@ func signature(sig *types.Signature) string {
 	return text.String()
 }
 
-// recordTypes writes the method set of each package-level named type of the non-test files that
-// is no interface, has no type parameter, and holds a method a call can run something through.
+// recordTypes writes the method set of each named type an interface method call may run a method
+// of, where it holds a method a call can run something through: each package-level named type of
+// the non-test files that is no interface and has no type parameter, and each instance of a
+// generic named type of the module (instances).
 func (b *builder) recordTypes() {
 	scope := b.pass.Pkg.Scope()
 	for _, name := range scope.Names() {
@@ -1071,32 +1118,74 @@ func (b *builder) recordTypes() {
 		if !ok || named.TypeParams().Len() > 0 || types.IsInterface(named) {
 			continue
 		}
-		set := types.NewMethodSet(types.NewPointer(named))
-		recorded := Type{Name: name}
-		runs := false
-		for selection := range set.Methods() {
-			method, ok := selection.Obj().(*types.Func)
-			if !ok {
-				continue
-			}
-			method = method.Origin()
-			if method.Pkg() == b.pass.Pkg && !b.inSource(method.Pos()) {
-				// A method a test file declares is no method of the program.
-				continue
-			}
-			entry := Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))}
-			if t := b.targetOf(method); t.iface == nil && b.targetLive(t) {
-				if value, ok := b.value(t); ok {
-					entry.Func = value.Func
-					runs = true
-				}
-			}
-			recorded.Methods = append(recorded.Methods, entry)
-		}
-		if runs {
-			b.pkg.Types = append(b.pkg.Types, recorded)
-		}
+		b.recordType(name, named)
 	}
+	byName := func(pkg *types.Package) string {
+		if pkg == b.pass.Pkg {
+			return ""
+		}
+		return pkg.Name()
+	}
+	for _, instance := range b.instances() {
+		b.recordType(types.TypeString(instance, byName), instance)
+	}
+}
+
+// recordType writes named's pointer's method set as a Type called name, where it holds a method
+// a call can run something through. Each method is matched by its signature as named
+// instantiates it, and runs the function its generic declaration's body is.
+func (b *builder) recordType(name string, named *types.Named) {
+	set := types.NewMethodSet(types.NewPointer(named))
+	recorded := Type{Name: name}
+	runs := false
+	for selection := range set.Methods() {
+		method, ok := selection.Obj().(*types.Func)
+		if !ok {
+			continue
+		}
+		if origin := method.Origin(); origin.Pkg() == b.pass.Pkg && !b.inSource(origin.Pos()) {
+			// A method a test file declares is no method of the program.
+			continue
+		}
+		entry := Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))}
+		if t := b.targetOf(method); t.iface == nil && b.targetLive(t) {
+			if value, ok := b.value(t); ok {
+				entry.Func = value.Func
+				runs = true
+			}
+		}
+		recorded.Methods = append(recorded.Methods, entry)
+	}
+	if runs {
+		b.pkg.Types = append(b.pkg.Types, recorded)
+	}
+}
+
+// instances is each instance of a generic named type of the module that is no interface and that
+// an expression of the package's non-test files holds, as itself or as its pointer, sorted by
+// types.TypeString: a generic declaration has a method set an interface can hold only once it is
+// instantiated, so the instances the source makes are its candidates for an interface call.
+func (b *builder) instances() []*types.Named {
+	found := map[string]*types.Named{}
+	for expression, held := range b.pass.TypesInfo.Types {
+		if !b.inSource(expression.Pos()) {
+			continue
+		}
+		t := held.Type
+		if pointer, ok := t.(*types.Pointer); ok {
+			t = pointer.Elem()
+		}
+		named, ok := t.(*types.Named)
+		if !ok || named.TypeArgs().Len() == 0 || types.IsInterface(named) || named.Obj().Pkg() == nil || !report.InModule(named.Obj().Pkg().Path()) {
+			continue
+		}
+		found[types.TypeString(named, nil)] = named
+	}
+	instances := make([]*types.Named, 0, len(found))
+	for _, key := range slices.Sorted(maps.Keys(found)) {
+		instances = append(instances, found[key])
+	}
+	return instances
 }
 
 // recordStores writes each function the non-test files store in a variable or a struct field:

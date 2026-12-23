@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A transaction the worker opens runs under keptCountBegin's two bounds from its first statement.
-// Control: a begin that sets neither leaves the session's own values.
+// A transaction the worker opens runs from its first statement as REPEATABLE READ, under
+// keptCountSettings' two bounds and marked as the worker's. Control: a begin that sets neither
+// leaves the session's own values.
 func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -30,14 +31,20 @@ func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var transaction, statement int64
+	var isolation, worker string
 	if err := tx.QueryRow(w.ctx, `select
 		(select setting::bigint from pg_settings where name = 'transaction_timeout'),
-		(select setting::bigint from pg_settings where name = 'statement_timeout')`).Scan(&transaction, &statement); err != nil {
+		(select setting::bigint from pg_settings where name = 'statement_timeout'),
+		current_setting('transaction_isolation'),
+		current_setting('dispatch.backlink_counts_worker', true)`).Scan(&transaction, &statement, &isolation, &worker); err != nil {
 		t.Fatal(err)
 	}
 	if transaction != keptCountTransactionBound.Milliseconds() || statement != keptCountStatementBound.Milliseconds() {
 		t.Fatalf("the worker's transaction runs under transaction_timeout %d ms and statement_timeout %d ms, want %d and %d",
 			transaction, statement, keptCountTransactionBound.Milliseconds(), keptCountStatementBound.Milliseconds())
+	}
+	if isolation != "repeatable read" || worker != "on" {
+		t.Fatalf("the worker's transaction runs at isolation %q with the worker's mark %q, want repeatable read and on", isolation, worker)
 	}
 }
 
@@ -173,8 +180,9 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 // a loaded machine, so only a unit with no bound reaches it.
 const keptUnitGuard = 10 * time.Second
 
-// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
-// bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
+// Each of the worker's transactions is armed by keptCountSettings, so a unit something holds ends
+// at a bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds
+// it.
 // In the first row a transaction of the test locks the ask's stored count, and the unit that counts
 // the ask again waits on that lock in its write of the count until its statement_timeout ends the
 // statement (57014). In the second the unit's client stalls in BeforeCommit, between two of its
@@ -263,7 +271,7 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	holderPID := int32(holder.Conn().PgConn().PID())
+	holderPID := int32(store.BackendPID(holder))
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}

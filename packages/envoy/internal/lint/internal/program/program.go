@@ -8,9 +8,12 @@
 // directly or through another; the closure of a package's test variant or external test package
 // holds besides every package its test files import, test helpers among them, so a rule judged
 // there reads those helpers' functions too. Each call is resolved to what the type checker says
-// it names, an interface method call to the method of every type of the closure that implements
-// it, and a call through a variable or a field to every function the closure stores in it; and
-// each function body is read in path order.
+// it names, an interface method call to the method of every type of the closure, an instance of a
+// generic type the closure's source makes among them, that implements the interface the call is
+// made through (the interface type of the value the method is selected on, or the one that
+// declares the method where that value is of no interface type), and a call through a variable or
+// a field to every function the closure stores in it; and each function body is read in path
+// order.
 //
 // A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
 // package of the module exports a Summary of its own non-test files and of every package the
@@ -180,9 +183,10 @@ type Package struct {
 	// Functions is each function the summary keeps, in the order of the files and of each
 	// file's source, a function literal after the function whose body holds it.
 	Functions []Function
-	// Types is the method set of each package-level named type that is no interface and has no
-	// type parameter, and whose method set holds a function the summaries keep: the candidates
-	// an interface method call is resolved to.
+	// Types is the pointer's method set of each package-level named type that is no interface
+	// and has no type parameter, and of each instance of a generic named type of the module, no
+	// interface, that an expression of the package's non-test files holds, whose method set holds
+	// a function the summaries keep: the candidates an interface method call is resolved to.
 	Types []Type
 	// Interfaces are the interfaces whose methods a Value names.
 	Interfaces []Interface
@@ -253,7 +257,8 @@ type Function struct {
 	// the module or a variable or field, whose callees only a root knows.
 	Carries []int
 	// RawQueries is each read of the raw query: the URL's Query method or RawQuery field, or the
-	// http.Request's FormValue, Form and ParseForm.
+	// http.Request's FormValue, Form and ParseForm. A field a plain assignment sets to nil, the
+	// whole of its left side (r.Form = nil), is cleared and not read.
 	RawQueries []Selector
 	// Builds is each composite literal of a response writer of the package (a named type whose
 	// pointer has methods Header, Write and WriteHeader, net/http's ResponseWriter's), by the
@@ -461,7 +466,8 @@ type RuntimeWrite struct {
 	Rest  string
 }
 
-// Type is one named type of the package and its pointer's method set.
+// Type is one named type and its pointer's method set: a type of the package by its name, or an
+// instance of a generic type as types.TypeString writes it, each package but this one by its name.
 type Type struct {
 	Name    string
 	Methods []Method
@@ -477,7 +483,9 @@ type Method struct {
 	Func int
 }
 
-// Interface is one interface whose methods a Value names.
+// Interface is one interface whose methods a Value names: the interface type of the value a
+// method is selected on, or, where that value is of no interface type, the interface that
+// declares the method. A call of the method reaches the types that implement it.
 type Interface struct {
 	// Key is the interface type as types.TypeString writes it, each package by its path.
 	Key string

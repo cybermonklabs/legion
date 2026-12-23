@@ -101,12 +101,13 @@ type linkCompletionRig struct {
 
 func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	t.Helper()
-	return newLinkCompletionRigOn(t, github, nil)
+	return newLinkCompletionRigOn(t, github, nil, nil)
 }
 
 // newLinkCompletionRigOn is newLinkCompletionRig with the server's pool configured by wire, where
-// it is not nil; the rig's own connections read the database past it.
-func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config)) linkCompletionRig {
+// it is not nil, and before run ahead of each write attempt of a mount (with the test hooks on),
+// where it is not nil; the rig's own connections read the database past the pool.
+func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), before func(*http.Request, int) error) linkCompletionRig {
 	t.Helper()
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
@@ -122,16 +123,18 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
 			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}},
-		ServerURL:     linkOrigin,
-		ServedOrigins: []string{linkServedOrigin},
-		GitHubLink:    GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
-		GitHubAPIBase: server.URL,
-		Store:         served,
-		Lifetime:      t.Context(),
+		ServerURL:        linkOrigin,
+		ServedOrigins:    []string{linkServedOrigin},
+		GitHubLink:       GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
+		GitHubAPIBase:    server.URL,
+		Store:            served,
+		Lifetime:         t.Context(),
+		TestHooksEnabled: before != nil,
 	}))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
+	ctx.apiDeps.BeforeWriteAttemptForTest = before
 	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
 	return linkCompletionRig{
@@ -384,7 +387,7 @@ func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	github := &linkGitHub{}
 	rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-	})
+	}, nil)
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
 	fault.Arm(commitfaulttest.Cut, "insert into github_connections")
 	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)

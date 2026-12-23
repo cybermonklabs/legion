@@ -97,14 +97,14 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 				for _, login := range []string{sightRestricted, sightOutsider, sightControl} {
 					runs, handed, marked := 0, "", false
 					probed := route
-					probed.Handler = func(w http.ResponseWriter, r *http.Request) {
+					probed.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
 						runs++
 						if addressed {
 							handed = r.PathValue(row.value)
 						}
 						marked = hidesPathTarget(r)
 						w.WriteHeader(http.StatusNoContent)
-					}
+					})
 					// On a mux of its own, so the path's values are set as the server sets them.
 					mux := http.NewServeMux()
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
@@ -554,10 +554,10 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 		}
 		name := route.Method + " " + route.Pattern
 		var ran atomic.Int32
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 			ran.Add(1)
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		// On a mux of its own, through the chain register mounts it behind, as the read-only walk
 		// builds it.
 		alone := http.NewServeMux()
@@ -613,10 +613,10 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		}
 		name := route.Method + " " + route.Pattern
 		var ran atomic.Int32
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 			ran.Add(1)
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		alone := http.NewServeMux()
 		alone.HandleFunc(name, served.routeHandler(route))
 		path := routeProbePath(route.Pattern)

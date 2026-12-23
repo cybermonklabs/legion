@@ -26,19 +26,21 @@ type requestBody struct {
 }
 
 type routeDecl struct {
-	Method  string
-	Pattern string
-	Handler func(*server, http.ResponseWriter, *http.Request)
-	Shape   routeShape
+	Method   string
+	Pattern  string
+	Handler  func(*server, http.ResponseWriter, *http.Request)
+	Recovery func(*server) recoveryRoute
+	Shape    routeShape
 }
 
 type routeRow struct {
-	Method  string
-	Pattern string
-	Handler http.HandlerFunc
-	Query   any
-	Body    requestBody
-	Shape   routeShape
+	Method   string
+	Pattern  string
+	Handler  http.HandlerFunc
+	Recovery recoveryRoute
+	Query    any
+	Body     requestBody
+	Shape    routeShape
 }
 
 var routeRegistry []routeDecl
@@ -77,6 +79,10 @@ type deliveryQuery struct {
 	State string `query:"state"`
 	Color string `query:"color"`
 	From  string `query:"from"`
+}
+
+type commentQuery struct {
+	Thread string `query:"thread"`
 }
 
 // anyQuery holds a query struct as an interface, whose own type the reader cannot tell.

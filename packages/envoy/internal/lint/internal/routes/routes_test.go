@@ -60,12 +60,16 @@ var probe = &analysis.Analyzer{
 // Each declaration shape of the route files, read: a routeDecl and a test hook, a routeRow served
 // at /api/v2 alone and in both versions, one whose function runs statements before its return,
 // its JSON, upload and union bodies, a row of the INFRA-979 tree, a row declared with NoRequestKey,
-// a pattern a constant names, scopes a variable holds; the mounts, keyed and bound to /api/v2 as
-// keyedMethod and v2Bound decide, so the NoRequestKey row's POST is keyed at neither version; and
-// each form the reader does not know, whole or one field, reported rather than passed over, among
-// them a routeRow function with a second return, a defer or a declaration inside it, one that
-// returns a variable, a NoRequestKey that is no constant, and a field of routeRow the reader
-// neither reads nor names in routes.Unmodelled. A test file's declaration is not read.
+// a pattern a constant names, scopes a variable holds, and the handler a Recovery binding gives:
+// the function literal its writer factory returns, for a routeDecl's binding in a function and a
+// routeRow's binding ending in onlyWhen, and a method a factory returns, which serves the row in
+// place of its Handler; the mounts, keyed and bound to /api/v2 as keyedMethod and v2Bound decide,
+// so the NoRequestKey row's POST is keyed at neither version; and each form the reader does not
+// know, whole or one field, reported rather than passed over, among them a routeRow function with
+// a second return, a defer or a declaration inside it, one that returns a variable, a NoRequestKey
+// that is no constant, a Recovery whose factory holds a statement before its return and one held
+// in a variable, each its route's Handler unread, and a field of routeRow the reader neither reads
+// nor names in routes.Unmodelled. A test file's declaration is not read.
 func TestTheReaderReadsEachDeclarationAndListsWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), probe, routes.APIPackage)

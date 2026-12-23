@@ -259,13 +259,17 @@ func (b *builder) carried(t target) []int {
 	return nil
 }
 
-// moduleInterface is whether t is a method of an interface of the module, or of an interface
-// literal, whose implementations a root resolves.
+// moduleInterface is whether t is an interface method that resolves at an interface of the
+// module, or at an interface literal, whose implementations a root resolves.
 func (b *builder) moduleInterface(t target) bool {
 	if t.iface == nil {
 		return false
 	}
-	named, ok := t.iface.Signature().Recv().Type().(*types.Named)
+	recv := t.via
+	if recv == nil {
+		recv = t.iface.Signature().Recv().Type()
+	}
+	named, ok := recv.(*types.Named)
 	return !ok || (named.Obj().Pkg() != nil && report.InModule(named.Obj().Pkg().Path()))
 }
 

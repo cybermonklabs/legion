@@ -27,14 +27,32 @@ type planBackend struct {
 	writer     issueWriter
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
+	// holders is what the plan call read about the holder of each claim it judged, by issue key,
+	// before its leased transaction (fetchHolderLiveness asks the listener with nothing held);
+	// unjudged collects each claim this transaction found that no entry speaks for, which the call
+	// reads before it builds the plan again.
+	holders  map[string]planHolder
+	unjudged map[string]model.IssueClaim
 }
 
-func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
+// planHolder is what the plan call read about one claim's holder before its leased transaction:
+// the judgement, or the error the read of the holder's liveness answered.
+type planHolder struct {
+	judged judgement
+	err    error
+}
+
+func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor, holders map[string]planHolder) (*planBackend, error) {
 	credential := person.Credential
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
-	return s.goingPlanReader(ctx, q, person)
+	b, err := s.goingPlanReader(ctx, q, person)
+	if err != nil {
+		return nil, err
+	}
+	b.holders, b.unjudged = holders, make(map[string]model.IssueClaim)
+	return b, nil
 }
 
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -101,7 +119,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			return err
 		}
 		if change.Tool == "dispatch_claim" {
-			return b.claimPermitted(ctx, issue, args.Release)
+			return b.claimPermitted(issue, args.Release)
 		}
 		if change.Tool == "dispatch_issue_update" && !b.writer.credential.Holds(model.ScopeP0) {
 			var fields map[string]json.RawMessage
@@ -164,18 +182,27 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 	return issue.Key, err
 }
 
-func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, release bool) error {
+// claimPermitted judges a claim change of the plan against issue's claim as this transaction read
+// it, with what the call read about that claim's holder before the transaction (holders), while
+// that read is still of the holder the row names. A holder no entry speaks for is not judged here,
+// since the listener is asked only with nothing held: the claim goes into unjudged, and the call
+// reads its holder and builds the plan again. A claim let go since the read is judged as it stands.
+func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
 	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
 	judge := judgement{holder: issue.Claim}
+	if held, read := b.holders[issue.Key]; read && sameHolder(held.judged.holder, issue.Claim) {
+		if held.err != nil {
+			return held.err
+		}
+		judge = held.judged
+	}
 	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 	if errors.Is(err, errHolderUnjudged) {
-		judge.live, err = b.server.fetchHolderLiveness(ctx, *issue.Claim)
-		if err == nil {
-			err = claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
-		}
+		b.unjudged[issue.Key] = *issue.Claim
+		return nil
 	}
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {

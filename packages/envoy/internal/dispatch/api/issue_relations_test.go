@@ -539,7 +539,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 
 // TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy replays a finished keyed status
 // change from a recovery point a build before needs wrote, whose issues carry blocked_by alone, as
-// the route's replay reads it (replayRecovered): the answer's issue and each changed entry's issue
+// the route's replay reads it (bindRecoveryRoute): the answer's issue and each changed entry's issue
 // carry needs equal to blocked_by.
 func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing.T) {
 	t.Parallel()
@@ -560,7 +560,8 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	s := &server{}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
-	replayRecovered(s, s.replayStatusChange)(response, request, heldRequestKey{recovery: point}, nil)
+	route := bindRecoveryRoute(recoveryHandle[statusChangeRecovery]{server: s, repeat: replayResumes}, s.changeIssueStatus, s.replayStatusChange, nil)
+	route.keyed.replay(response, request, heldRequestKey{recovery: point}, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
 	}
