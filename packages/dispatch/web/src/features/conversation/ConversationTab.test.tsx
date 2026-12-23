@@ -443,7 +443,7 @@ test("paged questions do not replace the focused ask's flat-list cache", async (
   const view = render(tab({}, true, client));
   try {
     await screen.findByText(drawn.question);
-    expect(client.getQueryData(legacyKey)).toEqual([legacy]);
+    expect(client.getQueryData<IssueAskThreadRow[]>(legacyKey)).toEqual([legacy]);
   } finally {
     view.unmount();
     client.clear();
