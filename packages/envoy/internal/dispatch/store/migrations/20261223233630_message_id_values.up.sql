@@ -18,7 +18,7 @@
 -- The earlier release reads and writes its existing schema unchanged. Roll back the image
 -- without running SQL to preserve retry metadata. To remove the added schema, first stop every
 -- process that uses it, then run the paired down file with
--- psql -v ON_ERROR_STOP=1 --single-transaction -f 20261223193841_message_id_values.down.sql.
+-- psql -v ON_ERROR_STOP=1 --single-transaction -f 20261223233630_message_id_values.down.sql.
 -- The down file discards the metadata and its migration record; a later migrate adds it again.
 
 alter table events
