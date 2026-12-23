@@ -71,7 +71,6 @@ type checkClass struct {
 }
 
 var checkKinds = map[string]checkClass{
-	// Enumerations name the set that governs the stored column, not a reader's similarly named set.
 	"agent_read_tokens.agent_read_tokens_scopes_check": {
 		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
@@ -159,7 +158,6 @@ var checkKinds = map[string]checkClass{
 		"exempt_generated", "exempt_person_typed", "exempt_no_reader", "clean", "held", "passed",
 		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
-	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"artifact_version_forms.artifact_version_forms_shape": {
 		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 through versions.CheckSchemaVersion (versions.ErrInvalidSchemaVersion)",
 		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
@@ -219,7 +217,6 @@ var checkKinds = map[string]checkClass{
 		principalRows),
 	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
 
-	// Database invariants are grouped by the reason they have no Go mirror.
 	"embedder_active.embedder_active_one_check":                                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
@@ -601,9 +598,6 @@ func versionFormShapeRows() []storetest.CheckRow {
 			Name: fmt.Sprintf("whole version, schema_version %d", schemaVersion), Values: whole(schemaVersion), Go: goAccepts(schemaVersion),
 		})
 	}
-	// No build writes a delta form row outside tests, nor a form row with a null schema_version, so
-	// each row the clause decides carries versions.CheckSchemaVersion's answer for schema_version 1,
-	// the value each of those rows holds where it holds one.
 	written := goAccepts(1)
 	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
 		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
@@ -627,8 +621,6 @@ func projectKeyRows() []storetest.CheckRow {
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
 }
 
-// commitIDRows are values of column, a stored commit, for the checks commitid.Valid mirrors: both
-// lengths it takes and the lengths, cases and characters beside them it refuses.
 func commitIDRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
 		return storetest.StringCheckRows(column, commitid.Valid,
@@ -672,7 +664,6 @@ func principalRows() []storetest.CheckRow {
 
 func sealedTokenRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
-		// A NULL token is a connection with no such token.
 		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
 			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
 	}
@@ -781,8 +772,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 			}
 			table, _, _ := strings.Cut(id, ".")
 			var nullable bool
-			// An enum comparison with NULL is unknown, which a CHECK accepts even without
-			// an explicit IS NULL branch. Read the column's NOT NULL rule as well.
 			if err := db.Pool.QueryRow(t.Context(), `
 				select not attnotnull from pg_attribute
 				where attrelid = ('public.' || quote_ident($1))::regclass and attname = $2
@@ -819,8 +808,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	}
 }
 
-// Postgres deparses IN as = ANY and puts parentheses around each operator. Only the documented
-// leading enumeration may have a trailing AND clause; every other shape must match in full.
 var (
 	checkWord = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
 	wordCheck = regexp.MustCompile(`^\(([a-z_][a-z_0-9]*) (?:= ANY \(ARRAY\[(.*)\]\)|<@ ARRAY\[(.*)\]|= ('.*'::text))\)$`)

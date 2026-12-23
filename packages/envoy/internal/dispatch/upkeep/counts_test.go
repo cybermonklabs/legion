@@ -34,8 +34,6 @@ func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
 	must(t, w.Activate(t.Context()))
 	must(t, embedqueue.FillCoverage(t.Context(), f.Store))
 	issue := f.countedWrites(t, reimport)
-	// Mix issue and window changes with a post delete whose vector and queue row
-	// both stand. Only the final effective window class must be removed.
 	comment := f.createComment(t, issue.Key)
 	tx := begin(t, f, pgx.ReadCommitted)
 	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
@@ -77,8 +75,6 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 	reimport := serveArchitecture(t, f)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
-	// Leave the worker stopped while real API writes run, including a reimport
-	// (component delete/insert), result, handoff, version create/replace/delete.
 	issue := f.countedWrites(t, reimport)
 	comment := f.createComment(t, issue.Key)
 	f.request(t, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, http.StatusOK)
@@ -100,8 +96,6 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		t.Fatal("the dropped schema still has kept coverage tables")
 	}
 	drain(t, w, f)
-	// The work after the commit queues each written item's text, and the counts alone cannot see a
-	// missed enqueue: an unqueued item counts as a queued one.
 	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
@@ -202,8 +196,6 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 	return issue
 }
 
-// The public API imports a real component file; only GitHub, its remote source,
-// is a fixture. Moving the remote head makes the second sync replace the rows.
 func serveArchitecture(t *testing.T, f *fixture) func() {
 	t.Helper()
 	var second atomic.Bool

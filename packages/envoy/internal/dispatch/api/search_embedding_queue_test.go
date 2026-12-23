@@ -23,15 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector holds the store's guard on the result
-// (embedqueue's currentQueueHash) to refusing a result for text an edit replaced while the model
-// call for it was out, in each window that guard has. Its two parts are the result's hash against
-// the one queued, and, for an issue alone, the queued hash against the issue's current text.
-//   - before-enqueue: the older result returns before upkeep enqueues the edit, so the queue still
-//     holds the result's hash and only the issue's current text refuses it;
-//   - after-enqueue: upkeep enqueues the edit before the older result returns, so the queue holds
-//     the current text and only the comparison with the result's hash refuses it;
-//   - document-block: a window edited in after-enqueue's window, where no issue clause applies.
 func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 	t.Parallel()
 	for _, schema := range []string{"expand", "contract"} {
@@ -57,8 +48,6 @@ type heldStore struct {
 	err    error
 }
 
-// editWhileOlderTextEmbeds edits an issue's title or spec while the model call for its previous
-// text is held, then returns that call's result before or after upkeep enqueues the edit.
 func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) {
 	const oldTitle, oldSpec = "Initial title", "Initial body."
 	const middleTitle, middleSpec = "Intermediate title", "Intermediate body."
@@ -149,10 +138,6 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	requireOnly("after the new vector was stored", 2)
 }
 
-// windowEditWhileOlderTextEmbeds edits a document window while the model call for its previous
-// text is held, and enqueues the edit before that call's result returns. The window enqueues as
-// a window writer enqueues it (embedding_windows_enqueue), not through upkeep, and search upkeep's
-// issue clause does not apply to it, so only the comparison with the result's hash refuses it.
 func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
 	model := &fakeEmbedder{vectors: map[string][]float32{}, documentsHeld: make(chan struct{}, 1), releaseDocuments: make(chan struct{})}
 	_, db, _ := newTestServer(t, testServerOptions{embedder: model})
@@ -219,7 +204,6 @@ func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
 	}
 }
 
-// queuedHash is the hash the embedding queue holds for the item, or "" where it holds none.
 func queuedHash(t *testing.T, db *store.Store, kind, id string) string {
 	t.Helper()
 	var hash string
@@ -236,8 +220,6 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 		t.Run(schema, func(t *testing.T) {
 			ctx := t.Context()
 			source := storetest.Open(t)
-			// The pg_dump and pg_restore of the server's major or later: PATH alone can give an
-			// older client first, as on CI's runner (requireR3RestoreTools).
 			tools := requireR3RestoreTools(t, source)
 			if schema == "contract" {
 				if _, err := source.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
@@ -255,8 +237,6 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 			processAllPending(t, source, embedder)
 			pending := createInteractionIssue(t, writer, "DUMP", "Pending title", "Still waiting.")
 			applySearchUpkeep(t, source)
-			// Bind both coverage snapshots to the same clock. The test-only function
-			// is part of the dump, but only the read pools search public before pg_catalog.
 			if _, err := source.Pool.Exec(ctx, `create function public.now() returns timestamptz
 				language sql stable as $$select timestamptz '2100-01-01 00:00:00Z'$$`); err != nil {
 				t.Fatal(err)
@@ -329,13 +309,6 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 	}
 }
 
-// A dump restored into another cluster brings its waiting marks with the transaction ids of the
-// cluster that wrote them, which can be above the restoring cluster's counter. Search upkeep
-// applies them all the same: processAllPending's drain ends only once no mark of upkeep's sources
-// waits, and the renamed issue reaches its new vector. This restore is into a database of the
-// same server, whose counter has passed every transaction id the dump holds, so the test moves the
-// restored marks' transaction ids above that counter, as those of a cluster ahead of the restoring
-// one are. On the contract schema only upkeep's applying of the rename's mark queues the new text.
 func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T) {
 	t.Parallel()
 	for _, schema := range []string{"expand", "contract"} {
@@ -353,8 +326,6 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 			writer, _, _ := newTestServer(t, testServerOptions{store: source, embedder: embedder, documentClock: clocktest.Held()})
 			issue := createInteractionIssue(t, writer, "RCTR", "First title", "One body.")
 			processAllPending(t, source, embedder)
-			// With upkeep stopped, a rename's issue text, a second issue's document version and a
-			// window's text wait as marks.
 			if _, err := source.Pool.Exec(ctx, `update issues set title = 'Renamed title' where key = $1`, issue.Key); err != nil {
 				t.Fatal(err)
 			}
@@ -399,8 +370,6 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 	}
 }
 
-// The SQL-level test in embedqueue also runs the replica role and the control
-// that omits the write time. Here both HTTP routes must keep the recovered age.
 func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)

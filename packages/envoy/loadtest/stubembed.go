@@ -86,11 +86,6 @@ func stubEmbedRefuse(status int, code string) stubEmbedAnswer {
 	return stubEmbedAnswer{status: status, body: body}
 }
 
-// ServeHTTP writes the answer's log line before the answer itself. Dispatch's client decodes the
-// JSON and closes the body without reading the chunked end, so it can have its whole answer, and
-// send its next request on another connection, while this handler is still between its write and
-// its return; a line logged after the write could reach the log after the caller had read it, or
-// after a later request's own line.
 func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer := s.answer(r)
 	payload, err := json.Marshal(answer.body)

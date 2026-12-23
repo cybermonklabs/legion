@@ -20,12 +20,8 @@ import (
 
 const gateInterval = time.Second
 
-// maxReleaseTimeout bounds Run's release of its hold as it stops, the bound a deployment's release
-// runs within; Deps.ReleaseTimeout can only shorten it (releaseBound).
 const maxReleaseTimeout = 2 * time.Second
 
-// releaseBound is how long Run's release of its hold may take: maxReleaseTimeout, or
-// d.ReleaseTimeout where that is set and shorter.
 func (d Deps) releaseBound() time.Duration {
 	if d.ReleaseTimeout > 0 {
 		return min(d.ReleaseTimeout, maxReleaseTimeout)
@@ -33,14 +29,10 @@ func (d Deps) releaseBound() time.Duration {
 	return maxReleaseTimeout
 }
 
-// ReserveLeases reserves the coordinator's connection and its hold renewal's connection.
 func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
 	return callers.ForAll("embedding queue", "embedding queue hold renewal")
 }
 
-// Run starts once the process's registry admission completes, which can be before the process
-// begins serving. It scans and repairs coverage under the active identity's hold, and stops both
-// when the hold or fleet gate is lost or its embedder identity is no longer the active one.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
@@ -118,9 +110,6 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 					cancel(errQueueGateOff)
 					return
 				}
-				// The active identity can move while this process holds: its heartbeats can fail
-				// and drop it out of processes.Live while its hold renews on its own connection, and
-				// the identity of a live process of another embedder then becomes active.
 				own := deps.Embedder.Identity()
 				active, err := activeIdentity(ctx, deps.Leases, own)
 				if err != nil {
@@ -185,10 +174,6 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 	return *due
 }
 
-// Only the coordinator selects and reserves work. It releases the keys after each batch's last
-// write, including when the hold is lost and the outstanding batches must stop. Each take first
-// settles the rows whose text their vector row already holds (settleStored), and a take that
-// settled rows and left none to embed reads again at once.
 func scan(ctx context.Context, deps Deps) error {
 	type outcome struct {
 		rows               []pendingRow
@@ -266,7 +251,7 @@ func scan(ctx context.Context, deps Deps) error {
 				}
 				stop = true
 			} else if result.throttled {
-				exhausted = false // A throttle defers this scan, including wakes waiting for it.
+				exhausted = false
 				consecutiveThrottles++
 				backoff := c.Now().Add(retryInterval + throttledBackoff.Wait(consecutiveThrottles))
 				if backoff.After(next) {

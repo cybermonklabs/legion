@@ -1,57 +1,3 @@
-// Package keyedwrite holds what KEY_COMMITTED rests on (markRequestKeyCommitted,
-// internal/dispatch/api/request_keys.go): every write a keyed route makes commits in a
-// transaction the shared pool opens, so the commit step marks the request's key committed with
-// the write itself. A keyed route is a POST or a PATCH, and a PUT or a DELETE of a route the rules
-// of /api/v2 bind, which leaves out the routes /api/v1 alone serves, the INFRA-979 tree's rows and
-// the test hooks (keyedMethod). A write made as a bare pool statement commits on its own and marks
-// nothing; the process dying after it, before the answer is kept, leaves a key a repeat takes
-// over, and the write is made twice.
-//
-// The rule reads the server program as package program summarises it, in each root pass whose
-// closure holds package api, and each keyed route's handler from api's route table (package
-// routes). From each handler it follows everything the handler runs while its commit step is
-// live: its own calls, a go statement's and a deferred one's, and every function it hands any
-// call, written in place or stored in a variable it is handed, a Go method's or time.AfterFunc's
-// included, since a handler that waits for them runs them inside its request. Only work handed
-// to the Go of the server's background tracker (its field detached, a duty.Work) runs after the
-// handler's commit step has stopped; the Go of every other duty.Work is followed. Stops names,
-// each with its reason, the functions whose work is no write of the request's.
-//
-// In every function it reaches, a write statement run on the shared pool itself or on another
-// pool or connection of PoolStatementReceivers is reported, and so is a CopyFrom or a SendBatch on
-// one, a transaction begun on one of the others, which the commit step never joins, unless it is
-// read-only, and a statement whose SQL the rule cannot read at all, since it cannot be told from a
-// write. A statement's SQL is read as package sqltext folds it, through the caller that names it
-// where its function takes it as a parameter it never assigns, and a statement that calls a SQL
-// function of WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route
-// may make, each with its reason.
-//
-// A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
-// an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
-// path where a pool, or a value the rule cannot place, reaches that interface. Where it is sent on
-// a parameter of its function that the function never assigns, the rule follows that parameter up
-// each reached call of the function: a variable or field there whose type has a Commit, a
-// transaction, runs it inside itself and leaves that path nothing to judge; a parameter of the
-// caller of an interface that may hold a pool is followed further; any other value (a pool, a
-// struct that embeds one, a local, a call's result) may be the pool, and so may a call the rule
-// cannot follow: a function it is handed as a value runs where the parameter it is handed through
-// is called, and where the rule cannot follow that parameter to every call of it (a parameter
-// stored, a callee it cannot read), the function's statements are judged where they are sent. Its
-// SQL, where it is a parameter its function never assigns, is read from the argument each caller
-// on that path names, and from that caller's callers where it is such a parameter in turn. A
-// batch sent through such an interface is outside the rule: what a batch queues is often queued
-// by a function its sender is handed as a value, which the rule could judge only blind.
-//
-// The rule is held to what it must see, so it cannot pass by seeing nothing: the functions of
-// Reached are reached, each of ReadsThroughAPool makes a bare pool statement and each of
-// ReadsThroughAnInterface sends a statement through an interface, each statement of
-// SentOnThePool has a keyed path that hands it a pool and none of SentInATransaction has one,
-// each of ReadThroughCallers that is reached has its SQL read through its callers, a function
-// literal of each of GoroutineWork is reached, each function of CalledThroughAParameter has a
-// reached call in the function its entry names, and each call of HandedInAVariable hands its
-// callee the functions its entry names through a variable. An entry of a census whose function
-// is gone is reported, at its package's clause, and so is a route declaration whose method,
-// pattern, handler, test-hook mark, versions or INFRA-979 mark the route reader cannot read.
 package keyedwrite
 
 import (
@@ -68,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports, in each root pass whose closure holds package api, every bare write a keyed
-// route's handler reaches outside the transactions the commit mark hooks, and every census entry
-// the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "keyedwrite",
 	Doc:      "reports a bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, and a write or unreadable statement sent through an interface that may hold a pool on a path that hands it one, that a keyed route's handler reaches in the non-test files of the program outside the shared pool's transactions, which the commit step that marks the request's key committed never joins, and a stale entry of keyedwrite's censuses",
@@ -78,13 +21,8 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// SharedPool is the shared pool's type: its transactions take the commit step a keyed request's
-// context carries (store.WithBeforeCommit), and its bare statements do not.
 const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
-// PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
-// the shared pool, so outside the commit step: the shared pool's own bare statements, and every
-// pool or connection handed out beside it, whose transactions the step never joins either.
 var PoolStatementReceivers = []string{
 	SharedPool,
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
@@ -92,13 +30,10 @@ var PoolStatementReceivers = []string{
 	"github.com/jackc/pgx/v5.Conn",
 }
 
-// Function is a function of the module: the file, relative to packages/envoy, whose package
-// declares it, and its name there, "F" or "Recv.M".
 type Function struct {
 	File, Name string
 }
 
-// Exception is a function the rule treats apart, with the reason it may.
 type Exception struct {
 	Function
 	Reason string
@@ -106,8 +41,6 @@ type Exception struct {
 
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
-// Stops are the functions the rule does not follow, each with the reason what it runs is no write
-// of the request's.
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
@@ -122,20 +55,12 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
 }
 
-// Allowed are the bare writes a keyed route may make, each with the reason the request's key
-// needs no mark from it.
 var Allowed = []Exception{
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
 }
 
-// WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
-// create whose body, as the latest migration to define it leaves it, writes a row: a write
-// statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted, and api's
-// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
-// (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_issues_search",
@@ -211,10 +136,6 @@ var WritingSQLFunctions = []string{
 	"user_threads_message", "user_threads_record",
 }
 
-// Reached are functions behind the comment and send routes a keyed handler must reach: the
-// writes those routes make - the post, its attempt row and the delivery intent each commits
-// (dispatch://INFRA-7343), the Retries' intent among them. No keyed route reaches the mention
-// sender or the delivery sweep any more: the outbox's relay is what sends, so neither is here.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
 	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},
@@ -225,22 +146,14 @@ var Reached = []Function{
 	{"internal/dispatch/architecture/importer.go", "Importer.touch"},
 }
 
-// ReadsThroughAPool are reached functions that read through a bare pool statement, which the
-// rule must see.
 var ReadsThroughAPool = []Function{
 	{"internal/dispatch/api/comment_delivery.go", "server.retryCommentMention"},
 }
 
-// ReadsThroughAnInterface are reached functions that send a statement through an interface that
-// may hold a pool, which the rule must see.
 var ReadsThroughAnInterface = []Function{
 	{"internal/dispatch/api/messages.go", "server.loadMessage"},
 }
 
-// SentOnThePool are functions whose every statement sent through an interface a keyed path hands
-// the pool: the keyed delivery writes hand loadMessage the pool (acceptDeliveryAs,
-// retryMessageDelivery). SentInATransaction are functions whose every such statement every keyed
-// path hands a transaction: createIssueFrom's, and writeNearCopyCheckApart's.
 var (
 	SentOnThePool = []Function{
 		{"internal/dispatch/api/messages.go", "server.loadMessage"},
@@ -250,29 +163,19 @@ var (
 	}
 )
 
-// ReadThroughCallers are functions that take their statement's SQL as a parameter: where a keyed
-// handler reaches one, the rule must read its SQL through its callers.
 var ReadThroughCallers = []Function{
 	{"internal/dispatch/docs/persistence.go", "Service.documentRooms"},
 }
 
-// GoroutineWork are functions that start a keyed handler's work on a goroutine of their own: the
-// broadcast's resolution reads each session in an errgroup's Go callback, and a document room's
-// failure is handled in a go statement. A function literal of each must be reached.
 var GoroutineWork = []Function{
 	{"internal/dispatch/api/broadcasts.go", "server.resolveBroadcastSessions"},
 	{"internal/dispatch/docs/service.go", "Service.failRoomLocked"},
 }
 
-// ParameterCall is a function the rule must find a reached call of in Through, a reached
-// function that is handed it as a value and calls it through its parameter.
 type ParameterCall struct {
 	Function, Through Function
 }
 
-// CalledThroughAParameter are the functions a keyed path hands as values that the rule must
-// follow to their calls: writeMarksIn hands store.LockOwnersShared to lockMarkThreads, which hands
-// it on to lockInboxReadOwners, which calls it through its parameter on its transaction.
 var CalledThroughAParameter = []ParameterCall{
 	{
 		Function: Function{"internal/dispatch/store/ownerlock.go", "LockOwnersShared"},
@@ -280,15 +183,11 @@ var CalledThroughAParameter = []ParameterCall{
 	},
 }
 
-// VariableHand is a call of Callee in Caller that hands Callee each function of Handed through a
-// variable or field it stores them in.
 type VariableHand struct {
 	Caller, Callee Function
 	Handed         []Function
 }
 
-// HandedInAVariable are the calls the rule must take as handing their callee the functions a
-// variable holds: writeMarksIn hands lockMarkThreads the lock it chose in its variable owners.
 var HandedInAVariable = []VariableHand{
 	{
 		Caller: Function{"internal/dispatch/api/v2_me.go", "server.writeMarksIn"},
@@ -304,19 +203,11 @@ var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty"
 
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
 
-// The patterns write the space between two words as \s+, so this package's own source folds to
-// no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
-// the one space it holds.
 var (
-	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
-	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
 	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	writingCall    = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
 )
 
-// Writes reports whether statement, lower-cased with its whitespace collapsed, writes a row: a
-// write statement anywhere in it, or a call of a SQL function that writes one, which a select runs
-// as surely as an insert.
 func Writes(statement string) bool {
 	return WriteStatement.MatchString(statement) || writingCall.MatchString(statement)
 }

@@ -10,21 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// pendingCursor is the reconcile's cursor after a batch of its pass over the pending rows, as
-// AfterPendingBatch reports it.
 type pendingCursor struct {
 	at       pgtype.Timestamptz
 	kind, id string
 }
 
-// The reconcile reads the old shape's pending rows in embeddings_pending's order, by
-// next_attempt_at, two at a time here. Its first batch reads the row the test moves and the row
-// after it. Between that batch and the next, the release before's queue claims the moved row, as
-// its scanner does: next_attempt_at an hour later, ahead of the cursor and of every other row, and
-// attempt_count up. The pass reads the row again in its last batch. The queue then holds the row
-// once, with its text and hash as the old shape holds them at the end, and with the retry state
-// that one reconcile copied, at its first read: a second reconcile of a row whose hash the queue
-// row already holds leaves that row as it is.
 func TestTheReconcileHoldsARowMovedAheadOfItsCursorOnce(t *testing.T) {
 	f := openFixture(t, false)
 	f.api(t)
@@ -81,19 +71,6 @@ func TestTheReconcileHoldsARowMovedAheadOfItsCursorOnce(t *testing.T) {
 	}
 }
 
-// TestAWriteBehindTheReconcilesCursorReachesTheQueue makes two writes after marking began, while
-// the reconcile's pass over the pending rows stands among rows that wait for a retry. Three issues
-// wait for one, their next_attempt_at an hour ahead, and two rows of the old shape wait later, at
-// three hours: an issue's and a window of its primary document, pending and not queued. The pass
-// reads two rows at a time, so its first batch ends on a row whose next_attempt_at is in the
-// future. After that batch a title edit of the issue and a write of the window each set the row's
-// next_attempt_at to now(), behind the cursor, and the pass does not read either row. The issue's
-// issue_text mark carries the edit and the window's queue write, which the head's window write
-// (embedding_windows_enqueue) makes in its transaction, carries the window, so after the
-// activation and the worker's batch the queue holds both new texts. The control makes the same two
-// writes with the issue's issue_text mark trigger disabled and the window written through the
-// release before's embeddings_enqueue_window, which writes the old shape alone: neither pass reads
-// the two rows, so the queue then holds no row of either.
 func TestAWriteBehindTheReconcilesCursorReachesTheQueue(t *testing.T) {
 	for _, row := range []struct {
 		name    string

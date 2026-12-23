@@ -459,22 +459,10 @@ cmd_replay_prepare() {
   stop_one listener
   sql postgres "drop database if exists $db" >/dev/null
   sql postgres "create database $db template $REPLAY_SEED_DB" >/dev/null
-  # The seed of 2026-10-26 created its project under the stack's shared bearer, which names no
-  # person, and a build at or after migration 20261111210103_projects_default_assignee_not_null
-  # refuses its LINUX project ("no issue of these project(s), and no person who created them,
-  # names somebody who has signed in"), so it cannot migrate the copy. A newer seed creates its
-  # project as seedPerson (replay_seed.go), so the copy names seedPerson as the creator of a
-  # project whose project.created event names no person, and records seedPerson as somebody who
-  # has signed in, the two facts that migration's fill reads. A copy that already names one is
-  # left as it is.
   sql "$db" "insert into people (email) values ('person-seed') on conflict do nothing;
     update events set actor = actor || jsonb_build_object('owner', 'person-seed')
     where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
       and coalesce(actor->>'owner', '') = ''" >/dev/null
-  # That seed also predates this tool's move out of a schema of its own: it
-  # holds the id map and the anchors as loadtest.replay_ids and loadtest.replay_anchors, with the
-  # columns and keys of public.loadtest_replay_ids and public.loadtest_replay_anchors, the names
-  # loadgen reads (replay_seed.go). The copy takes the new names, and loses the emptied schema.
   local legacy_names
   legacy_names=$(
     cat <<'SQL'
@@ -516,9 +504,6 @@ SQL
   wait_block_index_backfill "$db" "$seed_sha" "$log" 3600
   local backfill_seconds=$((SECONDS - backfill_started))
   note "block-index backfill done after $backfill_seconds s"
-  # The comparison's seed starts with no embedding backlog. Prepare it while the
-  # old shape still stands so activation can reconcile any pending seed rows. The
-  # template is not measured, so its drain waits up to 3 hours, past a step's 1,800 s.
   if $comparison && [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
     replay_drain -db "$db" -bound 10800s
   fi
@@ -550,13 +535,6 @@ SQL
   prune_prepared
 }
 
-# wait_block_index_backfill DB SEED_SHA256 LOG BOUND_SECONDS: wait until Dispatch's block-index
-# backfill in DB owes nothing (document_block_versions with a null version and block_grammar_owed
-# both empty), at most BOUND_SECONDS, noting what it owes every 30 s; where either table does not
-# exist there is no wait. The count leaves out the unindexable documents of the seed whose dump is
-# SEED_SHA256 (replay_block_index_skip), and only those. Where the wait runs, it sets
-# BLOCK_INDEX_SKIP to that condition, which owed_work adds too, and BLOCK_INDEX_EXCLUDED to the
-# record of what it left out, {seed_dump_sha256, artifact_ids}; otherwise they are empty and null.
 wait_block_index_backfill() {
   local db=$1 seed=$2 log=$3 bound=$4 started=$SECONDS logged=$SECONDS pending deadline
   BLOCK_INDEX_SKIP=""
@@ -612,8 +590,6 @@ cmd_reset_replay() {
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres "create database dispatch template $db" >/dev/null
-  # A database cloned from a template has no per-database statistics. Populate the
-  # measured relations' n_live_tup before the start reading, without writing tuples.
   if jq -e '.comparison' "$rec" >/dev/null; then
     sql dispatch 'analyze public.embeddings'
     if has_table dispatch embedding_queue; then

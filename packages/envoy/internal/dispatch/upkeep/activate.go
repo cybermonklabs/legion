@@ -20,8 +20,6 @@ const lockUpkeepInputs = `lock table issues, artifacts, artifact_versions, embed
 
 func (r *runner) activate(ctx context.Context) error {
 	if err := r.write(ctx, func(tx pgx.Tx) error {
-		// A registration can disable marking as soon as this transaction releases
-		// the state row, but it cannot be overwritten by an activation's older read.
 		if err := lockState(ctx, tx); err != nil {
 			return err
 		}
@@ -55,16 +53,7 @@ func (r *runner) activate(ctx context.Context) error {
 	return r.fillCounts(ctx)
 }
 
-// awaitWriters waits for each client transaction of this database that was open when marking
-// began, and then until the database holds no prepared transaction. It logs how many open
-// transactions it waits for as it starts, and how long it waited once it is done.
 func (r *runner) awaitWriters(ctx context.Context) error {
-	// The cluster's snapshot xmin includes transactions in other databases and
-	// can miss a local writer that took a repeatable-read snapshot without an xid.
-	// Capture virtual transactions after enabling marking; a backend's next
-	// transaction has a different virtual xid and does not extend this wait.
-	// Only a client backend writes a source row (store.ClientBackend): an autovacuum
-	// worker, which holds its virtual xid through the whole run of a table, is not waited for.
 	var writers []string
 	if err := r.Leases.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
 		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
@@ -79,8 +68,6 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		// Check prepared transactions after the live locks: PREPARE lists the
-		// transaction before it releases the virtual lock.
 		var done, marking bool
 		err := r.Leases.QueryRow(ctx, `select case
 			when exists (select from pg_locks where locktype = 'virtualxid' and granted
@@ -124,14 +111,11 @@ func (r *runner) requireActivation(ctx context.Context, tx pgx.Tx, lock bool) er
 
 type item struct{ kind, id string }
 
-// pendingKey is a row's key in embeddings_pending, the cursor of the reconcile's first pass.
 type pendingKey struct {
 	at pgtype.Timestamptz
 	item
 }
 
-// windowKindAlternation is refs.WindowKinds, a literal SQL list of quoted kinds, as a regex
-// alternation, for statements whose index condition must not take `kind = ANY (...)`.
 var windowKindAlternation = func() string {
 	kinds := strings.Split(strings.Trim(refs.WindowKinds, "()"), ",")
 	for i, kind := range kinds {
@@ -140,18 +124,12 @@ var windowKindAlternation = func() string {
 	return strings.Join(kinds, "|")
 }()
 
-// reconcilePending reads the next batch of the old shape's pending issues and windows after the
-// cursor ($1, $2, $3), through embeddings_pending in that index's key order. The kind test is a
-// filter: Postgres does not start a scan at a row comparison that it holds beside
-// `kind = ANY (...)` in the index condition, which `kind in (...)` would join.
 var reconcilePending = `select next_attempt_at, kind, id from embeddings
 	where (next_attempt_at, kind, id) > ($1, $2, $3)
 	  and kind ~ '^(issue|` + windowKindAlternation + `)$'
 	  and embedded_hash is distinct from content_hash and not dead
 	order by next_attempt_at, kind, id limit $4`
 
-// reconcileItems reads the next batch after the cursor ($1, $2) of the old shape's dead windows,
-// its dead issues and the queue's rows, in (kind, id) order.
 var reconcileItems = `with dead_windows as (
 	select kind, id from embeddings
 	where (kind, id) > ($1, $2)
@@ -169,16 +147,6 @@ select kind, id from (
 	select * from dead_windows union select * from dead_issues union select * from queued
 ) candidates order by kind, id limit $3`
 
-// reconcile reconciles the queue with the old shape in two passes of batches, each batch a
-// transaction of its own (reconcileBatch). The first pass reads the old shape's pending rows
-// through embeddings_pending in that index's key order, (next_attempt_at, kind, id): Postgres
-// cannot estimate `embedded_hash is distinct from content_hash`, so it plans a read of those
-// rows in (kind, id) order as a walk of embeddings_pkey with a heap fetch for every row, which
-// reads to the table's end where few rows are pending. The second pass reads the dead windows,
-// the dead issues and the queue rows in (kind, id) order. A row whose next_attempt_at moves
-// ahead of the first pass's cursor is read again, to the same result. A row whose
-// next_attempt_at moves behind it took a write after marking began, whose mark or queue write
-// carries it.
 func (r *runner) reconcile(ctx context.Context) error {
 	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
 	for {
@@ -195,9 +163,6 @@ func (r *runner) reconcile(ctx context.Context) error {
 			if err != nil || len(items) == 0 {
 				return nil, err
 			}
-			// Hand the batch on in (kind, id) order, the order the second pass reads in: the
-			// owner locks, the slots and the rows of embeddings each take an order of their
-			// own, but the queue's delete takes its rows in the order of the items.
 			slices.SortFunc(items, func(a, b item) int {
 				return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
 			})
@@ -236,24 +201,16 @@ func (r *runner) reconcile(ctx context.Context) error {
 	}
 }
 
-// reconcileLimit is the number of items each reconcile batch reads: batchSize, unless a test set
-// another.
 func (r *runner) reconcileLimit() int {
 	return cmp.Or(r.reconcileBatchSize, batchSize)
 }
 
-// reconcileBatch reconciles one batch of items with the old shape. read reads the batch once
-// the kept triggers are known to stand; the batch then takes the items' owner locks, their slots
-// and their rows of embeddings, and writes their queue rows. It answers whether read found any
-// item.
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
 	var found bool
 	err := r.write(ctx, func(tx pgx.Tx) error {
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
-		// The contract drops its first trigger on issues. Hold that relation from
-		// the probe to commit so the legacy tables/columns cannot disappear meanwhile.
 		if _, err := tx.Exec(ctx, `lock table issues in access share mode`); err != nil {
 			return err
 		}
@@ -280,8 +237,6 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err := LockSlots(ctx, tx, slots...); err != nil {
 			return err
 		}
-		// Read the vector rows after the slots, before writing queue rows. Do not
-		// read the text or the vectors over the connection.
 		if _, err := tx.Exec(ctx, `select e.kind, e.id from embeddings e
 			join unnest($1::text[], $2::text[]) as k(kind, id) using (kind, id)
 			order by e.kind, e.id for share of e`, kinds, ids); err != nil {
@@ -381,10 +336,6 @@ func reconcileOwners(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]sto
 	})
 }
 
-// ageFillBatch reads the age fill's next batch of windows after the cursor ($1, $2), in
-// embeddings_pkey's order. The kind test is a filter: Postgres does not start a scan at a row
-// comparison that it holds beside `kind = ANY (...)` in the index condition, so with
-// `kind in (...)` each batch would read every key before its cursor.
 var ageFillBatch = `select kind, id from embeddings
 	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
 	order by kind, id limit $3`
@@ -433,7 +384,6 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 	return done, err
 }
 
-// RefreshWindowAges repairs the age rows of the supplied (kind, id) pairs under their slot locks.
 const RefreshWindowAges = `with keys as materialized (
 	select k.kind, k.id from unnest($1::text[], $2::text[]) k(kind, id)
 ), kept as materialized (
@@ -484,10 +434,6 @@ func (r *runner) fillCounts(ctx context.Context) error {
 			return err
 		}
 	}
-	// The state holder fences this repeatable-read fill. Locking duty_holds at
-	// this snapshot would either block renewal throughout the fill or fail when
-	// renewal replaced the row. Every new holder must stamp state in step 1,
-	// which conflicts with this update, and underHold cancels ctx on hold loss.
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()
 		where id and holder = $1 and marking and ages_filled_at is not null`, r.holder)
 	if err != nil {
@@ -515,10 +461,6 @@ const initialCounts = `with windows as (
 insert into search_upkeep_counts (kind, model, matched, dead, items)
 select kind, model, matched, dead, items from counts order by kind, model, matched, dead`
 
-// sourceCounts totals the searchable items, as (kind, model, matched, dead, items), from a CTE
-// windows of the window kinds' rows (kind, model, matched, dead, has_text) and the other upkeep
-// inputs. The activation's fill (initialCounts) and the recount's measurement (sourceDrift) count
-// from it.
 const sourceCounts = `
 	select kind, case when matched then coalesce(model, '') else '' end as model, matched, dead, count(*) as items
 	from windows where has_text group by 1, 2, 3, 4
@@ -528,16 +470,6 @@ const sourceCounts = `
 	union all select 'handoff', '', false, false, count(*) from handoffs
 	union all select 'component', '', false, false, count(*) from components`
 
-// sourceDrift reads, at its one snapshot, where the base stands apart from the source. A row whose
-// first column is false is a class whose source total (sourceCounts) differs from its base count,
-// as (kind, model, matched, dead, the source total less the base count). A row whose first column
-// is true is a window, as (kind, id), whose vector holds its current text and whose stored age is
-// not the one its vector and queue row name, or whose text is still queued.
-//
-// The worker writes source classes of marked issues minus their state classes. The recount's
-// repairs (RepairIssueClasses) write that same difference for unmarked issues. Subtracting both
-// from the source's issue total leaves exactly the state classes to compare with the base;
-// comparing those directly avoids counting each unmarked repair twice.
 const sourceDrift = `
 	with windows as materialized (
 		select coalesce(e.kind, q.kind) as kind, coalesce(e.id, q.id) as id,
@@ -565,13 +497,8 @@ const sourceDrift = `
 	from expected_ages w full join search_upkeep_window_ages a using (kind, id)
 	where w.queued or (w.model, w.pending_since) is distinct from (a.model, a.written_at)`
 
-// WindowKey is a window's key in embeddings, embedding_queue and search_upkeep_window_ages.
 type WindowKey struct{ Kind, ID string }
 
-// MeasureDrift reads in tx where the base stands apart from the source, in one statement
-// (sourceDrift): it adds to deltas, for each class whose source total differs from its base count,
-// the source total less the base count, and answers each window whose stored age
-// RefreshWindowAges would change, or whose text is still queued though its vector holds it.
 func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]WindowKey, error) {
 	rows, err := tx.Query(ctx, sourceDrift)
 	if err != nil {

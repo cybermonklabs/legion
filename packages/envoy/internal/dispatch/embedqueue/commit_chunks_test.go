@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// commitEmbeddings stores a batch commitChunkRows rows per transaction, so no transaction holds
-// more rows' locks than that while each row's meaning-vector copy enters its project's graph, and
-// none holds a lock past its own chunk. A row-level trigger records the transaction of each vector
-// stored: a batch of two chunks and one row commits in three transactions, of a chunk, a chunk and
-// one row, and every row is stored.
 func TestCommitEmbeddingsStoresAtMostAChunkPerTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -13,25 +13,12 @@ import (
 	"testing"
 )
 
-// versionTextColumns are the columns of artifact_versions that hold a version's text and its
 // vector.
 var versionTextColumns = map[string]bool{"markdown": true, "search": true}
 
-// versionFormsTable is the table of each version's form (migration
-// 20261222010748_artifact_versions_text_form): its delta, the byte length and SHA-256 of its text,
 // and its schema version. Every column of it describes a version's text.
 const versionFormsTable = "artifact_version_forms"
 
-// The SQL objects that read version text. TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned
-// reads every function of schema public, and every trigger on artifact_versions and on
-// artifact_version_forms. A function reads version text where its body names a version-text
-// column as a word and also names artifact_versions, or is a trigger function attached to either
-// table, or names artifact_version_forms at all, every column of which describes a version's text.
-// Each such function is an accessor function or a pinned reader; each accessor function and each
-// pinned reader, read or not by that rule, has the body of its pin; and each trigger is pinned. So
-// a new read added to any of them, or a new object that reads, fails the test.
-
-// versionTextAccessorFunctions are the accessor's SQL functions, each by the md5 of its prosrc.
 var versionTextAccessorFunctions = map[string]string{
 	"artifact_version_text":           "0b965a52b67fd892934e17c30fd464c1",
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
@@ -40,8 +27,6 @@ var versionTextAccessorFunctions = map[string]string{
 	"artifact_versions_issues_search": "e0a724bd713da695e88fbc5ef1820b8b",
 }
 
-// versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
-// by the md5 of its prosrc, with the reason it stays.
 var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	"issue_embedding_spec": {
 		md5:    "5621ca9febdbb132063030088a349ff0",
@@ -68,15 +53,6 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	},
 }
 
-// versionTextPinnedTriggers are the triggers on artifact_versions and on artifact_version_forms,
-// each by its exact pg_get_triggerdef: a row trigger on an insert of a whole row or on an update of
-// markdown, a statement trigger that counts the table's rows, a trigger whose function is a pinned
-// reader (search upkeep's, which keep a mark's text before its version row changes or goes), or a
-// row trigger whose function reads no version text (artifact_versions_question_revisions moves the
-// question-map revisions of the row's document and of its (artifact_id, number) slot, and its WHEN
-// compares old.markdown with new.markdown alone, so a delta row's write moves them as a whole row's
-// does; task_progress_owe_versions reads the newest version's number alone). No trigger is on
-// artifact_version_forms.
 var versionTextPinnedTriggers = map[string]string{
 	"artifact_versions_block_index_owed":              `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
 	"artifact_versions_document_search":               `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
@@ -107,8 +83,6 @@ var (
 	versionFormsTableWord   = regexp.MustCompile(`(?i)\b` + versionFormsTable + `\b`)
 )
 
-// versionTextTables is the SQL list of the two tables a trigger that reads version text is on:
-// artifact_version_forms through to_regclass, which is null on a database that has no such table.
 const versionTextTables = `('public.artifact_versions'::regclass, to_regclass('public.` + versionFormsTable + `'))`
 
 func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testing.T) {
@@ -197,14 +171,8 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	}
 }
 
-// versionTextReadFunctions are the functions the version-form migrations create or replace that a
-// read statement calls; the trigger functions they replace are left out.
 var versionTextReadFunctions = []string{"artifact_version_search", "artifact_version_text", "artifact_version_text_sha256"}
 
-// TestTheVersionTextFunctionsAreParallelSafe: each function a read statement calls to read a
-// version is declared parallel safe (pg_proc.proparallel 's'). A statement that calls a function
-// that is not parallel safe gets no parallel plan, and every statement that composes
-// versions.TextOf, the search statement among them, calls artifact_version_text.
 func TestTheVersionTextFunctionsAreParallelSafe(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

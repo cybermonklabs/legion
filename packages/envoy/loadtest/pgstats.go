@@ -69,19 +69,16 @@ type pgLockWaitGroup struct {
 }
 
 type pgStatementsOut struct {
-	Database         string            `json:"database"`
-	ServerVersion    string            `json:"server_version"`
-	Extension        string            `json:"extension"`
-	ExtensionVersion string            `json:"extension_version"`
-	StartedAt        time.Time         `json:"started_at"`
-	EndedAt          time.Time         `json:"ended_at"`
-	WindowS          float64           `json:"window_s"`
-	Reset            pgStatementsReset `json:"reset"`
-	Columns          []string          `json:"columns"`
-	Statements       []pgStatementRow  `json:"statements"`
-	// Kept holds, under each -keep name, every statement of the window whose text holds that
-	// -keep's text, the one of most total time first, whether or not it is among Statements: a
-	// statement a report reads by its text however far down the slowest it ranks.
+	Database           string                      `json:"database"`
+	ServerVersion      string                      `json:"server_version"`
+	Extension          string                      `json:"extension"`
+	ExtensionVersion   string                      `json:"extension_version"`
+	StartedAt          time.Time                   `json:"started_at"`
+	EndedAt            time.Time                   `json:"ended_at"`
+	WindowS            float64                     `json:"window_s"`
+	Reset              pgStatementsReset           `json:"reset"`
+	Columns            []string                    `json:"columns"`
+	Statements         []pgStatementRow            `json:"statements"`
 	Kept               map[string][]pgStatementRow `json:"kept"`
 	LockSamples        int                         `json:"lock_samples"`
 	LockSampleFailures int                         `json:"lock_sample_failures"`
@@ -234,7 +231,6 @@ func (d *pgxStatsDB) keptStatements(ctx context.Context, cols pgStatementColumns
 	return d.statements(ctx, cols, pgKeptStatementsQuery(cols), text)
 }
 
-// statements runs one read of pg_stat_statements that selects cols' columns (pgStatementsRead).
 func (d *pgxStatsDB) statements(ctx context.Context, cols pgStatementColumns, query string, arg any) ([]pgStatementRow, error) {
 	rows, err := d.conn.Query(ctx, query, arg)
 	if err != nil {
@@ -320,16 +316,10 @@ func pgStatementsQuery(c pgStatementColumns) string {
 	return pgStatementsRead(c, "") + "\nlimit $1"
 }
 
-// pgKeptStatementsQuery reads every statement of the current database whose text holds $1, the
-// one that took the most time first. The text is matched as the file keeps it, each run of white
-// space one space, so a -keep need not repeat a statement's line breaks and indentation, and over
-// the whole of it, not the part the file keeps.
 func pgKeptStatementsQuery(c pgStatementColumns) string {
 	return pgStatementsRead(c, "strpos(regexp_replace(query, '\\s+', ' ', 'g'), $1) > 0")
 }
 
-// pgStatementsRead reads c's columns of the current database's statements that hold to where
-// (every one when it is empty), the one that took the most time first.
 func pgStatementsRead(c pgStatementColumns, where string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "select left(regexp_replace(query, '\\s+', ' ', 'g'), %d), calls, %s, ", pgStatementTextMax, c.Total)
@@ -501,9 +491,6 @@ type pgStatementsOptions struct {
 	lg                  *log.Logger
 }
 
-// stepFiles is what the watcher does with the step's files after a read of pg_locks: it creates
-// the ready file after the first read, and says to end the window once the stop file exists. A
-// file it cannot create or read ends the window too, with that error.
 func (o pgStatementsOptions) stepFiles(first bool) (stop bool, err error) {
 	if first && o.readyFile != "" {
 		if err := os.WriteFile(o.readyFile, nil, 0o600); err != nil {
@@ -523,19 +510,13 @@ func (o pgStatementsOptions) stepFiles(first bool) (stop bool, err error) {
 	return true, err
 }
 
-// pgStatementsKeep is one -keep: every statement whose text holds text, kept under name.
 type pgStatementsKeep struct{ name, text string }
 
-// pgStatementsKeeps is the repeated -keep flag, each <name>=<text> as given. Set refuses nothing,
-// since a refusal there would end the process (flag.ExitOnError); pgStatementsKeepsFrom judges
-// them, and the command returns its refusal as a usage error.
 type pgStatementsKeeps []string
 
 func (k *pgStatementsKeeps) String() string     { return strings.Join(*k, " ") }
 func (k *pgStatementsKeeps) Set(v string) error { *k = append(*k, v); return nil }
 
-// pgStatementsKeepsFrom reads each <name>=<text>. The name is the key of kept, so it is given
-// once; the text is everything after the first "=", which a name holds none of.
 func pgStatementsKeepsFrom(values []string) ([]pgStatementsKeep, error) {
 	keeps := make([]pgStatementsKeep, 0, len(values))
 	for _, v := range values {
@@ -553,10 +534,6 @@ func pgStatementsKeepsFrom(values []string) ([]pgStatementsKeep, error) {
 	return keeps, nil
 }
 
-// pgStatementsRefusal is the watcher's refusal at its start, before its reset: a database with no
-// pg_stat_statements, or a view this read cannot be built from. loadgen exits 3 for it alone
-// (exitStatus), so run-step.sh tells a stack whose Postgres has no statement statistics from a
-// watcher that failed, and records it in the step's pg-statements-refused.json.
 type pgStatementsRefusal struct{ error }
 
 func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOptions) (pgStatementsOut, error) {
@@ -700,9 +677,6 @@ func runPGStatements(args []string) error {
 		fmt.Fprintln(fs.Output(), pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.")
 		fs.PrintDefaults()
 	}
-	// parseArgs returns only the refusal of a password on the command line (pgPasswordError), which
-	// exits 1 as every command's refusal of a secret does; the flag package exits 2 itself for a
-	// flag it refuses.
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

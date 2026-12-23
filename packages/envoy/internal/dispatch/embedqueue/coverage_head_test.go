@@ -100,9 +100,6 @@ func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
 	mustExec(t, q, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
 }
 
-// Compare source and report at one snapshot, so age differences do not depend on the clock
-// ticking between statements. A stopped worker leaves a text mark with a newer age than the
-// source's queue row. The dedicated wait tests below compare that time to the write's time.
 func requireHeadAnswer(t *testing.T, db *store.Store, stage string, issueAge bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -204,7 +201,6 @@ func TestTheOldestLackingSkipsAnItemAMarkNames(t *testing.T) {
 			mustExec(t, db.Pool, `update issues set created_at = '2025-01-01' where key in ('WAIT-1','WAIT-2')`)
 			mustExec(t, db.Pool, `update search_upkeep_marks set written_at = case key when 'WAIT-1' then '2025-01-01'::timestamptz else '2025-02-01' end
 				where source = any($1) and key in ('WAIT-1','WAIT-2')`, upkeep.OwnSources)
-			// Put both ages in the state-row indexes before editing one.
 			stop := headCoverageWorker(t, db, nil)()
 			waitForHeadCoverage(t, db)
 			stop()
@@ -236,13 +232,11 @@ func TestStartingTheWorkerKeepsAnItemsWait(t *testing.T) {
 	waitForHeadCoverage(t, db)
 	stop()
 	mustExec(t, db.Pool, `update issues set title = 'A new text with the worker stopped' where key = 'WAIT-1'`)
-	// Move the known write time back a minute rather than sleeping a minute.
 	var at time.Time
 	if err := db.Pool.QueryRow(t.Context(), `update search_upkeep_marks set written_at = written_at - interval '1 minute'
 		where source = any($1) and source = 'issue_text' and key = 'WAIT-1' returning written_at`, upkeep.OwnSources).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	// This newer mark must not restart the wait: the second version renders the same text.
 	addVersion(t, db.Pool, spec, 2, body)
 	issue := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue }
 	requireHeadAge(t, db, at, configuredIdentity, issue)
@@ -281,8 +275,6 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	}
 }
 
-// A stalled caller sends neither another statement nor its deferred rollback. The server must
-// end its transactions even if it stops at creation, before any subsequent client statement.
 func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []struct {
@@ -345,7 +337,6 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 				deps.measuring = stall
 			} else {
 				tracer := &recountBeginStall{at: stage.begin, stall: stall}
-				// A login's default must not hide a missing bound in the code under test.
 				deps.Store = &store.Store{Pool: storetest.Traced(t, db.Pool, tracer, map[string]string{
 					"idle_in_transaction_session_timeout": "0",
 					"transaction_timeout":                 "0",
@@ -371,9 +362,6 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 
 type recountBeginKey struct{}
 
-// The recount sends its guard and measurement statements in order on one goroutine. The tracer
-// arms when BEGIN ends and stalls before pgx sends the next message; the caller has registered its
-// rollback by then, so a failed assertion can still release the acquired pool connection.
 type recountBeginStall struct {
 	at, began int
 	pending   *pgx.Conn
@@ -425,7 +413,6 @@ func TestTheAgeFillMatchesTheWindows(t *testing.T) {
 			if dropped {
 				seed(db.Pool)
 			} else {
-				// Rows created before these triggers existed have no age entries.
 				withTableTriggersOff(t, db, "embeddings", seed)
 			}
 			mustExec(t, db.Pool, `select embedding_windows_enqueue('document_block','corpus','[{"suffix":"0001","text":"new text","covers":["b1"]}]');

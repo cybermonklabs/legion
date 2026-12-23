@@ -78,7 +78,6 @@ func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("an older process still live keeps the gate off", func(t *testing.T) {
 		f := openFixture(t, false)
 		registerOlder(t, f)
-		// Even if an earlier migration/repair left an activation time, Live wins.
 		exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 		gate(t, f, false, true)
 	})
@@ -95,8 +94,6 @@ func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("last older process gone long enough to run all three steps", func(t *testing.T) {
 		f := openFixture(t, false)
 		f.api(t)
-		// A marked title is waiting when the older process takes over. It edits it
-		// again without a mark. Replay must record the first edit and repair to the last.
 		issue := f.create(t, "Visible to the head", "")
 		before := queuedWrite(t, f, issue.Key)
 		older := registerOlder(t, f)
@@ -260,12 +257,6 @@ func TestSearchUpkeepGate(t *testing.T) {
 	})
 }
 
-// The activation waits for each client transaction open when marking began, and for no backend of
-// another type. Two transactions are open as it starts, and the activity its wait set reads
-// (TestWorker.ReadActivityFrom) shows their two backends alone, the second relabelled an
-// autovacuum worker, a backend that holds its virtual xid through the whole run of a table and
-// writes no source row. The activation logs that it waits for one transaction, finishes once the
-// client commits while the other transaction stays open, and logs that it waited for one.
 func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	f := openFixture(t, false)
 	w, _ := f.worker(t)
@@ -316,24 +307,9 @@ func addMarks(t *testing.T, f *fixture, n int) {
 	exec(t, f.Pool, `insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, $1)`, n)
 }
 
-// releaseBeforeAdmit is the release before's admission statement, which writes no row of
-// server_process_search_upkeep.
-//
 //go:embed testdata/release_before_admit.sql
 var releaseBeforeAdmit string
 
-// The trigger server_processes_search_upkeep_off reads the registering process's row of
-// server_process_search_upkeep once the statement that inserted its server_processes row has run,
-// so it tells this build's admission, which writes both rows in one statement, from the release
-// before's, which writes no such row. Each case starts from marking on and an activation time:
-//   - (a) processes.Register of this build leaves both as they were;
-//   - (b) the release before's admission (releaseBeforeAdmit) turns marking off and clears the
-//     activation, read in its own transaction;
-//   - (c) a heartbeat of that process, and the renewal of its lapsed row by the same admission,
-//     are updates, which fire no insert trigger, so they leave both as they were;
-//   - (d), the control: this build's two rows written in two statements, the process row first,
-//     turn marking off, since the trigger fires at the end of the first statement and finds no
-//     row there, so a change that moves the row out of admission's statement fails (a).
 func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 	f := openFixture(t, false)
 	activated := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -380,7 +356,6 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 	must(t, tx.Commit(t.Context()))
 
 	activate()
-	// The release before's heartbeat of a live row (Registration.renew).
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, earlier)
 	requireOn("(c) a heartbeat of the release before's process", f.Pool)
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() - interval '1 hour' where instance = $1`, earlier)
@@ -473,8 +448,6 @@ func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
 	requireNoMarkLeft(t, f)
 	check()
 
-	// The seed requires an empty corpus. Reuse the same keyword sentinel in
-	// an empty migrated database and run the actual command's delete path.
 	seed := openFixture(t, false)
 	exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
 	bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
@@ -488,9 +461,6 @@ func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
 	}
 }
 
-// Run's release of its hold as it stops is bounded by two seconds unless Config.ReleaseTimeout
-// names a shorter bound: the zero value every deployment leaves keeps the two seconds, a longer
-// value is cut to them, and a shorter one is taken, so the setting can only shorten the release.
 func TestTheWorkersReleaseBoundIsTwoSecondsUnlessShorter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

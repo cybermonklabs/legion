@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-// writeHeld fences a result before any change. The share lock keeps a takeover from passing an
-// accepted write. The final gate check serializes its commit against registration by the release before.
 func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -43,8 +41,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	return tx.Commit(ctx)
 }
 
-// lockItems takes the source locks before either item's row. Take relation locks first so a
-// truncate (which holds the relations before touching slots) cannot deadlock with a store.
 func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) error {
 	if _, err := tx.Exec(ctx, `lock table issues, artifacts, artifact_versions in access share mode;
 		lock table embeddings, embedding_queue in row exclusive mode`); err != nil {
@@ -82,8 +78,6 @@ const lockQueueRows = `select from embedding_queue q
 	join unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash) using (kind, id, content_hash)
 	order by q.kind, q.id for update of q`
 
-// lockStore takes the locks a store takes, in its order, for rows: the source locks (lockItems),
-// then their vector rows, then their queue rows. It answers rows' keys (itemKeys).
 func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kinds, ids, hashes []string, err error) {
 	if err = lockItems(ctx, tx, rows); err != nil {
 		return nil, nil, nil, err
@@ -102,8 +96,6 @@ var currentQueueHash = `q.content_hash = v.content_hash and case when q.kind = '
 	q.content_hash = (select ` + issueTextHash + ` from issues i where i.key = q.id)
 	else true end`
 
-// storeQueuedVector writes one row version per result. The subsequent queue delete must be a
-// separate statement: the two transition triggers read each other's tables in write order.
 var storeQueuedVector = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash,
 	covers, project_key, model, embedding, embedded_at, pending_since)
 	select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash,
@@ -154,30 +146,15 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 	return stored, nil
 }
 
-// vectorHoldsQueuedText tests that the vector row e already holds a vector of the queued text q
-// for the embedder whose identity the parameter identity names, as a store of that text would
-// leave it: what scanPending reads a row as stored by, false where its left join finds q no
-// vector row and coalesced to false where the test is null, and what settleStoredQueueRows
-// deletes a queue row by.
 func vectorHoldsQueuedText(identity string) string {
 	return `e.embedding is not null and e.embedded_hash = q.content_hash and e.model = ` + identity
 }
 
-// settleStoredQueueRows deletes each queue row of a take that still holds the hash the take read
-// (for an issue, still its current text), is not dead, and whose vector row holds a vector of it
-// for this embedder (vectorHoldsQueuedText). It writes no row of embeddings.
 var settleStoredQueueRows = `delete from embedding_queue q
 	using unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash), embeddings e
 	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead
 	  and e.kind = q.kind and e.id = q.id and ` + vectorHoldsQueuedText("$4")
 
-// settleStored takes out of rows each row scanPending read as stored, one whose vector row
-// already holds a vector of its queued text for this embedder, and settles it with no model call
-// and no store: settleStoredQueueRows deletes its queue row under the hold (writeHeld), after the
-// locks a store takes and in the store's order (lockStore), so a queue row whose text changed
-// since the read, or whose vector changed, stays for the next read. The release before's scanner
-// leaves such a row when its store lands after the activation copied its claim into the queue. It
-// answers the other rows and how many queue rows it settled.
 func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, int, error) {
 	if !slices.ContainsFunc(rows, func(row pendingRow) bool { return row.stored }) {
 		return rows, 0, nil
@@ -223,8 +200,6 @@ var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
 	where (e.kind,e.id,e.content_hash) = (q.kind,q.id,q.content_hash)
 	  and ` + currentQueueHash + ` and not q.dead and q.confirmed_failures + 1 >= $5`
 
-// retryRows leaves the vector untouched. Only a confirmed failure advances that separate
-// counter. In the expand release, reaching the dead threshold also tells the old scanner.
 func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
 	if ctx.Err() != nil {
 		return true

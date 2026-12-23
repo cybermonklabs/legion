@@ -23,16 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEagerBuilt, which makes both upgraded-from-main templates, and the shared prefix
-// they copy, before the tests.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.MainEagerBuilt(m, upgradedFromMain8684184eTemplate, upgradedFromMain8e961bebTemplate))
 }
 
-// fingerprints is the fingerprint list a process holding setting (DISPATCH_SIGNING_KEY's form)
-// registers with.
 func fingerprints(t *testing.T, setting string) []string {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys(setting)
@@ -42,7 +37,6 @@ func fingerprints(t *testing.T, setting string) []string {
 	return keys.Fingerprints()
 }
 
-// setInterval sets one of the package's intervals for the test and puts it back after.
 func setInterval(t *testing.T, interval *time.Duration, value time.Duration) {
 	t.Helper()
 	previous := *interval
@@ -50,17 +44,12 @@ func setInterval(t *testing.T, interval *time.Duration, value time.Duration) {
 	t.Cleanup(func() { *interval = previous })
 }
 
-// instanceHolding is what a process holding setting registers, its registry's timers on clk, or on
-// the real clock where clk is nil.
 func instanceHolding(t *testing.T, commit, setting string, clk clock.Clock) Instance {
 	t.Helper()
 	return Instance{Commit: commit, DashboardBuild: "build-" + commit, SigningKeys: fingerprints(t, setting), Clock: clk}
 }
 
-// registerInstance registers instance and deregisters it when the test ends, unless the test has.
-// Of t it calls Cleanup alone, so it may run off the test goroutine (startRegister).
 func registerInstance(t *testing.T, database *store.Store, instance Instance) (*Registration, error) {
-	// Registration needs the build's assets published (tryRegister), so publish the row it reads.
 	if instance.DashboardBuild != "" {
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, '', $2)
@@ -75,15 +64,11 @@ func registerInstance(t *testing.T, database *store.Store, instance Instance) (*
 	return registration, err
 }
 
-// registered is what one Register returned.
 type registered struct {
 	registration *Registration
 	err          error
 }
 
-// startRegister runs Register for a process holding setting on a goroutine of its own, its
-// registry's timers on fake, and sends what Register returned on results. A process it admits is
-// deregistered when the test ends.
 func startRegister(t *testing.T, database *store.Store, fake *clocktest.Fake, commit, setting string, results chan<- registered) {
 	t.Helper()
 	instance := instanceHolding(t, commit, setting, fake)
@@ -93,14 +78,6 @@ func startRegister(t *testing.T, database *store.Store, fake *clocktest.Fake, co
 	}()
 }
 
-// awaitTry waits until the Register that sends on results has either returned, which it reports
-// with what Register returned, or armed the timer of its next try on fake. beside is how many
-// timers on fake are not that Register's: the heartbeats of registrations already admitted on it,
-// each of which keeps one tick armed. Register arms a timer of its own only between a refused try
-// and the next, so more than beside armed while it has not returned is its next try waiting on
-// fake. Register starts the heartbeat of a process it admits before it returns, and that tick can
-// be read as a next try just before what Register returned is sent; the move the caller then makes
-// fires that tick alone, and the next read finds what Register returned.
 func awaitTry(t *testing.T, fake *clocktest.Fake, beside int, results <-chan registered) (registered, bool) {
 	t.Helper()
 	var got registered
@@ -119,11 +96,6 @@ func awaitTry(t *testing.T, fake *clocktest.Fake, beside int, results <-chan reg
 	return got, returned
 }
 
-// driveRegister moves fake one HeartbeatInterval at a time, each move once the Register that sends
-// on results has armed its next try there (awaitTry, whose beside this is), until that Register
-// returns, and returns what it returned. The fake moves only here, and Register's wait runs on it
-// alone, so a refusing peer that is live by the database's now() stays live through the wait
-// however far the fake moves, and the wait ends at its give-up without the test waiting for it.
 func driveRegister(t *testing.T, fake *clocktest.Fake, beside int, results <-chan registered) registered {
 	t.Helper()
 	for {
@@ -134,15 +106,11 @@ func driveRegister(t *testing.T, fake *clocktest.Fake, beside int, results <-cha
 	}
 }
 
-// mustRegister registers a process holding setting, which must be accepted, with its registry's
-// timers on the real clock, and deregisters it when the test ends.
 func mustRegister(t *testing.T, database *store.Store, commit, setting string) *Registration {
 	t.Helper()
 	return mustRegisterHolding(t, database, commit, setting, nil)
 }
 
-// mustRegisterHolding is mustRegister with the registry's timers on clk, or on the real clock where
-// clk is nil (instanceHolding).
 func mustRegisterHolding(t *testing.T, database *store.Store, commit, setting string, clk clock.Clock) *Registration {
 	t.Helper()
 	registration, err := registerInstance(t, database, instanceHolding(t, commit, setting, clk))
@@ -152,8 +120,6 @@ func mustRegisterHolding(t *testing.T, database *store.Store, commit, setting st
 	return registration
 }
 
-// ageHeartbeat sets the row's heartbeat to age before the database's now(), the clock the
-// registry measures by.
 func ageHeartbeat(t *testing.T, database *store.Store, id string, age time.Duration) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(),
@@ -163,8 +129,6 @@ func ageHeartbeat(t *testing.T, database *store.Store, id string, age time.Durat
 	}
 }
 
-// heartbeatADayAhead dates the row's heartbeat a day after the database's now(), so the row is
-// live by that clock (selectLive) for the whole test, until a heartbeat stamps it at now() again.
 func heartbeatADayAhead(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(),
@@ -174,7 +138,6 @@ func heartbeatADayAhead(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// liveIDs is the instance id of every live process.
 func liveIDs(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	live, err := Live(context.Background(), database.Pool)
@@ -188,7 +151,6 @@ func liveIDs(t *testing.T, database *store.Store) []string {
 	return ids
 }
 
-// rowExists reports whether the registry holds a row for id, live or not.
 func rowExists(t *testing.T, database *store.Store, id string) bool {
 	t.Helper()
 	var exists bool
@@ -199,7 +161,6 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
-// searchUpkeepRowExists reports whether server_process_search_upkeep holds a row for id.
 func searchUpkeepRowExists(t *testing.T, database *store.Store, id string) bool {
 	t.Helper()
 	var exists bool
@@ -210,8 +171,6 @@ func searchUpkeepRowExists(t *testing.T, database *store.Store, id string) bool 
 	return exists
 }
 
-// versionFormsRow reads id's row in server_process_version_forms: the version_forms it holds, and
-// whether the process has a row there at all.
 func versionFormsRow(t *testing.T, database *store.Store, id string) (forms int, registered bool) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(),
@@ -225,8 +184,6 @@ func versionFormsRow(t *testing.T, database *store.Store, id string) (forms int,
 	return forms, true
 }
 
-// A registered process is live and reads back as it registered: its build, its dashboard and its
-// key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -261,7 +218,6 @@ func TestRegistrationWritesNothingWhileItsPreconditionFails(t *testing.T) {
 	calls := 0
 	check := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		calls++
-		// The callback runs under the registry lock and before even an uncommitted insert.
 		var held, unregistered bool
 		if err := tx.QueryRow(ctx, `select
 			exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted),
@@ -348,14 +304,12 @@ func TestTwoRegistrationsAtOnceStampTheFirstServingTimeOnce(t *testing.T) {
 		t.Fatalf("live processes = %+v, %v; want both registrations", peers, err)
 	}
 	first, last := dashboardStarts(t, db, build)
-	// Transaction timestamps need not order the two transactions as the registry lock did.
 	a, b := peers[0].StartedAt, peers[1].StartedAt
 	if first.Before(began) || !first.After(publication) ||
 		(!first.Equal(a) || !last.Equal(b)) && (!first.Equal(b) || !last.Equal(a)) {
 		t.Fatalf("serving times = %s, %s, want the two registration starts %s, %s (published at %s)",
 			first, last, peers[0].StartedAt, peers[1].StartedAt, publication)
 	}
-	// A lapsed heartbeat runs admit again. It must update the registry, not either build clock.
 	ageHeartbeat(t, db, registrations[0].ID, 2*LiveWindow)
 	if refusal, err := registrations[0].renew(ctx); refusal != nil || err != nil {
 		t.Fatalf("renewing the lapsed registration: refusal %v, error %v", refusal, err)
@@ -403,7 +357,6 @@ func TestRegisterUsesTheStoreRegistryPoolSize(t *testing.T) {
 	}
 }
 
-// liveProcess is id's row as Live reads it.
 func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	t.Helper()
 	live, err := Live(context.Background(), database.Pool)
@@ -419,13 +372,6 @@ func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	return Process{}
 }
 
-// The fleet columns - the schema version and creatable version the process's documents read and
-// write, its embedder's identity, whether it stores files in a bucket, whether it reads the
-// excerpts a document owes from the document's owed row and whether it does search upkeep after
-// the writer's commit - read back as the process registered them, and again after a heartbeat
-// writes a pruned row back. A process inserted in the release before's form, with no row of
-// server_process_search_upkeep, reads as of the release before.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
@@ -459,11 +405,6 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	}
 }
 
-// A refresh writes the schema numbers the process serves now into its row, where every process's
-// socket admission reads them, and a row written again after a prune carries the refreshed numbers
-// rather than the ones the process registered with. A refresh to the numbers it last wrote writes
-// nothing: the process's own record of its row is what it compares with, not the row.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
@@ -492,8 +433,6 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	waitForLive(t, database, registration.ID, "a process whose row was pruned after a refresh")
 	numbers("the row written again after a prune", 4, 3)
 
-	// A refresh to the numbers it last wrote writes nothing, so a row changed behind the
-	// registration keeps what it was changed to.
 	underRegistryLock(t, database, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `update server_processes set schema_version = 9 where instance = $1`, registration.ID); err != nil {
 			t.Fatalf("change the row behind the registration: %v", err)
@@ -505,10 +444,6 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	numbers("the row a refresh to the numbers it last wrote leaves alone", 9, 3)
 }
 
-// A row written by a build that predates the fleet columns carries none of them, so each holds its
-// default: it reads as a process that predates them, with no schema numbers, no embedder identity,
-// no file store and no owed row of a document's excerpts. The fixture still names the supported
-// owner lock protocol.
 func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -526,13 +461,6 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	}
 }
 
-// ExcerptsOwedByRow answers whether a live process's build reads a document's owed excerpts from
-// its refs rows alone: one that registers no row in server_process_excerpts_owed_by_document. A
-// process of this build, which writes that row in admit, leaves it false, and so does a row of an
-// earlier build whose heartbeat has lapsed; a live row of an earlier build makes it true.
-//
-// Negative control: with selectExcerptsOwedByRow omitting the not-exists check, this build's own
-// live process makes it true; with it reading no heartbeat window, the lapsed row makes it true.
 func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -561,9 +489,6 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 	requireByRow("a live row of the release before as well", true)
 }
 
-// Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
-// live, one 16 seconds before it is not, whatever this process's clock says.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, time.Hour)
@@ -578,9 +503,6 @@ func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T
 	}
 }
 
-// The heartbeat keeps a registered process live: a row the database dates past the live window
-// is live again within a heartbeat, since no live process disagrees with its key set.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 100*time.Millisecond)
@@ -597,10 +519,6 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	}
 }
 
-// Deregister deletes the row and the process's registration rows, its row in
-// server_process_version_forms among them, and stops the heartbeat, so the process is neither live
-// nor written again.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestDeregisterDeletesTheRow(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
@@ -627,10 +545,6 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	}
 }
 
-// The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
-// each with the process's registration rows, its row in server_process_version_forms among them,
-// and keeps every newer one, live or not, with its rows there.
-//
 //nolint:paralleltest // it writes the package variables HeartbeatInterval and PruneInterval (setInterval), which every registration's heartbeat and every prune loop read.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, time.Hour)
@@ -695,9 +609,6 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	}
 }
 
-// fleetReading is what search upkeep's gate reads of the fleet (upkeep.ReadGateInTx, over Live):
-// whether each live process does search upkeep, by its id, and whether a live process is of the
-// release before, one that does not (Process.SearchUpkeep).
 func fleetReading(t *testing.T, database *store.Store) (map[string]bool, bool) {
 	t.Helper()
 	live, err := Live(context.Background(), database.Pool)
@@ -712,16 +623,9 @@ func fleetReading(t *testing.T, database *store.Store) (map[string]bool, bool) {
 	return upkeep, older
 }
 
-// A row of server_process_search_upkeep whose server_processes row is gone, as the release
-// before's deregistration or prune leaves the row of a process of this build (deregisterStatement
-// at main 71324478, which knows nothing of the table), reads as nothing: Live lists no such
-// process, and the gate's reading of the fleet is what it was before that process registered,
-// whether the fleet holds a process of the release before or only processes of this build.
 func TestARowOfAGoneProcessReadsAsNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	// A held clock keeps each registration's heartbeat from writing a pruned row back, and the
-	// heartbeats are staged an hour ahead, so each process stays live however long the test takes.
 	heldClock := clocktest.New(time.Now())
 	mine := mustRegisterHolding(t, database, "this-build", "K0", heldClock)
 	ageHeartbeat(t, database, mine.ID, -time.Hour)
@@ -765,16 +669,10 @@ func TestARowOfAGoneProcessReadsAsNothing(t *testing.T) {
 	}
 }
 
-// One pass of the prune loop (prune) deletes each server_processes row whose heartbeat is older
-// than PruneAge, each with the process's row in server_process_version_forms, keeps a newer
-// process's two rows, and answers how many server_processes rows it deleted: a process of an
-// earlier build, which has no row in server_process_version_forms, counts as one.
 func TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	// insertProcess writes a process's row, its heartbeat age before the database's now(), and,
-	// for a process of this build, its row in server_process_version_forms, as admit writes them.
 	insertProcess := func(what string, age time.Duration, thisBuild bool) string {
 		t.Helper()
 		var id string
@@ -819,14 +717,6 @@ func TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows(t *testing
 	}
 }
 
-// The registry notifies MembershipChannel when a process joins it (Register's insert), when a
-// process whose heartbeat had lapsed rejoins it (renew, whose upsert inserts no row), and when one
-// leaves it (a prune's delete, as Deregister's), and not on the heartbeat of a live process, which
-// changes no member: a loop that reads the members (the build announcer) is woken by a change of
-// them alone. The registration's heartbeat runs on a fake clock no one moves, so each heartbeat is
-// the test's own (renew), and a notification on a marker channel sent after it, which the test's
-// one listener hub connection (hubtest.Wakes) delivers in commit order, says that the heartbeat's
-// commit sent nothing.
 func TestAJoinARejoinAndAPruneEachNotifyMembership(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -865,13 +755,6 @@ func TestAJoinARejoinAndAPruneEachNotifyMembership(t *testing.T) {
 	testwait.Receive(t, "the membership wake after a prune", members)
 }
 
-// A live process refuses a newcomer whose key set does not share its own both ways, each way on
-// its own, and the refusal records nothing and says what to do. Key sets that overlap with the
-// current keys swapped, which is the middle of a rotation, are accepted, and so is a key set no
-// live process shares when the only other row is a process gone. A peer that refuses heartbeats
-// throughout, so its refusal stands through Register's wait for it to lapse. That wait runs on a
-// fake clock which each row moves one try at a time (driveRegister), so a refusal costs the row
-// Register's tries and no span of its own.
 func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -893,9 +776,6 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			// A gone process does not heartbeat back into Live: its heartbeat ticks on a clock
-			// nothing moves. A live one heartbeats on the real clock every HeartbeatInterval, so it
-			// stays live by the database's now() however long the row takes.
 			var peerClock clock.Clock
 			if c.stale {
 				peerClock = clocktest.New(time.Now())
@@ -937,11 +817,6 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 	}
 }
 
-// Two processes with keys of their own booting at once are serialised: the second reads the
-// first's row and is refused, so exactly one of them registers; the first's heartbeat keeps it
-// live through the second's wait. Both are held at their first read of the registry by a lock
-// this test takes on the table, and released together, which is the moment two reads without the
-// registry's own lock would both find the registry empty.
 func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -963,10 +838,6 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the registry: %v", err)
 	}
-	// Neither registration can return a refusal before the fake passes Register's give-up, so
-	// the first to return is one the registry admitted, or one that failed. The other is moved
-	// through its tries beside the admitted one's heartbeat, which ticks on the same fake: each
-	// move fires its tick too, and that beat keeps the admitted row live.
 	first := testwait.Receive(t, "the first of the two registrations to return", pending)
 	beside := 0
 	if first.err == nil {
@@ -992,15 +863,6 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	}
 }
 
-// A process killed without deregistering leaves a row that counts as live until LiveWindow after
-// its last heartbeat, and a newcomer whose key set it does not share - a dev sign-in server
-// restarted after a kill, whose key is minted per process - is refused beside it at first.
-// Register waits for the row to lapse instead of refusing at once, and admits the newcomer then.
-// The row ages with Register's clock, a fake the test moves one try at a time, so by the
-// database's now() it lapses exactly when that clock has reached LiveWindow since the row's last
-// beat: after one HeartbeatInterval, where a wait that gave up too soon would already have
-// refused, and before Register's give-up, LiveWindow and one HeartbeatInterval after the first
-// refusal.
 func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1008,13 +870,7 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	underRegistryLock(t, database, func(tx pgx.Tx) { dead = livePeer(t, tx, "K9") })
 
 	fake := clocktest.New(time.Now())
-	// The row was written at the database's now() just before, so its last beat stands where
-	// Register's clock starts.
 	lastBeat := fake.Now()
-	// admittedBeside reads whether the registry holds a row beside the dead one. A refused try
-	// records nothing, and a try that admits writes its row before Register starts the admitted
-	// process's heartbeat, whose first tick awaitTry can read as a next try armed: so a try after
-	// which Register armed another, with the dead row alone in the registry, was refused.
 	admittedBeside := func() bool {
 		t.Helper()
 		var rows int
@@ -1035,11 +891,6 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	refused := 1
 	var got registered
 	for {
-		// The row stops heartbeating, and ages as Register's clock moves: it is dated, by the
-		// database's now(), as far back as the fake will stand past the row's last beat once the
-		// move below is made. It is dated before the move, since the move fires Register's next try
-		// at once, so that try reads the row at the age it has on Register's clock: live while
-		// that clock is short of LiveWindow, and lapsed from the try at LiveWindow on.
 		ageHeartbeat(t, database, dead, fake.Now().Add(HeartbeatInterval).Sub(lastBeat))
 		fake.Advance(HeartbeatInterval)
 		next, returned := awaitTry(t, fake, 0, results)
@@ -1055,9 +906,6 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	if err != nil {
 		t.Fatalf("a process beside a row that stopped heartbeating was refused: %v", err)
 	}
-	// The row stays live until Register's clock reaches LiveWindow, which is what makes a wait
-	// that gives up one HeartbeatInterval after the first refusal refuse here: a row that lapsed
-	// by the second try would admit the newcomer whatever the give-up.
 	if refused < 2 {
 		t.Errorf("Register's tries beside the dead row were refused %d times before it was admitted, want the first and at least one after it, while Register's clock was short of LiveWindow (%v) since the row's last beat",
 			refused, LiveWindow)
@@ -1067,15 +915,6 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	}
 }
 
-// Beside a peer that stays live, Register's wait ends in the refusal: the peer's row stays live
-// past LiveWindow and one HeartbeatInterval after the first refusal, and nothing is recorded. The
-// peer is live by its staged row, whose heartbeat is dated a day after the database's now()
-// (heartbeatADayAhead), and nothing renews that row: the peer's heartbeat ticks on a fake clock
-// nothing moves, so no beat stamps it back to now(). Register's wait runs on a fake clock of its
-// own, which the test moves one HeartbeatInterval at a time, each once the wait has armed its next
-// try there, until Register returns (driveRegister): the fake moves only while Register waits, so
-// the time it shows at the refusal is how long Register waited. So neither the database's clock
-// nor the machine's decides the row.
 func TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1106,9 +945,6 @@ func TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait(t *testing.T) {
 	}
 }
 
-// Register's wait ends with its context: a process stopped (SIGTERM) while it waits for a refusing
-// peer to lapse stops then, registered nowhere, not once the wait is over.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestRegistersWaitEndsWithItsContext(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 100*time.Millisecond)
@@ -1130,9 +966,6 @@ func TestRegistersWaitEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// underRegistryLock runs change in one transaction holding the registry's lock, so no heartbeat
-// lands between its statements: a row aged and a peer added there are what the next heartbeat
-// finds together.
 func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.Tx)) {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
@@ -1149,10 +982,6 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 	}
 }
 
-// holdsRegistryLock reads whether backend pid holds the registry's lock (registryLock), on
-// database's own connection, which no link carries. It takes no *testing.T, since it runs on the
-// goroutine of a rollback a storetest.StatementGate holds. A lock on one bigint key shows its high
-// half as classid and its low half as objid, with objsubid 1.
 func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
 	var locked bool
 	err := database.Pool.QueryRow(context.Background(), `
@@ -1164,10 +993,6 @@ func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
 	return locked, err
 }
 
-// registryRollback is what readRegistryRollback read at the entry of the rollback of a
-// transaction under the registry's lock: conn, the connection the rollback is to be sent on; its
-// backend; and whether that backend holds the registry's lock, with lockErr the read of it that
-// failed.
 type registryRollback struct {
 	conn    *pgx.Conn
 	backend storetest.Backend
@@ -1175,10 +1000,6 @@ type registryRollback struct {
 	lockErr error
 }
 
-// readRegistryRollback reads conn's backend (storetest.ReadBackend) and whether it holds the
-// registry's lock (holdsRegistryLock), on database's own connection, which no link carries. It
-// takes no *testing.T, since it runs on the goroutine of a rollback a storetest.StatementGate
-// holds.
 func readRegistryRollback(database *store.Store, conn *pgx.Conn) registryRollback {
 	pid := conn.PgConn().PID()
 	read := registryRollback{conn: conn, backend: storetest.ReadBackend(database, pid)}
@@ -1186,8 +1007,6 @@ func readRegistryRollback(database *store.Store, conn *pgx.Conn) registryRollbac
 	return read
 }
 
-// require fails t unless the backend read at the rollback, whose names, was idle in transaction,
-// holding the registry's lock.
 func (r registryRollback) require(t *testing.T, whose string) {
 	t.Helper()
 	if !r.backend.IdleInTransaction() || r.lockErr != nil || !r.locked {
@@ -1195,8 +1014,6 @@ func (r registryRollback) require(t *testing.T, whose string) {
 	}
 }
 
-// lapse dates the row's heartbeat past the live window, as a process frozen or cut from the
-// database for that long leaves it.
 func lapse(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
 	tag, err := tx.Exec(context.Background(),
@@ -1207,10 +1024,6 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes every row of id, its registration rows with it, with Deregister's statement,
-// as prune does once its heartbeat is PruneAge old. The outer delete is of the excerpt
-// registration through the removed server_processes row, so it affects one row where that
-// registration was present.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
 	tag, err := tx.Exec(context.Background(), deregisterStatement, id)
@@ -1219,9 +1032,6 @@ func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// livePeer writes the row of a live process holding setting straight into the registry, past
-// Register's check, as a process registered while ours had dropped out of Live leaves it: with
-// this build's owner lock protocol, as Register writes it.
 func livePeer(t *testing.T, tx pgx.Tx, setting string) string {
 	t.Helper()
 	var id string
@@ -1234,7 +1044,6 @@ func livePeer(t *testing.T, tx pgx.Tx, setting string) string {
 	return id
 }
 
-// waitForLive waits up to 10 s of heartbeats for id to be live again.
 func waitForLive(t *testing.T, database *store.Store, id, what string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -1246,7 +1055,6 @@ func waitForLive(t *testing.T, database *store.Store, id, what string) {
 	}
 }
 
-// requireNotLost fails when the registration's heartbeat has reported a refusal.
 func requireNotLost(t *testing.T, registration *Registration, what string) {
 	t.Helper()
 	select {
@@ -1256,9 +1064,6 @@ func requireNotLost(t *testing.T, registration *Registration, what string) {
 	}
 }
 
-// requireRefusal waits for the registration's heartbeat to report a refusal naming the peer and
-// the rotation advice, then requires that, a few heartbeats later, nothing made the process live
-// again. If no refusal comes, the shared wait's failure names the live processes (liveAtGiveUp).
 func requireRefusal(t *testing.T, database *store.Store, registration *Registration, peer, what string) {
 	t.Helper()
 	var refusal error
@@ -1284,8 +1089,6 @@ func requireRefusal(t *testing.T, database *store.Store, registration *Registrat
 	}
 }
 
-// liveAtGiveUp is the reading requireRefusal's wait prints when it gives up: the live processes,
-// read from the database when the failure is written (String), not at each poll.
 type liveAtGiveUp struct {
 	t        *testing.T
 	database *store.Store
@@ -1293,10 +1096,6 @@ type liveAtGiveUp struct {
 
 func (l liveAtGiveUp) String() string { return fmt.Sprintf("live = %v", liveIDs(l.t, l.database)) }
 
-// A process whose heartbeat lapsed beside a process registered meanwhile with a key set it does
-// not share is refused by its next heartbeat, which reports it (Lost) and records nothing; beside a
-// process that shares its keys it rejoins, and its row is the one it registered.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
@@ -1339,10 +1138,6 @@ func TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive(t *testi
 	}
 }
 
-// A process whose row was pruned is written again by its next heartbeat, as it registered, when no
-// live process disagrees with its key set; beside one that does, the heartbeat reports the refusal
-// and writes nothing.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
@@ -1384,10 +1179,6 @@ func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T
 	})
 }
 
-// A live row's heartbeat stamps it and checks nothing: the keys were checked when the process
-// registered, and every process registered since checked its own against them. A peer that
-// disagrees, written past Register's check, refuses nothing while this process's row stays live.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
@@ -1403,7 +1194,6 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 		}
 		return at
 	}
-	// Three heartbeats stamped after the peer was written.
 	last := heartbeat()
 	deadline := time.Now().Add(10 * time.Second)
 	for stamped := 0; stamped < 3; {
@@ -1419,34 +1209,15 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 	requireNotLost(t, registration, "a live process beside a disagreeing peer")
 }
 
-// A schema refresh and a heartbeat that has to rejoin, running at once, both finish. The two
-// want the same two things: the registry pool's one connection and the registration's lock.
-// renew takes the connection for its transaction and then the lock to read the instance it
-// rejoins with, so a refresh that held the lock while it waited for the connection would wait
-// on the heartbeat that waits on it, and neither would move until the refresh's own context ran
-// out - with the heartbeat sitting on the registry's advisory lock all the while, so every
-// other process misses a beat.
-//
-// The interleaving is arranged, not raced for: the refresh is held inside the function that
-// reads the numbers, which it calls under the lock, and the heartbeat is started and given the
-// pool's connection before the refresh is let go.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, time.Hour)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
-	// The heartbeat's own goroutine is stopped, so the two runs below are the only callers of
-	// the registry's pool and the test drives renew itself. Deregister stops it again, which
-	// costs nothing, and closes the pool.
 	registration.stop()
 	<-registration.stopped
-	// A row still live is stamped and nothing else is read: the heartbeat reads the instance
-	// only where its row dropped out of Live and it has to rejoin (renew).
 	ageHeartbeat(t, database, registration.ID, LiveWindow+time.Second)
 
-	// Each call is bounded, so the pair that waits on each other ends rather than hanging the
-	// test; the bound is far above what either takes.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	reading, release := make(chan struct{}), make(chan struct{})
@@ -1464,9 +1235,6 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 		refusal, err := registration.renew(ctx)
 		renewed <- errors.Join(refusal, err)
 	}()
-	// What the heartbeat holds before it asks for the other: the pool's one connection, which
-	// it takes for its transaction. Where the refresh already holds it, this reads so at once,
-	// which is the order that cannot deadlock.
 	waitForConnectionHeld(t, registration)
 	close(release)
 
@@ -1492,8 +1260,6 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 	}
 }
 
-// waitForConnectionHeld waits until the registry's pool has its one connection out, which is
-// what renew holds from the moment its transaction begins.
 func waitForConnectionHeld(t *testing.T, registration *Registration) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -1505,8 +1271,6 @@ func waitForConnectionHeld(t *testing.T, registration *Registration) {
 	}
 }
 
-// EarlierLegionIntake uses the prune age to count a process until its row can be pruned.
-// The store cannot import this package, so the two declarations must agree.
 func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 	t.Parallel()
 	if store.OwnerLockLegacyWindow != PruneAge {
@@ -1514,10 +1278,6 @@ func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 	}
 }
 
-// A process registers at this build's Legion state intake (LegionStateIntake), which no Instance
-// carries, so a fleet of this build alone holds no earlier one. A row of a build before it names
-// no legion_state_intake and reads the column's default, 0: EarlierLegionIntake counts it while its
-// heartbeat is within store.OwnerLockLegacyWindow of the database's now(), not once it is older.
 func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1542,8 +1302,6 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 		t.Error("a fleet of this build alone holds an earlier Legion intake, want none")
 	}
 
-	// A process of the build before this one: it writes the owner lock protocol, and no Legion
-	// state intake.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
@@ -1564,11 +1322,6 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	}
 }
 
-// A process registers this build's VersionForms (2) in a row of its own in
-// server_process_version_forms, and registers it again each time it is admitted again: after its
-// heartbeat lapsed, over the row that is there, and after a prune, which deleted that row. A
-// process of an earlier build, whose registration names no such table, has no row there.
-//
 //nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
@@ -1583,8 +1336,6 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	}
 	requireRegistered("the registered process")
 
-	// A lapsed heartbeat whose row in server_process_version_forms holds 0: Registration.renew
-	// admits the process again (admit), which writes VersionForms over it.
 	underRegistryLock(t, database, func(tx pgx.Tx) {
 		lapse(t, tx, registration.ID)
 		if _, err := tx.Exec(context.Background(),
@@ -1596,8 +1347,6 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	requireNotLost(t, registration, "a lapsed process re-admitted")
 	requireRegistered("the process admitted again after its heartbeat lapsed")
 
-	// A pruned process, every row of which prunedRow deletes: Registration.renew admits it again
-	// (admit), which writes them again.
 	underRegistryLock(t, database, func(tx pgx.Tx) {
 		prunedRow(t, tx, registration.ID)
 	})
@@ -1605,8 +1354,6 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	requireNotLost(t, registration, "a pruned process re-admitted")
 	requireRegistered("the process admitted again after a prune")
 
-	// An earlier build's registration names its own columns of server_processes and no other
-	// table, so its process has no row in server_process_version_forms.
 	var earlierID string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
@@ -1619,12 +1366,6 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	}
 }
 
-// A process registers at this build's reading of the keyword table's issue versions
-// (KeywordSpecVectors), which no Instance carries, so a fleet of this build alone holds no earlier
-// one. A process of an earlier build writes no keyword registration row, so its reading is 0:
-// EarlierKeywordSpecVectors counts it while its heartbeat is within store.OwnerLockLegacyWindow of
-// the database's now(), the window the owner lock counts an earlier build's row in, and not once
-// its heartbeat is older.
 func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1644,8 +1385,6 @@ func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *t
 		t.Error("a fleet of this build alone holds a build that reads no narrowed keyword version, want none")
 	}
 
-	// A process of the build before this one: it writes the owner lock protocol and the Legion
-	// state intake, and no keyword registration row.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
@@ -1666,10 +1405,6 @@ func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *t
 	}
 }
 
-// Live reads each process's keyword registration: KeywordSpecVectors for this build, and 0
-// for a registered row at 0. NarrowingKeywordVersions names the live processes at
-// KeywordSpecVectors alone: neither the live earlier process nor a registered process whose
-// heartbeat is older than LiveWindow.
 func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1904,8 +1639,6 @@ func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireBarrier(false)
-	// An earlier prune knows no feature row. The live join ignores its orphan, and a new prune
-	// removes it without requiring a foreign-key lock on the page-read registry.
 	if _, err := database.Pool.Exec(t.Context(), `insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, registration.ID, since); err != nil {
 		t.Fatal(err)
 	}

@@ -17,50 +17,30 @@ import (
 )
 
 const (
-	// Channel carries commit notifications from the search upkeep mark triggers.
-	Channel = "dispatch_upkeep"
-	// HoldName is the exclusive hold of the search upkeep worker.
-	HoldName     = "search-upkeep"
-	pollInterval = time.Second
-	// maxReleaseTimeout bounds the worker's release of its hold as Run stops, the bound a
-	// deployment's release runs within; Config.ReleaseTimeout can only shorten it (releaseBound).
+	Channel           = "dispatch_upkeep"
+	HoldName          = "search-upkeep"
+	pollInterval      = time.Second
 	maxReleaseTimeout = 2 * time.Second
-	// rollbackTimeout bounds each deferred rollback of a search upkeep transaction (rollback).
-	// It is no statement's bound: it ends a rollback the database will not take, as when the
-	// worker's context ends while the database stops answering, so Run and each caller of
-	// ReadGate return as a process stops. It is embedqueue's coverageRollbackTimeout.
-	rollbackTimeout = 2 * time.Second
+	rollbackTimeout   = 2 * time.Second
 )
 
-// rollback rolls tx back on a context of its own, bounded by rollbackTimeout: the caller's
-// may have ended, and pgx answers a rollback on an ended context by closing the connection
-// rather than ending the transaction on it.
 func rollback(ctx context.Context, tx pgx.Tx) {
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 	defer cancel()
 	_ = tx.Rollback(bounded)
 }
 
-// ReserveLeases reserves the worker's connection and its hold renewal's connection.
 func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
 	return callers.ForAll("search upkeep", "search upkeep hold renewal")
 }
 
-// Config joins the worker to the server's lease pool and notification hub.
 type Config struct {
-	Leases *pgxpool.Pool
-	Wake   <-chan struct{}
-	Logger *slog.Logger
-	// ReleaseTimeout bounds the worker's release of its hold as Run stops: zero, as every
-	// deployment leaves it, is two seconds (maxReleaseTimeout), and a larger value is cut to that,
-	// so it can only shorten the release (releaseBound). cmd/dispatch sets it in a test process
-	// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT), since a test whose database stops answering at
-	// shutdown waits the release out before the process exits.
+	Leases         *pgxpool.Pool
+	Wake           <-chan struct{}
+	Logger         *slog.Logger
 	ReleaseTimeout time.Duration
 }
 
-// releaseBound is how long the worker's release of its hold may take: maxReleaseTimeout, or
-// c.ReleaseTimeout where that is set and shorter.
 func (c Config) releaseBound() time.Duration {
 	if c.ReleaseTimeout > 0 {
 		return min(c.ReleaseTimeout, maxReleaseTimeout)
@@ -76,18 +56,11 @@ type runner struct {
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context) error
 	beforeReconcileWrite func(context.Context) error
-	// afterPendingBatch runs after each batch of the reconcile's first pass commits, with the
-	// pass's cursor, and reconcileBatchSize replaces batchSize in the reconcile (reconcileLimit):
-	// test seams, unset outside tests.
-	afterPendingBatch  func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
-	reconcileBatchSize int
-	// activity is the relation the activation's wait set reads backends from in place of
-	// pg_catalog.pg_stat_activity, with its pid, datname, usesysid and backend_type: a test seam
-	// that stands in a backend of another type, unset outside tests.
-	activity string
+	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
+	reconcileBatchSize   int
+	activity             string
 }
 
-// Run runs search upkeep until ctx ends. Start it after the process begins serving.
 func Run(ctx context.Context, cfg Config) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -190,7 +163,6 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 
 var errGateChanged = errors.New("the search upkeep gate changed")
 
-// errNoBatchWrites returns an empty batch without taking the final hold lock.
 var errNoBatchWrites = errors.New("the batch made no writes")
 
 func (r *runner) checkHold(ctx context.Context, tx pgx.Tx, lock bool) error {
@@ -201,8 +173,6 @@ func (r *runner) checkHold(ctx context.Context, tx pgx.Tx, lock bool) error {
 	return err
 }
 
-// write does not take the hold's share lock until its last statement, so a batch
-// waiting for an owner or a slot cannot block the hold's renewal.
 func (r *runner) write(ctx context.Context, work func(pgx.Tx) error) error {
 	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -214,7 +184,7 @@ func (r *runner) write(ctx context.Context, work func(pgx.Tx) error) error {
 	}
 	if err := work(tx); err != nil {
 		if err == errNoBatchWrites {
-			return nil // The deferred rollback releases this read-only batch.
+			return nil
 		}
 		return err
 	}

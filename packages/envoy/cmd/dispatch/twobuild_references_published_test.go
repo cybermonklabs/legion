@@ -79,9 +79,6 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 		t.Fatalf("subsequent old-build write: event %d after publication %d: %v", after, publication.ID, err)
 	}
 	testwait.Until(t, "the previous keyword fill to pass the publication and process the next known event", func() (int64, bool) {
-		// This tree's fill, which the same-build lane runs as the previous build, starts its batches
-		// only once its process serves and the database's load is below its bound, so its cursor row
-		// can still be absent here (textversionstest.Cursor reads that as 0).
 		cursor := textversionstest.Cursor(t, builds.database)
 		return cursor, cursor >= after
 	})

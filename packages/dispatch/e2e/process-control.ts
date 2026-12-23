@@ -72,9 +72,6 @@ export async function killProcess(target: DispatchProcess): Promise<void> {
   await postControl(`/kill/${target}`);
 }
 
-/** Deletes `instance`'s registry row and every feature registration row with it, in one
- *  statement and in `processes.deregisterStatement`'s order: the rows a process deletes when it
- *  stops itself. */
 export async function deleteProcessRegistration(instance: string): Promise<void> {
   await sql(`with removed as (
       delete from server_processes where instance = ${sqlLiteral(instance)}::uuid

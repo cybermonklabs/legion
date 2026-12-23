@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Slot is the source of an embedding item. An issue uses its key; a window uses the
-// part of its id before '#', shared by every window of the same owner.
 type Slot struct{ Kind, Owner string }
 
-// ItemSlot returns the slot shared by an item's vector, queue row and text writers.
 func ItemSlot(kind, id string) Slot {
 	if kind != "issue" {
 		id, _, _ = strings.Cut(id, "#")
@@ -27,8 +24,6 @@ type slotWriter interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
-// LockSlots touches each distinct slot in slot order. Call it after the owner locks
-// and before reading or writing the vectors or queue; it holds the slots to commit.
 func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
 	if len(slots) == 0 {
 		return nil
@@ -46,9 +41,6 @@ func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
 	return nil
 }
 
-// LockIssues takes the owner lock of each issue of keys (store.LockOwners), then its slot
-// (LockSlots), in that order, as every writer of an issue's vectors and queue row does. It takes
-// nothing for no keys.
 func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) error {
 	owners, slots := make([]store.Owner, len(keys)), make([]Slot, len(keys))
 	for i, key := range keys {

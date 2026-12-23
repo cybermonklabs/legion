@@ -56,7 +56,6 @@ go_test(
     ],
     embed = [":upkeep"],
     embedsrcs = ["testdata/release_before_admit.sql"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -100,9 +99,6 @@ go_test(
     ],
 )
 
-# The command gate_test.go builds with the host go (cmd/dispatch-seed, through
-# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
-# a run of upkeep_test compiles nothing of it.
 # keep
 go_srcs(
     name = "commands_go_srcs",

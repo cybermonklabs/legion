@@ -139,8 +139,6 @@ func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
 	other := second.create(t, "Written by another caller", "A second specification.")
 	f.title(t, first.Key, "Edited before the drop")
 
-	// Keep the DDL transaction open after it has taken its locks. A real write
-	// enters while that transaction is open, waits for it, then commits.
 	drop := begin(t, f, pgx.ReadCommitted)
 	exec(t, drop, kepttriggers.DropSQL)
 	during := second.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+other.Key, map[string]any{"title": "Edited across the drop"})
@@ -166,8 +164,6 @@ func (f *fixture) makeDocumentUnloadable(t *testing.T, artifact string) {
 	}
 }
 
-// The browser writes an insert mark first. Deleting the comment that owns it
-// then removes the inserted text and settles a version in the delete transaction.
 func (f *fixture) insertedComment(t *testing.T, prefix string, issue model.Issue, words string) string {
 	t.Helper()
 	tx := begin(t, f, pgx.ReadCommitted)
@@ -222,8 +218,6 @@ func (b badVectorEmbedder) Embed(ctx context.Context, texts []string, input embe
 type itemID struct{ kind, id string }
 type itemState struct{ hash, project string }
 
-// Read the issue source and the fixture's independently rendered windows, then
-// compare every effective item, including items left only in the queue.
 func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
 	t.Helper()
 	ctx := t.Context()
@@ -240,8 +234,6 @@ func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
 		want[itemID{"issue", key}] = itemState{hash(body), project}
 	}
 	must(t, rows.Err())
-	// An item that neither waits in the queue nor holds a vector, such as an old-shape row the
-	// kept triggers left pending, reads as no hash, so a missed enqueue names its item below.
 	rows, err = tx.Query(ctx, `select coalesce(e.kind,q.kind), coalesce(e.id,q.id),
 		coalesce(q.content_hash, e.embedded_hash, ''), coalesce(q.project_key, e.project_key, ''),
 		coalesce(q.text_snapshot, e.text_snapshot, '')

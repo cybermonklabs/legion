@@ -76,9 +76,6 @@ func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity
 	}
 }
 
-// An item with no embeddings row at all - an issue restored with its trigger off - is counted
-// lacking and aged from when it was written, and so is every window waiting for its first
-// vector.
 func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -106,9 +103,6 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	}
 }
 
-// Once the queue drains, every item is current and nothing lacks, so no kind has an oldest
-// lacking age. A dead row is then counted failed, not lacking; a row embedded at an older text, or
-// by another identity, is lacking.
 func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -164,9 +158,6 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 }
 
-// With no embedder configured the report names no identity, place or model, and nothing is
-// current: the rows the issue's trigger and the block-index tick's window arm wrote are never
-// embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -185,8 +176,6 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	}
 }
 
-// Coverage admits an agent bearer token and a browser session cookie when each can read every
-// project, and refuses a request with no credential.
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
@@ -220,23 +209,6 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 	}
 }
 
-// The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
-// naming that bound, and frees what it held: the pool's connection is back and the statement no
-// longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
-// base rows the read sums, is locked in another connection, so the read waits however fast it
-// would run, and the bound is what ends it: the answer's code, which the route gives a statement
-// Postgres ended at its statement_timeout alone, says so.
-//
-// The freed state is read from pg_stat_activity: the backends of this test's database that
-// another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
-// its transaction, blocks and is not blocked, and nothing but a reader of search_coverage_counts
-// waits on it, so the count is 0 once the bound has ended the coverage read. The control that a
-// count of 0 means the statement ended, and not that the read cannot see it, is a statement of the
-// test's own: it reads search_coverage_counts behind the same lock, on no bound at all, and the
-// read must count it as blocked before the test cancels it. The control has no clock of its own,
-// so no wait for it races the product's bound.
-//
 //nolint:paralleltest // it shortens embedqueue's coverage statement timeout for the whole process (embedqueue.ShortenCoverageBoundForTest).
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})

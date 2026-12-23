@@ -148,8 +148,6 @@ func TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce(t *testing.T) {
 	}
 }
 
-// witnessEmbedStores records in embed_stores the id of each insert or update of embeddings that
-// leaves a vector in its row: each store.
 func witnessEmbedStores(t *testing.T, db *store.Store) {
 	t.Helper()
 	mustExec(t, db.Pool, `create table embed_stores(id text);
@@ -159,12 +157,6 @@ func witnessEmbedStores(t *testing.T, db *store.Store) {
 		for each row when (new.embedding is not null) execute function witness_embed_store()`)
 }
 
-// A queue row whose vector row already holds a vector of its queued text, for the embedder that
-// takes it, is what the release before's scanner leaves when its store lands after the activation
-// copied its claim into the queue. One take settles it: the queue row goes with no model call and
-// no store, every vector row keeps its version (ctid, xmin), and the head's counts stay the
-// source's. The control queues a newer text than each vector holds: one call embeds both texts,
-// and each is stored once.
 func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 	for _, schema := range []string{"expand", "contract"} {
 		for _, held := range []bool{true, false} {
@@ -324,9 +316,6 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 	}
 }
 
-// Run's release of its hold as it stops is bounded by two seconds unless Deps.ReleaseTimeout names
-// a shorter bound: the zero value every deployment leaves keeps the two seconds, a longer value is
-// cut to them, and a shorter one is taken, so the setting can only shorten the release.
 func TestTheQueuesReleaseBoundIsTwoSecondsUnlessShorter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

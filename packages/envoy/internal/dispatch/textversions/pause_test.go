@@ -90,7 +90,6 @@ func TestThePauseFollowsItsSignal(t *testing.T) {
 					cancel()
 				}
 				fake.Set(fake.Now().Add(d))
-				// A timer may win even when cancellation is ready.
 				return nil
 			}}
 			var logs logtest.Buffer

@@ -90,7 +90,6 @@ func TestTheWindowEndReadingIsTakenAtTheWindowsEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(writes.Close)
-			// Commit another row after the timestamp's statement has taken the snapshot.
 			frozen, err := readReplayPending(t.Context(), conn, func(ctx context.Context, tx pgx.Tx) (int, error) {
 				var isolation, readOnly string
 				if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('transaction_read_only')`).Scan(&isolation, &readOnly); err != nil {
@@ -136,12 +135,10 @@ func TestTheWindowEndReadingIsTakenAtTheWindowsEnd(t *testing.T) {
 	}
 }
 
-// Migrate once and clone this head schema for each queue state. The sampler's
-// base fixture still uses an empty database to represent the older schema.
 func headSamplerTemplate(t *testing.T) string {
 	t.Helper()
 	ctx := t.Context()
-	conn, dsn := openSamplerTestDBFrom(t, "template1") // The test server installs pgvector here.
+	conn, dsn := openSamplerTestDBFrom(t, "template1")
 	defer conn.Close(ctx)
 	db, err := store.Open(ctx, dsn)
 	if err != nil {
@@ -333,7 +330,7 @@ func TestTheBacklogTimesFromTheWindowsEnd(t *testing.T) {
 		name     string
 		pending  int
 		samples  []replayCountSample
-		want     float64 // negative when the comparison has no time to report
+		want     float64
 		minimum  int
 		adequate bool
 	}{

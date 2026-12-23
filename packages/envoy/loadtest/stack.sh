@@ -1088,10 +1088,6 @@ cmd_restart_dispatch() {
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
-# cmd_pg_statements_extension creates pg_stat_statements in the database dispatch, as vm/vm.sh's
-# pg_collect_start creates it in the deployment's: every reset makes that database again from its
-# template, which holds no such extension, and the view lives in the database it was created in.
-# run-step.sh's comparison step runs it after the reset and before its statement collector.
 cmd_pg_statements_extension() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"

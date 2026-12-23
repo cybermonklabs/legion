@@ -14,9 +14,6 @@ import (
 )
 
 func TestTheEnqueueLagCountsAnOwedWriteWithNoRowAsAMiss(t *testing.T) {
-	// The fixture uses the witness and receipt SQL's projections, in commit order (not xid
-	// order). The first write keeps the seeded hash; returning to that hash later owes another
-	// enqueue, and cannot use the receipt belonging to the first transaction.
 	var f struct {
 		Through  time.Time
 		Writes   []replayWitness
@@ -41,8 +38,6 @@ func TestTheEnqueueLagCountsAnOwedWriteWithNoRowAsAMiss(t *testing.T) {
 	check(0)
 }
 
-// Counter fixture rows have the same column order and nullable final column as
-// replayPGCountersSQL. These numbers aren't captured from a replay stack.
 type replayCounterFixture struct {
 	rows [][]json.RawMessage
 	at   int

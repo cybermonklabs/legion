@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// IssueTextReadOptions controls whether to return full text and lock vector rows.
-// The zero value reads hashes without row locks.
 type IssueTextReadOptions struct {
 	Texts bool
 	Lock  bool
@@ -20,7 +18,6 @@ type IssueTextReadOptions struct {
 	afterMarks       func(context.Context) error
 }
 
-// IssueTextState holds the inputs to PlanIssueQueue and optionally the text to enqueue.
 type IssueTextState struct {
 	Start       IssueQueueStart
 	Marks       []IssueTextMark
@@ -61,8 +58,6 @@ const issueQueueAndCurrent = `select k.key, q.content_hash, coalesce(q.dead, fal
 		select case when i.key is not null then issue_embedding_text(i.title, issue_embedding_spec(i.key)) end offset 0
 	) body(text)`
 
-// ReadIssueTextStates reads the marks in id order and the current state for the requested
-// issue keys. A caller without the worker's locks should use a single repeatable-read snapshot.
 func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts IssueTextReadOptions) (map[string]*IssueTextState, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -97,9 +92,6 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 		return nil, err
 	}
 
-	// Read preserved markdown after the version rows and let it win, including a
-	// preserved NULL. Replacing a version and preserving its old text commit together.
-	// The mark's markdown bytes count both reads.
 	if len(textIDs) != 0 {
 		rows, err := tx.Query(ctx, keptIssueTextMarks, OwnSources, textIDs, opts.Texts)
 		if err != nil {
@@ -126,8 +118,6 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 	}
 
 	if opts.includeItemMarks {
-		// The worker deletes issue_item marks but only reads and locks the vector
-		// for an issue whose text marks it will apply.
 		keys = markedWorkerKeys
 		if len(keys) == 0 {
 			return states, nil
@@ -151,7 +141,6 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 		return nil, err
 	}
 
-	// Issue writers cannot change the current text while the worker holds its slots.
 	rows, err = tx.Query(ctx, issueQueueAndCurrent, keys, opts.Texts)
 	if err != nil {
 		return nil, err

@@ -89,8 +89,6 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 				name, output)
 		}
 	}
-	// The queue's hold goes to the process whose identity is active once the search upkeep worker
-	// has turned the fleet gate on, and that process's coverage pass runs under it.
 	var holder string
 	both := outputs{{"A", named["A"]}, {"B", named["B"]}}
 	testwait.Until(t, "the active identity's process to run a coverage pass under the queue's hold", func() (outputs, bool) {

@@ -26,7 +26,6 @@ type replayCountSample struct {
 
 type replayPendingReader func(context.Context, pgx.Tx) (int, error)
 
-// Choose the queue's count once. Both samplers read it in the same kind of snapshot.
 func replayPendingQuery(ctx context.Context, conn *pgx.Conn) (replayPendingReader, error) {
 	head, err := replayUsesEmbeddingQueue(ctx, conn)
 	if err != nil {
@@ -74,8 +73,6 @@ func readHeadReplayPending(ctx context.Context, tx pgx.Tx) (int, error) {
 func readReplayPending(ctx context.Context, conn *pgx.Conn, read replayPendingReader) (replayCountSample, error) {
 	var sample replayCountSample
 	err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		// The first statement establishes the snapshot and timestamps its start, not the end of
-		// the count. A concurrent commit cannot move the timestamp and count to different snapshots.
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&sample.At); err != nil {
 			return err
 		}
@@ -112,7 +109,7 @@ func recordReplayEmbeddingDrain(step string, samples []replayCountSample) error 
 	var drain replayDrain
 	if err := readJSONFile(path, &drain); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil // The load failed before run-step.sh could run the drain.
+			return nil
 		}
 		return err
 	}
@@ -135,9 +132,6 @@ func recordReplayEmbeddingDrain(step string, samples []replayCountSample) error 
 	return writePGJSON(path, drain)
 }
 
-// runReplaySampler samples until interrupted or until run-step.sh creates the stop file. The
-// file is checked after the read so that even if the drain finishes between ticks, there is
-// a sample of the emptied queue. Both clocks run in the same local stack.
 func runReplaySampler(name string, args []string) error {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	step := fs.String("step", "", "step directory (required)")
@@ -227,8 +221,6 @@ func runReplaySampler(name string, args []string) error {
 	return nil
 }
 
-// A bound may leave at most floor(n/100) readings at or above it. Walk down from the
-// highest count until adding the next group would exceed that share.
 func loadSignalBound(histogram map[int]int) int {
 	total := 0
 	for _, n := range histogram {

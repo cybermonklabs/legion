@@ -31,10 +31,6 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(observer.Release)
-	// A backend starting on the test's database counts while its startup transaction holds its
-	// virtual transaction ID, so each read waits for the count to equal want. A count that stays
-	// above want still fails, and so does one that stays below it, unless such a backend makes up
-	// the difference at that moment.
 	assertSignal := func(want int, when string) {
 		t.Helper()
 		last := -1
@@ -51,8 +47,6 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 		})
 	}
 
-	// An idle client connection has no transaction. The reader's own backend is running the
-	// read, and the open transaction in the second database belongs to a different database.
 	idle, err := asReader.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -69,8 +63,6 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 	idleInTransaction := holdSignalTransaction(t, idle)
 	assertSignal(1, "with a connection idle in a transaction")
 
-	// Force a parallel query whose worker spends enough time in its transaction to measure.
-	// Only its leader is a client backend; both have a granted virtual transaction ID lock.
 	if _, err := database.Pool.Exec(ctx, `create table fill_signal_work as select i from generate_series(1, 10000) i`); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +145,6 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 	assertSignal(2, "after the same-login idle transaction ends")
 }
 
-// startSignalStatement runs a statement until the test cancels it.
 func startSignalStatement(t *testing.T, conn *pgxpool.Conn, stmt string) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -247,7 +238,7 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 				if fill.Logged(t, pausedMessage) {
 					t.Fatalf("local pool wait paused the fill on another pool's load:\n%s", fill.Log())
 				}
-				return // All load transactions were open when the fill committed its batch.
+				return
 			}
 
 			fill.AwaitLine(t, pausedMessage)
@@ -270,8 +261,6 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 	}
 }
 
-// localWaitSignal measures the old signal: cumulative successful acquire wait growth over a
-// ten-second window. It reports the pauser's integer bound when that growth reaches 500 ms.
 type localWaitSignal struct {
 	pool    interface{ Stat() *pgxpool.Stat }
 	high    int

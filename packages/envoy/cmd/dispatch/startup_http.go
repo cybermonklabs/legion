@@ -270,8 +270,6 @@ func (state *startupState) serve() {
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
-			// The gate gives up only once ctx ends. The embedding queue started above holds its
-			// lease, and exitAfterIntakes does not wait for it, so it releases its hold first.
 			cancel()
 			<-embeddingStopped
 			exitAfterIntakes()

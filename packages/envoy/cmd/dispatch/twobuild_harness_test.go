@@ -402,8 +402,6 @@ func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatch
 	return b.a
 }
 
-// launchPrevious is startPrevious without the wait for /healthz, for a test that acts while the
-// process boots.
 func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	options := b.options(env)

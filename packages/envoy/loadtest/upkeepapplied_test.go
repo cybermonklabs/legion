@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// upkeepAppliedIn runs loadgen upkeep-applied on a step whose dispatch.log holds log.
 func upkeepAppliedIn(t *testing.T, log []byte) (upkeepAppliedReport, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -24,10 +23,6 @@ func upkeepAppliedIn(t *testing.T, log []byte) (upkeepAppliedReport, error) {
 	return report, err
 }
 
-// TestTheUpkeepAppliedReportSumsTheLogLines: the report counts the worker's applied lines of a
-// step's log and sums their issue text marks, superseded marks and those marks' markdown bytes,
-// passing over every other line; a log with no such line, a base step's, reports no batch; and a
-// line that lacks a summed field is refused rather than summed as 0.
 func TestTheUpkeepAppliedReportSumsTheLogLines(t *testing.T) {
 	log, err := os.ReadFile(filepath.Join("testdata", "upkeep-applied.sample"))
 	if err != nil {
@@ -37,8 +32,6 @@ func TestTheUpkeepAppliedReportSumsTheLogLines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upkeep-applied: %v", err)
 	}
-	// The fixture's three applied lines: 14 + 2 + 96 issue text marks, 5 + 0 + 44 superseded,
-	// 61322 + 0 + 1048576 bytes.
 	want := upkeepAppliedReport{Log: upkeepAppliedLog, Batches: 3, IssueTextMarks: 112, SupersededMarks: 49, SupersededMarkdownBytes: 1109898}
 	if got != want {
 		t.Errorf("the report of the fixture is %+v, want %+v", got, want)

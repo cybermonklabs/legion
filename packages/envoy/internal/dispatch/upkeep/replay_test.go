@@ -86,7 +86,7 @@ func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 				must(t, barrier.Rollback(t.Context()))
 				answered(t, testwait.Receive(t, "the title edit to commit", write), http.StatusOK)
 				must(t, testwait.Receive(t, "the subsequent replacement to take the slot", replacement))
-				add(issue.Key) // The SQL replacement is still uncommitted.
+				add(issue.Key)
 				if want[0].hash != hash(body) {
 					t.Fatalf("the title edit committed with a different markdown hash: %+v", want[0])
 				}
@@ -146,8 +146,6 @@ func TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact(t *testing.T) {
 		where id = $1`, to.PrimaryArtifactID)
 	drain(t, w, f)
 
-	// The mover already owns the old slot. Wait until the version trigger has
-	// looked up that owner and is waiting for the slot, then move before committing.
 	move := begin(t, f, pgx.ReadCommitted)
 	must(t, upkeep.LockSlots(t.Context(), move, upkeep.ItemSlot("issue", from.Key)))
 	replacement := begin(t, f, pgx.ReadCommitted)

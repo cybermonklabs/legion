@@ -327,7 +327,6 @@ type replaySucceeded struct {
 	SHA256 string           `json:"sha256"`
 }
 
-// readReplaySucceeded sorts the completed actions in place, after all senders have exited.
 func readReplaySucceeded(ids []replayActionID) *replaySucceeded {
 	if ids == nil {
 		ids = []replayActionID{}
@@ -335,8 +334,7 @@ func readReplaySucceeded(ids []replayActionID) *replaySucceeded {
 	slices.SortFunc(ids, func(a, b replayActionID) int {
 		return cmp.Or(cmp.Compare(a.EventID, b.EventID), cmp.Compare(a.Index, b.Index))
 	})
-	// Hash the compact JSON array of ids, not the whitespace in summary.json.
-	b, _ := json.Marshal(ids) // an array of fixed structs with only integers
+	b, _ := json.Marshal(ids)
 	digest := sha256.Sum256(b)
 	return &replaySucceeded{IDs: ids, SHA256: hex.EncodeToString(digest[:])}
 }

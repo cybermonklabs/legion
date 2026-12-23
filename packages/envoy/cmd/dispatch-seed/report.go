@@ -115,8 +115,6 @@ func (r *seedRun) rowCounts(ctx context.Context) (map[string]int, error) {
 	return counts, rows.Err()
 }
 
-// A waiting row, if present, names the current text. Count an item once even
-// when the kept triggers left a second copy of its pending text in embeddings.
 const seededEmbeddingItems = `with items as (
 	select coalesce(e.kind,q.kind) as kind, coalesce(e.id,q.id) as id,
 	       e.embedding is not null and e.embedded_hash = coalesce(q.content_hash,e.content_hash) as current

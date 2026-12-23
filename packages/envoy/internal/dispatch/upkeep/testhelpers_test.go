@@ -56,9 +56,6 @@ func openFixture(t *testing.T, dropped bool) *fixture {
 	return f
 }
 
-// Like the upstream API fixture, serve the real mux on a migrated store with its
-// broker, live document service and HeaderIdentity. The API package's newTestServer
-// is private to its tests; api.Register exposes the same router and shutdown wait.
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	f.registerAPI(t, configure...)
@@ -69,8 +66,6 @@ func (f *fixture) registerAPI(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	const serverURL = "https://dispatch.example"
 	broker := events.NewBroker()
-	// Keep background settlements from racing the tests that replace or move a
-	// version in SQL. The real API upload and named-version writes still run.
 	documents := docs.New(docs.Deps{Store: f.Store, Events: broker, Origins: text.NewOrigins(serverURL), Settle: time.Hour})
 	f.documents = documents
 	t.Cleanup(func() {
@@ -331,7 +326,6 @@ func sqlState(t *testing.T, err error, want string) {
 	}
 }
 
-// Hold a write after it has drawn its event id and its marks' ids.
 func holdEvent(t *testing.T, f *fixture, issue string) pgx.Tx {
 	t.Helper()
 	issue = strings.ReplaceAll(issue, "'", "''")
@@ -343,10 +337,8 @@ func holdEvent(t *testing.T, f *fixture, issue string) pgx.Tx {
 	return tx
 }
 
-// Hold an API title write after its triggers have left marks, but before commit.
 func holdTitle(t *testing.T, f *fixture, title string, refuse bool) pgx.Tx {
 	t.Helper()
-	// Each subtest has its own database. This project and title are test literals.
 	escaped := strings.ReplaceAll(title, "'", "''")
 	failure := ""
 	if refuse {

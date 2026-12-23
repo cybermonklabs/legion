@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// reserveLeaseCallers reserves count callers of the lease pool, each under a name of its own, and
-// returns the names it reserved.
 func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []string {
 	t.Helper()
 	names := make([]string, 0, count)
@@ -21,10 +19,6 @@ func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []strin
 	return names
 }
 
-// The lease pool has one connection per caller that can be inside a lease or a hold statement at
-// the same moment, and the reservations are what holds the two together: exactly LeasePoolSize
-// callers pass, one more (a leased loop added without a connection) and one fewer (a connection
-// added without a caller) fail, so neither can be merged in silently.
 func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 	t.Parallel()
 	if LeasePoolSize != 42 || ConnectionsPerProcess != 134 {
@@ -53,9 +47,6 @@ func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 	if err == nil {
 		t.Fatalf("%d callers of a lease pool of %d passed the check: the one without a connection waits for one for as long as the longest pass", LeasePoolSize+1, LeasePoolSize)
 	}
-	// The error says how many callers reserved a connection, how many the pool has, and which
-	// callers they are, so whoever reads it can tell the caller that was added from the ones
-	// the count was taken for.
 	for _, want := range []string{strconv.Itoa(LeasePoolSize + 1), strconv.Itoa(LeasePoolSize)} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal %q does not name %s, the callers reserved and the pool's connections", err, want)
@@ -68,8 +59,6 @@ func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 	}
 }
 
-// Two callers cannot share one connection, so a name already reserved is refused: a second
-// reservation under one name would count two callers as one.
 func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
 	t.Parallel()
 	callers := leaseCallersOfANewPool(t)
@@ -83,8 +72,6 @@ func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
 	}
 }
 
-// Every call returns the one registry the pool keeps, so a caller that asks for the lease pool
-// where it is wired is counted beside every other caller's reservation.
 func TestTheLeasePoolKeepsOneRegistryPerPool(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -104,8 +91,6 @@ func TestTheLeasePoolKeepsOneRegistryPerPool(t *testing.T) {
 	}
 }
 
-// leaseCallersOfANewPool opens a database of its own and returns its lease pool's registry, so a
-// test can reserve a set of callers that no other set is counted with.
 func leaseCallersOfANewPool(t *testing.T) *LeaseCallers {
 	t.Helper()
 	callers, err := openTestStore(t).Pool.Leases()
