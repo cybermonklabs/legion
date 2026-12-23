@@ -86,6 +86,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",

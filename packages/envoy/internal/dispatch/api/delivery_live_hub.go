@@ -418,8 +418,8 @@ type deliveryLiveSpec struct {
 	visible []string
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
-	issue string
-	key   string
+	issue  string
+	key    string
 	reader *model.Actor
 }
 
@@ -452,7 +452,7 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 // legionSubCheck is one sub of a legion view with the projects its caller sees as a recompute read
 // them again (recheckLegionSubs).
 type legionSubCheck struct {
-	sub  *deliverySub
+	sub    *deliverySub
 	viewer model.Viewer
 }
 
