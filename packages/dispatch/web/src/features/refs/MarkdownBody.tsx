@@ -80,6 +80,34 @@ export function tagHolders(built: Node, identifier: string | undefined): void {
   }
 }
 
+/** Control: the first tagged holder of `root` whose own text can be cut gets the first half of
+ *  its words now and the rest only 2 s after it went into the page, well after its open ends,
+ *  so the open ends on a partial paint whose words do not change before the mark. */
+function holdBackHalf(root: Element): void {
+  for (const holder of root.querySelectorAll("[elementtiming]")) {
+    const words = [...holder.childNodes].find(
+      (node): node is Text => node instanceof Text && node.length > 1
+    );
+    if (words === undefined) continue;
+    const rest = words.splitText(Math.floor(words.length / 2));
+    rest.remove();
+    const land = (): void => {
+      setTimeout(() => holder.appendChild(rest), 2_000);
+    };
+    if (holder.isConnected) {
+      land();
+      return;
+    }
+    const connected = new MutationObserver(() => {
+      if (!holder.isConnected) return;
+      connected.disconnect();
+      land();
+    });
+    connected.observe(document, { childList: true, subtree: true });
+    return;
+  }
+}
+
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
  *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
 const paintBlock: PaintMarkdown = (
@@ -95,6 +123,7 @@ const paintBlock: PaintMarkdown = (
   element.replaceChildren(fragment);
   finishBlock(element);
   for (const block of element.children) tagHolders(block, identifier);
+  holdBackHalf(element);
 };
 
 /**
@@ -165,6 +194,7 @@ function* buildBlockInSlices(
     yield* appendNode(element, drawn.child(block), engine, identifier);
   }
   finishBlock(element);
+  holdBackHalf(element);
   return element;
 }
 
