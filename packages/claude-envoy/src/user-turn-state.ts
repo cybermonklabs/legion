@@ -894,6 +894,12 @@ export interface RecordTurnState extends TurnState {
    *  (`AttemptRecord.wrote` `unknown`), unless a write already answered with a failure: the record
    *  stays handed. Kept in memory where the save fails, and any later save carries it. */
   writeUnanswered(key: string): Promise<void>
+  /** Saves that the host refused the write of the handed attempt `key` having written nothing,
+   *  after no earlier write that may have written (`AttemptRecord.wrote` `refused`), with the
+   *  lasting drop `drop` the refusal names, where it names one: the record stays handed until the
+   *  refusal settles. A restart before then finds that refusal (`restore`). Kept in memory where
+   *  the save fails, and any later save carries it. */
+  writeRefused(key: string, drop?: InboxDrop): Promise<void>
   /** Saves the record of the handed attempt `key` as `prompt-taken`, before its frame's
    *  acknowledgement: the mod took the Send as a prompt. A save that fails rejects and keeps the
    *  state in memory, which a redelivered frame saves again; a record already `prompt-taken` is
@@ -1154,6 +1160,13 @@ function withoutLinks(record: AttemptRecord): AttemptRecord {
   return rest
 }
 
+/** A record with no lasting drop a refusal of its write named (`RecordTurnState.writeRefused`). */
+function withoutRefusedDrop(record: AttemptRecord): AttemptRecord {
+  if (record.state === "given-up") return record
+  const { drop: _, ...rest } = record
+  return rest
+}
+
 /** The row a record rests on, and how it names its attempt. */
 function rowOf(record: {
   readonly row?: string | undefined
@@ -1302,6 +1315,9 @@ function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
   }
   return {
     ...fields,
+    ...(saved.state === "handed" && saved.wrote === "refused" && saved.drop !== undefined
+      ? { drop: saved.drop }
+      : {}),
     state:
       saved.state === "row-by-identity" && saved.named !== "attempt" ? "row-by-words" : saved.state,
   }
@@ -2539,11 +2555,29 @@ function recordTurnState(
   // process ended before the write did: its host may still hold the Send, so it is left unknown as
   // the end of that write unanswered would leave it (`coverUnanswered`), unless a row held while it
   // wrote is linked to it: Claude Code may have that Send, and the link decides it (`decide`, cause
-  // `link`), which a mark would hide.
+  // `link`), which a mark would hide. A write its host refused having written nothing, after no
+  // write that may have written (`writeRefused`), ran nothing under a Stop that took, so its
+  // refusal is owed: the never-took reply, or the give-up reply of the lasting drop it named.
   for (const [key, since] of covered) {
     const record = records.get(key)
-    if (record?.state === "handed" && (record.links?.length ?? 0) === 0) {
+    if (record?.state !== "handed" || (record.links?.length ?? 0) > 0) continue
+    if (record.wrote !== "refused") {
       leaveUnknown(key, undefined, since, coveredWords.get(key))
+      continue
+    }
+    const { drop } = record
+    setRecord(
+      key,
+      drop === undefined
+        ? { ...withoutRefusedDrop(record), state: "refused", posted: false }
+        : { state: "given-up", ...rowOf(record), posted: false, drop },
+    )
+  }
+  // Any other refusal a restart cut short goes back to reserved, as the refusal would have put it,
+  // unless a row held while it wrote is linked to it, which decides it as above.
+  for (const [key, record] of records) {
+    if (record.state === "handed" && record.wrote === "refused" && record.links === undefined) {
+      setRecord(key, { ...withoutRefusedDrop(record), state: "reserved" })
     }
   }
   covered.clear()
@@ -2959,7 +2993,7 @@ function recordTurnState(
       transition(key, (record) =>
         record.state === "handed"
           ? {
-              ...withoutLinks(record),
+              ...withoutRefusedDrop(withoutLinks(record)),
               state: "reserved",
               ...(record.wrote === "open" ? { wrote: "refused" as const } : {}),
             }
@@ -2975,6 +3009,12 @@ function recordTurnState(
       const record = records.get(key)
       if (record?.state !== "handed" || record.wrote === "failed") return settled
       setRecord(key, { ...record, wrote: "unknown" })
+      return write()
+    },
+    writeRefused(key, drop) {
+      const record = records.get(key)
+      if (record?.state !== "handed") return settled
+      setRecord(key, { ...record, wrote: "refused", ...(drop === undefined ? {} : { drop }) })
       return write()
     },
     promptTaken(key) {

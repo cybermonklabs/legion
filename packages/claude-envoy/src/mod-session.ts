@@ -371,12 +371,11 @@ export function modSession(options: ModSessionOptions): ModSession {
             return result.ready && stillCurrent()
           },
           current: stillCurrent,
-          beforeWrite: () => undefined,
+          beforeWrite: () => entered?.(),
         },
         signal,
       )
       if (!sent) throw new Error("the composer changed before the guarded Enter")
-      entered?.()
       const result = await link.request(
         "composer.finish",
         { token, sent },
@@ -615,7 +614,8 @@ export function modSession(options: ModSessionOptions): ModSession {
             wrote = result.kind === "refused" ? writeClass(result) : "maybe"
           } catch (error) {
             reason = messageFor(error)
-            // Until its Enter key is sent the recovery puts nothing into the session.
+            // Until the Enter key's write starts the recovery puts nothing into the session; once
+            // it starts, a lost answer of tmux may follow a key that went in.
             wrote = entered ? "maybe" : "nothing"
           }
           throw new ComposerSendRefused(reason, wrote)
