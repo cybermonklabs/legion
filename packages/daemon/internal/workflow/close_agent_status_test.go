@@ -114,8 +114,9 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: "issue.updated", Status: "todo", Title: waitChild,
 				Parent: waitRoot, Rank: "V", ActorSession: "session-architect", StatusChanged: true})
 			rig.stands(waitChild, phase.Verifying, "testing")
-			if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 {
-				t.Fatalf("the resumed child = %+v, want its original verifying generation and Dispatch at todo, sequence 3", got)
+			resumed := rig.issue(waitChild)
+			if resumed.Generation != waitGeneration || resumed.NextChange != 0 || resumed.DispatchStatus != "todo" || resumed.LastDispatchSeq != 3 {
+				t.Fatalf("the resumed child = %+v, want its original verifying generation and Dispatch at todo, sequence 3", resumed)
 			}
 			if got := rig.statusWrites(waitChild, "testing"); got != 0 {
 				t.Fatalf("testing writes after resuming verification = %d, want none", got)
@@ -124,8 +125,7 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			// A full tick also judges check results. Run its repair alone so a valid done
 			// write from passing checks cannot satisfy or fail the repair assertion.
 			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := rig.engine.statusRepairTick(ctx, tx)
-				return err
+				return rig.engine.correctStatuses(ctx, tx, []record.Issue{resumed}, map[string]struct{}{waitRoot: {}}, "tick")
 			})
 			if after := statusWrites(t, rig.pool, waitChild); len(after) != 0 {
 				t.Fatalf("status repair queued %s's writes %+v over Dispatch's todo, want none", waitChild, after)

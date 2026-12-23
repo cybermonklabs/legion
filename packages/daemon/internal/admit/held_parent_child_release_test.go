@@ -64,8 +64,8 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 		"while these Dispatch children of it are open: " + spChild + " (backlog). " +
 		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. " +
 		"For a child in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. " +
-		"A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect moves it. " +
-		"A child that runs as a tree of its own is moved by its own architect. " +
+		"A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. " +
+		"A child that runs as a tree of its own is moved by its own architect or a person. " +
 		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. " +
