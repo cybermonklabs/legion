@@ -365,7 +365,8 @@ function workspaceModule(
     read(exact) === undefined
       ? resolveModule(entry.startsWith(".") ? entry : `./${entry}`, manifest, read)
       : exact;
-  if (file === undefined) throw new Error(`${manifest}: ${specifier} names missing module ${entry}`);
+  if (file === undefined)
+    throw new Error(`${manifest}: ${specifier} names missing module ${entry}`);
   return [file, manifest];
 }
 
@@ -567,7 +568,9 @@ function webUnitInputs(
       const name = relative(root, resolve(packageDir, pathRead));
       const matching = pathRead.endsWith("/")
         ? contentsOf(name)
-        : (Object.hasOwn(request.files, name) ? [name] : []);
+        : Object.hasOwn(request.files, name)
+          ? [name]
+          : [];
       if (!matching.length) errors.push(`${module}: declared input ${pathRead} matches no file`);
       for (const file of matching) files.add(file);
     }

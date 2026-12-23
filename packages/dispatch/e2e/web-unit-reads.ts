@@ -33,12 +33,13 @@ export const MAY_READ_FILES =
 
 type Path = { readonly path: string; readonly listing: boolean } | "outside";
 
-type Read =
-  | { readonly path: string; readonly listing: boolean }
-  | { readonly unresolved: string };
+type Read = { readonly path: string; readonly listing: boolean } | { readonly unresolved: string };
 
 export function workspaceName(specifier: string): string {
-  return specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+  return specifier
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/");
 }
 
 /** Paths passed to the module's filesystem APIs. A computed suffix below a fixed root is a directory read. */
@@ -99,7 +100,7 @@ export function fileReads(
       if (
         initializer &&
         ts.isIdentifier(name) &&
-        (statement.declarationList.flags & ts.NodeFlags.Const)
+        statement.declarationList.flags & ts.NodeFlags.Const
       ) {
         constants.set(name.text, initializer);
       }
@@ -210,7 +211,9 @@ export function fileReads(
       return dir === undefined ? "outside" : { path: dir, listing: true };
     }
     if (["fileURLToPath", "pathToFileURL"].includes(name)) return nested(node.arguments[0]);
-    const method = ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : name;
+    const method = ts.isPropertyAccessExpression(node.expression)
+      ? node.expression.name.text
+      : name;
     if ((method !== "join" && method !== "resolve") || !node.arguments.length) return undefined;
     const base = nested(node.arguments[0]);
     if (base === undefined || base === "outside") return base;
@@ -220,7 +223,10 @@ export function fileReads(
       if (part === undefined) return { path: join(base.path, ...parts), listing: true };
       parts.push(part);
     }
-    return { path: (method === "resolve" ? resolve : join)(base.path, ...parts), listing: base.listing };
+    return {
+      path: (method === "resolve" ? resolve : join)(base.path, ...parts),
+      listing: base.listing,
+    };
   }
 
   function unresolved(node: TypeScript.Node): void {

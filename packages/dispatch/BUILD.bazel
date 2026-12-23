@@ -79,8 +79,8 @@ filegroup(
 web_test_shard(
     name = "bun_test_web_inbox",
     size = "medium",
-    files = _INBOX_TESTS,
     srcs = [":web_unit_closure_srcs"],
+    files = _INBOX_TESTS,
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -90,8 +90,8 @@ web_test_shard(
 web_test_shard(
     name = "bun_test_web_inbox_send",
     size = "medium",
-    files = _INBOX_SEND_TESTS,
     srcs = [":web_unit_closure_srcs"],
+    files = _INBOX_SEND_TESTS,
     tags = [
         "cpu:4",
         "resources:memory:2800",
@@ -119,9 +119,12 @@ test_suite(
 web_test_shard(
     name = "bun_test_web_sign_out",
     size = "small",
-    files = [_SIGN_OUT_TEST],
     srcs = [":web_unit_closure_srcs"],
-    bun_args = ["--timeout", "410000"],
+    bun_args = [
+        "--timeout",
+        "410000",
+    ],
+    files = [_SIGN_OUT_TEST],
 )
 
 bun_test(
