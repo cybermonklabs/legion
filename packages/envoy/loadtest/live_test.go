@@ -87,7 +87,7 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 			}
 		case 2:
 			if reply(second) {
-				_, _, _ = conn.ReadMessage() // Wait for the driver to stop.
+				_, _, _ = conn.ReadMessage()
 			}
 		default:
 			t.Errorf("unexpected connection %d", socket)
