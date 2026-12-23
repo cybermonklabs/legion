@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a phase task queued behind a worker's own turn reaches it when that turn's end is never read.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

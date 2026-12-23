@@ -233,7 +233,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// run runs steps in tx, failing the test on any error but the last step's, which it answers.
 	run := func(t *testing.T, tx pgx.Tx, steps ...string) error {
 		t.Helper()
 		for i, step := range steps {
@@ -247,7 +246,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 		return nil
 	}
-	// rolledBack runs steps in a transaction of its own on the pool, rolled back.
 	rolledBack := func(t *testing.T, steps ...string) error {
 		t.Helper()
 		tx, err := st.Pool.Begin(ctx)
@@ -292,10 +290,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 	})
 
-	// onOneConnection runs first in a transaction it commits and then second in a transaction it
-	// rolls back, both on one connection, answering the error of second's last step; each
-	// "<previous>" in second is the first transaction's id. The connection's setting is reset
-	// before it goes back to the pool.
 	onOneConnection := func(t *testing.T, first []string, second ...string) error {
 		t.Helper()
 		conn, err := st.Pool.Acquire(ctx)
@@ -331,8 +325,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 		return run(t, tx, steps...)
 	}
-	// The second transaction reads the marker the first left on the connection, so the refusal
-	// below is of a marker the delete sees, not of one already gone.
 	leftOn := `do $$ begin if coalesce(current_setting('` + store.ReplacedSubjectDeleteSetting + `', true), '') not like '%"` + guardReplaced + `"]' then
 		raise exception 'the first transaction left no marker on the connection'; end if; end $$`
 	t.Run("refused/a delete under a marker a committed transaction left on the connection", func(t *testing.T) {
@@ -354,7 +346,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 	})
 
-	// recorded is the session generation the row of subject holds in tx, and whether it exists.
 	recorded := func(t *testing.T, tx pgx.Tx, subject string) (*int64, bool) {
 		t.Helper()
 		var generation *int64
@@ -368,7 +359,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 		return generation, true
 	}
-	// revoked runs write in a transaction it rolls back, then check in that transaction.
 	revoked := func(t *testing.T, write func(tx pgx.Tx) error, check func(tx pgx.Tx)) {
 		t.Helper()
 		tx, err := st.Pool.Begin(ctx)
@@ -458,8 +448,6 @@ func TestThePersonSubjectsMigrationHoldsAnAccountWholeOrNotAtAll(t *testing.T) {
 			t.Errorf("%s was written, want Postgres to refuse it", c.name)
 		}
 	}
-	// The same rows naming a whole account, or none, are written: what the checks refuse is half
-	// an account and an empty one, and nothing else about these statements.
 	for _, c := range []struct {
 		name, statement string
 		args            []any
