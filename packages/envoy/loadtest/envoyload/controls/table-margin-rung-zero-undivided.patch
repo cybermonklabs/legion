@@ -1,0 +1,19 @@
+Control table-margin-rung-zero-undivided of the fan-out table's margin rows: rung 0's offered and
+stored copies a second over every partition stand beside o undivided by the count.
+It must fail the o row of TestTheFanoutTableReadsEachMarginRung:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachMarginRung$/^o_beside_rung_0' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -572,9 +572,9 @@
+ 	if m == nil {
+ 		return nil
+ 	}
+-	count := float64(m.Partitions)
+ 	out := &FanoutTableMargin{Step: m.Step, Seed: r.seed, Partitions: m.Partitions, OCopiesPerS: m.OCopiesPerS, OBytesPerS: m.OBytesPerS,
+-		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
++		// Control table-margin-rung-zero-undivided: rung 0's readings over every partition are not divided by the count.
++		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS,
+ 		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
+ 	for _, rung := range m.Rungs {
+ 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),

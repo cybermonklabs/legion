@@ -1,0 +1,24 @@
+Control margin-ignores-ladder-loss of the fan-out table's margin rows: the table reads the margin
+from the rungs alone, whatever the ladder's correctness after its final drain, so a ladder that
+lost a delivery, or whose correctness was not read, names no reason it measures no margin.
+It must fail the lost-delivery row of TestTheFanoutTableReadsEachMarginRung:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachMarginRung$/^a_ladder_whose_counts_after_the_final_drain' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -584,13 +584,8 @@
+ 		out.NoMargin = append(out.NoMargin, fmt.Sprintf("rung 0 is behind: over the count it stored %g copies a second, under %g%% of the %g it offered",
+ 			out.Rung0StoredCopiesPerS, marginBehindShare*100, out.Rung0OfferedCopiesPerS))
+ 	}
+-	switch c := m.Correctness; {
+-	case c == nil:
+-		out.NoMargin = append(out.NoMargin, "its correctness after the final drain was not read")
+-	case c.Lost > 0 || c.Owed > 0 || c.DeliveredTwice > 0:
+-		out.NoMargin = append(out.NoMargin, fmt.Sprintf("its correctness after the final drain holds %d lost, %d owed and %d twice-delivered deliveries",
+-			c.Lost, c.Owed, c.DeliveredTwice))
+-	}
++	// Control margin-ignores-ladder-loss: the margin is read from the rungs alone, whatever the
++	// ladder's correctness after its final drain.
+ 	return out
+ }
+ 

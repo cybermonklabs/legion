@@ -1,0 +1,25 @@
+Control table-margin-head-without-seed of the fan-out table's margin rows: the margin rows carry
+the ladder's step but not the run's seed, so a margin reading leaves the row without that label.
+It must fail the head row of TestTheFanoutTableReadsEachMarginRung:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachMarginRung$/^the_stop,_and_the_step_and_the_seed_at_the_head' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -101,7 +101,7 @@
+ // read. The fresh reader applies the marks and names the margin's rung; the table names none.
+ type FanoutTableMargin struct {
+ 	Step                   float64                 `json:"step"`
+-	Seed                   int64                   `json:"seed"`
++	// Control table-margin-head-without-seed: the margin rows carry no seed; the row's own is apart from them.
+ 	Partitions             uint32                  `json:"partitions"`
+ 	OCopiesPerS            *float64                `json:"o_copies_per_s"`
+ 	OBytesPerS             *float64                `json:"o_bytes_per_s"`
+@@ -573,7 +573,7 @@
+ 		return nil
+ 	}
+ 	count := float64(m.Partitions)
+-	out := &FanoutTableMargin{Step: m.Step, Seed: r.seed, Partitions: m.Partitions, OCopiesPerS: m.OCopiesPerS, OBytesPerS: m.OBytesPerS,
++	out := &FanoutTableMargin{Step: m.Step, Partitions: m.Partitions, OCopiesPerS: m.OCopiesPerS, OBytesPerS: m.OBytesPerS,
+ 		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
+ 		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
+ 	for _, rung := range m.Rungs {

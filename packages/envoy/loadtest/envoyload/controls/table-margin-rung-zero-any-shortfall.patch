@@ -1,0 +1,18 @@
+Control table-margin-rung-zero-any-shortfall of the fan-out table's margin rows: rung 0 is read
+as behind wherever it stored fewer copies over every partition than it offered, not under 90% of
+them, so the copies in flight at its window's edge fail a rung 0 that keeps up.
+It must fail the 90% row of TestTheFanoutTableReadsEachMarginRung:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachMarginRung$/^rung_0_by_the_90%_rule_over_the_count$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -580,7 +580,8 @@
+ 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
+ 			SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
+ 	}
+-	if out.Rung0Behind = out.Rung0StoredCopiesPerS < marginBehindShare*out.Rung0OfferedCopiesPerS; out.Rung0Behind {
++	// Control table-margin-rung-zero-any-shortfall: rung 0 is behind where it stored fewer copies than it offered.
++	if out.Rung0Behind = out.Rung0StoredCopiesPerS < out.Rung0OfferedCopiesPerS; out.Rung0Behind {
+ 		out.NoMargin = append(out.NoMargin, fmt.Sprintf("rung 0 is behind: over the count it stored %g copies a second, under %g%% of the %g it offered",
+ 			out.Rung0StoredCopiesPerS, marginBehindShare*100, out.Rung0OfferedCopiesPerS))
+ 	}

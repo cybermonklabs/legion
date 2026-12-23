@@ -3,7 +3,8 @@ per-partition rate, from partition 0's own copies in rung 0's window, not every 
 the count, and sets each later rung's intended rate from it.
 It must fail the intended-rate row of TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind$/^scan$/^o_is_the_copies_rung_0_offered_every_partition_over_the_count_and_each_rung_offers_its_intended_rate$' ./loadtest/envoyload/
-and the o row of the fan-out table's margin reading, TestTheFanoutTableReadsEachMarginRung, once it reads the record this ladder writes.
+and the o row of the fan-out table's margin rows, whose made margin record this ladder writes:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachMarginRung$/^o_beside_rung_0' ./loadtest/envoyload/
 
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go

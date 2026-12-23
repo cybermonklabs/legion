@@ -1,0 +1,18 @@
+Control table-margin-reads-any-first-rung of the fan-out table's margin rows: a margin record's
+first rung is read as rung 0 whatever its index, so a record with no rung 0 is refused only where
+it holds no rung at all.
+It must fail the no-rung-0 row of TestTheFanoutTableReadsEachMarginRung:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachMarginRung$/^a_margin_record_with_no_rung_0_is_refused$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -388,7 +388,8 @@
+ 	if r.fill != nil && r.fill.DrainFinished && r.fill.SourcesAbove > 0 {
+ 		errs = append(errs, fmt.Errorf("drain_finished is true while %d sources stay above the committed checkpoints", r.fill.SourcesAbove))
+ 	}
+-	if m := r.margin; m != nil && (len(m.Rungs) == 0 || m.Rungs[0].Rung != 0) {
++	// Control table-margin-reads-any-first-rung: a margin record's first rung is read as rung 0, whatever its index.
++	if m := r.margin; m != nil && len(m.Rungs) == 0 {
+ 		errs = append(errs, errors.New("its margin record holds no rung 0"))
+ 	}
+ 	for _, p := range r.phases {
