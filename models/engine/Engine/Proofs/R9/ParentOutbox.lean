@@ -40,7 +40,7 @@ private theorem liftParentAnswer (s : RuleRunner.State) (t : TimedFleet.State) (
   | some cursor =>
     have routed : GapControls.Step .original (cursor.withFleet s.fleet) .dispatch (.fleet event)
         ((cursor.withFleet s.fleet).afterFleet .dispatch t) :=
-      .native _ move (Or.inl (by decide)) (Or.inl trivial)
+      .native _ move (Or.inl (by decide)) (Or.inl (by cases kind <;> trivial))
     have nativeGap : Original.permitsNativeGap s (.fleet event) t := by
       unfold RuleRunner.Rules.permitsNativeGap
       split
@@ -70,7 +70,7 @@ theorem exactParentHandlerEnabled (s : RuleRunner.State) (key : ParentDutyKey) (
     have move : TimedFleet.Step s.fleet .dispatch (commitEvent key) t :=
       .base _ _ _ _ (.engine _ _ _ _ (.commitDuty _ key duty pending current fresh unanswered) trivial trivial)
         trivial trivial
-    have keeps : s.keepsMode t := by simpa only [t, TimedFleet.afterBaseFleet] using mode
+    have keeps : s.keepsMode t := mode
     obtain ⟨routed, after, event, actual, urgency, frame⟩ := liftParentAnswer s t _ (.commit key) move quiet keeps rfl
     refine ⟨routed, after, actual, urgency, Or.inl ⟨event, ?_⟩⟩
     change after.fleet.fleet.engine.owed key = some duty
@@ -81,7 +81,7 @@ theorem exactParentHandlerEnabled (s : RuleRunner.State) (key : ParentDutyKey) (
     have move : TimedFleet.Step s.fleet .dispatch (refuseEvent key) t :=
       .base _ _ _ _ (.engine _ _ _ _ (.refuseStaleDuty _ key duty pending current fresh unanswered) trivial trivial)
         trivial trivial
-    have keeps : s.keepsMode t := by simpa only [t, TimedFleet.afterBaseFleet] using mode
+    have keeps : s.keepsMode t := mode
     obtain ⟨routed, after, event, actual, urgency, frame⟩ := liftParentAnswer s t _ (.refuse key) move quiet keeps rfl
     refine ⟨routed, after, actual, urgency, Or.inr ⟨event, ?_, current⟩⟩
     change after.fleet.fleet.engine.refused key = some ()
