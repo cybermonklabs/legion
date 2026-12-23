@@ -31,13 +31,6 @@ SERVICES = {
         },
         data = [],
     ),
-    "postgres_broker_template": struct(
-        label = "//bazel/postgres:server_broker_template",
-        env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_broker_template",
-        },
-        data = [],
-    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
         env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
