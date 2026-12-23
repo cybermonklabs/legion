@@ -17,7 +17,7 @@ structure Debt where
 
 abbrev Address := IssueId × Nat × Duty
 
-private def source (f : TimedFleet.State) : Duty → Option Debt
+def source (f : TimedFleet.State) : Duty → Option Debt
   | .work id => ((world f).dispatch.obligations id).map fun d =>
       ⟨d.key, d.since, d.deadline, (world f).daemon.nudged id⟩
   | .refusal id => (f.refusalDuties id).map fun d => ⟨d.key, 0, d.nextBy, none⟩
@@ -35,11 +35,11 @@ theorem eligibleSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {d
   cases stored : source f duty with
   | none => simp [stored] at found
   | some d =>
-    by_cases matches : d.key.issue = issue ∧ NativeDuties.Open f d.key duty
-    · simp [stored, matches] at found
+    by_cases applicable : d.key.issue = issue ∧ NativeDuties.Open f d.key duty
+    · simp [stored, applicable] at found
       subst d
-      exact ⟨stored, matches⟩
-    · simp [stored, matches] at found
+      exact ⟨rfl, applicable⟩
+    · simp [stored, applicable] at found
 
 inductive Conclusion where
   | handled | cancelled | carry
@@ -59,7 +59,7 @@ structure Successor where
 structure State where
   snapshots : Table Address Debt := fun _ => none
   dispositions : Table Address Disposition := fun _ => none
-  inherited : Table Address Unit := fun _ => none
+  inherited : Table Address (NativeDrain.Addr × Debt) := fun _ => none
   successors : Table Address Successor := fun _ => none
 
 noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat) : State :=
@@ -75,12 +75,13 @@ noncomputable def State.cut (s : State) (f : TimedFleet.State) (issue : IssueId)
   match old with
   | .a1 => none
   | .a2 => (s.snapshots (issue, epoch, duty)).orElse fun _ =>
-      if (s.inherited (issue, epoch, duty)).isSome then none else eligible f issue duty
+      (eligible f issue duty).filter fun current =>
+        !(s.inherited (issue, epoch, duty)).any (fun prior => decide (prior.2 = current))
 
 /-- A successor created by an already-recorded opaque transfer belongs to
 the target. It is not a late arrival for the old decider to transfer again. -/
-def State.inherit (s : State) (issue epoch id : Nat) : State :=
-  { s with inherited := put s.inherited (issue, epoch, .work id) (some ()) }
+def State.inherit (s : State) (f : TimedFleet.State) (issue epoch id : Nat) (old : NativeDrain.Addr) : State :=
+  { s with inherited := put s.inherited (issue, epoch, .work id) ((source f (.work id)).map (old, ·)) }
 
 private def sameClock (old now : Debt) : Prop :=
   old.key = now.key ∧ old.since = now.since ∧ old.deadline = now.deadline ∧

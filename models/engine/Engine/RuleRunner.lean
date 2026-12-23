@@ -435,17 +435,17 @@ noncomputable def Rules.afterDutyDrain (rules : Rules) (s : State) (i : IssueId)
       s.native.dutyDrain.conclude i old (epoch - 1) old (epoch + 1)
     | _, _ => s.native.dutyDrain
 
-noncomputable def Rules.afterNativeDutyDrain (rules : Rules) (s : State) (i : IssueId) :
-    NativeDrain.Event → NativeDutyDrain.State
+noncomputable def Rules.afterNativeDutyDrain (rules : Rules) (s : State) (i : IssueId)
+    (next : TimedFleet.State) : NativeDrain.Event → NativeDutyDrain.State
   | .fence .. | .abortSwitch .. =>
     let ledger := s.native.drain.ledger s.fleet i
     rules.afterDutyDrain s i ledger.phase ledger.epoch (some none)
   | .finishSwitch _ _ target =>
     let ledger := s.native.drain.ledger s.fleet i
     rules.afterDutyDrain s i ledger.phase ledger.epoch (some (some target))
-  | .transfer _ _ id =>
+  | .transfer _ address id =>
     if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
-      s.native.dutyDrain.inherit i ((s.native.drain.ledger s.fleet i).epoch - 1) id
+      s.native.dutyDrain.inherit next i ((s.native.drain.ledger s.fleet i).epoch - 1) id address
   | _ => s.native.dutyDrain
 
 noncomputable def Rules.afterAttachedDutyDrain (rules : Rules) (s : State) (i : IssueId) :
@@ -1028,7 +1028,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         fleet
         native := { s.native with
           drain := next
-          dutyDrain := rules.afterNativeDutyDrain s issue e
+          dutyDrain := rules.afterNativeDutyDrain s issue fleet e
           choice := match e with
             | .transfer .. => s.native.captureChoice s.fleet fleet
             | _ => s.native.choice }
