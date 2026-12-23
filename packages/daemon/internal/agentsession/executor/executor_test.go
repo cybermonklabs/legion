@@ -845,18 +845,89 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 func TestToolExitStopsItsGroup(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.run("background", `sleep 30 & echo $! > child.pid; while [ ! -e exit ]; do sleep .02; done`)
+	r.run("background", `sh -c 'trap "echo term > term; exit" TERM; touch ready; while :; do sleep .02; done' &
+		echo $! > child.pid
+		sh -c 'trap "" TERM; touch stubborn-ready; exec sleep 30' &
+		echo $! > stubborn.pid
+		while [ ! -e ready ] || [ ! -e stubborn-ready ] || [ ! -e exit ]; do sleep .02; done`)
 	child, start := r.pidIn("child.pid")
+	stubborn, stubbornStart := r.pidIn("stubborn.pid")
 	t.Cleanup(func() {
 		if toolwrap.Alive(child, start) {
 			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+		if toolwrap.Alive(stubborn, stubbornStart) {
+			_ = syscall.Kill(stubborn, syscall.SIGKILL)
 		}
 	})
 	if err := os.WriteFile(r.file("exit"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := r.result("background"); res.Status != event.StatusOK || toolwrap.Alive(child, start) {
+	if res := r.result("background"); res.Status != event.StatusOK || toolwrap.Alive(child, start) || toolwrap.Alive(stubborn, stubbornStart) {
 		t.Fatalf("normal tool exit left its child running or failed: %+v", res)
+	}
+	if data, err := os.ReadFile(r.file("term")); err != nil || string(data) != "term\n" {
+		t.Fatalf("background child did not get a chance to handle SIGTERM: %q, %v", data, err)
+	}
+}
+
+func TestKillOfAnExitedRecordStopsItsVerifiedGroup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	call := "exited"
+	r.log.plan(t, r.sid, call)
+	cmd := exec.Command("/bin/sh", "-c", treeScript)
+	cmd.Dir = r.work
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+	})
+	child, childStart := r.pidIn("grandchild.pid")
+	t.Cleanup(func() {
+		if toolwrap.Alive(child, childStart) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
+	pid := cmd.Process.Pid
+	start, ok := toolwrap.StartTime(pid)
+	if !ok {
+		t.Fatal("fixture's group leader vanished")
+	}
+	path := recordPath(r.dir, r.sid, call)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := &toolwrap.Record{State: toolwrap.StateExited, Session: r.sid, Call: call,
+		Supervisor: pid, SupervisorStart: start + 1, PID: pid, PGID: pid, Start: start + 1}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err == nil ||
+		!toolwrap.Alive(child, childStart) {
+		t.Fatalf("Kill trusted an exited record with no matching process identity: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if !toolwrap.Alive(child, childStart) {
+		t.Fatal("fixture child did not survive the leader")
+	}
+	record.GroupRemaining = []toolwrap.ProcessRef{{PID: child, Start: childStart}}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err != nil {
+		t.Fatal(err)
+	}
+	if toolwrap.Alive(child, childStart) {
+		t.Fatal("Kill left the exited record's background child running")
 	}
 }
 

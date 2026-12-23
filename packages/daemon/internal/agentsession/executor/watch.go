@@ -88,6 +88,21 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 		out.path = rec.Output
 		out.epoch = rec.Epoch
 		if rec.State == toolwrap.StateExited {
+			if len(rec.GroupRemaining) != 0 {
+				s := e.lockFollowerSession(sid)
+				if s == nil {
+					return e.ctx.Err()
+				}
+				current, err := toolwrap.ReadRecord(path)
+				if err == nil && current != nil {
+					err = e.stopExited(path, current)
+				}
+				s.mu.Unlock()
+				if err != nil {
+					return err
+				}
+				continue
+			}
 			return out.finish(rec)
 		}
 		if err := out.pump(false); err != nil {

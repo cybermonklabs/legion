@@ -269,6 +269,7 @@ func (w *wrapped) supervise(terms <-chan os.Signal) {
 		deadline = timer.C
 	}
 	var grace <-chan time.Time
+	var graceUntil time.Time
 	var stopErr error
 	signal := func(sig syscall.Signal) {
 		if err := syscall.Kill(-w.rec.PGID, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -280,6 +281,7 @@ func (w *wrapped) supervise(terms <-chan os.Signal) {
 			w.rec.Ended = why
 			signal(syscall.SIGTERM)
 			grace = time.After(time.Duration(w.spec.Grace) * time.Millisecond)
+			graceUntil = time.Now().Add(time.Duration(w.spec.Grace) * time.Millisecond)
 		}
 	}
 wait:
@@ -288,9 +290,11 @@ wait:
 		case err := <-exited:
 			if err != nil {
 				stopErr = fmt.Errorf("wait for tool leader before reaping it: %w", err)
-			} else {
-				// The leader still reserves this ID, so no unrelated group can receive this signal.
-				signal(syscall.SIGKILL)
+			} else if w.rec.Ended == "" {
+				// The leader still reserves the group ID for this TERM. After
+				// reaping it, any escalation must use verified process handles.
+				signal(syscall.SIGTERM)
+				graceUntil = time.Now().Add(time.Duration(w.spec.Grace) * time.Millisecond)
 			}
 			break wait
 		case <-terms:
@@ -304,7 +308,7 @@ wait:
 	}
 	w.rec.RunNS = time.Since(w.releasedAt).Nanoseconds()
 	waitErr := w.cmd.Wait()
-	if err := waitToolGroup(w.rec.PGID); err != nil {
+	if err := finishToolGroup(&w.rec, time.Until(graceUntil)); err != nil {
 		stopErr = errors.Join(stopErr, err)
 	}
 	if stopErr != nil {
