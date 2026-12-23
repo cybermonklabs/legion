@@ -114,6 +114,7 @@ itest_service(
     for name, host, memory, replica in [
         ("server", "127.0.0.1", "858993459", ""),
         ("server_volume", "127.0.0.1", "1717986918", ""),
+        ("server_claims", "127.0.0.1", "3435973836", ""),
         ("replica_1", "127.0.0.1", "858993459", "clickhouse-1"),
         ("replica_2", "::1", "858993459", "clickhouse-2"),
     ]

@@ -124,6 +124,14 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_claims": struct(
+        label = "//bazel/clickhouse:server_claims",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
+        },
+        data = [],
+    ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
     # is set: its endpoint; its master's and its filer's addresses in weed's own form,
     # <host>:<port>.<gRPC port>, which one-collection.sh takes; the -filer.collection the server

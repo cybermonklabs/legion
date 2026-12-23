@@ -18,11 +18,15 @@ import (
 // entry its phase stands on, one in a lingering tree, and the architect's of another generation or
 // run of accepting than its route read. The architect's ownership of the issue was judged before,
 // on the record as the fact reads it (requestRefusal), and the reason's bounds by the route (api's
-// phaseBackward). An issue the record does not hold changes nothing.
+// phaseBackward). The fact is marked the request of that move (requestBack), whose send_back names
+// TriggerBackward. An issue the record does not hold changes nothing.
 func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMove) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.requestBack(issue.Key, fact.Task)
 	}
 	return e.coreEvents.Request(ctx, tx, issue.Key, "", coreworkflow.NewBackward(0, coreworkflow.Backward{
 		Task: fact.Task, Role: string(fact.Requester), To: coreworkflow.Phase(fact.To), ReturnTo: int64(fact.ReturnTo),
