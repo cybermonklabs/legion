@@ -181,26 +181,26 @@ func TestClaimTaskRefusesAStaleClaim(t *testing.T) {
 	wantRefusal(t, askTask(h, token, session, current.Secret), http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 }
 
-// A retired claim and a failed one are answered no task, to the session each records, without the
-// secret, as claims/owed answers them nothing: a reminder that can reach no running worker
-// ends. Another session is refused.
+// A retired claim and a failed one are answered no task, to the session each records, with the
+// secret of the claim's last launch (provesTerminalClaim), as claims/owed answers them nothing: a
+// reminder that can reach no running worker ends. A wrong secret is refused, and so is another
+// session.
 func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
 	t.Run("retired", func(t *testing.T) {
 		h := newHarness(t)
 		token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 		registered := h.registered(boot, "ses_implementer")
 		h.retire(token)
-		for _, secret := range []string{registered.Secret, "wrong secret"} {
-			recorder := askTask(h, token, "ses_implementer", secret)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("the task of the retired claim = %d %s, want 200", recorder.Code, recorder.Body)
-			}
-			var answer taskAnswer
-			decodeInto(t, recorder, &answer)
-			if answer != (taskAnswer{}) {
-				t.Fatalf("the retired claim was answered %+v, want no task", answer)
-			}
+		recorder := askTask(h, token, "ses_implementer", registered.Secret)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("the task of the retired claim = %d %s, want 200", recorder.Code, recorder.Body)
 		}
+		var answer taskAnswer
+		decodeInto(t, recorder, &answer)
+		if answer != (taskAnswer{}) {
+			t.Fatalf("the retired claim was answered %+v, want no task", answer)
+		}
+		wantRefusal(t, askTask(h, token, "ses_implementer", "wrong secret"), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 		wantRefusal(t, askTask(h, token, "ses_other", registered.Secret), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	})
 	t.Run("failed", func(t *testing.T) {
@@ -215,7 +215,7 @@ func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
 		if recorder.Code != http.StatusOK || !answer.Failed {
 			t.Fatalf("the refused turn = %d %+v, want 200 with the claim failed; body %s", recorder.Code, answer, recorder.Body)
 		}
-		own := askTask(h, token, "ses_implementer", "wrong")
+		own := askTask(h, token, "ses_implementer", registered.Secret)
 		if own.Code != http.StatusOK {
 			t.Fatalf("the task of the failed claim = %d %s, want 200", own.Code, own.Body)
 		}
@@ -224,7 +224,8 @@ func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
 		if told != (taskAnswer{}) {
 			t.Fatalf("the failed claim was answered %+v, want no task", told)
 		}
-		wantRefusal(t, askTask(h, token, "ses_other", "wrong"), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+		wantRefusal(t, askTask(h, token, "ses_implementer", "wrong"), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+		wantRefusal(t, askTask(h, token, "ses_other", registered.Secret), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	})
 }
 

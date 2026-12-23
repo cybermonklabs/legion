@@ -980,8 +980,7 @@ func TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged(t *testing.T) {
 	merger.owesNothing(t)
 }
 
-// A failed claim's recorded session is told it owes nothing, without checking the secret. The
-// answer carries no work or architect; another session is refused (retired_reports_test.go).
+// A failed claim's recorded session is told it owes nothing if it proves the last launch's secret.
 func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -999,25 +998,18 @@ func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	if state := h.stored(tester.token).State; state != supervise.StateFailed {
 		t.Fatalf("the refused reminder's turn left %s %s, want it failed", tester.token, state)
 	}
-	for _, tc := range []struct {
-		name string
-		req  OwedRequest
-	}{
-		{name: "the session it records, with the secret it was issued", req: OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret}},
-		{name: "the session it records, with another secret", req: OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: "not-the-secret"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			recorder := askOwed(h, tc.req)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("owed for failed %s = %d, want 200; body %s", tester.token, recorder.Code, recorder.Body)
-			}
-			var answer OwedResponse
-			decodeInto(t, recorder, &answer)
-			if answer != (OwedResponse{}) {
-				t.Fatalf("owed for failed %s = %+v, want no work or architect", tester.token, answer)
-			}
-		})
+	request := OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret}
+	recorder = askOwed(h, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("owed for failed %s = %d, want 200; body %s", tester.token, recorder.Code, recorder.Body)
 	}
+	var owed OwedResponse
+	decodeInto(t, recorder, &owed)
+	if owed != (OwedResponse{}) {
+		t.Fatalf("owed for failed %s = %+v, want no work or architect", tester.token, owed)
+	}
+	request.Secret = "not-the-secret"
+	wantRefusal(t, askOwed(h, request), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
 // A tester holding an open look of its closed issue's production check owes that look, and the

@@ -2620,6 +2620,94 @@ export const legionStateMessage = z
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
+const workerIdentity = {
+  issue: issueKey,
+  role: stepRole,
+  session: nonEmptyString,
+};
+
+export const WORKER_TEXT_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const workerTextSHA256 = z.string().regex(WORKER_TEXT_SHA256_PATTERN);
+
+export const legionWorkerMessage = z.object({
+  project: z.string().regex(PROJECT_KEY_PATTERN),
+  run: z.uuid(),
+  at: timestamp,
+  events: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z
+          .object({
+            kind: z.literal("launch"),
+            ...workerIdentity,
+            // The daemon's requested selector, not the model that answered.
+            model: z.string(),
+            release: nonEmptyString,
+            image: z.string().optional(),
+            start: z.enum(["fresh", "resume"]),
+            resumes: nonEmptyString.optional(),
+          })
+          .refine((event) => (event.start === "resume") === (event.resumes !== undefined), {
+            path: ["resumes"],
+            message: "a resumed launch names its session; a fresh launch resumes none",
+          }),
+        z.object({
+          kind: z.literal("prompt"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+          reason: nonEmptyString,
+        }),
+        z.object({
+          kind: z.literal("prompt_result"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+          outcome: nonEmptyString,
+        }),
+        z.object({
+          kind: z.literal("prompt_confirmed"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+        }),
+        z.object({
+          kind: z.literal("prompt_refused"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+          reason: nonEmptyString,
+        }),
+        z.object({ kind: z.literal("release"), ...workerIdentity, pod: z.string() }),
+        z.object({ kind: z.literal("end"), ...workerIdentity }),
+        z.object({
+          kind: z.literal("notice"),
+          issue: issueKey,
+          role: z.union([stepRole, z.literal("controller")]),
+          session: nonEmptyString.optional(),
+          notice: nonEmptyString,
+          reason: nonEmptyString,
+          text_sha256: workerTextSHA256,
+        }),
+        z.object({
+          kind: z.literal("send_back"),
+          issue: issueKey,
+          role: stepRole,
+          from: z.enum(LEGION_WORKFLOW_PHASES),
+          to: z.enum(LEGION_WORKFLOW_PHASES),
+          reason: nonEmptyString,
+          text_sha256: workerTextSHA256,
+        }),
+        // The daemon's beat, every five minutes, which names no issue: the highest state-lane
+        // sequence its outbox has published for the project.
+        z.object({ kind: z.literal("tick"), state_seq: z.number().int().nonnegative() }),
+      ])
+    )
+    .min(1),
+});
+
+export type LegionWorkerMessage = z.output<typeof legionWorkerMessage>;
+
 /** `api.Issue`, the body of `GET /legion/v1/issues/{key}/record` (contract 193).
  * An unclaimed record equals the whole-project body's `issues.<key>` value field for field.
  * A query naming a stored claim of this issue (`?claim=<token>`) can also carry completionPhase
@@ -2911,10 +2999,11 @@ export type LegionOwed = z.output<typeof LegionOwedResponse>;
  * without one is undecodable, 400) — and no generation. The daemon refuses an unknown claim, a
  * wrong secret or an unrecorded session with `Invalid session secret`, and a stale plugin with
  * the stale-contract 409, as it refuses an owed request. A failed or retired claim, asked from
- * the session it records, is answered that nothing is to start. `forget` is the `deliveryId` of an
- * earlier answer the plugin could not put in front of its agent: the request then asks for no
- * task, and the daemon ends that answer's claim at once, so its own sends of the task go on and the
- * task stays pending for the next ask. `carried` is the `deliveryId` of an earlier answer whose text the
+ * the session it records with the secret of its last launch, is answered that nothing is to
+ * start; with another secret it is refused `Invalid session secret`. `forget` is the `deliveryId`
+ * of an earlier answer the plugin could not put in front of its agent: the request then asks for
+ * no task, and the daemon ends that answer's claim at once, so its own sends of the task go on and
+ * the task stays pending for the next ask. `carried` is the `deliveryId` of an earlier answer whose text the
  * plugin saw start or join its agent's turn: the request then asks for no task, and the daemon
  * confirms that delivery by that turn, the only way a turn the daemon's own prompt did not start
  * is taken for an answered task. */
