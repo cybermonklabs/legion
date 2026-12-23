@@ -722,7 +722,8 @@ func main() {
 		return slices.Compact(ids)
 	}
 	var members map[string][]string
-	c.Routes, members, err = routeReads(routes, decl.roots, muxes, reach, sitesOf)
+	var outsideMuxes []string
+	c.Routes, members, outsideMuxes, err = routeReads(routes, decl.roots, muxes, values.functions, reach, sitesOf)
 	fail(err)
 	fail(values.err())
 	routesAt, err := cut.completeRoutes(c.Routes, atCut, members)
@@ -787,6 +788,7 @@ func main() {
 	fmt.Fprintf(os.Stderr, "routes that read at a cut: %d, each read of a shadowed table read as its shadow at %d positions\n", routesAt, len(cut.shadowsAt))
 	served := slices.Sorted(maps.Keys(members))
 	fmt.Fprintf(os.Stderr, "routes that serve other routes through a mux, each holding their reads: %d: %s\n", len(served), strings.Join(served, ", "))
+	fmt.Fprintf(os.Stderr, "muxes no route reads, served only by code outside every route's walk: %d: %s\n", len(outsideMuxes), strings.Join(outsideMuxes, "; "))
 	fmt.Fprintf(os.Stderr, "routes %d, sites %d, base %s\n", len(c.Routes), len(c.Sites), c.BaseCommit)
 }
 
@@ -1476,9 +1478,11 @@ func servedMuxes(reached []*ssa.Function, muxes map[*types.Var][]string) []*type
 // routeReads is each route's sites ("<method> <path>", at each path it is mounted at), those
 // sitesOf gives the functions its walk (reach) reaches from its handler and from the functions its
 // declaration names beside it (extra, by route), and the routes each serves through each mux field
-// its walk reads (servedMuxes). It fails naming a route of extra no route is, and a field of muxes
-// no route reads, whose routes no route would then hold.
-func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, muxes map[*types.Var][]string, reach func([]*ssa.Function) []*ssa.Function, sitesOf func([]*ssa.Function) []int) (map[string][]int, map[string][]string, error) {
+// its walk reads (servedMuxes). A field of muxes no route reads that a function of program reads
+// serves no route, as only code outside every route's walk serves its routes: outside names each
+// such field and the functions that read it. It fails naming a route of extra no route is, and a
+// field of muxes no function of program reads, whose readers the census cannot see.
+func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, muxes map[*types.Var][]string, program []*ssa.Function, reach func([]*ssa.Function) []*ssa.Function, sitesOf func([]*ssa.Function) []int) (map[string][]int, map[string][]string, []string, error) {
 	sites := map[string][]int{}
 	members := map[string][]string{}
 	read := map[*types.Var]bool{}
@@ -1510,20 +1514,31 @@ func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, mux
 	}
 	for _, name := range slices.Sorted(maps.Keys(extra)) {
 		if _, ok := sites[name]; !ok {
-			return nil, nil, fmt.Errorf("a declaration names the functions of %s, but no route the census holds is %s", name, name)
+			return nil, nil, nil, fmt.Errorf("a declaration names the functions of %s, but no route the census holds is %s", name, name)
 		}
 	}
-	var unread []string
-	for field := range muxes {
-		if !read[field] {
-			unread = append(unread, field.Name())
+	var unread, outside []string
+	for _, field := range slices.SortedFunc(maps.Keys(muxes), func(a, b *types.Var) int { return strings.Compare(a.Name(), b.Name()) }) {
+		if read[field] {
+			continue
 		}
+		var by []string
+		for _, fn := range program {
+			if readsField([]*ssa.Function{fn}, field) {
+				by = append(by, fn.String())
+			}
+		}
+		if len(by) == 0 {
+			unread = append(unread, field.Name())
+			continue
+		}
+		slices.Sort(by)
+		outside = append(outside, field.Name()+" (read by "+strings.Join(by, ", ")+")")
 	}
 	if len(unread) > 0 {
-		slices.Sort(unread)
-		return nil, nil, fmt.Errorf("no route reads the server's %s, which holds a mux of routes (routeMuxes), so the census cannot tell which routes serve them", strings.Join(unread, ", "))
+		return nil, nil, nil, fmt.Errorf("no function the census holds reads the server's %s, which holds a mux of routes (routeMuxes), so the census cannot tell which routes serve them", strings.Join(unread, ", "))
 	}
-	return sites, members, nil
+	return sites, members, outside, nil
 }
 
 // routeNameRE is a route's name as a key of a map of api writes it: "<METHOD> <path>".
@@ -1986,6 +2001,8 @@ type flows struct {
 	// unresolved is each call site the walk met whose functions the census cannot account for,
 	// with why.
 	unresolved map[string][]string
+	// functions is each module function of prog the index visits, every function a walk can reach.
+	functions []*ssa.Function
 }
 
 // resolveKey is one resolution: of v, leaving out the writers that give their routes alone (skip),
@@ -2176,6 +2193,7 @@ func newFlows(prog *ssa.Program, complete bool, position func(token.Pos) string)
 			f.foreignBoxed = append(f.foreignBoxed, key)
 		}
 	}
+	f.functions = queue
 	f.handOn()
 	return f
 }

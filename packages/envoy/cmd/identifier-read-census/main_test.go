@@ -2336,8 +2336,9 @@ func TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes(t *testing.T) {
 // TestEachPathOfARouteHoldsItsReadsAndMembers holds routeReads to each path a route is mounted at:
 // both paths of a route both versions serve hold the sites of its walk and the routes of the mux
 // it reads, and a path whose declaration names a function beside its handler (extra) holds that
-// function's reads too. As the must-fail controls, extra naming a route no route is, and a mux
-// field no route reads, fail naming it.
+// function's reads too. A mux field no route reads, that a function no route reaches reads, serves
+// no route and is named with that function. As the must-fail controls, extra naming a route no
+// route is, and a mux field no function of the program reads, fail naming it.
 func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 	prog, methods, server := ssaPackage(t, handlersSrc)
 	reach := func(roots []*ssa.Function) []*ssa.Function {
@@ -2360,9 +2361,10 @@ func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 	}
 	muxes := map[*types.Var][]string{server.Field(0): {"GET /api/v1/a"}}
 	extra := map[string][]*ssa.Function{"POST /api/v2/y": {methods["calls"]}}
-	sites, members, err := routeReads(routes, extra, muxes, reach, sitesOf)
-	if err != nil {
-		t.Fatal(err)
+	program := slices.Collect(maps.Values(methods))
+	sites, members, outside, err := routeReads(routes, extra, muxes, program, reach, sitesOf)
+	if err != nil || outside != nil {
+		t.Fatal(outside, err)
 	}
 	for _, name := range []string{"GET /api/v1/x", "GET /api/v2/x"} {
 		if !slices.Equal(sites[name], []int{1}) || !slices.Equal(members[name], []string{"GET /api/v1/a"}) {
@@ -2372,15 +2374,20 @@ func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 	if got := sites["POST /api/v2/y"]; !slices.Equal(got, []int{0, 2}) || members["POST /api/v2/y"] != nil {
 		t.Errorf("a path must hold the reads of a function its declaration names beside its handler: %v %q", got, members["POST /api/v2/y"])
 	}
+	if _, members, outside, err := routeReads(routes[1:], nil, muxes, program, reach, sitesOf); err != nil || members["POST /api/v2/y"] != nil || len(outside) != 1 || !strings.Contains(outside[0], "reads (read by ") || !strings.Contains(outside[0], ".serves") {
+		t.Errorf("a mux only a function no route reaches reads must serve no route and name that function: %q %q %v", members, outside, err)
+	}
+	ghost := map[*types.Var][]string{types.NewVar(token.NoPos, nil, "ghost", server.Field(0).Type()): {"GET /api/v1/a"}}
 	for what, c := range map[string]struct {
 		routes []routegraph.Route
 		extra  map[string][]*ssa.Function
+		muxes  map[*types.Var][]string
 		named  string
 	}{
-		"a declaration's functions of a route no route is": {routes, map[string][]*ssa.Function{"POST /nowhere": {methods["calls"]}}, "POST /nowhere"},
-		"a mux no route reads":                             {routes[1:], nil, "reads"},
+		"a declaration's functions of a route no route is": {routes, map[string][]*ssa.Function{"POST /nowhere": {methods["calls"]}}, muxes, "POST /nowhere"},
+		"a mux no function reads":                          {routes, nil, ghost, "ghost"},
 	} {
-		if _, _, err := routeReads(c.routes, c.extra, muxes, reach, sitesOf); err == nil || !strings.Contains(err.Error(), c.named) {
+		if _, _, _, err := routeReads(c.routes, c.extra, c.muxes, program, reach, sitesOf); err == nil || !strings.Contains(err.Error(), c.named) {
 			t.Errorf("%s must fail naming %s: %v", what, c.named, err)
 		} else {
 			t.Logf("must-fail control %s: %v", what, err)
