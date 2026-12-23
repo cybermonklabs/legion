@@ -211,6 +211,7 @@ go_test(
     embed = [":requests"],
     services = ["postgres"],
     shards = 4,  # keep
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",
