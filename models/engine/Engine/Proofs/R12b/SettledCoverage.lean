@@ -515,7 +515,6 @@ end Engine.V7.Proofs.R12b.Settled
 namespace Engine.V7.Proofs.R12b.Settled
 
 open Engine.V6 Contracts FairContinuation
-open RuleRunner (NativeUrgency)
 
 private def retrySchedule : Schedule Nat Bool where
   legal n extra m := m = if extra then n else n + 1
@@ -537,7 +536,7 @@ def policyWithRetryPulse {s mail} (q : CutQuiet s mail) (profile : Profile)
     (retry : ∀ n id t, RuleRunner.Step profile.rules (atClock s n) .daemon (.request (.retry id)) t →
       pulse = .request (.retry id)) : Policy profile.rules Nat Bool where
   view n := ⟨atClock s (s.fleet.now + n), mail⟩
-  choice extra := ⟨.daemon, if extra then pulse else .fleet .tick, none⟩
+  choice extra := { owner := .daemon, event := if extra then pulse else .fleet .tick, senderEvent := none }
   scheduler := retrySchedule
   sound n extra m legal := by
     cases extra
@@ -550,13 +549,12 @@ def policyWithRetryPulse {s mail} (q : CutQuiet s mail) (profile : Profile)
       refine ⟨pulseStep _, rfl, ?_⟩
       have normal : profile.rules.allowsNormal (atClock s (s.fleet.now + n)).native := by
         simp only [RuleRunner.Rules.allowsNormal, atClock, q.unbuffered]
-        trivial
       cases profile <;> exact Or.inr (Or.inl normal)
   native := by
     intro part selects need
     classical
     by_cases served : part = Part.daemon ∧ selects pulse
-    · refine ⟨1, fun n _ => ⟨true, n, rfl, rfl⟩, ?_⟩
+    · refine ⟨1, fun n _ => ⟨true, n, rfl, ⟨rfl, rfl⟩⟩, ?_⟩
       intro n extra m moved
       cases extra
       · cases moved.2
