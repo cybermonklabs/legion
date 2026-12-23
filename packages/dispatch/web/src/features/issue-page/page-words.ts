@@ -1348,6 +1348,9 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   uncertainty_reason: "why unsure",
   urgency: "urgency",
   when: "when",
+  /** Where a plan task works: its issue's working copy, a working copy of its own, or a pod of
+   *  its own. */
+  workspace: "workspace",
 } as const);
 
 /**
