@@ -1,5 +1,6 @@
-import type { ThreadMessage } from "@assistant-ui/react";
+import { MessagePrimitive, type ThreadMessage, useAuiState } from "@assistant-ui/react";
 import {
+  type ComponentProps,
   type CSSProperties,
   createContext,
   type ReactNode,
@@ -15,10 +16,14 @@ import {
   card,
   surfaceMutedBg,
   textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { PendingSendLabel } from "../conversation/PendingSendTurn";
 import { AGENT_EVENT_PART, type AgentEventData, type AgentEventKind } from "./conversation";
 import { readDispatchMarks } from "./dispatch-marks";
+import { TURN_PART_ATTRIBUTE } from "./live-line";
 import { RunMemberBox } from "./parts/tool-group";
+import { heldLines } from "./reasoning-body";
 import { turnMember } from "./thread-runs";
 
 /**
@@ -32,25 +37,51 @@ import { turnMember } from "./thread-runs";
  *  session wrote, or an event row of its kind. */
 export type TurnKind = "assistant" | "person" | "reply" | AgentEventKind;
 
+/** The data of `content`'s `agent-event` part, which marks a runtime event or a Pi card. */
+export function eventDataOf(content: ThreadMessage["content"]): AgentEventData | undefined {
+  for (const part of content) {
+    if (part.type === "data" && part.name === AGENT_EVENT_PART) return part.data;
+  }
+  return undefined;
+}
+
 /** The kind of `message`'s turn, or undefined for a role the thread draws nothing of. A runtime
  *  event or a Pi card keeps the wire's v1 user role; what marks one is its `agent-event` data part
  *  (`toThreadMessages`), whose kind sets the row it draws as. */
 export function turnKindOf(
   message: Pick<ThreadMessage, "content" | "metadata" | "role">
 ): TurnKind | undefined {
-  if (message.role === "user") {
-    for (const part of message.content) {
-      if (part.type === "data" && part.name === AGENT_EVENT_PART) {
-        const data: AgentEventData = part.data;
-        return data.kind;
-      }
-    }
-    return "person";
-  }
+  if (message.role === "user") return eventDataOf(message.content)?.kind ?? "person";
   if (message.role === "assistant") {
     return readDispatchMarks(message.metadata.custom).dispatch === true ? "reply" : "assistant";
   }
   return undefined;
+}
+
+/** One part of a turn, by its index among its message's parts, in either of the turn's forms:
+ *  what a hold on the reader's line keeps across the swap from one form to the other
+ *  (`relinedTurn`). */
+export function TurnPart({ children, index }: { children: ReactNode; index: number }): ReactNode {
+  return <div {...{ [TURN_PART_ATTRIBUTE]: index }}>{children}</div>;
+}
+
+/** The parts of the turn's message that `draws` says it draws, each in its `TurnPart`, by
+ *  `components`. */
+export function TurnParts({
+  components,
+  draws,
+}: {
+  components: ComponentProps<typeof MessagePrimitive.PartByIndex>["components"];
+  draws: (part: ThreadMessage["content"][number]) => unknown;
+}): ReactNode {
+  const content = useAuiState((state) => state.message.content);
+  return content.map((part, index) =>
+    draws(part) === undefined ? null : (
+      <TurnPart index={index} key={index}>
+        <MessagePrimitive.PartByIndex components={components} index={index} />
+      </TurnPart>
+    )
+  );
 }
 
 /** A class and the px it adds on each axis, for a held turn's estimate of its own height. */
@@ -65,6 +96,26 @@ export interface Inset {
 export const SM_LINE_PX = 20;
 export const XS_LINE_PX = 16;
 export const SM_PER_XS = 14 / 12;
+
+/** A part in its turn's held form, and the height in px it is estimated to take. */
+export interface Held {
+  readonly height: number;
+  readonly node: ReactNode;
+}
+
+/** How a held form draws a text: line breaks kept, a long word broken anywhere. */
+export const HELD_TEXT = "whitespace-pre-wrap [overflow-wrap:anywhere]";
+
+/** How many lines `text` takes at `text-sm` in a column `width` px wide: `heldLines` counts them
+ *  at `text-xs`. */
+export function smLines(text: string, width: number | null): number {
+  return heldLines(text, width === null ? null : width / SM_PER_XS);
+}
+
+/** The width a column `width` px wide leaves inside `across` px of inset. */
+export function within(width: number | null, across: number): number | null {
+  return width === null ? null : width - across;
+}
 
 /** A delivered card's padding and border. */
 export const CARD_INSET: Inset = {
@@ -96,8 +147,9 @@ export const PERSON_BUBBLE = `${BUBBLE_WIDTH.className} rounded-xl ${BUBBLE_INSE
 export const MODEL_LINE = `mb-1 truncate text-xs ${textMutedOnCanvas}`;
 
 /** What the held form adds to its turn's frame: its root's ref, and the box its words are held
- *  in. */
+ *  in, its class and its style. */
 export interface HeldRoot {
+  readonly className: string;
   readonly ref: RefObject<HTMLDivElement | null>;
   readonly style: CSSProperties;
 }
@@ -106,37 +158,72 @@ export interface HeldRoot {
  *  (`FullTurn`); null outside one. */
 export const TurnRoot = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
-function useRootProps(held: HeldRoot | undefined) {
+/** The props of a frame's root of `className`, in the form `held` says. */
+function useRootProps(held: HeldRoot | undefined, className: string) {
   const fullRoot = useContext(TurnRoot);
   return held === undefined
-    ? { ref: fullRoot ?? undefined }
-    : { "data-turn-held": "", ref: held.ref, style: held.style };
+    ? { className, ref: fullRoot ?? undefined }
+    : {
+        className: `${className} ${held.className}`,
+        "data-turn-held": "",
+        ref: held.ref,
+        style: held.style,
+      };
 }
 
+/** The marks a person's turn is drawn by, each a string or a flag selected alone: `useAuiState`
+ *  compares a selector's return by `Object.is`, and a rebuild of the transcript writes a new mark
+ *  object, so reading the marks object would draw every person's turn again on every update. */
+export interface PersonMarks {
+  readonly dispatchTurn: string | undefined;
+  /** A Send not saved yet: a row of its own, its bubble faded. */
+  readonly heldSendRowKey: string | undefined;
+  /** Sent by someone other than the viewer, drawn in a delivered card on the session's side. */
+  readonly other: boolean;
+  /** The body of a message its author withdrew before it ran. */
+  readonly withdrawnBody: string | undefined;
+}
+
+export function usePersonMarks(): PersonMarks {
+  const other = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).author !== undefined
+  );
+  const dispatchTurn = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
+  );
+  const heldSendRowKey = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
+  );
+  const withdrawnBody = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
+  );
+  return { dispatchTurn, heldSendRowKey, other, withdrawnBody };
+}
+
+/** The line under a withdrawn message, and its words, which a press beside them may send again. */
+export const WITHDRAWN_LINE = `mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`;
+export const NOT_RUN = "Not run";
+
 /** A person's message: theirs at the right in a bubble, another's in a delivered card, under the
- *  sender line its stored part draws. A Send not saved yet (`unsaved`) is a row of its own, its
- *  bubble faded. `after` stands under the bubble. */
+ *  sender line its stored part draws. A Send not saved yet is a row of its own, its bubble faded
+ *  and labelled. `after` stands under the bubble. */
 export function PersonFrame({
   after,
   children,
-  dispatchTurn,
   held,
-  other,
+  marks: { dispatchTurn, heldSendRowKey, other },
   turn,
-  unsaved,
 }: {
   after?: ReactNode;
   children: ReactNode;
-  dispatchTurn: string | undefined;
   held?: HeldRoot;
-  other: boolean;
+  marks: PersonMarks;
   turn: string;
-  unsaved: boolean;
 }): ReactNode {
-  const root = useRootProps(held);
+  const unsaved = heldSendRowKey !== undefined;
+  const root = useRootProps(held, other ? "mt-4" : "mt-4 flex flex-col items-end gap-1");
   return (
     <div
-      className={other ? "mt-4" : "mt-4 flex flex-col items-end gap-1"}
       data-agent-turn={other ? undefined : "user"}
       data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
@@ -149,6 +236,7 @@ export function PersonFrame({
       {...root}
     >
       <div className={other ? DELIVERED_CARD : `${PERSON_BUBBLE}${unsaved ? " opacity-80" : ""}`}>
+        {unsaved ? <PendingSendLabel /> : null}
         {children}
       </div>
       {after}
@@ -166,9 +254,9 @@ export function ReplyFrame({
   held?: HeldRoot;
   turn: string;
 }): ReactNode {
-  const root = useRootProps(held);
+  const root = useRootProps(held, "mt-4");
   return (
-    <div className="mt-4" data-message-id={turn} data-testid="agent-dispatch-reply" {...root}>
+    <div data-message-id={turn} data-testid="agent-dispatch-reply" {...root}>
       <div className={DELIVERED_CARD}>{children}</div>
     </div>
   );
@@ -190,21 +278,16 @@ export function AssistantFrame({
   model: string | undefined;
   turn: string;
 }): ReactNode {
-  const root = useRootProps(held);
+  const root = useRootProps(held, `${continued ? "" : "mt-4"} text-sm ${textPrimaryOnCanvas}`);
   return (
     <div
-      className={`${continued ? "" : "mt-4"} text-sm ${textPrimaryOnCanvas}`}
       data-agent-turn="assistant"
       data-message-id={turn}
       data-testid="agent-message-assistant"
       {...root}
     >
       {model === undefined || continued ? null : (
-        <p
-          className={MODEL_LINE}
-          data-testid={held === undefined ? "agent-message-model" : undefined}
-          title={model}
-        >
+        <p className={MODEL_LINE} data-testid="agent-message-model" title={model}>
           <TruncatedText>{model}</TruncatedText>
         </p>
       )}
@@ -228,16 +311,15 @@ export function EventFrame({
   kind: AgentEventKind;
   turn: string;
 }): ReactNode {
-  const root = useRootProps(held);
+  const root = useRootProps(
+    held,
+    continued ? `min-w-0 text-xs ${textMutedOnCanvas}` : EVENT_ROW[kind]
+  );
   return (
-    <div
-      className={continued ? `min-w-0 text-xs ${textMutedOnCanvas}` : EVENT_ROW[kind]}
-      data-event-kind={kind}
-      data-message-id={turn}
-      data-testid="agent-message-event"
-      {...root}
-    >
-      <RunMemberBox member={turnMember(turn)}>{children}</RunMemberBox>
+    <div data-event-kind={kind} data-message-id={turn} data-testid="agent-message-event" {...root}>
+      <RunMemberBox held={held !== undefined} member={turnMember(turn)}>
+        {children}
+      </RunMemberBox>
     </div>
   );
 }

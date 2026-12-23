@@ -52,7 +52,7 @@ import {
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { textMutedOnCanvas } from "../../../theme/classes";
-import { borderDefault } from "../../../theme/shell-classes";
+import { borderDefault, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import type { KeyedMessage } from "../dispatch-marks";
 import { type MemberView, type RunMember, RunsStore, threadRuns } from "../thread-runs";
 
@@ -116,14 +116,17 @@ export function useContinuedTurn(key: string): boolean {
  * in it. A member's box is hidden while its run is folded, until found: out of the tab order and
  * the accessibility tree, in the page, where the browser's find and a link reach it and open its
  * run (`beforematch`). The run's first member draws the run's line, the fold control that names
- * every member's box, before its box. Opening one of a call's own disclosures opens its run, and,
- * for a call in none yet, the run it joins.
+ * every member's box, before its box; in a turn's held form (`held`), the control's words with no
+ * control. Opening one of a call's own disclosures opens its run, and, for a call in none yet,
+ * the run it joins.
  */
 export function RunMemberBox({
   children,
+  held = false,
   member,
 }: {
   children: ReactNode;
+  held?: boolean;
   member: RunMember;
 }): ReactNode {
   const store = useContext(RunsContext);
@@ -152,13 +155,21 @@ export function RunMemberBox({
         >
           {/* The space keeps the counts apart from the control's words in the line's text, which
               the flex gap does not. */}
-          <DisclosureToggle
-            controls={view.controls}
-            expanded={view.open}
-            label={view.label}
-            onToggle={view.toggle}
-            testId="agent-tool-group-toggle"
-          />{" "}
+          {held ? (
+            <span
+              className={`flex min-h-11 items-center text-sm font-medium ${textSecondaryOnCanvas}`}
+            >
+              {view.label}
+            </span>
+          ) : (
+            <DisclosureToggle
+              controls={view.controls}
+              expanded={view.open}
+              label={view.label}
+              onToggle={view.toggle}
+              testId="agent-tool-group-toggle"
+            />
+          )}{" "}
           <span className={`text-xs ${textMutedOnCanvas}`}>{view.counts}</span>
         </div>
       ) : null}

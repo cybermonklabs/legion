@@ -474,10 +474,13 @@ test("a held part and a formatted part each hold their words in the element thei
   const wordsOfTurn = (turn: string) => answers.find((answer) => answer.turn === turn)?.words;
   const held = await wordsOf(view, turns.held);
   const formatted = await wordsOf(view, turns.formatted);
-  // A held block is the element its toggle names, and holds the part's own text; a formatted
-  // body draws the same words, formatted, inside it.
+  // A held block is the element its toggle names, and holds the part's words without their
+  // Markdown marks, a list item's bullet among them, as a far turn's held form draws them; a
+  // formatted body draws the same words, formatted, inside it.
   await expect(held).toHaveAttribute("data-markdown-held", "true");
-  expect(await held.evaluate((element) => element.textContent)).toBe(wordsOfTurn(turns.held));
+  expect(await held.evaluate((element) => element.textContent)).toBe(
+    wordsOfTurn(turns.held)?.replace(/^- /gm, "")
+  );
   const formattedLines = wordsOfTurn(turns.formatted)?.split("\n") ?? [];
   expect(formattedLines).toHaveLength(4);
   for (const line of formattedLines.filter((each) => each !== "")) {
@@ -505,7 +508,7 @@ test("a held block keeps its words' line breaks and clips them to its height, an
   const lineTops = await held.evaluate((element) => {
     const text = element.firstChild;
     if (!(text instanceof Text)) throw new Error("the held block holds no text of its own");
-    return ["Step", "- it adds", "- old readers"].map((start) => {
+    return ["Step", "it adds", "old readers"].map((start) => {
       const at = text.data.indexOf(start);
       const range = document.createRange();
       range.setStart(text, at);

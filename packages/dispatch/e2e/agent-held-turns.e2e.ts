@@ -241,13 +241,22 @@ test("a held turn whose words take more lines than its estimate shows every line
   );
 });
 
+/** Words wider than the letters a held estimate counts a line by, so a turn that holds them is
+ *  taller than its held estimate. */
+const WIDE_WORDS = Array.from({ length: 24 }, () => "WMWMWM MWMWMW").join(" ");
+
+/** The word that starts the later answer of turn `index`, which the fling row reads. */
+function laterWord(index: number): string {
+  return `Later-${index}:`;
+}
+
 /** `count` turns that change height as they swap from their held form to their full one, from
- *  `at` on: reasoning, an answer in Markdown and a call. */
+ *  `at` on: reasoning in wide words, an answer in Markdown, a call, and a later answer. */
 function swappingTurns(count: number, at: number): MessageFrame[] {
   return Array.from({ length: count }, (_, index) =>
     messageFrame(index + 1, "assistant", `a-swap-${index}`, at + index * 60_000, [
       {
-        text: `Turn ${index} weighs **two** paths.\n\n- the first reads the cache\n- the second reads the log`,
+        text: `Turn ${index} weighs **two** paths.\n\n- the first reads the cache\n- the second reads the log\n\n${WIDE_WORDS}`,
         type: "reasoning",
       },
       {
@@ -263,20 +272,27 @@ function swappingTurns(count: number, at: number): MessageFrame[] {
         toolName: "bash",
         type: "tool-call",
       },
+      {
+        text: `${laterWord(index)} the log path stays as the fallback for a cold start, and the run that reads it writes its own counters, so the next turn compares the two paths on the same numbers before it changes either.`,
+        type: "text",
+      },
     ])
   );
 }
 
-/** What the page records of the turns' swap after a fling: the turn at the reading line, a third
- *  down the thread, at the first frame the reader's scroll has stopped with held turns on screen,
- *  how far its top moved from there at each frame, and how many turns on screen are still held at
- *  the end. WebKit animates a wheel's scroll over several frames, and the turn moving with the
- *  reader's own scroll is no move of the swap's. */
+/** What the page records of the turns' swap after a fling that brings the later answer of the
+ *  newest held turn to the reading line, a third down the thread: whether that turn's parts take
+ *  more than its held estimate; how far the answer's first word stands from where the fling's
+ *  delta puts it at each frame from the one the scroll began in; whether the element at the
+ *  reading line, in the first frame the scroll has stopped, is in that answer; and how many turns
+ *  on screen are still held at the end. WebKit animates a wheel's scroll over several frames, so
+ *  the frames before it stops are the reader's own scroll. */
 interface SwapRead {
   done: boolean;
   heldAtEnd: number;
+  lineInLaterPart: boolean | null;
   readonly moves: number[];
-  track: string | null;
+  tallerThanEstimate: boolean | null;
 }
 
 declare global {
@@ -287,7 +303,7 @@ declare global {
 }
 
 // SLOW(>=2s): 120 turns, a fling of the thread and its frames read for 2.5 s.
-test("a fling that brings held turns near keeps the turn at the reading line within one line as they swap to their full forms @webkit", async ({
+test("a fling that brings a later part of a held turn taller than its estimate to the reading line travels its delta within one line, the words there moving away from where it puts them by no more than a line in any painted frame as the turns are laid out and swap to their full forms @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -295,54 +311,77 @@ test("a fling that brings held turns near keeps the turn at the reading line wit
   const view = await openFrames(page, "01a0e0c1-0000-7000-8000-0000000a0e12", frames);
   const thread = view.getByTestId("agent-thread");
   await expectSettledNear(thread);
-  // The fling that brings the newest held turn to the reading line, as a reader's does.
   const delta = await thread.evaluate((scroller) => {
-    const box = scroller.getBoundingClientRect();
-    const newestHeld = [...scroller.querySelectorAll("[data-turn-held]")].at(-1);
-    if (newestHeld === undefined) throw new Error("no turn is held");
-    return Math.round(newestHeld.getBoundingClientRect().top + 40 - (box.top + box.height / 3));
-  });
-  await thread.evaluate((scroller) => {
-    const read: SwapRead = { done: false, heldAtEnd: -1, moves: [], track: null };
-    window.swapRead = read;
-    const first = scroller.scrollTop;
-    let last = first;
-    let base: number | undefined;
-    let since = 0;
     const turns = () =>
       [...scroller.querySelectorAll<HTMLElement>("[data-message-id]")].filter(
         (turn) => turn.parentElement?.closest("[data-message-id]") === null
       );
-    const sample = () => {
-      const box = scroller.getBoundingClientRect();
-      const reading = box.top + box.height / 3;
-      const scrolled = scroller.scrollTop;
-      const stopped = scrolled === last;
-      last = scrolled;
-      const onScreen = turns().filter((turn) => {
-        const { bottom, top } = turn.getBoundingClientRect();
-        return bottom > box.top && top < box.bottom;
-      });
-      if (
-        read.track === null &&
-        stopped &&
-        scrolled !== first &&
-        onScreen.some((turn) => turn.hasAttribute("data-turn-held"))
-      ) {
-        const at = onScreen.find((turn) => {
-          const { bottom, top } = turn.getBoundingClientRect();
-          return top <= reading && bottom > reading;
-        });
-        read.track = at?.getAttribute("data-message-id") ?? null;
-        since = performance.now();
+    const wordTop = (turn: Element | undefined, word: string): number => {
+      if (turn === undefined) return Number.NaN;
+      const walk = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+        const at = node.textContent?.indexOf(word) ?? -1;
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + word.length);
+        return range.getBoundingClientRect().top;
       }
-      if (read.track !== null) {
-        const tracked = turns().find((turn) => turn.getAttribute("data-message-id") === read.track);
-        const top = (tracked?.getBoundingClientRect().top ?? Number.NaN) - box.top;
-        base ??= top;
-        read.moves.push(top - base);
-        if (performance.now() - since > 2_500) {
-          read.heldAtEnd = onScreen.filter((turn) => turn.hasAttribute("data-turn-held")).length;
+      return Number.NaN;
+    };
+    const box = scroller.getBoundingClientRect();
+    const reading = box.top + box.height / 3;
+    const tracked = turns()
+      .filter((turn) => turn.hasAttribute("data-turn-held"))
+      .at(-1);
+    const id = tracked?.getAttribute("data-message-id") ?? "";
+    const word = `Later-${id.replace("a-swap-", "")}:`;
+    const before = wordTop(tracked, word);
+    if (tracked === undefined || Number.isNaN(before)) {
+      throw new Error("no held turn holds a later answer");
+    }
+    // The word's top 4 px above the reading line, so the line runs through its first line.
+    const delta = Math.round(before + 4 - reading);
+    // The turn's parts at their own heights, against the estimate its box stands at while the
+    // browser skips them.
+    const estimate = Number.parseFloat(
+      tracked.style.containIntrinsicBlockSize.split(" ").at(-1) ?? ""
+    );
+    const parts = Math.max(
+      ...[...tracked.children].map((part) => part.getBoundingClientRect().bottom)
+    );
+    const read: SwapRead = {
+      done: false,
+      heldAtEnd: -1,
+      lineInLaterPart: null,
+      moves: [],
+      tallerThanEstimate: parts - tracked.getBoundingClientRect().top > estimate,
+    };
+    window.swapRead = read;
+    const first = scroller.scrollTop;
+    let last = first;
+    let began: number | undefined;
+    let stopped = false;
+    const sample = () => {
+      const scrolled = scroller.scrollTop;
+      const still = scrolled === last;
+      last = scrolled;
+      const turn = turns().find((each) => each.getAttribute("data-message-id") === id);
+      if (began === undefined && scrolled !== first) began = performance.now();
+      if (began !== undefined && !stopped && still && turn !== undefined) {
+        stopped = true;
+        const at = document.elementFromPoint(box.left + box.width / 2, reading);
+        read.lineInLaterPart =
+          at !== null && turn.contains(at) && (at.textContent ?? "").includes(word);
+      }
+      if (began !== undefined) {
+        read.moves.push(wordTop(turn, word) - (before - delta));
+        const held = turns().filter((each) => {
+          const { bottom, top } = each.getBoundingClientRect();
+          return each.hasAttribute("data-turn-held") && bottom > box.top && top < box.bottom;
+        });
+        if (performance.now() - began > 2_500) {
+          read.heldAtEnd = held.length;
           read.done = true;
           return;
         }
@@ -350,6 +389,7 @@ test("a fling that brings held turns near keeps the turn at the reading line wit
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
+    return delta;
   });
   const box = await thread.boundingBox();
   if (box === null) throw new Error("the thread is not drawn");
@@ -360,17 +400,28 @@ test("a fling that brings held turns near keeps the turn at the reading line wit
     .toBe(true);
   const read = await page.evaluate(() => window.swapRead);
   if (read === undefined) throw new Error("the page records no swap");
+  // How far the words moved away from where the fling puts them, past the nearest they stood to
+  // it in an earlier frame: WebKit's scroll brings them nearer frame by frame.
+  let nearest = Number.POSITIVE_INFINITY;
+  let away = 0;
+  for (const move of read.moves) {
+    away = Math.max(away, Math.abs(move) - nearest);
+    nearest = Math.min(nearest, Math.abs(move));
+  }
+  const end = Math.abs(read.moves.at(-1) ?? Number.NaN);
   console.log(
-    `reading line across the swap: ${JSON.stringify({ farthest: Math.max(...read.moves.map((move) => Math.abs(move))), heldAtEnd: read.heldAtEnd, track: read.track })}`
+    `words at the reading line across the fling: ${JSON.stringify({ away, delta, end, heldAtEnd: read.heldAtEnd, lineInLaterPart: read.lineInLaterPart, tallerThanEstimate: read.tallerThanEstimate })}`
   );
-  expect(
-    read.track,
-    "a turn stood at the reading line as held turns came on screen"
-  ).not.toBeNull();
+  expect(read.lineInLaterPart, "the reading line runs through the later answer").toBe(true);
+  expect(read.tallerThanEstimate, "the turn is taller than its held estimate").toBe(true);
   expect(read.heldAtEnd, "the held turns on screen swapped to their full forms").toBe(0);
   expect(
-    Math.max(...read.moves.map((move) => Math.abs(move))),
-    "px the turn at the reading line moved across the swap, against one line"
+    end,
+    "px the words stand from where the fling's delta puts them, against one line"
+  ).toBeLessThanOrEqual(20);
+  expect(
+    away,
+    "px the words moved away from where the fling puts them in a painted frame, against one line"
   ).toBeLessThanOrEqual(20);
 });
 
