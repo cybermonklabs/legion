@@ -83,6 +83,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-64", wtobV3TestWB64)
 	t.Run("WB-65", wtobV3TestWB65)
 	t.Run("WB-66", wtobV3TestWB66)
+	t.Run("WB-69", wtobV3TestWB69)
 }
 
 // wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to
@@ -2047,6 +2048,20 @@ func wtobV3TestWB36SearchPage(t *testing.T) {
 		wtobFxAnswers(compareWToB, read(sharedW, strings.Replace(sharedB, `page after ""`, `page after "Y3Vyc29y"`, 1)), wtobWB36Answer))
 	wtobV3ExpectNamed(t, "B's words for a page W names in neither words", `B's text names 1 failed pages in B's words`,
 		wtobFxAnswers(compareWToB, read(strings.Replace(sharedW, `page after "": `, ``, 1), sharedB), wtobWB36Answer))
+	// Run 20261223T061300Z-3d1195491db5-021c, r4/cause/delivery_reconcile/held-last-try: the cause
+	// family's loop-log line of the search step GitHub answered 502 three times.
+	const heldTry = "POST http://github-stand-in/graphql: status 502: R4HELDTRY3"
+	t.Run("loop-log", func(t *testing.T) {
+		wtobV3TestWB36Lines(t, "loop-log", head+`page after "" (after 3 attempts): `+heldTry, head+`page after "": `+heldTry, head)
+	})
+	t.Run("a-stream-it-does-not-name", func(t *testing.T) {
+		observe := func(text string) r4Observation {
+			return r4Observation{Logs: map[string][]r4LogEntry{"sweep-log": {wtobFxLogLine("ERROR", "dispatch: delivery reconcile failed", "error", text)}}}
+		}
+		c := identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/cause/delivery_reconcile/held-last-try",
+			W: observe(head + `page after "" (after 3 attempts): ` + heldTry), B: observe(head + `page after "": ` + heldTry)}
+		wtobFxExpect(t, "the line on a stream WB-36 does not name", false, wtobFxR4(compareWToB, c, wtobWB36Observation))
+	})
 }
 
 // wtobV3TestWB36PullRequests holds WB-36's words for a pull request GitHub answered gone to the

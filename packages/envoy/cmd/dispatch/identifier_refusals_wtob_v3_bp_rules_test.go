@@ -847,3 +847,43 @@ func wtobV3TestWB66(t *testing.T) {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB66Observation))
 	}
 }
+
+// wtobV3TestWB69 holds the request_started_at B's access line carries under test hooks, where W's
+// line at the same place has none, to an RFC 3339 time inside B's window of the line, as run
+// 20261223T060900Z-3d1195491db5-69e4 recorded it in r4/delivery-title/resolve-error/ordinary
+// (access|comment_create, B 07:28:58.314902479).
+func wtobV3TestWB69(t *testing.T) {
+	const stream = "access|comment_create"
+	inWindow := wtobFxRWin.Start.Add(314902479 * time.Nanosecond).Format(time.RFC3339Nano)
+	line := func(msg string, win identifierTimeWindow, attrs ...string) r4LogEntry {
+		e := wtobFxLogLine("INFO", msg, append([]string{"method", "POST", "status", "201", "roster_wait_ms", "0"}, attrs...)...)
+		e.Window = win
+		return e
+	}
+	build := func(w, b r4LogEntry) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/delivery-title/resolve-error/ordinary",
+			W: r4Observation{Logs: map[string][]r4LogEntry{stream: {w}}}, B: r4Observation{Logs: map[string][]r4LogEntry{stream: {b}}}}
+	}
+	access := func(win identifierTimeWindow, attrs ...string) r4LogEntry {
+		return line(identifierAccessLogMessage, win, attrs...)
+	}
+	recorded := build(access(wtobFxLWin), access(wtobFxRWin, identifierAccessRequestStartedAt, inWindow))
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	wtobFxExpect(t, "B's request start on its access line", true, wtobFxR4(compareWToB, recorded, wtobWB69Observation))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB69Observation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+	wtobFxExpect(t, "another attribute that differs", false, wtobFxR4(compareWToB,
+		build(access(wtobFxLWin), access(wtobFxRWin, identifierAccessRequestStartedAt, inWindow, "status", "500")), wtobWB69Observation))
+	wtobFxExpect(t, "the attribute on a line that is no access line", false, wtobFxR4(compareWToB,
+		build(line("dispatch: other", wtobFxLWin), line("dispatch: other", wtobFxRWin, identifierAccessRequestStartedAt, inWindow)), wtobWB69Observation))
+	for name, tc := range map[string]struct {
+		c    identifierWToBObservationCase
+		want string
+	}{
+		"a start outside B's window": {build(access(wtobFxLWin), access(wtobFxRWin, identifierAccessRequestStartedAt, wtobFxRWin.End.Add(time.Millisecond).Format(time.RFC3339Nano))), "no time inside B's window"},
+		"a start that is no time":    {build(access(wtobFxLWin), access(wtobFxRWin, identifierAccessRequestStartedAt, "soon")), "no time inside B's window"},
+		"the attribute on W":         {build(access(wtobFxLWin, identifierAccessRequestStartedAt, inWindow), access(wtobFxRWin, identifierAccessRequestStartedAt, inWindow)), "which W never writes"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB69Observation))
+	}
+}

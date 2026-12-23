@@ -1354,3 +1354,47 @@ func wtobWB66Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	}
 	return nil
 }
+
+// ---- WB-69: B' names each request's start on its access line where test hooks are on ----
+
+// wtobWB69Observation takes out the request_started_at B's access line carries where Dispatch's
+// test hooks are on (identifierAccessRequestStartedAt; RecordRequestStart and
+// fieldRequestStartedAt, accesslog/accesslog.go:502,1284,1416-1418 at B ccd91893; e97e81d06b,
+// #11900) from each access line of every log stream whose W line, at the same place, lacks it, as
+// WB-25 takes out github_calls. B's value must be an RFC 3339 time inside B's window of its line.
+// W writes no such attribute, so an access line of W's that carries it fails by name.
+func wtobWB69Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
+		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		for i := range w {
+			if _, wHas := w[i].Attrs[identifierAccessRequestStartedAt]; wHas && wtobFxLine(w[i], "INFO", identifierAccessLogMessage) {
+				return fmt.Errorf("WB-69: log:%s line %d: W's access line names its request's start, which W never writes", stream, i)
+			}
+		}
+		if len(w) != len(b) {
+			continue
+		}
+		var lines []int
+		for i := range b {
+			value, bHas := b[i].Attrs[identifierAccessRequestStartedAt]
+			if !bHas || !wtobFxLine(b[i], "INFO", identifierAccessLogMessage) || !wtobFxLine(w[i], "INFO", identifierAccessLogMessage) {
+				continue
+			}
+			win := b[i].Window
+			if win.Start.IsZero() && win.End.IsZero() {
+				win = c.B.Window
+			}
+			if at, err := time.Parse(time.RFC3339Nano, wtobFxText(value)); err != nil || !win.contains(at) {
+				return fmt.Errorf("WB-69: log:%s line %d: B's request_started_at %s is no time inside B's window of the line", stream, i, wtobFxShownJSON(value))
+			}
+			lines = append(lines, i)
+		}
+		if len(lines) > 0 {
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-69", Source: "the access line's start of its request under test hooks", Side: 1,
+				Stream: stream, Lines: lines, Attrs: []string{identifierAccessRequestStartedAt}})
+		}
+	}
+	return nil
+}
+
+func wtobWB69Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
