@@ -554,9 +554,10 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 		}
 		for r := range issue.reached {
 			observe(issue.key, legion.FieldPhase, fmt.Sprintf("%q", rolePhases[r]), issue.stretch[r])
-			observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"working"`, issue.stretch[r].Add(time.Minute))
+			observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"running"`, issue.stretch[r].Add(time.Minute))
+			observe(issue.key, legion.InTurnFieldPrefix+roles[r], `true`, issue.stretch[r].Add(time.Minute))
 			if r+1 < issue.reached || issue.closed != nil {
-				observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"idle"`, issue.stretch[r+1].Add(-time.Minute))
+				observe(issue.key, legion.InTurnFieldPrefix+roles[r], `false`, issue.stretch[r+1].Add(-time.Minute))
 			}
 		}
 		if issue.reached > 2 {

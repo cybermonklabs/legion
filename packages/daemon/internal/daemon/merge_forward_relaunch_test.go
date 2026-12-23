@@ -49,7 +49,7 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 var owedAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: owedAskHead, Base: "main",
 	Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
 
-func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *supervise.Machine) {
+func resumedWithTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *supervise.Machine) {
 	t.Helper()
 	publisher := &holderPublisher{}
 	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
@@ -59,15 +59,18 @@ func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *super
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
-	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
+	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
+	if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+		t.Fatalf("the operator's start of the implementer: %v", err)
+	}
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
+	if held := machine.Claim(); held.State != supervise.StateLaunching || held.Generation < 2 {
+		t.Fatalf("after the operator's resume the implementer is %s at launch %d, want it launching a new launch", held.State, held.Generation)
+	}
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the ask's first attempt")
-	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if held := machine.Claim(); held.Released() || held.Generation < 2 {
-		t.Fatalf("after the ask's first attempt the implementer is %s at launch %d, want it woken into a new launch", held.State, held.Generation)
-	}
 	return runner, pool, publisher, machine
 }
 
@@ -112,7 +115,7 @@ func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
 
 func relaunched(t *testing.T, machine *supervise.Machine) error {
 	ended := machine.Claim()
-	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: ended.Token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: ended.Token, By: supervise.AskedByOperator}); err != nil {
 		return fmt.Errorf("the operator's retry of the %s: %w", ended.Role, err)
 	}
 	if err := decisionsEnded(t, machine); err != nil {
@@ -149,15 +152,12 @@ func recordedSentLaunch(t *testing.T, pool *store.Pool) uint64 {
 	return sent
 }
 
-// The ask's own row wakes the released implementer, and the woken launch comes ready while the row
-// is still queued: the row reaches that launch by its own delivery, so its ready writes no second
-// ask, and the implementer is told the ask once.
-func TestAnAskWhoseRowWakesItsRoleIsToldOnce(t *testing.T) {
+func TestAnAskWhoseRowWaitsForItsRolesLaunchIsToldOnce(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
+	runner, pool, publisher, machine := resumedWithTheAsk(t)
 	comesUp(t, machine, true)
 	publisher.setAbsent()
-	drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
+	drainAt(t, runner, 10*time.Minute, "the attempt once the resumed session holds the role")
 	drainAt(t, runner, 20*time.Minute, "a later attempt")
 	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }
@@ -166,10 +166,10 @@ func TestAnAskWhoseRowWakesItsRoleIsToldOnce(t *testing.T) {
 // launch on the record's ask, so the ready of the same launch sends nothing more.
 func TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
+	runner, pool, publisher, machine := resumedWithTheAsk(t)
 	comesUp(t, machine, false)
 	publisher.setAbsent()
-	drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
+	drainAt(t, runner, 10*time.Minute, "the attempt once the resumed session holds the role")
 	launch := machine.Claim().Generation
 	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: machine.Claim().Token, Generation: launch,
 		Session: machine.Claim().Session}); err != nil {
@@ -197,11 +197,11 @@ func TestAnAskDeliveredWhileTheListenerNamesNoHolderIsToldItsLaunchOnce(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			runner, pool, publisher, machine := wokenByTheAsk(t)
+			runner, pool, publisher, machine := resumedWithTheAsk(t)
 			publisher.holdBy(func() string { return "" })
 			comesUp(t, machine, tc.readyFirst)
 			publisher.setAbsent()
-			drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
+			drainAt(t, runner, 10*time.Minute, "the attempt once the resumed session holds the role")
 			launch := machine.Claim().Generation
 			if !tc.readyFirst {
 				if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: machine.Claim().Token, Generation: launch,
@@ -254,7 +254,7 @@ func TestAnAskToARoleWithNoClaimYetWaitsForItsLaunch(t *testing.T) {
 // as the first left it, and the outbox holds no row more.
 func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
+	runner, pool, publisher, machine := resumedWithTheAsk(t)
 	comesUp(t, machine, true)
 	publisher.setAbsent()
 	drainAt(t, runner, 10*time.Minute, "the attempt that delivers the first ask")
@@ -406,7 +406,7 @@ func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.M
 	failed := machine.Claim()
 	runner.supervisor.deps.Runtime.(*fake.Runtime).ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session",
 		failed.Token, runtime.ErrSessionFileMissing)})
-	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("the operator's retry of the %s: %v", failed.Role, err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
@@ -628,14 +628,14 @@ func (p *publishedThen) Publish(ctx context.Context, topic, message string, payl
 
 func endedAndRetried(t *testing.T, machine *supervise.Machine, ready bool) error {
 	told := machine.Claim()
-	if err := machine.Handle(context.Background(), supervise.RequestStop{Claim: told.Token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestStop{Claim: told.Token, By: supervise.AskedByOperator}); err != nil {
 		return fmt.Errorf("the operator's stop of the %s's launch %d: %w", told.Role, told.Generation, err)
 	}
 	if err := decisionsEnded(t, machine); err != nil {
 		return err
 	}
 	if !ready {
-		if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: told.Token, By: supervise.SuspendedByOperator}); err != nil {
+		if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: told.Token, By: supervise.AskedByOperator}); err != nil {
 			return fmt.Errorf("the operator's retry of the %s: %w", told.Role, err)
 		}
 		return decisionsEnded(t, machine)
@@ -666,7 +666,7 @@ func toldAtTwoLaunches(t *testing.T, pool *store.Pool, publisher *holderPublishe
 // publish would be launch 3, told nothing.
 func TestAnAskDeliveredAsItsLaunchEndsIsSentToTheNextLaunch(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
+	runner, pool, publisher, machine := resumedWithTheAsk(t)
 	comesUp(t, machine, true)
 	first := machine.Claim().Generation
 	publisher.setAbsent()
@@ -689,7 +689,7 @@ func TestAnAskDeliveredAsItsLaunchEndsIsSentToTheNextLaunch(t *testing.T) {
 // sent to launch 3, which is told it once.
 func TestAnAskDeliveredWhileItsRoleIsRelaunchedIsSentToTheNewLaunch(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
+	runner, pool, publisher, machine := resumedWithTheAsk(t)
 	comesUp(t, machine, true)
 	first := machine.Claim().Generation
 	publisher.setAbsent()
@@ -740,7 +740,7 @@ func TestAnAskOwedToAClaimThatExitedIsSentAgainAtItsRelaunch(t *testing.T) {
 func (r *freshSessionRig) relaunchSendsTheOwedAskOnce(ended string) {
 	r.t.Helper()
 	retired := r.machine.Claim()
-	if retired.State != supervise.StateRetired {
+	if retired.State != supervise.StateQueued {
 		r.t.Fatalf("after %s the implementer is %s, want retired", ended, retired.State)
 	}
 	if current, from := r.recordedPhase(); current != phase.Testing || from != "" {

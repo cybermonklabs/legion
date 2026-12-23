@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -84,8 +85,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		putOutboxIssue(t, pool, records, issue)
 		token, session := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-			Role: claim.RoleImplementer, Generation: 1, Session: session, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+			Role: claim.RoleImplementer, Generation: 1, Session: session, State: supervise.StateQueued, ProjectReleaseStopped: true}, ""); err != nil {
 			t.Fatal(err)
 		}
 		stop = append(stop, store.ProjectReleaseClaim{Token: token, Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
@@ -109,7 +109,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 			t.Fatalf("the claim lines are %+v, want one for each of the %d claims stopped", lines, len(stop))
 		}
 		for _, line := range lines {
-			if line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || line.BootStarts != starts[line.Token] {
+			if line.Ended != api.ReleasedClaimStopped || line.BootStarts != starts[line.Token] {
 				t.Errorf("the line of %s (%s) is %+v, want it ended project_release, which the next boot starts: %t", line.Token, of[line.Token], line,
 					starts[line.Token])
 			}
@@ -152,20 +152,20 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			closed := retroClosedChild()
 			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-			machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateQueued)
 			run := r.openRetroAfterClose(closed, token)
 			if err := r.runner.execute(r.ctx, retroStart(t, closed, claim.RoleImplementer, run, 77)); err != nil {
 				t.Fatalf("the retro start = %v, want the implementer resumed", err)
 			}
 			bringUp(r.ctx, t, machine, token)
 
-			if err := machine.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByProjectRelease,
-				Deadline: time.Now().Add(time.Minute), Reason: "the project release stops it to delete its pod"}); err != nil {
+			if err := machine.Handle(r.ctx, supervise.RequestEnd{Claim: token, ProjectRelease: true,
+				Reason: "the project release stops it to delete its pod"}); err != nil {
 				t.Fatalf("the release's stop of the agent: %v", err)
 			}
 			machine.Wait()
 			if got := machine.Claim(); !got.ProjectReleased() {
-				t.Fatalf("the agent after the release's stop is %s by %q, want it suspended by the project release", got.State, got.SuspendedBy)
+				t.Fatalf("the agent after the release's stop is %s (release mark %t), want it queued with the project release's mark", got.State, got.ProjectReleaseStopped)
 			}
 			if tc.ended {
 				r.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport)
@@ -200,7 +200,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 					t.Fatalf("the boot queued %+v for the closed issue, want nothing: no retro of it is open", rows)
 				}
 				if got := again.Claim(); !got.ProjectReleased() {
-					t.Fatalf("the agent after the boot is %s by %q, want it left stopped by the project release", got.State, got.SuspendedBy)
+					t.Fatalf("the agent after the boot is %s (release mark %t), want it left stopped by the project release", got.State, got.ProjectReleaseStopped)
 				}
 				return
 			}
@@ -220,8 +220,8 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			if err := r.runner.execute(r.ctx, rows[0]); err != nil {
 				t.Fatalf("the boot's start of the retro's agent = %v, want it resumed", err)
 			}
-			if got := again.Claim(); got.State == supervise.StateSuspended {
-				t.Fatalf("the agent after the boot's start = %s by %q, want it resumed by row %d", got.State, got.SuspendedBy, rows[0].ID)
+			if got := again.Claim(); got.State == supervise.StateQueued {
+				t.Fatalf("the agent after the boot's start = %s (release mark %t), want it started by row %d", got.State, got.ProjectReleaseStopped, rows[0].ID)
 			}
 			var resumes, spawns int
 			for _, call := range r.rt.Calls() {
@@ -275,7 +275,7 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 			t.Parallel()
 			root := checkRoot()
 			r := newRetroOutboxRig(t, []record.Issue{root})
-			machine, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
+			machine, token := releaseStoppedClaimOf(r, root, claim.RoleArchitect)
 			r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
 			now := time.Now()
 			row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
@@ -286,8 +286,8 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 				t.Fatalf("the start of %s's architect = %v, want it resumed", root.Key, err)
 			}
 			machine.Wait()
-			if got := machine.Claim(); got.State == supervise.StateSuspended || got.LastStartRow != 79 {
-				t.Fatalf("the architect after row 79 = %s by %q with last start %d, want it resumed by row 79", got.State, got.SuspendedBy, got.LastStartRow)
+			if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != 79 {
+				t.Fatalf("the architect after row 79 = %s (release mark %t) with last start %d, want it started by row 79", got.State, got.ProjectReleaseStopped, got.LastStartRow)
 			}
 			stored, err := testpg.ClaimSnapshot(r.ctx, r.st, "legion")
 			if err != nil {
@@ -309,4 +309,17 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 			}
 		})
 	}
+}
+
+func releaseStoppedClaimOf(r *retroOutboxRig, issue record.Issue, role claim.Role) (*supervise.Machine, claim.Token) {
+	r.t.Helper()
+	token := mustClaimToken(r.t, issue.Key, role)
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1,
+		Issue: issue.Key, Role: role, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
+		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)}, "")
+	if err != nil {
+		r.t.Fatalf("record the %s of %s the project release stopped: %v", role, issue.Key, err)
+	}
+	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	return machine, token
 }

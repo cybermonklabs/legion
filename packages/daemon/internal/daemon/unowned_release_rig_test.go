@@ -18,40 +18,36 @@ const (
 	idleRigQueuedStart   = "queued-phase-start"
 )
 
-const idleRigGateTooOld = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
-
-const idleRigUnownedTeardown = "outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod"
+const idleRigUnownedTeardown = "outbox: released the pod of an issue no role can use; the release suspended no role"
 
 const idleRigUnownedFoundNothing = "outbox: the release found no Sandbox of the issue to release and released nothing"
 
-const idleRigSessionForgotten = "api: a fresh session left the claim's recorded session behind"
+const (
+	idleRigSessionForgotten = "api: a fresh session left the claim's recorded session behind"
+	idleRigFreshSessionLeft = "supervise: a fresh session of the agent: its session is left behind and a new agent launched"
+)
 
 // A start made after the release of a pod no claim owns makes that pod again, with everything
 // the release took: the Sandbox, the pod and its disk. This is INFRA-1341's second release rule
-// over the whole daemon — the rig of TestIdleReleaseAndWake, the Sandbox runtime on a fake
+// over the whole daemon — the Sandbox runtime on a fake
 // Kubernetes API that starts a real `legion launcher` per pod, scripted role processes and a
 // real Envoy listener (idle_rig_test.go says where each part comes from).
 //
 // Each subtest takes one issue of the rig and runs the same three acts on it: an operator stops
-// its one role, which retires the claim and leaves a pod and its reservation (2 CPU and 8 GiB at
+// its one role, which leaves a pod and its reservation (2 CPU and 8 GiB at
 // the defaults) with nobody in it; the daemon's own pass releases that pod, changing no claim; and
 // one of the starts that build such a pod again is made. The three subtests are the three of them
 // the daemon has: the operator's retry, which resumes the claim's recorded session; the same retry
 // with `--fresh-session`, which leaves that session behind; and the start the daemon queues for a
 // phase worker itself.
 //
-// Every pass here is made with the listener gate shut (idleWakeRig.keepListenerGateShut), which is
-// this rule's own case and not a convenience. The idle release reads that gate before it takes a
-// pod, because a pod it releases comes back only for a role or an agent message the listener
-// reports; this release suspends no claim and leaves nothing waiting for a message, so it runs
-// outside the gate, and the two starts that make its pod again read no listener. So each pass
+// Each pass
 // asserted on is read twice over: the unowned pod goes, and the rig's other pods — made quiet,
-// each holding a live claim ready or idle, each one the idle rule would otherwise take — stand
+// each holding a live claim ready or idle — stand
 // with their claims untouched.
 func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigOperatorRetry, idleRigFreshSession, idleRigQueuedStart)
-	rig.keepListenerGateShut()
 
 	t.Run("TheOperatorsRetryMakesThePodAgainInTheClaimsOwnSession", func(t *testing.T) {
 		issue := rig.issue(idleRigOperatorRetry)
@@ -77,8 +73,10 @@ func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testin
 		if got := rig.agents.role(issue.key, string(issue.role)).Session; got != session {
 			t.Errorf("%s's role registered session %q, want the claim's own %q", issue.key, got, session)
 		}
-		if forgotten := rig.logged(idleRigSessionForgotten, map[string]string{"claim": string(token)}); forgotten != 0 {
-			t.Errorf("the daemon dropped %s's recorded session %d times, want none: a retry without --fresh-session resumes it", token, forgotten)
+		for _, forgot := range []string{idleRigSessionForgotten, idleRigFreshSessionLeft} {
+			if forgotten := rig.logged(forgot, map[string]string{"claim": string(token)}); forgotten != 0 {
+				t.Errorf("the daemon logged %q of %s %d times, want none: a retry without --fresh-session resumes the recorded session", forgot, token, forgotten)
+			}
 		}
 	})
 
@@ -100,9 +98,9 @@ func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testin
 		if made := rig.pods.starts(issue.pod); made != started+1 {
 			t.Errorf("the pod of %s has been started %d times, want the %d it had and the one the retry made", issue.key, made, started+1)
 		}
-		if forgotten := rig.logged(idleRigSessionForgotten,
+		if forgotten := rig.logged(idleRigFreshSessionLeft,
 			map[string]string{"claim": string(token), "session": session}); forgotten != 1 {
-			t.Errorf("the daemon dropped %s's recorded session %s %d times, want the once --fresh-session drops it",
+			t.Errorf("the daemon left %s's recorded session %s behind %d times, want the once --fresh-session leaves it",
 				token, session, forgotten)
 		}
 		registration := rig.agents.role(issue.key, string(issue.role)).Session
@@ -141,7 +139,7 @@ func releasedWithNoLiveClaim(t *testing.T, rig *idleWakeRig, issue idleRigIssue)
 	t.Helper()
 	others := idleRigOtherIssues(rig, issue)
 	idleRigAwaitIdleCandidates(t, rig, others)
-	gated := rig.logged(idleRigGateTooOld, nil)
+	passes := rig.logged(idleRigUnownedPass, nil)
 	teardowns := rig.logged(idleRigUnownedTeardown, map[string]string{"issue": issue.key})
 
 	rig.awaitUnownedReleased(issue)
@@ -153,8 +151,8 @@ func releasedWithNoLiveClaim(t *testing.T, rig *idleWakeRig, issue idleRigIssue)
 		t.Errorf("the daemon logged the teardown of %s's pod %d times, want the %d it had and this release's one",
 			issue.key, now, teardowns+1)
 	}
-	idleRigEventually(t, "a pass of the daemon's idle tick reading the listener gate shut after the release of "+issue.key+"'s pod (its line \""+idleRigGateTooOld+"\")", func() bool {
-		return rig.logged(idleRigGateTooOld, nil) > gated
+	idleRigEventually(t, "two passes of the release of the pods no claim owns after the release of "+issue.key+"'s pod (its line \""+idleRigUnownedPass+"\")", func() bool {
+		return rig.logged(idleRigUnownedPass, nil) > passes+1
 	})
 	idleRigIdleCandidatesStand(t, rig, others)
 }
@@ -216,7 +214,7 @@ func idleRigIdleCandidatesStand(t *testing.T, rig *idleWakeRig, issues []idleRig
 		return inTurn == ""
 	})
 	if broken != "" {
-		t.Errorf("after the release %s, want the claim ready or idle holding no task, in the pod it stood in: the gate the idle release reads is shut",
+		t.Errorf("after the release %s, want the claim ready or idle holding no task, in the pod it stood in: a live claim owns the pod",
 			broken)
 	}
 }
@@ -229,16 +227,16 @@ func idleRigCandidate(t *testing.T, rig *idleWakeRig, claims []api.OperatorClaim
 	if listed.Pending != nil {
 		task = fmt.Sprintf("task %s, queued %s", listed.Pending.ID, listed.Pending.QueuedAt.Format(time.RFC3339Nano))
 	}
-	read = fmt.Sprintf("%s is %s holding %s, with pod %t and sandbox %t", issue.key, listed.State, task, pod, sandbox)
+	read = fmt.Sprintf("%s is %s (inTurn %t) holding %s, with pod %t and sandbox %t", issue.key, listed.State, listed.InTurn, task, pod, sandbox)
 	standing := pod && sandbox
-	releasable := idleRigReleasable(listed.State)
+	releasable := idleRigReleasable(listed)
 	candidate = standing && releasable && listed.Pending == nil
-	inTurn = standing && (listed.State == string(supervise.StateWorking) || (releasable && listed.Pending != nil))
+	inTurn = standing && (claimHeldIn(listed, supervise.StateWorking, nil) || (releasable && listed.Pending != nil))
 	return candidate, inTurn, read
 }
 
-func idleRigReleasable(state string) bool {
-	return state == string(supervise.StateReady) || state == string(supervise.StateIdle)
+func idleRigReleasable(c api.OperatorClaim) bool {
+	return claimHeldIn(c, supervise.StateReady, nil)
 }
 
 func idleRigPodMadeAgain(t *testing.T, rig *idleWakeRig, issue idleRigIssue, registrations int) {
@@ -251,7 +249,7 @@ func idleRigPodMadeAgain(t *testing.T, rig *idleWakeRig, issue idleRigIssue, reg
 	}()
 	idleRigEventually(t, "the pod of "+issue.key+" made again with its role registered", func() bool {
 		return rig.agents.role(issue.key, string(issue.role)).Registered >= registrations &&
-			idleRigWorking(rig.api.claim(token).State)
+			idleRigWorking(rig.api.claim(token))
 	})
 	if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil || !rig.kube.disk(issue.pod) {
 		t.Fatalf("%s's role is registered again with pod %t, sandbox %t, disk %t; want the Sandbox, the pod and the disk the release took all made again",
@@ -268,7 +266,7 @@ func (r *idleWakeRig) stopRole(issue idleRigIssue) {
 	}
 	idleRigEventually(r.t, "the stopped role of "+issue.key+" recording no process", func() bool {
 		stopped := r.api.claim(token)
-		return stopped.State == string(supervise.StateRetired) && stopped.Locator == nil
+		return claimHeldIn(stopped, supervise.StateQueued, nil) && stopped.Locator == nil
 	})
 	if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
 		r.t.Fatalf("the pod of %s reads pod %t and sandbox %t after its role was stopped, want the pod a stop leaves standing with nobody in it",

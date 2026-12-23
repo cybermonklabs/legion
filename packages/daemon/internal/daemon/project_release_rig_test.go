@@ -47,14 +47,14 @@ func (r *idleWakeRig) awaitReportsSinceLastTurn() {
 		claims := r.api.claims()
 		read := map[string]bool{}
 		for _, c := range claims {
-			if c.Issue != "" && c.Locator != nil && supervise.SaidReady(supervise.ClaimState(c.State)) {
+			if c.Issue != "" && c.Locator != nil && idleRigRunningWord(c.State) {
 				read[c.Issue] = true
 			}
 		}
 		reports := r.activityReports()
 		unreported = unreported[:0]
 		for _, c := range claims {
-			if !read[c.Issue] || c.Locator == nil || supervise.IsGone(supervise.ClaimState(c.State)) ||
+			if !read[c.Issue] || c.Locator == nil || c.State == string(api.ClaimFailedToStart) ||
 				r.agents.planOf(c.Issue, string(c.Role)).StayInTurn {
 				continue
 			}
@@ -175,17 +175,14 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, map[string]idleRigPlan{
 		"unpushed": {TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1, WorkingCopyChanged: true}, AnswerRelease: true},
-	}, "clean", "unpushed", "unread", "held")
-	clean, unpushed, unread, held := rig.issue("clean"), rig.issue("unpushed"), rig.issue("unread"), rig.issue("held")
+	}, "clean", "unpushed", "unread")
+	clean, unpushed, unread := rig.issue("clean"), rig.issue("unpushed"), rig.issue("unread")
 	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.token(unread))+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop %s = %d; body %s", rig.token(unread), status, body)
 	}
-	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.token(held))+"/suspend", nil, true); status/100 != 2 {
-		t.Fatalf("suspend %s = %d; body %s", rig.token(held), status, body)
-	}
-	idleRigEventually(t, "the stopped claim retired and the operator's suspension stored", func() bool {
-		return rig.api.claim(rig.token(unread)).State == string(supervise.StateRetired) &&
-			rig.api.claim(rig.token(held)).State == string(supervise.StateSuspended)
+	idleRigEventually(t, "the stopped claim queued with no process", func() bool {
+		c := rig.api.claim(rig.token(unread))
+		return c.State == string(api.ClaimQueued) && c.Locator == nil
 	})
 
 	started := rig.startRelease("45s")
@@ -236,18 +233,6 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 		}
 	})
 
-	t.Run("the pod an operator suspended a claim of is left with its disk", func(t *testing.T) {
-		if line := releaseLine(t, release, held.pod); line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "operator") {
-			t.Fatalf("the held pod's line is %+v, want left for the operator's suspension", line)
-		}
-		if rig.kube.sandbox(held.pod) == nil {
-			t.Fatal("the left pod's Sandbox is gone")
-		}
-		if asks := rig.releaseAsks(held.key, held.role); len(asks) != 0 {
-			t.Fatalf("the left pod's role was asked %d times, want never", len(asks))
-		}
-	})
-
 	t.Run("each deleted pod's Sandbox is gone", func(t *testing.T) {
 		for _, issue := range []idleRigIssue{clean, unpushed, unread} {
 			if rig.kube.sandbox(issue.pod) != nil {
@@ -263,16 +248,13 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 		for i, issue := range []idleRigIssue{clean, unpushed} {
 			line, stored := release.Result.Claims[i], rig.api.claim(rig.token(issue))
 			if line.Token != rig.token(issue) || line.Issue != issue.key || line.Role != issue.role || line.Session == "" ||
-				line.Session != stored.Session || line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts {
+				line.Session != stored.Session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 				t.Errorf("the claim line %+v, want %s's implementer on session %q, ended project_release, which the boot starts", line, issue.key, stored.Session)
 			}
-			if stored.State != string(supervise.StateSuspended) || stored.SuspendedBy != string(supervise.SuspendedByProjectRelease) || stored.UpdateRound != "" {
-				t.Errorf("the claim of %s is stored %s by %q in round %q, want suspended by project_release in no round",
-					issue.key, stored.State, stored.SuspendedBy, stored.UpdateRound)
+			if marked := rig.claimReleaseStopped(rig.token(issue)); stored.State != string(api.ClaimQueued) || !marked || stored.UpdateRound != "" {
+				t.Errorf("the claim of %s is stored %s with the release mark %t in round %q, want queued with the project release's mark in no round",
+					issue.key, stored.State, marked, stored.UpdateRound)
 			}
-		}
-		if stored := rig.api.claim(rig.token(held)); stored.SuspendedBy != string(supervise.SuspendedByOperator) {
-			t.Errorf("the left pod's claim is held by %q, want the operator's", stored.SuspendedBy)
 		}
 	})
 
@@ -356,17 +338,26 @@ func releaseClaimLine(t *testing.T, release api.ProjectReleaseResponse, token cl
 	return api.ReleasedClaim{}
 }
 
-func (r *idleWakeRig) assertLeftForOperator(release api.ProjectReleaseResponse, issue idleRigIssue) {
+func (r *idleWakeRig) claimReleaseStopped(token claim.Token) bool {
+	r.t.Helper()
+	var marked bool
+	if err := r.pool.QueryRow(context.Background(), `select release_stopped from claims where token = $1`, string(token)).Scan(&marked); err != nil {
+		r.t.Fatalf("read the release mark of %s: %v", token, err)
+	}
+	return marked
+}
+
+func (r *idleWakeRig) assertLeftStoppedByDaemon(release api.ProjectReleaseResponse, issue idleRigIssue) {
 	r.t.Helper()
 	if r.kube.sandbox(issue.pod) == nil {
-		r.t.Errorf("the pod %s left for an operator was deleted", issue.pod)
+		r.t.Errorf("the pod %s the release left was deleted", issue.pod)
 	}
 	token := r.token(issue)
-	if stored := r.api.claim(token); stored.State != string(supervise.StateSuspended) || stored.SuspendedBy != string(supervise.SuspendedByOperator) {
-		r.t.Errorf("the claim is stored %s by %q, want suspended by an operator", stored.State, stored.SuspendedBy)
+	if stored, marked := r.api.claim(token), r.claimReleaseStopped(token); stored.State != string(api.ClaimQueued) || marked {
+		r.t.Errorf("the claim is stored %s with the release mark %t, want queued with no mark", stored.State, marked)
 	}
-	if ended := releaseClaimLine(r.t, release, token); ended.Ended != api.ReleasedClaimEnd(supervise.SuspendedByOperator) || ended.BootStarts {
-		r.t.Errorf("the claim line is %+v, want it ended operator, which the next boot does not start", ended)
+	if ended := releaseClaimLine(r.t, release, token); ended.Ended != api.ReleasedClaimEnd(supervise.StateQueued) || ended.BootStarts {
+		r.t.Errorf("the claim line is %+v, want it ended queued, which the next boot does not start", ended)
 	}
 }
 
@@ -381,8 +372,8 @@ func releaseStopTiming() (*clocktest.Fake, projectReleaseTiming) {
 // at the latest. The controller's stop is asked once every issue pod has ended, and a controller
 // in a turn then is stopped at the turn's end, which can come later than the stop timeout after
 // the stop and still before the bound. The release waits for that turn rather than leave the
-// controller's pod, deletes the pod once the stop is stored, and names the controller's claim
-// stored suspended by `project_release`, which the next boot starts.
+// controller's pod, deletes the pod once the stop is stored, and names the controller's claim,
+// which the next boot starts.
 func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	t.Parallel()
 	bound, timing := releaseStopTiming()
@@ -399,7 +390,7 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	controller := claim.ControllerToken(rig.project)
 	idleRigEventually(t, "the daemon's controller in the turn its start message began", func() bool {
 		c, ok := rig.claimsByToken()[controller]
-		return ok && c.State == string(supervise.StateWorking)
+		return ok && claimHeldIn(c, supervise.StateWorking, nil)
 	})
 	idleRigEventually(t, "the end of the start task's turn of "+clean.key+"'s role", func() bool {
 		return rig.api.claim(rig.token(clean)).LastTurnEnd != nil
@@ -415,8 +406,9 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 		t.Fatalf("the clean pod's line is %s, want it ended with no role asked: the controller's stop is asked as it ends, "+
 			"and this test needs that well before the bound", lineJSON(releaseLine(t, release, clean.pod)))
 	}
-	idleRigEventually(t, "the project release to hold the controller's suspension for its turn", func() bool {
-		return rig.api.claim(controller).SuspensionHeldBy == string(supervise.SuspendedByProjectRelease)
+	idleRigEventually(t, "the project release's end to reach the controller in its turn and leave that turn running", func() bool {
+		return rig.logged("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing",
+			map[string]string{"claim": string(controller), "reason": "the project release stops it to delete its pod"}) > 0
 	})
 	pending := bound.AwaitArmed(t, "the release's controller settlement deadline", 1)
 	if want := started.BoundAt.Add(rig.cfg.WorkerStopTimeout); len(pending) != 1 || !pending[0].Equal(want) {
@@ -426,8 +418,8 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	if release, _ := rig.readRelease(); release.FinishedAt != nil {
 		t.Fatalf("the release finished while the controller's turn ran before the bound, with the lines %+v", release.Result.Sandboxes)
 	}
-	if c := rig.claimsByToken()[controller]; c.State != string(supervise.StateWorking) {
-		t.Fatalf("the controller stands %s before its turn ended, want working", c.State)
+	if c := rig.claimsByToken()[controller]; !claimHeldIn(c, supervise.StateWorking, nil) {
+		t.Fatalf("the controller stands %s (in a turn %t) before its turn ended, want running in a turn", c.State, c.InTurn)
 	}
 	rig.agents.setPlan(idleRigControllerPod, string(claim.RoleController), idleRigPlan{TakeTurn: true})
 
@@ -450,12 +442,11 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	if release.FinishedAt.After(release.BoundAt) {
 		t.Errorf("the release finished at %s, after the bound %s: the controller's turn was cut, not waited for", release.FinishedAt, release.BoundAt)
 	}
-	if ended := releaseClaimLine(t, release, controller); ended.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !ended.BootStarts {
+	if ended := releaseClaimLine(t, release, controller); ended.Ended != api.ReleasedClaimStopped || !ended.BootStarts {
 		t.Errorf("the controller's claim line is %+v, want it ended project_release, which the next boot starts", ended)
 	}
-	if stored := rig.claimsByToken()[controller]; stored.State != string(supervise.StateSuspended) ||
-		stored.SuspendedBy != string(supervise.SuspendedByProjectRelease) {
-		t.Errorf("the controller is stored %s by %q, want suspended by project_release", stored.State, stored.SuspendedBy)
+	if stored, marked := rig.claimsByToken()[controller], rig.claimReleaseStopped(controller); stored.State != string(api.ClaimQueued) || !marked {
+		t.Errorf("the controller is stored %s with the release mark %t, want queued with the project release's mark", stored.State, marked)
 	}
 }
 
@@ -480,15 +471,14 @@ func (r *idleWakeRig) refuseWrites(name, on, when, message, errcode string) {
 func (r *idleWakeRig) refuseReleaseStops(token claim.Token) {
 	r.t.Helper()
 	r.refuseWrites("idle_rig_refuse_release_stop", "before insert or update on claims",
-		`new.token = '`+string(token)+`' and new.suspended_by = '`+string(supervise.SuspendedByProjectRelease)+`'`,
+		`new.token = '`+string(token)+`' and new.release_stopped`,
 		"the store refused the write", "serialization_failure")
 }
 
-// The release deletes a pod only once each of
-// its claims is stored suspended. A stop whose write the database refuses leaves the claim
-// suspended in its machine's memory and its row as it was, which the next boot would read as a
+// A stop whose write the database refuses leaves the claim
+// queued in its machine's memory and its row as it was, which the next boot would read as a
 // role still running in a pod that is gone. The release reads the row, so it leaves the pod with
-// its disk, its line naming how the store holds the claim, and holds the claim for an operator.
+// its disk and its line naming how the store holds the claim.
 func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	t.Parallel()
 	bound, timing := releaseStopTiming()
@@ -503,9 +493,12 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 
 	started := rig.startRelease("10s")
 	token := rig.token(refused)
-	idleRigEventually(t, "the project release suspension to stand in the claim's machine", func() bool {
-		c := rig.api.claim(token)
-		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByProjectRelease)
+	idleRigEventually(t, "the project release's end to stand in the claim's machine while the store holds the claim as it was", func() bool {
+		var stored string
+		if err := rig.pool.QueryRow(context.Background(), `select state from claims where token = $1`, string(token)).Scan(&stored); err != nil {
+			t.Fatalf("read the stored state of %s: %v", token, err)
+		}
+		return rig.api.claim(token).State == string(api.ClaimQueued) && stored != string(supervise.StateQueued) && !rig.claimReleaseStopped(token)
 	})
 	pending := bound.AwaitArmed(t, "the release's refused stop settlement deadline", 1)
 	if want := started.BoundAt.Add(rig.cfg.WorkerStopTimeout); len(pending) != 1 || !pending[0].Equal(want) {
@@ -515,9 +508,9 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	release, _ := rig.awaitReleaseFinished()
 	line := releaseLine(t, release, refused.pod)
 	if line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "the store holds it") {
-		t.Fatalf("the pod's line is %+v, want it left for its claim the store does not hold suspended", line)
+		t.Fatalf("the pod's line is %+v, want it left for its claim the store does not hold stopped", line)
 	}
-	rig.assertLeftForOperator(release, refused)
+	rig.assertLeftStoppedByDaemon(release, refused)
 }
 
 func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token) {
@@ -534,30 +527,20 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 		claims := rig.claimsByToken()
 		return claims[implementer].UpdateRound != "" && claims[planner].UpdateRound != ""
 	})
-	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(planner)+"/suspend", nil, true); status/100 != 2 {
-		t.Fatalf("suspend %s = %d; body %s", planner, status, body)
-	}
-	idleRigEventually(t, "the operator's suspension of the planner stored, in its round", func() bool {
-		c := rig.claimsByToken()[planner]
-		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByOperator) && c.UpdateRound != ""
-	})
+	rig.refuseReleaseStops(planner)
 	return rig, held, implementer, planner
 }
 
 // "The release leaves no round open on any claim": a pod the release
-// leaves keeps none of its claims in an update round, the claim an operator suspended before the
-// release included, which is no claim the release stops. That pod is the one a pod update round
-// waits on past its bound, since the operator's suspension holds it (podupdate.go's
-// heldClaims), and a round left on its claims would replace it once the operator resumes them.
-// Each claim of the pod stays held by an operator, so no boot starts it.
+// leaves keeps none of its claims in an update round.
 func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 	t.Parallel()
 	rig, held, implementer, planner := heldPodInUpdateRound(t)
 
 	rig.startRelease("10s")
 	release, _ := rig.awaitReleaseFinished()
-	if line := releaseLine(t, release, held.pod); line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "operator") {
-		t.Fatalf("the pod's line is %+v, want it left for the operator's suspension", line)
+	if line := releaseLine(t, release, held.pod); line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "the store holds it") {
+		t.Fatalf("the pod's line is %+v, want it left for the planner's stop the store did not take", line)
 	}
 	if rig.kube.sandbox(held.pod) == nil {
 		t.Fatal("the left pod's Sandbox is gone")
@@ -568,8 +551,8 @@ func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 		if c.UpdateRound != "" || c.UpdateHead != "" {
 			t.Errorf("the left pod's claim %s is stored in round %q with head %q, want in no round", token, c.UpdateRound, c.UpdateHead)
 		}
-		if c.State != string(supervise.StateSuspended) || c.SuspendedBy != string(supervise.SuspendedByOperator) {
-			t.Errorf("the left pod's claim %s is stored %s by %q, want suspended by an operator", token, c.State, c.SuspendedBy)
+		if marked := rig.claimReleaseStopped(token); c.State != string(api.ClaimQueued) || marked {
+			t.Errorf("the left pod's claim %s is stored %s with the release mark %t, want queued with no mark", token, c.State, marked)
 		}
 	}
 }
@@ -715,7 +698,7 @@ func TestProjectReleaseLeavesAPodWhoseAskItCouldNotWrite(t *testing.T) {
 	if len(line.Asked) != 0 || line.Commits == nil || *line.Commits != 1 {
 		t.Errorf("the pod's line is %s, want no asked role, since no ask was written, and its 1 commit", lineJSON(line))
 	}
-	rig.assertLeftForOperator(release, unasked)
+	rig.assertLeftStoppedByDaemon(release, unasked)
 	if release.FinishedAt.Before(release.BoundAt) {
 		t.Errorf("the release finished at %s, before the bound %s: it gave the ask up before the bound", release.FinishedAt, release.BoundAt)
 	}
@@ -824,7 +807,7 @@ func TestProjectReleaseLeavesAPodWhoseAskLandedAtTheBound(t *testing.T) {
 	if len(line.Asked) != 0 || line.Commits == nil || *line.Commits != 1 {
 		t.Errorf("the pod's line is %s, want no asked role, since the ask reached no session by the bound, and its 1 commit", lineJSON(line))
 	}
-	rig.assertLeftForOperator(release, late)
+	rig.assertLeftStoppedByDaemon(release, late)
 }
 
 const releaseAskWaitsLine = "outbox update ask of the running project release waits: no live session holds the role yet"
@@ -886,7 +869,7 @@ func TestProjectReleaseLeavesAPodWhoseAskReachedNoSession(t *testing.T) {
 	if len(line.Asked) != 0 || line.Commits == nil || *line.Commits != 1 {
 		t.Errorf("the pod's line is %s, want no asked role, since the ask reached no session, and its 1 commit", lineJSON(line))
 	}
-	rig.assertLeftForOperator(release, unheld)
+	rig.assertLeftStoppedByDaemon(release, unheld)
 	if waited := rig.logged(releaseAskWaitsLine, map[string]string{"issue": unheld.key}); waited < 2 {
 		t.Errorf("the outbox published the release's ask to a topic no session held %d times before the bound, want it published again while the bound had not passed", waited)
 	}

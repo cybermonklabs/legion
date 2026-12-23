@@ -277,8 +277,8 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 	}
 }
 
-// A merged root closed and lingered, and its linger's close reserved the tree's cleanup and
-// retired the architect, but the runtime's release of the tree failed, so the cleanup stands
+// A merged root closed and lingered, and its linger's close reserved the tree's cleanup, but the
+// runtime's release of the tree failed, so the cleanup stands
 // reserved and unconfirmed. A person's todo starts the root's next change, which waits at admitted
 // as a queued root: no slot, no launch, and the reservation stands, since nothing cancels it. The
 // release then succeeds, the close confirms the cleanup, and still nothing launches in that epoch.
@@ -367,8 +367,8 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	rt.FailCleanupTree(errors.New("the runtime's release of the tree failed for now"))
 	r.apply("outbox", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
 	r.runAll()
-	if state := machine.Claim().State; state != supervise.StateRetired {
-		t.Fatalf("the architect after its tree's close = %s, want retired", state)
+	if state := machine.Claim().State; state != supervise.StateQueued {
+		t.Fatalf("the architect after its tree's close = %s, want queued, its session ended", state)
 	}
 	reserved("after the close whose release failed")
 	before := launches()

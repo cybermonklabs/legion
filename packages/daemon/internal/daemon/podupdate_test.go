@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,22 +52,21 @@ const (
 var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 
 type podUpdateRole struct {
-	role        claim.Role
-	state       supervise.ClaimState
-	session     bool
-	inPod       bool
-	contract    int
-	round       string
-	reasons     string
-	repository  string
-	signalled   bool
-	unasked     bool
-	left        string
-	pod         string
-	suspendedBy supervise.SuspendSource
-	serving     uint64
-	given       int64
-	agent       claim.Role
+	role       claim.Role
+	state      supervise.ClaimState
+	session    bool
+	inPod      bool
+	contract   int
+	round      string
+	reasons    string
+	repository string
+	signalled  bool
+	unasked    bool
+	left       string
+	pod        string
+	serving    uint64
+	given      int64
+	agent      claim.Role
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -115,7 +113,6 @@ type podUpdateRigOptions struct {
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
 	pod            podFacts
-	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
 	claimStore     func(supervise.Store) supervise.Store
 }
 
@@ -131,7 +128,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		tokens[role.role] = token
 		c := supervise.Claim{
 			Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue, Role: role.role,
-			Generation: 1, State: role.state, PluginContract: role.contract, SuspendedBy: role.suspendedBy,
+			Generation: 1, State: role.state, PluginContract: role.contract,
 			ServingGeneration: role.serving, GivenEntry: role.given,
 		}
 		if role.session {
@@ -211,7 +208,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		RefreshGate:        supervise.NewRefreshGate(0),
 		WakePace:           pace,
 		Paused:             opts.paused,
-		PauseStopped:       opts.pauseStopped,
 		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	if opts.claimStore != nil {
@@ -478,8 +474,8 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	if r.claimOf(role).State == supervise.StateLaunchUncertain {
-		if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if r.claimOf(role).State == supervise.StateLaunching {
+		if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 	}
@@ -790,136 +786,6 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 	rig.tick()
 
 	rig.awaitReplacement(1, "once the turn ended")
-}
-
-// A claim the round has asked and that an operator's suspension holds pins the round past its
-// bound: only a person can end that wait, and nobody can say whether its workspace holds
-// unpushed work. The pod is not replaced, and the controller is told once, at the bound itself —
-// not before it, and not a bound after the last answer — naming the suspension, which is what
-// brings the operator (dispatch://INFRA-2981 R5, R6; verification's c-no-stall). The notice
-// lists every claim the round asks, each with whether it answered, and the store takes the row.
-func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-			contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByOperator},
-		readyWorker(claim.RoleTester),
-	)
-	rig.drifts(podUpdateDrift, "disk")
-
-	rig.tick()
-	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-
-	rig.clockAt(podUpdateBound.Add(-5 * time.Minute))
-	rig.signal(claim.RoleTester, "a1b2c3d")
-	rig.tick()
-	rig.clockAt(podUpdateBound.Add(-time.Minute))
-	rig.tick()
-
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("at %s, a minute before the bound %s, the controller was told %d times, want none", rig.clock.Now(), podUpdateBound, len(notices))
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("at %s ReplacePod was called %d times with an operator-suspended claim pinning the round", rig.clock.Now(), len(calls))
-	}
-
-	rig.clockAt(podUpdateBound)
-	rig.tick()
-
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times, want once", rig.clock.Now(), len(notices))
-	}
-	notice := notices[0]
-	if notice.Kind != record.UpdateStalledNotice || notice.Update == nil {
-		t.Fatalf("the notice is %+v, want an update-stalled notice carrying its round", notice)
-	}
-	if notice.Update.Round != podUpdateRound || notice.Update.Pod != podUpdatePod {
-		t.Errorf("the notice names round %q of pod %q, want %q of %q", notice.Update.Round, notice.Update.Pod, podUpdateRound, podUpdatePod)
-	}
-	if want := recordedReasons(podUpdateDrift, "disk"); notice.Update.Reasons != want {
-		t.Errorf("the notice names reasons %q, want %q", notice.Update.Reasons, want)
-	}
-	if !strings.Contains(notice.Reason, "An operator suspended") || !strings.Contains(notice.Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notice.Reason)
-	}
-	wantWaiting(t, notice, map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleTester: true})
-	wantNoRefusedNotice(t, rig)
-
-	rig.clockAt(podUpdateBound.Add(time.Hour))
-	rig.tick()
-	rig.tick()
-
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("at %s the controller had been told %d times, want once per round", rig.clock.Now(), len(notices))
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("at %s, an hour past the bound, ReplacePod was called %d times under an operator's suspension", rig.clock.Now(), len(calls))
-	}
-}
-
-// A round the controller's suspension of two agents holds past the bound is told once, at the
-// bound, and the notice names the holder and who resumes the agents: the controller, whose holds
-// are resumes it makes itself, where a notice that called them the operator's would send it to
-// the operator with a finding ask. Nothing in it says "operator", since no operator holds either
-// agent. The walk's line names each hold the same way.
-//
-// The negative control is the notice's old text, "An operator suspended … until the operator
-// resumes each of them" for every hold, which this test refuses.
-func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-			contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByController},
-		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, session: true,
-			contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByController},
-		readyWorker(claim.RoleTester),
-	)
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.awaitRound(claim.RoleReviewer, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
-	rig.clockAt(podUpdateBound)
-	rig.tick()
-
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("at the bound %s ReplacePod was called %d times under the controller's holds", podUpdateBound, len(calls))
-	}
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times, want once", podUpdateBound, len(notices))
-	}
-	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
-		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
-	}
-	reason := notices[0].Reason
-	implementer, reviewer := holdName(t, claim.RoleImplementer), holdName(t, claim.RoleReviewer)
-	for _, want := range []string{
-		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). The controller can resume them.",
-		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
-	} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the notice says %q, want it to say %q", reason, want)
-		}
-	}
-	if strings.Contains(strings.ToLower(reason), "operator") {
-		t.Errorf("the notice says %q, which names the operator for holds the controller placed", reason)
-	}
-	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleReviewer: false, claim.RoleTester: true})
-	wantNoRefusedNotice(t, rig)
-
-	lines := loggedLines(t, rig.logs.String(), "a suspension that only a resume lifts holds this update round")
-	if len(lines) == 0 {
-		t.Fatalf("the walk logged no line of the hold, want one naming each hold")
-	}
-	held, _ := lines[0]["held"].([]any)
-	if want := []any{"the controller's suspension holds " + implementer, "the controller's suspension holds " + reviewer}; !slices.Equal(held, want) {
-		t.Errorf("the walk's line names the holds %v, want %v", held, want)
-	}
 }
 
 // A failed claim runs no process and no turn on the pod, and the round asks it nothing, so the
@@ -1376,88 +1242,11 @@ func TestPodUpdateEndsAGonePodsRoundWithNoMessageWhenEveryWorkerAnswered(t *test
 	}
 }
 
-// A round every worker answered whose claims stop recording its pod between the sweep's
-// snapshot and the live read the replacement is decided from: an operator suspended the one
-// answered worker, and the suspension let its process go (letGo clears the locator). The pod is
-// still there and still drifted, so nothing is replaced, nothing is logged as replaced, and the
-// round stays open on the claims with their answers standing. Ended here, the round would leave
-// a drifted pod nothing has replaced, the task it was holding would go out, and the next tick
-// would open the same round over the same pod again.
-//
-// Its operator then resumes it, and its launch reads the round as it runs (roundPodEndsAtLaunch):
-// the worker answered, no process runs in the round's pod and nothing holds it, so the launch
-// replaces the pod as the round's own replacement and starts the worker in the pod in its place
-// (dispatch://INFRA-4109 R7). The sweep that reads the worker there ends the round as that
-// replacement, which is the only end the round had left, and nothing replaces a pod through it.
-func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T) {
-	t.Parallel()
-	const replaced = podUpdateReplacedLine
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.settleAll()
-
-	group := rig.snapshot()
-	rig.suspendByOperator(claim.RoleImplementer)
-
-	rig.s.reconcilePodUpdates(rig.ctx, group)
-
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("the pod was replaced %d times with no claim recording a process in it", len(calls))
-	}
-	if lines := loggedLines(t, rig.logs.String(), replaced); len(lines) != 0 {
-		t.Fatalf("the sweep logged the pod replaced %d times having replaced nothing: %+v", len(lines), lines)
-	}
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written %q of a pod that is still there", messages)
-	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round one sweep away from its replacement", notices)
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
-		t.Fatalf("the claim after the sweep = round %q answered=%t, want the round open on it and its answer standing",
-			c.UpdateRound, c.UpdateSignalledAt != nil)
-	}
-
-	token := rig.tokens[claim.RoleImplementer]
-	conn := fake.NewConn()
-	rig.conns.Register(token, conn)
-	rig.workers[claim.RoleImplementer] = conn
-	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
-	rig.handle(claim.RoleImplementer, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
-	pod := podOf(rig.claimOf(claim.RoleImplementer).Locator)
-	if pod == "" || pod == podUpdatePod {
-		t.Fatalf("the operator's resume launched the worker into pod %q, want the pod in place of the round's %s, which nothing holds", pod, podUpdatePod)
-	}
-	rig.registerInto(claim.RoleImplementer, pod)
-	rig.reportsNothingRunning(claim.RoleImplementer)
-
-	rig.awaitSwept(claim.RoleImplementer, "its round to end as the launch's replacement",
-		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	if at := rig.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(at) != 1 || at[0].PodUID != podUpdatePod {
-		t.Fatalf("the launch replaced %+v, want the round's pod %s once", at, podUpdatePod)
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %+v, want none: the launch made the round's replacement", calls)
-	}
-	if lines := loggedLines(t, rig.logs.String(), replaced); len(lines) != 1 || lines[0]["atLaunch"] != true {
-		t.Fatalf("the sweep logged the round's replacement %+v, want once, as made at the launch", lines)
-	}
-}
-
-func (r *podUpdateRig) suspendByOperator(role claim.Role) {
+func (r *podUpdateRig) endSession(role claim.Role) {
 	r.t.Helper()
-	r.suspendBy(role, supervise.SuspendedByOperator)
-}
-
-func (r *podUpdateRig) suspendBy(role claim.Role, source supervise.SuspendSource) {
-	r.t.Helper()
-	r.handle(role, supervise.RequestSuspend{Claim: r.tokens[role], By: source})
-	r.awaitClaim(role, "the suspension to let its process go", func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.Locator == nil
+	r.handle(role, supervise.RequestEnd{Claim: r.tokens[role]})
+	r.awaitClaim(role, "the end to let its process go", func(c supervise.Claim) bool {
+		return c.State == supervise.StateQueued && c.Locator == nil
 	})
 	r.settleAll()
 }
@@ -1469,7 +1258,7 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
 	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
-	r.handle(role, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	r.handle(role, supervise.RequestSpawn{Claim: token, Exempt: true})
 	generation := r.claimOf(role).Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
@@ -1480,7 +1269,7 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 		r.handle(role, ev)
 	}
 	if c := r.claimOf(role); c.State != supervise.StateReady || podOf(c.Locator) != podUpdatePod {
-		r.t.Fatalf("the %s its operator resumed is %s at %+v, want it ready in the round's own pod %s",
+		r.t.Fatalf("the resumed %s is %s at %+v, want it ready in the round's own pod %s",
 			role, c.State, c.Locator, podUpdatePod)
 	}
 }
@@ -1493,11 +1282,6 @@ func (r *podUpdateRig) resumeInPod(role claim.Role) {
 // the pod took nothing unpushed with it. Claims recording the pod in the round's place are the
 // other reading of a gone pod, and they end a round through podWentWithoutItsRound or
 // endPodUpdates instead (reconcileIssuePodUpdate).
-//
-// The suspension that lets the process go here is an operator's, and the clock is past the
-// round's bound, which is the hold the bound never steps over. It holds a pod that is there, and
-// this one is not: the pod is read before the hold (readReplacement, roundWithNoProcessInItsPod),
-// so the round ends rather than wait for the resume of a claim on a pod that no longer exists.
 func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testing.T) {
 	t.Parallel()
 	const overAGonePod = "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over"
@@ -1511,7 +1295,7 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 	rig.clockAt(podUpdateBound.Add(time.Hour))
 
 	group := rig.snapshot()
-	rig.suspendByOperator(claim.RoleImplementer)
+	rig.endSession(claim.RoleImplementer)
 	rig.s.runtime = &podGoneAfterTheDriftRead{Runtime: rig.rt}
 
 	rig.s.reconcilePodUpdates(rig.ctx, group)
@@ -1714,82 +1498,61 @@ func promptsOf(conn *fake.Conn, deliveryID string) []fake.Prompt {
 	return of
 }
 
-// A claim that retired while a round was open — or one an earlier release retired before a
-// retirement cleared the round at all — holds a round naming a pod that is long gone. The sweep
-// reads no round from it: the live claims' own round is the issue's, it opens, completes and
-// replaces the pod, and nothing is ever written on the issue. Read against the pod the live
-// claims run in, that leftover round would say "the pod is gone, work is lost" at every tick for
-// the rest of the tree's life.
-func TestPodUpdateIgnoresARetiredClaimsLeftoverRound(t *testing.T) {
+func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t,
-		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateRetired, session: true,
-			contract: api.DaemonAPIVersion(), round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift},
-	)
-	rig.drifts(podUpdateDrift)
+	queued := podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift}
 
-	rig.tick()
+	t.Run("the round over the gone pod is the queued claim's alone", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queued)
+		if !rig.claimOf(claim.RoleTester).PassedOverByRound() {
+			t.Fatalf("premise: the tester is %+v, want a claim the round passes over", rig.claimOf(claim.RoleTester))
+		}
+		rig.drifts(podUpdateDrift)
 
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written on %d times for a retired claim's leftover round: %q", len(messages), messages)
-	}
-
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.tick()
-
-	rig.awaitReplacement(1, "once the live worker answered")
-	rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool {
-		return c.UpdateRound == ""
-	})
-
-	for range 3 {
-		rig.clock.advance(podUpdateGrace)
 		rig.tick()
-	}
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Fatalf("the issue was written on %d times for the leftover round of a claim queued after a launch: %q", len(messages), messages)
+		}
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written on %d times over four ticks: %q", len(messages), messages)
-	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %d times about a retired claim's leftover round", len(notices))
-	}
-}
+		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.tick()
 
-// An operator suspends the only worker of an open round. No claim of the issue records a pod then
-// — a suspension lets the process go — and that is no evidence that the pod went: the round waits
-// where it stands, the issue is told nothing, and the claim an operator holds goes on blocking the
-// round until the operator acts. Reading an empty pod as "the pod went" would write a false
-// data-loss message on the issue and end a round no worker had answered.
-func TestPodUpdateWaitsWhileNoClaimRecordsThePod(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	rig.drifts(podUpdateDrift)
+		rig.awaitReplacement(1, "once the live worker answered")
+		rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool {
+			return c.UpdateRound == ""
+		})
 
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+		for range 3 {
+			rig.clock.advance(podUpdateGrace)
+			rig.tick()
+		}
 
-	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{
-		Claim: rig.tokens[claim.RoleImplementer], By: supervise.SuspendedByOperator,
-	})
-	rig.awaitClaim(claim.RoleImplementer, "the operator's suspension to let its process go", func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.Locator == nil
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Fatalf("the issue was written on %d times over four ticks: %q", len(messages), messages)
+		}
+		if notices := rig.notices(); len(notices) != 0 {
+			t.Fatalf("the controller was told %d times about the leftover round of a claim queued after a launch", len(notices))
+		}
 	})
 
-	rig.tick()
-	rig.clock.advance(podUpdateGrace)
-	rig.tick()
+	t.Run("a live claim records the round too", func(t *testing.T) {
+		t.Parallel()
+		live := readyWorker(claim.RoleImplementer)
+		live.round, live.reasons = supervise.PodRound(podUpdatePreviousPod), podUpdateDrift
+		rig := newPodUpdateRig(t, live, queued)
+		rig.drifts(podUpdateDrift)
 
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written on %d times while no claim recorded a pod: %q", len(messages), messages)
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times with no pod recorded", len(calls))
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
-		t.Fatalf("the suspended claim's round = %q, want it still open: only the operator's resume ends this wait", c.UpdateRound)
-	}
+		rig.tick()
+		messages := rig.messages()
+		if len(messages) != 1 || !strings.Contains(messages[0], "These roles did not answer the update round before the pod went:") ||
+			!strings.Contains(messages[0], "implementer (") || !strings.Contains(messages[0], "tester (queued)") {
+			t.Fatalf("the issue was written on %q, want the end of the live claim's round whose pod went, naming the implementer and the queued tester as not having answered",
+				messages)
+		}
+	})
 }
 
 // A claim still launching has no process to judge: the contract it records is the one its last
@@ -1820,19 +1583,19 @@ func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
 	}
 }
 
-// A claim the daemon suspended is not revived for the round, whatever contract it last recorded:
+// A queued claim is not revived for the round, whatever contract it last recorded:
 // the round passes it over (dispatch://INFRA-4109 R1). It runs no process and no turn in the pod,
 // its role's topic has no live session to take an ask, and a wake or a resume would override the
 // reason the daemon stopped it. So the claim records the round, and no row is enqueued for it,
 // no mark is written on it, and nothing resumes it. The round does not wait for it either: the
 // pod is replaced once the one worker the round asks has answered, long before the round's
-// bound, and the claim stays suspended.
+// bound, and the claim stays queued.
 func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateSuspended, session: true,
-			contract: supervise.PodUpdateContract - 1, suspendedBy: supervise.SuspendedByDaemon},
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
+			contract: supervise.PodUpdateContract - 1},
 	)
 	clocks := rig.replacementClocks()
 	rig.drifts(podUpdateDrift)
@@ -1845,7 +1608,7 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	}
 
 	c := rig.claimOf(claim.RoleTester)
-	if c.State != supervise.StateSuspended {
+	if c.State != supervise.StateQueued {
 		t.Fatalf("the suspended claim is %s after the round's sweeps, want it still suspended", c.State)
 	}
 	if c.UpdateTaskedAt != nil {
@@ -1870,44 +1633,8 @@ func TestPodUpdateRevivesNoSuspendedClaimForTheRound(t *testing.T) {
 	if resumes := rig.rt.CallsOf("Resume"); len(resumes) != 0 {
 		t.Fatalf("the round resumed %d processes, want none: a claim the daemon suspended is woken for nothing", len(resumes))
 	}
-	if c := rig.claimOf(claim.RoleTester); c.State != supervise.StateSuspended {
+	if c := rig.claimOf(claim.RoleTester); c.State != supervise.StateQueued {
 		t.Fatalf("the suspended claim is %s after the replacement, want it still suspended", c.State)
-	}
-}
-
-// A released pod is not a pod that went with its workers' unpushed work, and the sweep never
-// reads it as one. The idle release suspends every claim of the pod before it suspends the
-// pod's Sandbox, and a suspension lets the claim's process go (supervise's letGo), so no claim
-// of a released pod records a process in it. Both readers of PodDrift ask it only through a
-// claim that records one (groupDrift, podProcess), so the branch that answers runtime.ErrPodGone
-// for a Sandbox suspended without this round's own displaced-pod mark is never reached for a
-// released pod: the sweep opens no round over it, writes nothing on the issue about work a pod it
-// no longer has might have held, and leaves the wake to bring the pod back.
-func TestPodUpdateReadsAReleasedPodAsNoPodRatherThanAPodThatWent(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-			contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByReleased},
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateSuspended, session: true,
-			contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByReleased},
-	)
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		if c := rig.claimOf(role); c.UpdateRound != "" {
-			t.Errorf("%s records round %q, want no round over a pod that is already released", role, c.UpdateRound)
-		}
-	}
-	if calls := rig.rt.CallsOf("PodDrift"); len(calls) != 0 {
-		t.Errorf("the sweep asked the runtime about a released pod %d times, want none", len(calls))
-	}
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Errorf("the issue was told a released pod went with unpushed work: %q", messages)
-	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Errorf("the controller was told about a released pod: %+v", notices)
 	}
 }
 
@@ -1996,7 +1723,10 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 		contract: api.DaemonAPIVersion(), round: podUpdateRound,
 		reasons: recordedReasons(podUpdateTwoReasons),
 	})
+	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
+	rig.tick()
+	rig.awaitReplacement(1, "for the one attempt the runtime refused")
 
 	rig.tick()
 	rig.awaitPosted(claim.RoleImplementer)
@@ -2081,67 +1811,6 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the implementer's round = %q, want it still open: the round waits for its turn to end", c.UpdateRound)
-	}
-}
-
-// A round whose issue records no pod at all can move nowhere: no drift is read, no pod is
-// replaced, and only the operator who suspended the one worker of the issue can end the wait. It
-// is told once, at the round's bound like every other late round, naming the operator's
-// suspension; without that, a lone operator-suspended worker's operator is never told.
-func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{
-		Claim: rig.tokens[claim.RoleImplementer], By: supervise.SuspendedByOperator,
-	})
-	rig.awaitClaim(claim.RoleImplementer, "the operator's suspension to let its process go", func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.Locator == nil
-	})
-
-	rig.clockAt(podUpdateBound.Add(-time.Minute))
-	rig.tick()
-
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("at %s, a minute before the bound, the controller was told %d times", rig.clock.Now(), len(notices))
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times for a round no claim records a pod of", len(calls))
-	}
-
-	rig.clockAt(podUpdateBound)
-	rig.tick()
-
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times about a round whose issue records no pod, want once", rig.clock.Now(), len(notices))
-	}
-	if notices[0].Update == nil || notices[0].Update.Round != podUpdateRound {
-		t.Fatalf("the notice carries %+v, want the round it is of", notices[0].Update)
-	}
-	if waiting := notices[0].Update.Waiting; len(waiting) != 1 ||
-		waiting[0].Role != claim.RoleImplementer || waiting[0].State != string(supervise.StateSuspended) {
-		t.Fatalf("the notice waits on %+v, want the suspended implementer alone", notices[0].Update.Waiting)
-	}
-	if !strings.Contains(notices[0].Reason, "An operator suspended") || !strings.Contains(notices[0].Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notices[0].Reason)
-	}
-	wantNoRefusedNotice(t, rig)
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written on %d times: %q. The operator reads this round through the notice", len(messages), messages)
-	}
-
-	rig.clockAt(podUpdateBound.Add(time.Hour))
-	rig.tick()
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("at %s ReplacePod called %d times under the operator's suspension", rig.clock.Now(), len(calls))
-	}
-
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the controller was told %d times over two bounds, want once per round", len(notices))
 	}
 }
 
@@ -2400,8 +2069,8 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 }
 
 // A round whose claims record no pod and that every worker has answered is the ordinary end of a
-// phase: each pushed, each answered, and the daemon suspended each, which let its process and its
-// locator go. The issue's Sandbox still holds the round's own pod, and nothing holds it, so the
+// phase: each pushed and each answered.
+// The issue's Sandbox still holds the round's own pod, and nothing holds it, so the
 // sweep replaces it by issue and the round ends, long before its bound (dispatch://INFRA-4109 R7):
 // a launch into that pod later would have its first turn cut by the round's replacement. Nobody
 // is told anything. The controller has nothing to do — a notice would open a finding ask over a
@@ -2416,11 +2085,11 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{
-		Claim: rig.tokens[claim.RoleImplementer], By: supervise.SuspendedByDaemon,
+	rig.handle(claim.RoleImplementer, supervise.RequestEnd{
+		Claim: rig.tokens[claim.RoleImplementer],
 	})
 	rig.awaitClaim(claim.RoleImplementer, "the suspension to let its process go", func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.Locator == nil
+		return c.State == supervise.StateQueued && c.Locator == nil
 	})
 
 	replaced := rig.awaitIssueReplacement("once every worker of the round answered and none runs in the pod")
@@ -2445,40 +2114,6 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 	if calls := rig.issueReplacements(); len(calls) != 1 {
 		t.Fatalf("the pod was replaced by issue %d times over the round and two bounds after it, want once", len(calls))
 	}
-}
-
-// The no-pod notice lists every claim the round asks, each marked with whether it answered, and
-// names the operator's suspension that holds the round. A round where one worker answered and
-// another did not is held past its bound by the operator alone: the bound steps over the answer
-// it lacks, and not over the person's hold. The list is the same one every late-round notice
-// carries (waitingOf), so the controller reads what each role said.
-func TestPodUpdatePodlessNoticeMarksWhichWorkersAnswered(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		rig.suspendByOperator(role)
-	}
-
-	rig.clockAt(podUpdateBound)
-	rig.tick()
-
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times about a podless round an operator holds, want once", rig.clock.Now(), len(notices))
-	}
-	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})
-	for _, want := range []string{"No claim of this issue records a process in a pod", "An operator suspended", string(claim.RoleTester)} {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the notice says %q, want it to say %q", notices[0].Reason, want)
-		}
-	}
-	wantNoRefusedNotice(t, rig)
 }
 
 // The sweep reads every claim of a drifted issue on every tick, and it must never wait on one.
@@ -2555,6 +2190,9 @@ func (r *podUpdateRig) settleAll() {
 		if !ok {
 			continue
 		}
+		drained := make(chan struct{})
+		r.sup.drained(token, drained)
+		testwait.Receive(r.t, "the "+string(role)+"'s feed to hand its machine every event posted to it", drained)
 		testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 		testwait.Eventually(r.t, string(role)+" to be deciding nothing", func() bool { return m.Deciding() == nil })
 	}
@@ -2678,12 +2316,7 @@ func TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork(t *testing.T) {
 	}
 }
 
-// A worker suspended in the middle of a turn in the pod that replaced its round's own, and then
-// answering that round. The suspension lets the process go and clears the claim's locator
-// (letGo), which is where the claim's part in the round used to thaw: read from the locator, the
-// claim stopped counting as one that had left, and this answer was taken for the round. It names
-// work the dead pod's disk held, which no process of this claim has seen, so it is refused.
-func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *testing.T) {
+func TestPodUpdateRefusesALateAnswerFromAClaimEndedAfterItLeftTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -2695,14 +2328,17 @@ func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *te
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
 	held, _ := rig.sup.Machine(token)
-	if err := held.Handle(rig.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("the operator's suspension during the turn returned %v, want it held for that turn", err)
+	if err := held.Handle(rig.ctx, supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
+		t.Fatalf("the end during the turn returned %v, want it answered that the claim is in a turn", err)
 	}
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
-	suspended := rig.awaitClaim(claim.RoleImplementer, "the suspension to take its process",
-		func(c supervise.Claim) bool { return c.State == supervise.StateSuspended && c.Locator == nil })
+	if err := held.Handle(rig.ctx, supervise.RequestEnd{Claim: token}); err != nil {
+		t.Fatalf("the end asked again after the turn returned %v, want the session ended", err)
+	}
+	suspended := rig.awaitClaim(claim.RoleImplementer, "the end to take its process",
+		func(c supervise.Claim) bool { return c.State == supervise.StateQueued && c.Locator == nil })
 	if suspended.UpdateLeftRound != podUpdateRound || suspended.UpdateSignalledAt != nil {
-		t.Fatalf("the suspended claim left %q with answered=%t, want the round it left standing unanswered",
+		t.Fatalf("the ended claim left %q with answered=%t, want the round it left standing unanswered",
 			suspended.UpdateLeftRound, suspended.UpdateSignalledAt != nil)
 	}
 
@@ -2716,7 +2352,7 @@ func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *te
 	})
 
 	if !errors.Is(err, supervise.ErrLeftPodRound) {
-		t.Fatalf("the late answer from the suspended claim returned %v, want the refusal of a claim that left the round", err)
+		t.Fatalf("the late answer from the ended claim returned %v, want the refusal of a claim that left the round", err)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
 		t.Fatalf("the claim after the refused answer = answered %v head %q, want nothing of that answer recorded",
@@ -2840,10 +2476,8 @@ func TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup(t *testing.T) {
 	}
 }
 
-// A stale round on a claim fresh_session starts again. The controller's recovery suspends the
-// claim as the operator, forgets the session it recorded and resumes it (internal/api's
-// freshSession: suspendForFreshSession, forgetRecordedSession, then the resume), and none of the
-// three touches the round: the new session comes up in the pod in the dead pod's place still in
+// A stale round on a claim fresh_session starts again. The
+// new session comes up in the pod in the dead pod's place still in
 // the round over the pod that went, as INFRA-1583's implementer claim read at 01:56:43Z on
 // 2026-11-13, and the task its phase hands it is held behind that round. The next sweep ends the
 // round, whatever session the claim runs, and the task goes.
@@ -2861,18 +2495,12 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	)
 	rig.drifts(podUpdateDrift)
 	token := rig.tokens[claim.RoleImplementer]
-	recorded := rig.claimOf(claim.RoleImplementer).Session
 
-	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, Reason: "fresh session",
-		By: supervise.SuspendedByOperator, NeverHold: true})
-	rig.awaitClaim(claim.RoleImplementer, "the fresh session's suspension to let its process go",
-		func(c supervise.Claim) bool { return c.State == supervise.StateSuspended && c.Locator == nil })
-	rig.handle(claim.RoleImplementer, supervise.RequestForgetSession{Claim: token, Session: recorded, By: supervise.SuspendedByOperator})
 	conn := fake.NewConn()
 	rig.conns.Register(token, conn)
 	rig.workers[claim.RoleImplementer] = conn
 	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
-	rig.handle(claim.RoleImplementer, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.handle(claim.RoleImplementer, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator})
 	generation := rig.claimOf(claim.RoleImplementer).Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
@@ -2907,13 +2535,13 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	}
 }
 
-// A round whose claims record no pod at all — every role of the issue suspended, which lets each
-// process go with its locator (letGo) — is decided on the runtime's word about the issue's Sandbox
-// (podlessRound). While the Sandbox holds the round's own pod and an operator's suspension holds a
-// member, the round waits, as it waits for any operator's resume, and nothing replaces the pod.
+// A round whose claims record no pod at all
+// is decided on the runtime's word about the issue's Sandbox
+// (podlessRound). While the Sandbox holds the round's own pod and a member holds the round's ask,
+// the round waits, and nothing replaces the pod.
 // Where nothing holds that pod, the sweep replaces it by issue instead
 // (TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt). Once the Sandbox holds another pod, or
-// none, the round's pod is gone, whatever the operator's hold: the round ends on every member as
+// none, the round's pod is gone: the round ends on every member as
 // every gone pod's round does, the end names the round's own pod rather than what the Sandbox
 // holds now, and the issue is told which member had not answered, since what it had not pushed
 // went with that pod's disk.
@@ -2931,10 +2559,10 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
-				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(),
-					round: podUpdateRound, reasons: podUpdateDrift, suspendedBy: supervise.SuspendedByOperator},
-				podUpdateRole{role: claim.RoleTester, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(),
-					round: podUpdateRound, reasons: podUpdateDrift, signalled: true, suspendedBy: supervise.SuspendedByDaemon},
+				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateLaunching, session: true, contract: api.DaemonAPIVersion(),
+					round: podUpdateRound, reasons: podUpdateDrift},
+				podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
+					round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
 			)
 			rig.drifts(podUpdateDrift)
 
@@ -2959,7 +2587,7 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 				t.Fatalf("the issue was written %q of a pod that is still there", messages)
 			}
 			if asked := rig.byIssueAsks(); len(asked) != 0 {
-				t.Fatalf("the runtime was asked to replace the pod by issue %+v under an operator's suspension, want nothing", asked)
+				t.Fatalf("the runtime was asked to replace the pod by issue %+v while a member holds the round's ask, want nothing", asked)
 			}
 
 			rig.rt.ScriptIssuePod(podUpdateIssue, now)

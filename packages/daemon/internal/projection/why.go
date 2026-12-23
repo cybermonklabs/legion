@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // whyStates fills the one rendered answer an issue that is not working now carries on its own
@@ -65,20 +64,9 @@ import (
 // things only it says: which issues something holds, which is the `blocked` state's own
 // membership, and what a member of the line a link holds waits on where the links half names
 // nothing for it, the one fallback in this file (the waiting arm below).
-func whyStates(state *api.State, own []record.Issue, running map[string]struct{}, stranded []supervise.Claim,
+func whyStates(state *api.State, own []record.Issue, running map[string]struct{},
 	rows map[string]blockers.Row, facts record.LineFacts,
 ) {
-	// The stranded claim each issue's answer names. The set reports two kinds of claim and no
-	// others (workflow.Stranded) — the worker of the issue's phase, and the tree's architect —
-	// so where one issue has both, the worker is the one named: its stop is the one that holds
-	// this issue's own phase, and the architect's is the whole tree's.
-	stoppedAt := make(map[string]supervise.Claim, len(stranded))
-	for _, stopped := range stranded {
-		if named, known := stoppedAt[stopped.Issue]; known && named.Role != claim.RoleArchitect {
-			continue
-		}
-		stoppedAt[stopped.Issue] = stopped
-	}
 	// The three lists that place an issue: the line and the blocked list each answer a state of
 	// their own, read from their own set below, and `active` is read for `unlisted` alone, which
 	// is the issue in none of the three. `admission.trees` is not among them, because it names
@@ -131,13 +119,10 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		if !projected || !record.InWorkflow(issue) {
 			continue
 		}
-		stopped, stoppedClaim := stoppedAt[issue.Key]
 		_, waiting := inLine[issue.Key]
 		_, held := blocked[issue.Key]
 		var why *api.WhyView
 		switch {
-		case stoppedClaim:
-			why = &api.WhyView{State: api.WhyClaimStopped, Reason: claimStoppedReason(issue, stopped)}
 		case waiting:
 			// The member's own sentence, and one more clause where a link holds it as well as
 			// the line. The clause is added here and never inside the line's own `reason`: the
@@ -231,26 +216,6 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 // the close waits on what the tree will not reach and the word is what says so.
 func treeStopped(reason record.HeldReason) bool {
 	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
-}
-
-// claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
-// where the issue's work stands, which claim stopped and the state it stopped in, and that
-// nothing will take it up again. The two fills are the two kinds of claim the stranded set
-// reports — the worker of the issue's phase and the tree's architect, whose claim is the tree's
-// rather than this issue's — and each names the state the set carries with the claim rather than
-// one read of its own: the set is the daemon's judgement, and a claim at suspended, failed or
-// retired that is not in it is waiting for a start the daemon has queued.
-//
-// The worker is named by api.ClaimNameInIssue: by its role where its token's agent is the role, and
-// by its role with its token beside it for any other claim of the role, such as a second agent
-// `implementer-2`.
-func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
-	if stopped.Role == claim.RoleArchitect {
-		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",
-			issue.Phase, stopped.State)
-	}
-	return fmt.Sprintf("Its phase is %s and its %s is stranded at %s, so nothing will wake it.",
-		issue.Phase, api.ClaimNameInIssue(stopped.Role, stopped.Token), stopped.State)
 }
 
 // nextChangeStartWaitReason is the sentence of an issue whose next change's start waits for the

@@ -1,16 +1,12 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,8 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -29,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -41,21 +33,17 @@ type checkerWaitClock struct {
 
 func (c *checkerWaitClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
-// The actual daemon, listener, Dispatch, launchers and Sandbox runtime keep the checking
-// session reachable between looks. A verifying issue keeps its pod; once the workflow has
-// left, each message route must independently wake a checker from a real release.
-// A queued start or a message mark cannot satisfy the receiver assertions.
-func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
+func TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
 	t.Parallel()
 	testWaitingProductionChecker(t, "done")
 }
 
-func TestALingeringProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
+func TestALingeringProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
 	t.Parallel()
 	testWaitingProductionChecker(t, "lingering")
 }
 
-func TestAVerifyingProductionCheckerReceivesMessagesAndKeepsItsPod(t *testing.T) {
+func TestAVerifyingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T) {
 	t.Parallel()
 	testWaitingProductionChecker(t, "verifying")
 }
@@ -71,7 +59,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	for _, ending := range []string{"pending", "pass", "fail"} {
 		name := standing + "-" + ending
 		names = append(names, name)
-		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
+		plans[name] = idleRigPlan{TakeTurn: true}
 		if standing == "done" {
 			parents[name] = "running-tree"
 		}
@@ -102,7 +90,6 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 
 	var checksMu sync.Mutex
 	checks := map[string]record.ProductionCheck{}
-	var waited atomic.Int32
 	run, wait := subtestsAtOnce(t)
 	for _, issue := range cases {
 		run(issue.name, func(t *testing.T) {
@@ -116,11 +103,6 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 			checkerWaitReport(t, rig, issue, first, "pending", &wake)
 			if ending != "pending" {
-				held := workflow.IdleHoldTreeNotLive.String()
-				if standing == "verifying" {
-					held = workflow.IdleHoldCheckLookOpen.String()
-				}
-				checkerWaitHeld(t, rig, issue, held)
 				checkerWaitReport(t, rig, issue, second, ending, nil)
 				closed := readCheckOpenedAt(t, rig.pool, rig.records, second)
 				want := record.CheckRecorded
@@ -147,59 +129,21 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				}
 				checkerWaitUnchanged(t, rig, snapshot, stored)
 			}
-			releasedRoutes := []string{"role", "direct", "dispatch"}
-			if standing == "verifying" {
-				checkerWaitHeld(t, rig, issue, workflow.IdleHoldVerifying.String())
-				releasedRoutes = nil
-			}
-			for _, route := range releasedRoutes {
-				before := rig.agents.role(issue.key, string(issue.role))
-				starts := rig.pods.starts(issue.pod)
-				rig.awaitReleased(issue)
-				idleRigEventually(t, "every launcher and role process of the released pod to end", func() bool {
-					return rig.pods.stops(issue.pod) == starts
-				})
-				if rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) != nil {
-					t.Fatal("release relabeled the claim without removing its pod and Sandbox")
-				}
-				message := issue.name + "/released/" + route
-				var redeliver func() bool
-				if route == "dispatch" {
-					redeliver = checkerWaitRedelivery(t, rig, issue, message)
-				}
-				checkerWaitSend(t, rig, board, issue, route, message)
-				if redeliver != nil && redeliver() {
-					waited.Add(1)
-				}
-				rig.awaitResumed(issue, before.Registered+1)
-				checkerWaitReceipt(t, rig, issue, message, kept.Session)
-				got := rig.agents.role(issue.key, string(issue.role))
-				if len(got.Resumes) != before.Registered+1 || got.Resumes[len(got.Resumes)-1] != kept.SessionFile || got.SessionFile != kept.SessionFile {
-					t.Fatalf("%s resumed with argv %v and session file %q, want --resume %q", issue.key, got.Resumes, got.SessionFile, kept.SessionFile)
-				}
-				if rig.pods.starts(issue.pod) != starts+1 {
-					t.Fatalf("%s pod starts = %d, want %d", issue.key, rig.pods.starts(issue.pod), starts+1)
-				}
-				checkerWaitUnchanged(t, rig, snapshot, stored)
-			}
 			checksMu.Lock()
 			checks[issue.key] = snapshot
 			checksMu.Unlock()
 			receiver := rig.agents.role(issue.key, string(issue.role))
 			encoded, err := json.Marshal(map[string]any{
-				"session": receiver.Session, "session_file": receiver.SessionFile, "resumes": receiver.Resumes,
-				"messages": receiver.Messages, "turns": receiver.Turns, "lifecycle": rig.releaseRecords(issue),
+				"session": receiver.Session, "session_file": receiver.SessionFile,
+				"messages": receiver.Messages, "turns": receiver.Turns,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("checker wait receiver and release/start trace: %s", encoded)
+			t.Logf("checker wait receiver trace: %s", encoded)
 		})
 	}
 	wait()
-	if standing != "verifying" && !t.Failed() && waited.Load() == 0 {
-		t.Fatalf("the listener held back none of the %d released dispatch messages on its first delivery: each was refused a slot by its cap, so no case checked the agent wait or the hold for the session's consumer", len(cases))
-	}
 
 	var competing idleRigIssue
 	if standing == "verifying" {
@@ -288,7 +232,8 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
 					idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
 						checkerWaitEffectsDue(t, rig, issue.key)
-						return rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired) && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
+						c := checkerWaitClaim(t, rig, issue)
+						return c.State == supervise.StateQueued && c.Locator == nil && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
 					})
 				}
 			})
@@ -428,231 +373,6 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 	}
 }
 
-const idleRigCopyHold = 9 * time.Second
-
-func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string) func() (waited bool) {
-	t.Helper()
-	conn := testnats.Connect(t, r.natsURL)
-	answers, err := conn.SubscribeSync("$JS.ACK.ENVOY_NOTIFICATIONS.>")
-	if err != nil {
-		t.Fatal(err)
-	}
-	advisories, err := conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED.ENVOY_NOTIFICATIONS.>")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wakes, err := conn.SubscribeSync("notifications.legion.wake")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = answers.Unsubscribe()
-		_ = advisories.Unsubscribe()
-		_ = wakes.Unsubscribe()
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t))
-	t.Cleanup(cancel)
-	if err := conn.FlushWithContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return func() bool {
-		t.Helper()
-		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var first *nats.Msg
-		var metadata *nats.MsgMetadata
-		var held, decided *listenerwire.Envelope
-		idleRigEventually(t, "the listener's answer to the first delivery of "+message+": its agent wait, its hold for the session's consumer, or its wake at once", func() bool {
-			answer, err := answers.NextMsg(100 * time.Millisecond)
-			if errors.Is(err, nats.ErrTimeout) {
-				return false
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			meta, err := (&nats.Msg{Reply: answer.Subject, Sub: answer.Sub}).Metadata()
-			if err != nil || !idleRigListenerDurable(meta.Consumer) || meta.NumDelivered != 1 {
-				return false
-			}
-			acked := bytes.Equal(bytes.TrimSpace(answer.Data), []byte("+ACK"))
-			if !acked && !bytes.HasPrefix(answer.Data, []byte("-NAK")) {
-				return false
-			}
-			stored, err := stream.GetMsg(t.Context(), meta.Sequence.Stream)
-			if err != nil {
-				t.Fatalf("read the answered stream message %d: %v", meta.Sequence.Stream, err)
-			}
-			if stored.Subject != idleRigAgentSubjectPrefix+r.session(issue) {
-				return false
-			}
-			var item listenerwire.Envelope
-			if json.Unmarshal(stored.Data, &item) != nil || !checkerWaitIsComment(item, issue, message) {
-				return false
-			}
-			if acked {
-				decided = &item
-				return true
-			}
-			var delay struct {
-				Delay time.Duration `json:"delay"`
-			}
-			if err := json.Unmarshal(bytes.TrimSpace(bytes.TrimPrefix(answer.Data, []byte("-NAK"))), &delay); err != nil {
-				t.Fatalf("listener NAK for %s = %q: %v", message, answer.Data, err)
-			}
-			switch delay.Delay {
-			case idleRigAgentWait:
-			case idleRigCopyHold:
-				held = &item
-			default:
-				t.Fatalf("listener NAK for %s = %q, want the %s agent wait or the %s hold for the session's consumer", message, answer.Data, idleRigAgentWait, idleRigCopyHold)
-			}
-			first, metadata = answer, meta
-			return true
-		})
-		if decided != nil {
-			if !idleRigCapRefused(t, r, r.session(issue), decided.EventID) {
-				t.Fatalf("the listener acknowledged the first delivery of %s (event %s) with no wait and no hold, and wrote no record that its cap refused that message within %s: below the cap the message must wait the agent wait",
-					message, decided.EventID, idleRigHoldBound)
-			}
-			if _, ok := idleRigAgentWakeOf(t, wakes, r.session(issue), *decided); !ok {
-				t.Fatalf("the listener's cap refused the first delivery of %s and acknowledged it, and no wake report keyed on its dedupe key %q followed within %s",
-					message, decided.DedupeKey, idleRigHoldBound)
-			}
-			t.Logf("the listener's set of held messages was full at the first delivery of %s, so it reported the wake of %s at once", message, r.session(issue))
-			return false
-		}
-		idleRigEventually(t, "JetStream to apply the delayed NAK of "+message, func() bool {
-			advisory, err := advisories.NextMsg(100 * time.Millisecond)
-			if errors.Is(err, nats.ErrTimeout) {
-				return false
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			var taken struct {
-				Consumer   string `json:"consumer"`
-				StreamSeq  uint64 `json:"stream_seq"`
-				Deliveries uint64 `json:"deliveries"`
-			}
-			if err := json.Unmarshal(advisory.Data, &taken); err != nil {
-				t.Fatalf("decode JetStream's NAK advisory: %v", err)
-			}
-			return taken.Consumer == metadata.Consumer && taken.StreamSeq == metadata.Sequence.Stream && taken.Deliveries == metadata.NumDelivered
-		})
-		if err := conn.Publish(first.Subject, []byte("-NAK")); err != nil {
-			t.Fatalf("request redelivery of %s: %v", message, err)
-		}
-		if err := conn.FlushWithContext(ctx); err != nil {
-			t.Fatalf("flush the redelivery request for %s: %v", message, err)
-		}
-		if held != nil {
-			idleRigAwaitCopyWake(t, wakes, r.session(issue), *held, message)
-			t.Logf("LIVE-PATH the listener held %s for the consumer of %s, and its wake for the copy followed", message, r.session(issue))
-		}
-		return true
-	}
-}
-
-func idleRigListenerDurable(consumer string) bool {
-	return consumer == "listener-idlerig"
-}
-
-func checkerWaitIsComment(item listenerwire.Envelope, issue idleRigIssue, message string) bool {
-	var event struct {
-		Type     string `json:"type"`
-		IssueKey string `json:"issue_key"`
-		Payload  struct {
-			IssueKey      string `json:"issue_key"`
-			Body          string `json:"body"`
-			BodyTruncated bool   `json:"body_truncated"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal([]byte(item.Payload), &event) != nil {
-		return false
-	}
-	return event.Type == "comment.created" && event.IssueKey == issue.key && event.Payload.IssueKey == issue.key &&
-		event.Payload.Body == message && !event.Payload.BodyTruncated
-}
-
-var idleRigCapRefusalLines = []string{
-	"listener could not hold a copy for its session's consumer",
-	"listener could not hold a message for the agent wait",
-}
-
-func idleRigCapRefused(t *testing.T, r *idleWakeRig, session, event string) bool {
-	t.Helper()
-	return testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
-		data, err := os.ReadFile(r.listener.logs)
-		if err != nil {
-			t.Fatalf("read the rig listener's log: %v", err)
-		}
-		for line := range strings.SplitSeq(string(data), "\n") {
-			var entry struct {
-				Level          string `json:"level"`
-				Msg            string `json:"msg"`
-				SessionID      string `json:"session_id"`
-				EventID        string `json:"event_id"`
-				DeliveryStatus string `json:"delivery_status"`
-				Reason         string `json:"reason"`
-			}
-			if json.Unmarshal([]byte(line), &entry) != nil || !slices.Contains(idleRigCapRefusalLines, entry.Msg) {
-				continue
-			}
-			if entry.Level == "WARN" && entry.SessionID == session && entry.EventID == event &&
-				entry.DeliveryStatus == "deferral_cap" && entry.Reason == "deferral_cap" {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-func idleRigStoredCopy(t *testing.T, r *idleWakeRig, session, message string) listenerwire.Envelope {
-	t.Helper()
-	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored, err := stream.GetLastMsgForSubject(t.Context(), idleRigAgentSubjectPrefix+session)
-	if err != nil {
-		t.Fatalf("read the copy the stream holds for %s: %v", session, err)
-	}
-	var item listenerwire.Envelope
-	if err := json.Unmarshal(stored.Data, &item); err != nil || !strings.Contains(string(stored.Data), message) {
-		t.Fatalf("the stream's last message for %s = %s, %v; want the copy of %q", session, stored.Data, err, message)
-	}
-	return item
-}
-
-func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string, copied listenerwire.Envelope, what string) listenerwire.Envelope {
-	t.Helper()
-	event, ok := idleRigAgentWakeOf(t, wakes, session, copied)
-	if !ok {
-		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no wake report keyed legion.wake.agent.%s.%s followed within %s",
-			what, session, session, copied.DedupeKey, idleRigHoldBound)
-	}
-	return event
-}
-
-func idleRigAgentWakeOf(t *testing.T, wakes *nats.Subscription, session string, item listenerwire.Envelope) (listenerwire.Envelope, bool) {
-	t.Helper()
-	key := "legion.wake.agent." + session + "." + item.DedupeKey
-	var event listenerwire.Envelope
-	came := testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
-		msg, err := wakes.NextMsg(100 * time.Millisecond)
-		if err != nil {
-			return false
-		}
-		if err := json.Unmarshal(msg.Data, &event); err != nil {
-			t.Fatal(err)
-		}
-		return event.DedupeKey == key
-	})
-	return event, came
-}
-
 func checkerWaitReceipt(t *testing.T, r *idleWakeRig, issue idleRigIssue, message, session string) {
 	t.Helper()
 	idleRigDeliveredOnce(t, r, issue, message)
@@ -684,13 +404,6 @@ func checkerWaitUnchanged(t *testing.T, r *idleWakeRig, before record.Production
 func checkerWaitSameLifecycle(got, want *record.Issue) bool {
 	return got.Phase == want.Phase && got.Status == want.Status && got.Generation == want.Generation &&
 		sameInstant(got.LingerUntil, want.LingerUntil)
-}
-
-func checkerWaitPauseHeldStart(ctx context.Context, pool *store.Pool, issue string) (bool, error) {
-	var held bool
-	err := pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and coalesce((payload->>'pause')::bigint, 0) > 0)`, issue).Scan(&held)
-	return held, err
 }
 
 func checkerWaitDue(t *testing.T, r *idleWakeRig, check record.ProductionCheck, kind string) {
@@ -734,32 +447,6 @@ func checkerWaitLook(t *testing.T, r *idleWakeRig, check record.ProductionCheck,
 	return got
 }
 
-func checkerWaitHeld(t *testing.T, r *idleWakeRig, issue idleRigIssue, reason string) {
-	t.Helper()
-	var streak, counted int64
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(max(id), 0), coalesce(max(passes), 0) from pod_holds
-		where project = $1 and issue = $2 and reason = $3 and not ended`, r.project, issue.key, reason).Scan(&streak, &counted); err != nil {
-		t.Fatalf("read the running %s streak of %s's pod: %v", reason, issue.key, err)
-	}
-	idleRigEventually(t, "a running "+reason+" hold of "+issue.key+"'s actual pod, counted twice in this stage", func() bool {
-		r.quietIssues(issue)
-		if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
-			t.Fatalf("%s lost its protected pod or Sandbox", issue.key)
-		}
-		var passes int64
-		if err := r.pool.QueryRow(t.Context(), `select coalesce(sum(case when id = $4 then passes - $5 else passes end), 0)::bigint
-			from pod_holds where project = $1 and issue = $2 and reason = $3 and not ended`,
-			r.project, issue.key, reason, streak, counted).Scan(&passes); err != nil {
-			t.Fatalf("read the protected pod's hold records: %v", err)
-		}
-		return passes >= 2
-	})
-	if _, err := r.pool.Exec(t.Context(), `update claims set updated_at = now() where project = $1 and issue = $2`,
-		r.project, issue.key); err != nil {
-		t.Fatalf("write the claims of %s now again after the hold's back-dating: %v", issue.key, err)
-	}
-}
-
 func checkerWaitClaim(t *testing.T, r *idleWakeRig, issue idleRigIssue) supervise.Claim {
 	t.Helper()
 	var c supervise.Claim
@@ -779,7 +466,7 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 	baseline := len(before.Prompts)
 	wireBaseline := len(before.WirePrompts)
 	turnBaseline := len(before.Turns)
-	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
+	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true})
 	checkerWaitDue(t, r, first, "check_wake")
 	checkerWaitDue(t, r, second, "check_wake")
 	var a, b record.ProductionCheck
@@ -843,7 +530,7 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		t.Fatalf("while the turn of %s's look is held, its worker stream received %d prompts with that look and %d with the queued one; want once and never: %+v",
 			issue.key, idleRigCount(prompts, active.CurrentLookID()), idleRigCount(prompts, queued.CurrentLookID()), prompts)
 	}
-	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
+	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true})
 	idleRigEventually(t, "both fresh look payloads reaching "+issue.key+"'s saved session exactly once and both turns retiring", func() bool {
 		wire := wirePrompts()
 		role := r.agents.role(issue.key, string(issue.role))

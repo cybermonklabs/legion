@@ -502,16 +502,16 @@ func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
 		t.Fatalf("stop %s = %d, want 200; body %s", token, recorder.Code, recorder.Body)
 	}
 	before, launches := m.Claim(), launchesOf(h)
-	if before.State != supervise.StateRetired || before.FailureCause != supervise.CauseAssignedHeadMoved {
-		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want retired, still carrying the moved head's failure", before.State, before.Failure)
+	if before.State != supervise.StateQueued || before.FailureCause != supervise.CauseAssignedHeadMoved {
+		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want queued, still carrying the moved head's failure", before.State, before.Failure)
 	}
 	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
 	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
 		t.Fatalf("the assignment = %d %s, recorded %+v; want 200 and recorded", recorder.Code, recorder.Body, reviewAssignmentOf(t, h, "LEGION-209"))
 	}
-	if got := m.Claim(); got.State != supervise.StateRetired || launchesOf(h) != launches {
-		t.Fatalf("after the assignment the stopped reviewer is %s, launched %d more times; want it retired, launched no more", got.State, launchesOf(h)-launches)
+	if got := m.Claim(); got.State != supervise.StateQueued || launchesOf(h) != launches {
+		t.Fatalf("after the assignment the stopped reviewer is %s, launched %d more times; want it queued, launched no more", got.State, launchesOf(h)-launches)
 	}
 }
 

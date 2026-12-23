@@ -31,13 +31,12 @@ const heldFailure = "a provider error that cannot clear ended a turn this claim'
 // Before the migration this release's decoder refuses the decided start (DisallowUnknownFields),
 // which is why the migration takes the key off. After it, held_for is empty on every claim and
 // every other column stands, and the claim store reads each held claim back as a claim failed (or
-// retired) under `provider_error`, with its session and its sentence: a claim every start of the
+// queued) under `provider_error`, with its session and its sentence: a claim every start of the
 // daemon's own retries, resuming that session (the daemon's
 // TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns runs one over a
-// store this migration released, and supervise's
-// TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy runs each retry). The decided start
-// decodes as the start it was, `resendEntry` kept; the start without the key is unchanged, and so
-// is the notice, both its keys kept. A second run of the file changes nothing.
+// store this migration released). The decided start decodes as the start it was, `resendEntry`
+// kept; the start without the key is unchanged, and so is the notice, both its keys kept. A second
+// run of the file changes nothing.
 func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -95,7 +94,7 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}
 		if got, wantRows := rowsAsText(t, store, `select row(token, state, failure, failure_cause, pending_cause, held_for, session)::text from claims order by token`), []string{
 			`(legion-LEGION-208-tester,failed,"` + heldFailure + `",provider_error,"","",ses-refused)`,
-			`(legion-LEGION-209-tester,retired,"` + heldFailure + `",provider_error,"","",ses-refused)`,
+			`(legion-LEGION-209-tester,queued,"` + heldFailure + `",provider_error,"","",ses-refused)`,
 			`(legion-LEGION-210-tester,failed,"` + heldFailure + `",provider_error,"","",ses-refused)`,
 		}; !reflect.DeepEqual(got, wantRows) {
 			t.Fatalf("run %d: the claims (token, state, failure, failure_cause, pending_cause, held_for, session) = %v, want %v", run+1, got, wantRows)
@@ -108,10 +107,14 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 			t.Fatalf("run %d: the store reads %d claims, want %d", run+1, len(read), len(claims))
 		}
 		for i, c := range read {
-			if string(c.Token) != claims[i].token || string(c.State) != claims[i].state || c.FailureCause != supervise.CauseProviderError ||
+			wantState := claims[i].state
+			if wantState == "retired" {
+				wantState = string(supervise.StateQueued)
+			}
+			if string(c.Token) != claims[i].token || string(c.State) != wantState || c.FailureCause != supervise.CauseProviderError ||
 				c.Failure != heldFailure || c.Session != "ses-refused" || c.SessionFile != "/tmp/refused.jsonl" {
 				t.Fatalf("run %d: the store reads %s %s under %q (%q) recording %q (%s), want %s %s under provider_error with its sentence and ses-refused",
-					run+1, c.Token, c.State, c.FailureCause, c.Failure, c.Session, c.SessionFile, claims[i].token, claims[i].state)
+					run+1, c.Token, c.State, c.FailureCause, c.Failure, c.Session, c.SessionFile, claims[i].token, wantState)
 			}
 		}
 		for _, id := range []int64{decided, plain} {

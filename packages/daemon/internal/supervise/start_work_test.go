@@ -62,7 +62,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			holds, asked := tc.holds, 0
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, &asked)(&h.deps)
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(queuedClaim())
@@ -89,11 +89,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 	}
 }
 
-// A workflow start's resume by rule of a claim the daemon suspended is judged before anything of
-// the claim changes, as its spawn is: a resume of work the issue has left answers ErrStartLeft,
-// resumes no session and leaves the claim suspended by the daemon with the session it kept. The
-// control is the same resume while its work holds, which resumes that session.
-func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
+func TestAStartOfAnEndedSessionForWorkTheIssueLeftResumesNoSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -107,26 +103,25 @@ func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
-			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
-			suspended.SuspendedBy = SuspendedByDaemon
-			if err := h.store.PutClaim(h.ctx, suspended); err != nil {
+			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateQueued, 1, session, sessionFile
+			if _, err := h.store.PutClaim(h.ctx, suspended); err != nil {
 				t.Fatal(err)
 			}
 			h.start(suspended)
 
-			err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase", Start: startOfPhase})
+			err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
 
 			if tc.holds {
 				if err != nil {
-					t.Fatalf("the resume by rule = %v, want it to resume the session", err)
+					t.Fatalf("the start = %v, want it to resume the session", err)
 				}
 				h.wantCalls("Resume", 1)
 				return
 			}
 			got := h.claim()
-			if !errors.Is(err, ErrStartLeft) || got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Session != session {
-				t.Fatalf("the resume by rule of work the issue left = %v, the claim %s by %q in session %q; want ErrStartLeft and the claim suspended by the daemon as it was",
-					err, got.State, got.SuspendedBy, got.Session)
+			if !errors.Is(err, ErrStartLeft) || got.State != StateQueued || got.Session != session {
+				t.Fatalf("the start of work the issue left = %v, the claim %s in session %q; want ErrStartLeft and the claim queued as it was",
+					err, got.State, got.Session)
 			}
 			h.wantCalls("Resume", 0)
 		})
@@ -153,7 +148,7 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 			failed := queuedClaim()
 			failed.State, failed.Generation, failed.Session, failed.SessionFile = StateFailed, 1, session, sessionFile
 			failed.Failure, failed.FailureCause = "launch failures ran out", CauseNeverRegistered
-			if err := h.store.PutClaim(h.ctx, failed); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, failed); err != nil {
 				t.Fatal(err)
 			}
 			h.start(failed)
@@ -179,10 +174,8 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 
 // A start's launch the wake pacing parks waits its turn written launching with no process, and the
 // issue can leave the start's work during the wait. The turn judges the work again: a launch whose
-// work the issue left, over a claim whose task is of that same work, starts no process and
-// suspends the claim for the daemon, its task retired with the suspension, so the start of the
-// role's next work resumes it by rule. The control is the same parked start whose work still holds
-// at the turn, which launches.
+// work the issue left, over a claim whose task is of that same work, starts no process. The
+// control is the same parked start whose work still holds at the turn, which launches.
 func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -218,9 +211,9 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 				return
 			}
 			h.wantStarts(secondToken, 0)
-			if got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Pending != nil {
-				t.Fatalf("the parked start's claim after its turn = %s by %q holding %+v, want suspended by the daemon holding no task",
-					got.State, got.SuspendedBy, got.Pending)
+			if got.State != StateQueued || got.Pending != nil {
+				t.Fatalf("the parked start's claim after its turn = %s holding %+v, want queued holding no task",
+					got.State, got.Pending)
 			}
 			h.wantNoTimerFaults()
 		})
@@ -232,25 +225,20 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 // task the outbox delivers to the claim it finds launching (deliverLater), a production check
 // look's task, or an operator's own task, which names no phase. By the turn the issue has left the
 // start's work, so the launch goes on for the task the claim holds where its send would still
-// deliver it (pendingWorkHolds): the claim is not suspended, its process starts, and the task it is
-// sent at its ready is that one. A task of no phase is never put to the phase judge, and holds by
+// deliver it (pendingWorkHolds): its process starts, and the task it is sent at its ready is that
+// one. A task of no phase is never put to the phase judge, and holds by
 // it, whatever that judge would answer of a phase, but a look's task is held to its look as its
 // send holds it (lookHolds): the launch goes on for an operator's task and for the task of a look
 // that holds. The controls are the same park over a newer task its send would drop as well
 // (pendingDrop) — a task of a phase the issue left, a look's whose look ended, a retro's wake its
 // tree takes no more, a retro after a close that is no longer open, an older daemon's ask of an
-// update round, the daemon's own delivery of a relaunch's record that no longer tells — each of
-// which suspends the claim for the daemon with no process started, as every park whose start's
-// work the issue left does over a claim that holds no task its send would deliver; a task of a
-// phase is retired unsent with the suspension (settle), and one of no phase waits on the suspended
-// claim for its own send's drop.
+// update round, the daemon's own delivery of a relaunch's record that no longer tells.
 //
 // The negative controls are the rule reverted (the `return false, nil` of startLeftWhileParked's
-// `if holds` branch deleted, so the case falls through to startLeft), under which the cases that
-// go on suspend the claim with no process started; pendingWorkHolds refusing every task of no
-// phase (`|| p.Phase == ""`), under which the claim that holds the operator's task is suspended
-// with no process started; and pendingWorkHolds asking the phase judge alone, under which the
-// look's, the retro wake's, the retro's and the update round's tasks start a process. The relaunch
+// `if holds` branch deleted, so the case falls through to startLeft); pendingWorkHolds refusing
+// every task of no phase (`|| p.Phase == ""`); and pendingWorkHolds asking the phase judge alone,
+// under which the look's, the retro wake's, the retro's and the update round's tasks start a
+// process. The relaunch
 // record's delivery is no work of the claim's (HoldsWork) before any drop is asked.
 func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T) {
 	t.Parallel()
@@ -312,16 +300,16 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 			got := h.claim()
 			if !tc.goesOn {
 				h.wantStarts(h.token, 0)
-				if got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || (newer.Phase != "" && got.Pending != nil) {
-					t.Fatalf("the parked start's claim after its turn = %s by %q holding %+v, want suspended by the daemon holding no task of a phase",
-						got.State, got.SuspendedBy, got.Pending)
+				if got.State != StateQueued || (newer.Phase != "" && got.Pending != nil) {
+					t.Fatalf("the parked start's claim after its turn = %s holding %+v, want queued holding no task of a phase",
+						got.State, got.Pending)
 				}
 				return
 			}
 			h.wantStarts(h.token, 1)
-			if got.State != StateLaunching || got.SuspendedBy != "" || got.Pending == nil || got.Pending.Task != newer.Task {
-				t.Fatalf("the parked start's claim after its turn = %s by %q holding %+v, want launching, not suspended, holding the newer task %q",
-					got.State, got.SuspendedBy, got.Pending, newer.Task)
+			if got.State != StateLaunching || got.Pending == nil || got.Pending.Task != newer.Task {
+				t.Fatalf("the parked start's claim after its turn = %s holding %+v, want launching holding the newer task %q",
+					got.State, got.Pending, newer.Task)
 			}
 			id := got.Pending.ID
 			h.relaunched()
@@ -335,11 +323,10 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 // An operator's retry of a claim whose start's launch the wake pacing parked runs that launch now
 // (runDroppedLaunchForRetry), and an operator's request is judged by nothing: the claim's process
 // starts although the issue left the work of the start the launch was raised for. The retry is
-// answered with no error, and the claim is launching, not suspended.
+// answered with no error, and the claim is launching.
 //
 // The negative control is the start's work left on the claim for that launch (the operator's
-// retry no longer clearing Claim.Start): its turn then judges the work, and suspends the claim with
-// no process started.
+// retry no longer clearing Claim.Start): its turn then judges the work.
 func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testing.T) {
 	t.Parallel()
 	holds := true
@@ -353,12 +340,12 @@ func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testin
 	h.wantStarts(secondToken, 0)
 
 	holds = false
-	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator})
+	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 
 	got := h.claimOf(second)
-	if err != nil || h.starts(secondToken) != 1 || got.State != StateLaunching || got.SuspendedBy != "" {
-		t.Fatalf("the operator's retry = %v; the runtime started %d processes and the claim is %s by %q; want no error, one process and the claim launching",
-			err, h.starts(secondToken), got.State, got.SuspendedBy)
+	if err != nil || h.starts(secondToken) != 1 || got.State != StateLaunching {
+		t.Fatalf("the operator's retry = %v; the runtime started %d processes and the claim is %s; want no error, one process and the claim launching",
+			err, h.starts(secondToken), got.State)
 	}
 }
 
@@ -402,8 +389,8 @@ func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 // (askPod), written launching with no process, and the issue can leave the start's work before the
 // gate grants the pod. The grant judges the work again, as the wake pacing's turn does
 // (startLeftWhileParked): a launch whose work the issue left, over a claim that holds no task,
-// starts no process, its claim is suspended for the daemon, and the pod goes to the next start
-// that waits. The grant's row allows that end (onPodStartTimer's suspended), so the grant's
+// starts no process, and the pod goes to the next start that waits. The grant's row allows that
+// end, so the grant's
 // decision answers the start left and nothing more, which its timer logs whole at Debug, with no
 // row's error among it (wantNoTimerFaults), and logs nothing at Error. The control is the same
 // parked start whose work still holds at the grant, which starts once while the next start waits.
@@ -420,12 +407,12 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 			holds := true
 			h := podHarness(t, "")
 			stepStandsAnswering(&holds, nil)(&h.deps)
-			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
-			third := h.podRole(claim.RoleTester, StateSuspended)
-			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
+			third := h.endedPodRole(claim.RoleTester)
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 			h.wantStarts(first.token, 1)
-			h.parks(second, RequestRuleResume{Claim: second.token, Reason: "it owns its issue's phase", Start: startOfPhase}, 0)
-			h.parks(third, RequestResume{Claim: third.token, By: SuspendedByOperator}, 0)
+			h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase}, 0)
+			h.parks(third, RequestSpawn{Claim: third.token, Exempt: true}, 0)
 
 			holds = tc.holds
 			h.loadEnds(first)
@@ -439,9 +426,9 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 			h.wantGrantedStart(third, 1)
 			h.settle(second.m)
 			h.wantStarts(second.token, 0)
-			if got := h.claimOf(second.m); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil {
-				t.Fatalf("the parked start's claim after the grant = %s by %q recording %+v, want suspended by the daemon with no process",
-					got.State, got.SuspendedBy, got.Locator)
+			if got := h.claimOf(second.m); got.State != StateQueued || got.Locator != nil {
+				t.Fatalf("the parked start's claim after the grant = %s recording %+v, want queued with no process",
+					got.State, got.Locator)
 			}
 			h.postsReturned()
 			h.wantNoTimerFaults()
@@ -452,8 +439,8 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 // A start's launch the session store could not answer is tried again a minute later with the claim
 // launching and no process (startWaitsForStore), and that retry judges the claim's start
 // (Claim.Start) as a parked launch's turn does: a start whose work the issue left during the
-// minute, over a claim that holds no task, starts no process and the claim is suspended for the
-// daemon. The control is the same retry while the work holds, which resumes the session again.
+// minute, over a claim that holds no task, starts no process. The control is the same retry while
+// the work holds, which resumes the session again.
 func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -469,16 +456,15 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
-			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
-			suspended.SuspendedBy = SuspendedByDaemon
-			if err := h.store.PutClaim(h.ctx, suspended); err != nil {
+			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateQueued, 1, session, sessionFile
+			if _, err := h.store.PutClaim(h.ctx, suspended); err != nil {
 				t.Fatal(err)
 			}
 			h.start(suspended)
 			storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 			h.rt.OnResume = func(context.Context) error { return storeDown }
 
-			if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase", Start: startOfPhase}); !errors.Is(err, runtime.ErrSessionStore) {
+			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); !errors.Is(err, runtime.ErrSessionStore) {
 				t.Fatalf("the start's resume answered %v, want the store's refusal", err)
 			}
 			h.wantState(StateLaunching)
@@ -487,8 +473,8 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 			h.advance(sessionStoreRetry)
 
 			h.wantCalls("Resume", tc.resumes)
-			if got := h.claim(); !tc.holds && (got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon) {
-				t.Fatalf("the retried start's claim = %s by %q, want suspended by the daemon", got.State, got.SuspendedBy)
+			if got := h.claim(); !tc.holds && (got.State != StateQueued) {
+				t.Fatalf("the retried start's claim = %s, want queued", got.State)
 			}
 		})
 	}
@@ -548,17 +534,13 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 
 // A workflow start's launch whose first try fails is tried again after the backoff its charge asks
 // (launchTries, backOff), and a try under a Sandbox can take minutes, so the next try judges the
-// start's work again: where the issue left it during the failed try, the claim is suspended for
-// the daemon with no second try made, and the request answers ErrStartLeft with no row's error
-// beside it, so the start's runner finishes its row without delivering its task. It holds for the
-// three requests of a workflow start alike: a spawn of a queued claim, whose row allows that end
-// (onSpawn's suspended), a resume by rule, which ends suspended as it began, and a retry of a failed
-// claim, whose row allows that end too (onRetry's suspended). The control is each request whose
-// work still holds, which tries again and starts the process.
+// start's work again: where the issue left it during the failed try, the request answers
+// ErrStartLeft with no row's error beside it, so the start's runner finishes its row without
+// delivering its task. The control is each request whose work still holds, which tries again and
+// starts the process.
 //
-// The negative controls are the next try judged by nothing (the l.charged judge of launchTries
-// deleted), which launches a second time, and the spawn's or the retry's row without suspended
-// among its ends, which joins the row's own error to the request's answer.
+// The negative control is the next try judged by nothing (the l.charged judge of launchTries
+// deleted), which launches a second time.
 func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 	t.Parallel()
 	for _, request := range []struct {
@@ -567,11 +549,11 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 		ev    Event
 	}{
 		{"a spawn", queuedClaim, RequestSpawn{Claim: testToken, Start: startOfPhase}},
-		{"a resume by rule", func() Claim {
+		{"a spawn of an ended session", func() Claim {
 			c := queuedClaim()
-			c.State, c.Generation, c.Session, c.SessionFile, c.SuspendedBy = StateSuspended, 1, session, sessionFile, SuspendedByDaemon
+			c.State, c.Generation, c.Session, c.SessionFile = StateQueued, 1, session, sessionFile
 			return c
-		}, RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase", Start: startOfPhase}},
+		}, RequestSpawn{Claim: testToken, Start: startOfPhase}},
 		{"a retry", func() Claim {
 			c := queuedClaim()
 			c.State, c.Generation, c.Session, c.SessionFile = StateFailed, 1, session, sessionFile
@@ -591,7 +573,7 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 				holds := true
 				h := newBareHarness(t)
 				stepStandsAnswering(&holds, nil)(&h.deps)
-				if err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
 					t.Fatal(err)
 				}
 				h.start(request.claim())
@@ -616,8 +598,8 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 					}
 					return
 				}
-				if !errors.Is(err, ErrStartLeft) || errors.Is(err, errOutsideRow) || got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon {
-					t.Fatalf("%s = %v and the claim is %s by %q, want ErrStartLeft with no row's error and the claim suspended by the daemon", request.name, err, got.State, got.SuspendedBy)
+				if !errors.Is(err, ErrStartLeft) || errors.Is(err, errOutsideRow) || got.State != StateQueued {
+					t.Fatalf("%s = %v and the claim is %s, want ErrStartLeft with no row's error and the claim queued", request.name, err, got.State)
 				}
 			})
 		}
@@ -628,8 +610,8 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 // work written with it (Claim.Start), and a refused claim write of the claim then rebuilds its
 // machine over the row it reads back (rebuild), which relaunches a launch the row names
 // unfinished at the probe interval. That relaunch is a wait's end: it judges the start's work the
-// row kept, so a start whose work the issue left meanwhile starts no process and the claim is
-// suspended for the daemon. The control is the same rebuild while the work holds, which launches.
+// row kept, so a start whose work the issue left meanwhile starts no process. The control is the
+// same rebuild while the work holds, which launches.
 //
 // The negative control is the rebuild forgetting the start's work its row kept (rebuild building
 // over the row with Start cleared): the relaunch then launches.
@@ -678,8 +660,8 @@ func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			if n := h.starts(h.token); n != tc.starts {
 				t.Fatalf("after the rebuild's relaunch %d processes started, want %d", n, tc.starts)
 			}
-			if got := h.claim(); !tc.holds && (got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon) {
-				t.Fatalf("after the rebuild's relaunch the claim is %s by %q, want suspended by the daemon", got.State, got.SuspendedBy)
+			if got := h.claim(); !tc.holds && (got.State != StateQueued) {
+				t.Fatalf("after the rebuild's relaunch the claim is %s, want queued", got.State)
 			}
 			h.wantNoTimerFaults()
 		})
@@ -695,12 +677,12 @@ func (j joinOf) Unwrap() []error { return j }
 
 // StartLeftAlone reads an answer as the start left and nothing more where it is ErrStartLeft,
 // wrapped or not, or a join of nothing else, and as a fault where anything else is beside it: a
-// row's error that a decision moved its claim outside its end states, or a write that failed
-// beside the suspension. nil and a join of nothing are no start left.
+// row's error that a decision moved its claim outside its end states. nil and a join of nothing
+// are no start left.
 func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
 	t.Parallel()
 	left := fmt.Errorf("start of %s for phase testing of run 1: %w", testToken, ErrStartLeft)
-	outside := fmt.Errorf("supervise: row %q moved %s from %s to %s, %w", "launch", testToken, StateQueued, StateSuspended, errOutsideRow)
+	outside := fmt.Errorf("supervise: row %q moved %s from %s to %s, %w", "launch", testToken, StateQueued, StateIdle, errOutsideRow)
 	written := errors.New("put claim: the store did not answer")
 	for _, tc := range []struct {
 		name string
@@ -756,8 +738,8 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 				return true, nil
 			}
 			released := queuedClaim()
-			released.Generation, released.Start, released.Pending = 1, startOfPhase, tc.task
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, startOfPhase, tc.task
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			if tc.task != nil {
@@ -766,6 +748,9 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 				}
 			}
 			h.start(released)
+			if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !ok {
+				t.Fatalf("the boot's release of the uncertain launch = %t, %v; want it released", ok, err)
+			}
 
 			err := h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
 
@@ -847,7 +832,7 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 			released := queuedClaim()
 			released.Generation, released.Start = 1, startOfPhase
 			released.Start.Obligation = tc.identity
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			h.start(released)

@@ -155,15 +155,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 		return observedFor(observed, restore, strip), took
-	case AnswerReleaseRecords:
-		records, isRecords := body.(ReleaseRecordsResponse)
-		if !isRecords {
-			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
-		}
-		if strip < pauseContract {
-			records = withoutResumePauses(records)
-		}
-		return records, took
 	case AnswerRefusal:
 		switch refusal := body.(type) {
 		case claim.Refusal, Failure:
@@ -171,9 +162,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		case PauseFailure:
 			if strip < pauseContract {
 				return refusal.Failure, took
-			}
-			if strip < entryNumber(projectReleaseContract) {
-				return withoutHeldPods(refusal), took
 			}
 			return refusal, took
 		case PlanRefusal:
@@ -228,16 +216,11 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
 		}
-		if strip < entryNumber(projectReleaseContract) {
-			if action.SuspendedBy == string(supervise.SuspendedByProjectRelease) {
-				action.SuspendedBy = ""
-			}
-			if action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease) {
-				action.SuspensionHeldBy = ""
-			}
-		}
 		if strip < entryNumber(claimIdentitiesContract) {
 			action.Claim = ""
+		}
+		if restore < entryNumber(claimWordsContract) && action.stored != "" {
+			action.State = string(action.stored)
 		}
 		return action, took
 	case answerUnparsed:
@@ -424,7 +407,6 @@ func valueStrips() []valueStrip { return registry().valueStrips }
 
 func frozenValueStrips() []valueStrip {
 	return []valueStrip{
-		{state: withoutUnadmittedStrandedStates, dropped: droppedStrandedState},
 		{issue: withoutUnadmittedWaitAnswer, dropped: droppedWaitAnswer},
 		{issue: withoutWaitingOnIssue, dropped: droppedLineKind},
 		{state: withoutUnadmittedCapabilitySources, dropped: droppedCapabilitySource},
@@ -474,7 +456,6 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 const followsRestore = "the contract the caller states, else its pod's lowest, which a value follows where a key follows the stated contract, else the pod's highest"
 
 const (
-	droppedStrandedState    = "the entries of strandedClaims in a state this caller does not admit"
 	droppedWaitAnswer       = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
 	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
 	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
@@ -627,10 +608,9 @@ func withoutDeploymentRoles(issue Issue) (Issue, bool) {
 }
 
 func withoutDeploymentRoleClaims(state State) (State, bool) {
-	stranded, strandedLeft := ofFloorRoles(state.StrandedClaims, strandedRole)
 	wakes, wakesLeft := ofFloorRoles(state.WakesWaiting, wakeRole)
-	state.StrandedClaims, state.WakesWaiting = stranded, wakes
-	moved := len(strandedLeft) > 0 || len(wakesLeft) > 0
+	state.WakesWaiting = wakes
+	moved := len(wakesLeft) > 0
 	if state.Paused != nil {
 		if stops, stopsLeft := ofFloorRoles(state.Paused.WaitsOn, stopRole); len(stopsLeft) > 0 {
 			paused := *state.Paused
@@ -643,10 +623,6 @@ func withoutDeploymentRoleClaims(state State) (State, bool) {
 
 func leftDeploymentRoles(state State) []string {
 	var left []string
-	_, stranded := ofFloorRoles(state.StrandedClaims, strandedRole)
-	for _, c := range stranded {
-		left = append(left, fmt.Sprintf("stranded %s of %s", c.Role, c.Issue))
-	}
 	_, wakes := ofFloorRoles(state.WakesWaiting, wakeRole)
 	for _, wake := range wakes {
 		left = append(left, fmt.Sprintf("wake of %s of %s", wake.Role, wake.Issue))
@@ -684,9 +660,8 @@ func ofFloorRoles[T any](list []T, role func(T) claim.Role) (kept, left []T) {
 	return kept, left
 }
 
-func strandedRole(c StrandedClaim) claim.Role { return c.Role }
-func wakeRole(wake WakeWaiting) claim.Role    { return wake.Role }
-func stopRole(stop PauseStopView) claim.Role  { return stop.Role }
+func wakeRole(wake WakeWaiting) claim.Role   { return wake.Role }
+func stopRole(stop PauseStopView) claim.Role { return stop.Role }
 
 func deploymentRoleWorkers(issue Issue) []claim.Role {
 	var left []claim.Role
@@ -920,6 +895,21 @@ func withEachClaimView(issue Issue, change func(ClaimView) ClaimView) (Issue, bo
 	if workers != nil {
 		issue.Workers, moved = workers, true
 	}
+	var claims map[claim.Token]IssueClaimView
+	for token, entry := range issue.Claims {
+		changed := change(entry.Claim)
+		if changed == entry.Claim {
+			continue
+		}
+		if claims == nil {
+			claims = maps.Clone(issue.Claims)
+		}
+		entry.Claim = changed
+		claims[token] = entry
+	}
+	if claims != nil {
+		issue.Claims, moved = claims, true
+	}
 	return issue, moved
 }
 
@@ -959,22 +949,6 @@ func withoutWakesWaiting(state State) (State, bool) {
 
 func withoutClaimsToRefresh(state State) (State, bool) {
 	state.ClaimsToRefresh, state.claimsToRefreshHidden = 0, true
-	return state, true
-}
-
-func withoutUnadmittedStrandedStates(state State, restore int) (State, bool) {
-	arrivals := arrivalsAt("strandedClaims.*.state")
-	unadmitted := func(c StrandedClaim) bool { return arrivals.heldBack(c.State, restore) }
-	if !slices.ContainsFunc(state.StrandedClaims, unadmitted) {
-		return state, false
-	}
-	stranded := make([]StrandedClaim, 0, len(state.StrandedClaims))
-	for _, c := range state.StrandedClaims {
-		if !unadmitted(c) {
-			stranded = append(stranded, c)
-		}
-	}
-	state.StrandedClaims = stranded
 	return state, true
 }
 
@@ -1166,11 +1140,6 @@ func withoutProjectRelease(state State) (State, bool) {
 	return state, moved
 }
 
-func withoutHeldPods(refusal PauseFailure) PauseFailure {
-	refusal.HeldPods = nil
-	return refusal
-}
-
 func withoutP0Start(state State) (State, bool) {
 	moved := state.Admission.P0Holders != nil || state.Admission.P0Bound != nil
 	state.Admission.P0Holders, state.Admission.P0Bound = nil, nil
@@ -1228,19 +1197,6 @@ func withoutPullRequests(issue Issue) (Issue, bool) {
 		issue.CloseWait, moved = &wait, true
 	}
 	return issue, moved
-}
-
-func withoutResumePauses(records ReleaseRecordsResponse) ReleaseRecordsResponse {
-	if !slices.ContainsFunc(records.Resumes, func(resume ResumeRecord) bool { return resume.Pause != 0 }) {
-		return records
-	}
-	resumes := make([]ResumeRecord, len(records.Resumes))
-	for i, resume := range records.Resumes {
-		resume.Pause = 0
-		resumes[i] = resume
-	}
-	records.Resumes = resumes
-	return records
 }
 
 func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
@@ -1393,7 +1349,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerReleaseRecords, AnswerOwed:
+	case AnswerOwed:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {
@@ -1410,9 +1366,7 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "" ||
-			action.SuspendedBy == string(supervise.SuspendedByProjectRelease) ||
-			action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease))
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
 	default:
 		return false
 	}

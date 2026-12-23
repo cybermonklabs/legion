@@ -23,10 +23,6 @@ type servedRoles struct {
 	Admission struct {
 		Active []string `json:"active"`
 	} `json:"admission"`
-	StrandedClaims []struct {
-		Issue string `json:"issue"`
-		Role  string `json:"role"`
-	} `json:"strandedClaims"`
 	WakesWaiting []struct {
 		Issue string `json:"issue"`
 		Role  string `json:"role"`
@@ -138,15 +134,6 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			}
 			if workers, _ := held["workers"].(map[string]any); (workers["checker"] != nil) == older {
 				t.Errorf("LEGION-241 is served the workers %v, want its checker's among them: %t", held["workers"], !older)
-			}
-			checkers := 0
-			for _, c := range served.StrandedClaims {
-				if c.Role == "checker" {
-					checkers++
-				}
-			}
-			if want := map[bool]int{true: 0, false: 1}[older]; checkers != want {
-				t.Errorf("the stranded claims served name the checker %d times, want %d", checkers, want)
 			}
 			lines := 0
 			for _, line := range narrowings {
@@ -278,10 +265,8 @@ func servedWithoutDeploymentRoles(want map[string]any) {
 		}
 		return kept
 	}
-	for _, key := range []string{"strandedClaims", "wakesWaiting"} {
-		if entries, ok := want[key].([]any); ok {
-			want[key] = keepBuiltin(entries)
-		}
+	if entries, ok := want["wakesWaiting"].([]any); ok {
+		want["wakesWaiting"] = keepBuiltin(entries)
 	}
 	if paused, ok := want["paused"].(map[string]any); ok {
 		if stops, ok := paused["waitsOn"].([]any); ok {

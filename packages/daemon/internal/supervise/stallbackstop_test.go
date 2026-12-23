@@ -41,7 +41,7 @@ func backstopReports(t *testing.T) (*harness, *[]StallBackstopStop) {
 	stops := &[]StallBackstopStop{}
 	h.deps.StallBackstopped = func(_ Claim, stop StallBackstopStop) { *stops = append(*stops, stop) }
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -71,6 +71,10 @@ func TestTheBackstopEndsAStalledTurnAndLeavesTheTaskOwed(t *testing.T) {
 	sent := h.workingOnATask("implement the plan")
 	h.advance(time.Minute)
 	h.stepped("bash", "toolu_turn1_0", toolArgs, false)
+	// The agent stopped stepping before that suspension arrived. The record is pushed back
+	// rather than the clock forward: a held suspension has a deadline of its own, far shorter
+	// than any backstop bound (holdSuspension, TimerSuspend), so a clock advanced past the bound
+	// would suspend this claim before the backstop was ever asked.
 	last := h.clock.Now()
 	h.advance(backstopBound + time.Minute)
 
@@ -152,7 +156,7 @@ func TestTheBackstopLeavesAClaimWhoseRecordMovedInsideItsBound(t *testing.T) {
 
 	h.wantState(StateWorking)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{})
 	if p := h.pending(); p.Interrupted {
 		t.Fatalf("pending after a record that moved = %+v, want the turn untouched", p)
@@ -160,15 +164,14 @@ func TestTheBackstopLeavesAClaimWhoseRecordMovedInsideItsBound(t *testing.T) {
 }
 
 // The backstop acts on its own deadline rather than waiting for the turn to end, which is what
-// every other mid-turn stop of the daemon's does: a suspension that arrives mid-turn is held for
-// that turn (holdSuspension, whose deadline is what bounds the wait), and the turn this exists
-// for is one that never ends. The same claim, in the same state, answers the two differently.
+// every other mid-turn stop of the daemon's does: the turn this exists for is one that never ends.
+// The same claim, in the same state, answers the two differently.
 func TestTheBackstopDoesNotWaitForATurnThatNeverEnds(t *testing.T) {
 	t.Parallel()
 	held := newHarness(t)
 	held.workingOnATask("implement the plan")
 	held.advance(backstopBound + time.Minute)
-	if err := held.handle(RequestSuspend{Claim: held.token, By: SuspendedByDaemon, Reason: "the issue closed"}); !errors.Is(err, ErrSuspendHeld) {
+	if err := held.handle(RequestEnd{Claim: held.token, Reason: "the issue closed"}); !errors.Is(err, ErrInTurn) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 	held.wantState(StateWorking)
@@ -226,31 +229,6 @@ func TestTheBackstopChargesNothingAfterTheWorkersOwnTwoExits(t *testing.T) {
 	}
 	h.relaunched()
 	h.wantState(StateReady)
-}
-
-// A suspension already held for the stalled turn ends in a suspension rather than a relaunch, as
-// it does for every other replacement the daemon makes (replaceProcess, endHeld): the process the
-// backstop would have replaced is stopped, nothing is launched in its place, and the suspension
-// decides what follows.
-func TestTheBackstopWithAHeldSuspensionSuspendsTheClaim(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.workingOnATask("implement the plan")
-	last := h.clock.Now()
-	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	h.advance(backstopBound + time.Minute)
-
-	h.must(h.backstop(last))
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stalled process %+v", suspend.Locator, loc)
-	}
-	h.wantCalls("Resume", 0)
 }
 
 // A claim already queued for a wake is decided nothing at all, as refreshPlugin decides nothing
@@ -328,39 +306,6 @@ func TestTheBackstopReportsOnlyTheEndItMade(t *testing.T) {
 	moved.wantState(StateWorking)
 	if len(*movedStops) != 0 {
 		t.Fatalf("the backstop reported %+v over a claim whose record moved, want nothing told", *movedStops)
-	}
-}
-
-// A turn a held suspension ended is reported as that: the process was stopped and nothing
-// launched in its place (endHeld), so an owner told its session had come back would go looking
-// for a process that is not there.
-func TestTheBackstopReportsASuspendedEndAsSuspended(t *testing.T) {
-	t.Parallel()
-	h, stops := backstopReports(t)
-	h.workingOnATask("implement the plan")
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	loc := h.locator()
-
-	// The agent stopped stepping before that suspension arrived. The record is pushed back
-	// rather than the clock forward: a held suspension has a deadline of its own, far shorter
-	// than any backstop bound (holdSuspension, TimerSuspend), so a clock advanced past the bound
-	// would suspend this claim before the backstop was ever asked.
-	last := h.clock.Now().Add(-backstopBound - time.Minute)
-	stalled := StepRecord{At: last, TurnStartedAt: last, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: last}
-	h.m.steppedAt, h.m.claim.Step = last, stalled
-
-	h.must(h.backstopOf(last, stalled))
-
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stalled process %+v", suspend.Locator, loc)
-	}
-	want := StallBackstopStop{Step: stalled, LastStep: last, Bound: backstopBound, End: EndSuspended}
-	if len(*stops) != 1 || (*stops)[0] != want {
-		t.Fatalf("the backstop reported %+v, want one end the held suspension made, %+v", *stops, want)
 	}
 }
 
@@ -562,13 +507,13 @@ func podBackstopReports(t *testing.T) (*harness, *[]StallBackstopStop, time.Time
 	stops := &[]StallBackstopStop{}
 	h.deps.StallBackstopped = func(_ Claim, stop StallBackstopStop) { *stops = append(*stops, stop) }
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	last, swept := stalledSweep(h)
-	loading := h.podRole(claim.RoleArchitect, StateSuspended)
-	h.mustPostTo(loading.m, RequestResume{Claim: loading.token, By: SuspendedByOperator})
+	loading := h.endedPodRole(claim.RoleArchitect)
+	h.mustPostTo(loading.m, RequestSpawn{Claim: loading.token, Exempt: true})
 	h.wantStarts(loading.token, 1)
 	return h, stops, last, swept, loading
 }
@@ -601,7 +546,7 @@ func TestTheBackstopTellsTheOwnerOfAReplacementWaitingForItsIssuePod(t *testing.
 		t.Fatalf("starts waiting for the pod = %v, want the replacement's alone", waiting)
 	}
 	h.wantStarts(h.token, 1)
-	if stopped := h.wantCalls("Suspend", 1)[0]; stopped.Locator != stalledLoc {
+	if stopped := h.wantCalls("Stop", 1)[0]; stopped.Locator != stalledLoc {
 		t.Fatalf("stopped %+v, want the stalled process %+v, stopped where the replacement parked", stopped.Locator, stalledLoc)
 	}
 
@@ -614,38 +559,6 @@ func TestTheBackstopTellsTheOwnerOfAReplacementWaitingForItsIssuePod(t *testing.
 	}
 	if len(*stops) != 1 {
 		t.Fatalf("the backstop reported %+v, want the one notice", *stops)
-	}
-}
-
-// The fourth of the failure paths: a held suspension whose write the store refused. The process
-// is stopped and the claim is suspended in memory, so the worker has stopped whatever the store
-// took, and the owner is told the end that was reached rather than the write that failed
-// (endHeld, suspendedFor).
-func TestTheBackstopTellsTheOwnerOfASuspendedEndWhoseWriteFailed(t *testing.T) {
-	t.Parallel()
-	h, stops := backstopReports(t)
-	h.workingOnATask("implement the plan")
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	loc := h.locator()
-	last := h.clock.Now().Add(-backstopBound - time.Minute)
-	stalled := StepRecord{At: last, TurnStartedAt: last, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: last}
-	h.m.steppedAt, h.m.claim.Step = last, stalled
-	h.store.fail("PutClaim", errBoom)
-
-	if err := h.handle(h.backstopOf(last, stalled)); !errors.Is(err, errBoom) {
-		t.Fatalf("the backstop whose suspension the store would not write = %v, want the store's refusal", err)
-	}
-
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stalled process %+v", suspend.Locator, loc)
-	}
-	want := StallBackstopStop{Step: stalled, LastStep: last, Bound: backstopBound, End: EndSuspended}
-	if len(*stops) != 1 || (*stops)[0] != want {
-		t.Fatalf("the backstop reported %+v, want the one end it made told to the owner, %+v", *stops, want)
 	}
 }
 
@@ -688,7 +601,7 @@ func TestTheBackstopReportsAStopTheRuntimeRefusedWithTheLaunchWrite(t *testing.T
 	t.Parallel()
 	h, stops := backstopReports(t)
 	last, swept := stalledSweep(h)
-	h.rt.FailSuspend(errors.New("the pod would not stop"))
+	h.rt.FailStop(errors.New("the pod would not stop"))
 	h.store.fail("PutClaim", errBoom)
 
 	if err := h.handle(h.backstop(last)); !errors.Is(err, errBoom) {
@@ -712,7 +625,7 @@ func TestTheBackstopReportsNoUnconfirmedStopOnceTheReplacementStarted(t *testing
 	t.Parallel()
 	h, stops := backstopReports(t)
 	last, swept := stalledSweep(h)
-	h.rt.FailSuspend(errors.New("the pod would not stop"))
+	h.rt.FailStop(errors.New("the pod would not stop"))
 	h.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 
 	h.must(h.backstop(last))
@@ -775,8 +688,8 @@ type refusingTheFirstStop struct {
 	answers []error
 }
 
-func (r *refusingTheFirstStop) Suspend(ctx context.Context, loc runtime.Locator) error {
-	err := r.Runtime.Suspend(ctx, loc)
+func (r *refusingTheFirstStop) Stop(ctx context.Context, loc runtime.Locator) error {
+	err := r.Runtime.Stop(ctx, loc)
 	if err == nil && len(r.answers) == 0 {
 		err = r.refusal
 	}
@@ -843,7 +756,7 @@ type cancelInsideStop struct {
 	cancel context.CancelFunc
 }
 
-func (r *cancelInsideStop) Suspend(ctx context.Context, _ runtime.Locator) error {
+func (r *cancelInsideStop) Stop(ctx context.Context, _ runtime.Locator) error {
 	r.cancel()
 	return ctx.Err()
 }

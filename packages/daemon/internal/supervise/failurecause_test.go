@@ -23,7 +23,7 @@ import (
 // The three that follow are the record's own lifetime. A claim no failure stands over carries
 // none, which is every claim the daemon ever ran but one it failed and has not been given
 // another run: the retry clears the record with the counts it names, and the launch of that run
-// clears it again. A claim an operator retired after it failed is the one that keeps it, since
+// clears it again. A claim an operator stopped after it failed is the one that keeps it, since
 // nothing has run it again. And a daemon replaced between the event that asked for the relaunch
 // and the budget running out writes the cause of that event, not the refusal that happened to
 // spend the last of the budget: the relaunch lives in the replaced daemon's memory and the
@@ -219,7 +219,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			name: "a suspended claim",
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
-				h.reach(StateSuspended)
+				h.ended()
 				return h
 			},
 		}, {
@@ -268,9 +268,9 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		h.observe(runtime.Gone)
 		h.wantState(StateFailed)
 
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
 		h.wantBudgets(Budgets{Deaths: limit})
 	})

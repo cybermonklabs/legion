@@ -69,7 +69,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	authorize := authorizeClose(st, store.IssueClose{Issue: testTree, Tree: testTree, IssueGeneration: 1, TreeGeneration: 1, Row: 1})
 	stored := supervise.Claim{Token: rootToken, Project: testProject, Tree: testTree, TreeEpoch: 1, Issue: testTree, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateWorking, Locator: &old, Session: "retained-session", SessionFile: resumeSession}
-	if err := st.PutClaim(g.ctx, stored); err != nil {
+	if _, err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	// A stored role still working keeps the close a wait, independently of runtime membership.
@@ -79,11 +79,11 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	if g.sandbox(name).mode() != modeRunning {
 		t.Fatal("suspension stopped a role that still runs")
 	}
-	if err := g.r.Suspend(g.ctx, old); err != nil {
+	if err := g.r.Stop(g.ctx, old); err != nil {
 		t.Fatal(err)
 	}
-	stored.State, stored.Locator = supervise.StateSuspended, nil
-	if err := st.PutClaim(g.ctx, stored); err != nil {
+	stored.State, stored.Locator = supervise.StateQueued, nil
+	if _, err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorize); err != nil {
@@ -125,8 +125,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 }
 
 // A child's close never touches its parent's pod: the parent runs in a pod of its own. Whichever
-// state the close's stops left the child's claim in — suspended with its session for a child
-// parked in backlog, icebox or triage, retired for one closed as done — the close deletes the
+// state the close's stops left the child's claim in, the close deletes the
 // child's Sandbox, since keeping it keeps nothing: the disk the roles worked on was the pod's own
 // and went with the pod. The delete is a foreground one, fenced to the object as read, and
 // awaited until the API no longer has it, so garbage collection takes the role Secrets the
@@ -139,8 +138,8 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 		session bool
 		state   supervise.ClaimState
 	}{
-		{name: "a parked child, its claim suspended with its session", session: true, state: supervise.StateSuspended},
-		{name: "a done child, its claim retired", state: supervise.StateRetired},
+		{name: "a parked child, its claim suspended with its session", session: true, state: supervise.StateQueued},
+		{name: "a done child, its claim retired", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -165,7 +164,7 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			parent := g.spawn(rootSpec(t))
 			g.issueLaunchers(childToken)
 			child := g.spawn(childSpec(t))
-			if err := g.r.Suspend(g.ctx, child); err != nil {
+			if err := g.r.Stop(g.ctx, child); err != nil {
 				t.Fatal(err)
 			}
 			// The child's one stored claim is where the close's stops left it: suspended with its
@@ -175,7 +174,7 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if tc.session {
 				stored.Session, stored.SessionFile = "child-session", resumeSession
 			}
-			if err := st.PutClaim(g.ctx, stored); err != nil {
+			if _, err := st.PutClaim(g.ctx, stored); err != nil {
 				t.Fatal(err)
 			}
 			name := SandboxName(childToken)

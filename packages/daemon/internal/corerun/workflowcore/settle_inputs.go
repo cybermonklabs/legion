@@ -29,11 +29,7 @@ func newOpenRunReads() openRunReads {
 // openRuns is each open run of issue (record.Store.OpenRuns: opened by a start, or by the boot for a
 // run no start counted, and not yet ended), of every generation, as the core's settle reads it
 // (openRunOf), in the record's order.
-func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.OpenRun, error) {
-	rows, err := c.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return nil, err
-	}
+func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, rows []record.Run) ([]workflow.OpenRun, error) {
 	reads := newOpenRunReads()
 	var open []workflow.OpenRun
 	for _, row := range rows {

@@ -157,7 +157,6 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 		m.logf("launcher: refusing a workspace-work frame: %v", refused)
 		return
 	}
-	result.AllHeads = request.AllHeads && result.OK
 	if err := writer.WriteFrame(result); err != nil {
 		m.logf("launcher: answer the workspace read %s: %v", request.ID, err)
 	}
@@ -186,14 +185,14 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
 	if m.cfg.RolesDir != "" {
-		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.cover(), dir, request.Issue, budget, request.AllHeads, request.MergedHeads)
+		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.cover(), dir, request.Issue, budget, request.MergedHeads)
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: make the read's own home: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(home) }()
-	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.AllHeads, request.MergedHeads)
+	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.MergedHeads)
 }
 
 // workspaceReadLaunch is the command line and the extra environment that run one read in its own
@@ -204,7 +203,7 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 // of the issue's merged pull requests that the read leaves out, the issue whose tasks' working
 // copies the read records, the workspace and the budget. A test replaces it with its re-entrant
 // helper, since a test binary is not `legion`.
-var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error) {
+var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -212,9 +211,6 @@ var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string,
 	argv = append([]string{self, "launcher", WorkspaceReadSubcommand}, cover.flags()...)
 	if microVM {
 		argv = append(argv, "--"+MicroVMFlag)
-	}
-	if allHeads {
-		argv = append(argv, "--all-heads")
 	}
 	for _, head := range mergedHeads {
 		argv = append(argv, "--"+MergedHeadFlag, head)
@@ -230,8 +226,8 @@ const MergedHeadFlag = "merged-head"
 // WorkspaceReadArgv is the command line workspaceReadLaunch runs one read with, which the test of
 // `legion launcher workspace-read` runs through that command (cmd/legion): a flag written here that
 // the command does not register would end every read with its usage.
-func WorkspaceReadArgv(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, error) {
-	argv, _, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+func WorkspaceReadArgv(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) ([]string, error) {
+	argv, _, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, mergedHeads)
 	return argv, err
 }
 
@@ -239,11 +235,10 @@ func WorkspaceReadArgv(cover RoleCover, microVM bool, dir, issue string, budget 
 // object: what the read found, with the scope it was made in (AllHeads, which the caller holds to
 // what it asked for), or why it was not made.
 type workspaceReadAnswer struct {
-	Head     string   `json:"head"`
-	Changed  bool     `json:"changed"`
-	Work     []string `json:"work"`
-	AllHeads bool     `json:"allHeads,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Head    string   `json:"head"`
+	Changed bool     `json:"changed"`
+	Work    []string `json:"work"`
+	Error   string   `json:"error,omitempty"`
 }
 
 // workspaceReadInNamespace makes the read of dir, with the working copies of issue's tasks, in its
@@ -265,12 +260,12 @@ type workspaceReadAnswer struct {
 // answers: a read whose namespace cannot be held is ended with what it started and refused, and
 // one whose processes cannot all be ended is refused, which keeps the pod as any read that cannot
 // be made does.
-func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
 	}
-	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, mergedHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
 	}
@@ -320,9 +315,6 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	if answer.Error != "" {
 		return "", false, nil, errors.New(answer.Error)
 	}
-	if answer.AllHeads != allHeads {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered the read of scope allHeads=%t, not the allHeads=%t this read asked for", answer.AllHeads, allHeads)
-	}
 	return answer.Head, answer.Changed, answer.Work, nil
 }
 
@@ -360,7 +352,7 @@ func (b *answerBuffer) over() bool { return b.written > b.limit }
 // namespace of its own, or in a microVM pod a process of the one-uid user namespace the launcher's
 // clone makes. Run by hand it would read the workspace with nothing covered. A read that could not
 // be made is an answer, the refusal in its Error; a returned error is a process that made no read.
-func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string, out io.Writer) error {
+func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string, out io.Writer) error {
 	if err := cover.validate("workspace-read"); err != nil {
 		return err
 	}
@@ -381,8 +373,8 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 		return fmt.Errorf("workspace-read: %w", err)
 	}
 	defer release()
-	answer := workspaceReadAnswer{AllHeads: allHeads}
-	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, allHeads, mergedHeads)
+	var answer workspaceReadAnswer
+	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, mergedHeads)
 	if err != nil {
 		answer = workspaceReadAnswer{Error: err.Error()}
 	}
@@ -407,7 +399,7 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 // on dir itself: the shim makes each task's working copy beside the workspace its role was told
 // (workspace.TaskDir of LEGION_WORKSPACE), so the record finds them beside dir, not beside the
 // checkout.
-func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
@@ -428,9 +420,6 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 		return "", false, nil, err
 	}
 	run := func(args ...string) (string, error) { return runIn(dir, args...) }
-	if allHeads {
-		return workspace.ReadAllWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
-	}
 	return workspace.ReadWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 }
 

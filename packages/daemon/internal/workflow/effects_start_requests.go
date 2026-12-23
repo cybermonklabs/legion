@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -203,7 +204,7 @@ const (
 // transaction: the caller's own request, the task on it. The outbox's start case does the whole
 // start on that row — it stops the role elsewhere, re-points a carried claim at this tree,
 // provisions the workspace and creates the claim when there is none, records the start against
-// the claim, spawns, resumes or retries it by state, and delivers the task — so a worker that
+// the claim, spawns or retries it by state, and delivers the task — so a worker that
 // comes back comes back with its work, rather than spending a turn asking what it is for.
 //
 // It is exported for the tests of other packages that queue a start the way the engine does
@@ -223,8 +224,7 @@ const (
 // would put a worker to work on an issue holding no slot — where the cap is full that is what
 // it would do — and a worker put to work on an issue the cap has not admitted is what a start
 // of a phase worker may never be. A transition's start, admission's start of a mid-phase member,
-// the boot's resume by rule, the silence repair and the cutover's one-time start of a merger the
-// `awaiting_merge` cutover left released (cutoverMergerRepair) all come through here, and all five
+// the boot's resume by rule and the silence repair all come through here, and all four
 // come through Engine.started, so each of them waits where the issue keeps a slot at the phase
 // it starts. The mark is this function's and not the caller's: it is the slot rule's reading
 // of the issue's record and the phase the start carries (record.SlotRule.KeepsSlotAt) — the
@@ -253,9 +253,7 @@ const (
 // accepting, retro and merging.
 // What keeping the two waits apart keeps is the waiting line, whose place belongs to the row
 // that waits and is not an unmarked row's to hand over, and the lane's own order behind a row
-// that waits, a close's suspend among it (admit's promotion of a re-admitted tree queues its start
-// behind that suspend, so the
-// worker comes back after the stop rather than before it).
+// that waits.
 //
 // A start with no task or no phase is refused here, before the mark. The two guards that would
 // otherwise catch it both read the mark or the phase: record.validateOutboxPayload asks a task
@@ -294,7 +292,7 @@ const (
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
 // the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
-// the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
+// the roles admission brings back
 // beside a member's phase worker (admit's startMidPhaseMembers), the boot's start of a claim the
 // project release stopped that is not behind its entry, with no task or a phase owner's resume
 // task (resume_release.go's startStoppedClaim), the start with no task that admission's repair writes for
@@ -302,7 +300,7 @@ const (
 // whose generation, the issue has left (admit's finishFencedStarts, record.ReleaseStoppedStart),
 // and the phase's resume task a ready worker level with the entry its run names is given
 // (catch_up.go's readyWorkerTask) are enqueued directly and stay claimable at once. None of the
-// first seven puts a worker to work on a phase it was not already at, so none of them is the cap's
+// first six puts a worker to work on a phase it was not already at, so none of them is the cap's
 // to hold, and a slot they waited for might never be offered. The last is sent to a worker already
 // at work on the phase it is in — its agent has just reported ready — so in a phase that keeps a
 // slot the issue holds the row the cap counts already or gave it back to wait on another issue, a

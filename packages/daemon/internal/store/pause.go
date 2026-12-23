@@ -70,6 +70,8 @@ type Pause struct {
 // Ended is whether a resume has ended the pause.
 func (p Pause) Ended() bool { return !p.EndedAt.IsZero() }
 
+func (p Pause) HoldsController() bool { return p.By.Kind == PauseByOperator }
+
 // AlreadyPausedError is a pause refused because the project's pause stands: the project has at
 // most one open pause (project_pauses_one_open). Standing is that pause, which the refusal names.
 type AlreadyPausedError struct {
@@ -137,7 +139,7 @@ type PauseRequest struct {
 	At time.Time
 	// StopRow builds the `pause_stop` row of one claim the pause asks to stop: a `supervise` row
 	// keyed by the claim's issue or by the project (PauseRow.Issue), which runs in that key's
-	// lifecycle lane as a `suspend` row does.
+	// lifecycle lane.
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
 	// Notice builds the controller's notice of the pause, queued under the project's key, or is
 	// nil to queue none: the operator's pause tells the controller, and the controller's own pause
@@ -151,10 +153,9 @@ type PauseRequest struct {
 // *AlreadyPausedError naming the pause that stands, and a pause while a project release of the
 // project runs with a *ProjectReleasingError naming that release (runningProjectReleaseTx; the
 // release's own transaction takes the same serializer, StartProjectRelease). Then it writes the
-// pause row, reads the project's live claims — every claim of the project that is not suspended,
-// failed or retired, the controller's claim excepted (claim.IsController) — and writes for each
-// one stop row and one `pause_stop` outbox row (req.StopRow), then queues the controller's notice
-// when req.Notice is given. It answers the pause and the claims it asked to stop, in token order.
+// pause row, reads the project's live claims and writes for each one stop row and one `pause_stop`
+// outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
+// answers the pause and the claims it asked to stop, in token order.
 // A refused pause writes nothing.
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
 	if err := req.By.validate(); err != nil {
@@ -191,7 +192,7 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
 		}
-		live, err := liveClaimsOf(ctx, tx, token)
+		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
 		if err != nil {
 			return err
 		}
@@ -258,9 +259,9 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 }
 
 // AskLivePauseStops is AskPauseStops over every live claim of the pause's project as the claims
-// table holds it in the same transaction (liveClaimsOf: not suspended, failed or retired, the
-// controller's excepted): the boot's pass while the project is paused (decision 18 and R5 of
-// dispatch://INFRA-3759), run once the supervisor has restored every claim, so a role a restart
+// table holds it in the same transaction (liveClaimsOf): the boot's pass while the project is
+// paused (decision 18 and R5 of dispatch://INFRA-3759), run once the supervisor has restored every
+// claim, so a role a restart
 // finds live is stopped for the pause whatever the daemon that stopped knew of it.
 func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time,
 	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
@@ -274,7 +275,7 @@ func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time
 		if err != nil {
 			return err
 		}
-		live, err := liveClaimsOf(ctx, tx, token)
+		live, err := liveClaimsOf(ctx, tx, token, held.HoldsController())
 		if err != nil {
 			return err
 		}
@@ -350,8 +351,6 @@ type Resumed struct {
 	// DeletedStopRows counts the pause's `pause_stop` outbox rows that had not run, which the
 	// resume deleted.
 	DeletedStopRows int64
-	// Clocks counts the project's open resumes whose stuck clock the resume set.
-	Clocks int64
 }
 
 // Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
@@ -362,8 +361,7 @@ type Resumed struct {
 // no lane is running (a row under a live lease runs to its end and finds its pause ended) — those
 // of the project's issues and those keyed by the project itself, the stops of claims of another
 // project's issue, since the split_part of a project key is that key — ends the pause's open stop
-// rows `cancelled`, sets the stuck clock of the project's open resumes to the resume's moment
-// (SetProjectResumeClocksTx), and queues the controller's notice when req.Notice is given.
+// rows `cancelled`, and queues the controller's notice when req.Notice is given.
 func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) {
 	if err := req.By.validate(); err != nil {
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
@@ -371,12 +369,8 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 	if req.At.IsZero() {
 		return Resumed{}, fmt.Errorf("resume %s: a resume needs its moment", req.Project)
 	}
-	token, err := claim.ProjectToken(req.Project)
-	if err != nil {
-		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
-	}
 	var out Resumed
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		out = Resumed{}
 		pause, open, err := readOpenPause(ctx, tx, req.Project, " for update")
 		if err != nil {
@@ -409,9 +403,6 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		}
 		if out.Cancelled, err = scanPauseStops(rows); err != nil {
 			return fmt.Errorf("cancel the stops of pause %d: %w", pause.ID, err)
-		}
-		if out.Clocks, err = SetProjectResumeClocksTx(ctx, tx, token, req.At); err != nil {
-			return err
 		}
 		if req.Notice != nil {
 			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
@@ -507,32 +498,10 @@ func (s *Store) OpenPause(ctx context.Context, project string) (Pause, bool, err
 	return pause, open, err
 }
 
-// LockOpenPauseTx is project's open pause read with its row locked for share, which a stop
-// transaction whose own pause has ended reads (decision 6): a resume of that open pause then
-// waits for the stop transaction to commit.
-func LockOpenPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, bool, error) {
-	return readOpenPause(ctx, tx, project, " for share")
-}
-
-// LockOpenPauseByTokenTx is the open pause of the project whose token is token
-// (readOpenPauseByToken) with its row locked for share, and whether one is open. A wake reads it
-// to mark a wake the pause holds (decision 15 of dispatch://INFRA-3759, PodRecords.PauseOfWake),
-// and a cancel of an idle release reads it to record the roles it would resume as stopped by the
-// pause (decision 12, CancelIssueRelease). The resume's end of that pause then waits for the
-// caller to commit, and sets the stuck clock of a held wake it wrote (SetProjectResumeClocksTx).
-// A release's record locks it too, before it writes the wakes taken under its mark and their
-// starts, so that the record and the resume do not write those rows in opposite orders at once
-// (Store.RecordPodRelease).
-func LockOpenPauseByTokenTx(ctx context.Context, tx pgx.Tx, token string) (Pause, bool, error) {
-	return readOpenPauseByToken(ctx, tx, token, " for share")
-}
-
-// LockPauseTx is pause id read with its row locked for share: the stop transaction of decision 6
-// takes it on the pause its suspension carries, open or ended, so a resume that would end it
-// waits for the stop's records to commit. A pause no row holds is an error, and the store's own
-// refusal of a pause stop's records (supervise.RulePauseStop): the stop names a pause the store
-// never held, and the same stop meets the same answer every time, so the claim write a pause's
-// stop makes reads it as refused (supervise.Deps.PauseStopped). It still carries pgx.ErrNoRows.
+// LockPauseTx is pause id read with its row locked for share. A pause no row holds is an error,
+// and the store's own refusal of a pause stop's records (supervise.RulePauseStop): the stop names a
+// pause the store never held, and the same stop meets the same answer every time. It still carries
+// pgx.ErrNoRows.
 func LockPauseTx(ctx context.Context, tx pgx.Tx, id int64) (Pause, error) {
 	p, err := scanPause(tx.QueryRow(ctx, `select `+pauseColumns+` from project_pauses where id = $1 for share`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -596,52 +565,16 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 	return p, true, nil
 }
 
-// PauseLetOutsTx is, through tx's snapshot and by issue, when the wake pacing let out the launch
-// of that issue's role that pause held: the latest stuck clock (pod_resumes.clock_at) of the
-// role's resumes the pause held (pod_resumes.pause_id). The resume starts that clock at its own
-// moment (SetProjectResumeClocksTx), and the let-out of the launch moves it to the moment the
-// pacing lets the launch out (SetResumeClock). A launch that still waits in the pacing's queue has
-// no let-out yet, and its open resume's clock is stopped (pod_resumes.queued), so its let-out is
-// now, the reader's own reading of the clock: not before it. An issue whose role the pause held
-// no wake of is absent. project is the project token, as pod_resumes holds it. The
-// architect-stalled arms read it once per reading for the architects (admit's readPauseLetOuts),
-// so an architect the pause stopped owing a launch counts no time before that launch was let out.
-func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64, role claim.Role, now time.Time) (map[string]time.Time, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select issue, max(case when queued and first_turn_at is null and closed_at is null
-			then $4::timestamptz else clock_at end) from pod_resumes
-		where project = $1 and pause_id = $2 and role = $3 group by issue`, project, pause, string(role), now)
-	if err != nil {
-		return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-	}
-	defer rows.Close()
-	letOuts := map[string]time.Time{}
-	for rows.Next() {
-		var issue string
-		var at time.Time
-		if err := rows.Scan(&issue, &at); err != nil {
-			return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-		}
-		letOuts[issue] = at
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-	}
-	return letOuts, nil
-}
-
 // liveClaimsOf is every live claim of the project whose token is project, in token order: one
 // that is not suspended, failed or retired, and is not the controller's (claim.IsController),
 // which the pause never stops (spec Design item 8). A claim of another project's issue, which the
 // operator's spawn makes under this project's token, is one of them: the daemon runs it.
-func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {
+func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string, controller bool) ([]PauseStopClaim, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
-		where project = $1 and not retired and state <> all($2) order by token`, project, goneStates())
+		where project = $1 and not over and not (state = any($2) and locator is null) order by token`, project, runsNothingStates())
 	if err != nil {
 		return nil, fmt.Errorf("read the live claims of %s: %w", project, err)
 	}
@@ -655,7 +588,7 @@ func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopCl
 			return nil, fmt.Errorf("read the live claims of %s: %w", project, err)
 		}
 		c.Claim, c.Role, c.Generation = claim.Token(token), claim.Role(role), uint64(generation)
-		if claim.IsController(c.Role, c.Issue, c.Tree) {
+		if !controller && claim.IsController(c.Role, c.Issue, c.Tree) {
 			continue
 		}
 		live = append(live, c)

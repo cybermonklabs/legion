@@ -260,19 +260,23 @@ each role gets a config home of its own at `~/.config`, a copy of the shared one
 the copy holds a `.legion-config-home-complete` file once whole, and one without it is made again), with any mount under the shared config home bound back on top.
 A git `core.fsmonitor` or a jj alias one role writes in its own `~/.config` so never runs in a sibling's git or jj;
 a jj setting it plants in the issue clone's `.jj/repo/config.toml`, or a git setting in the clone's `.git/config` other than the two the git pins below hold, does.
-A pod projects the directories its role bundles held at creation.
+A pod projects the directories shared by its role Apps at creation.
 A later installation can put a new directory in a role's Secret, but the existing pod cannot project it.
-The drift check compares the pod against the directories shared by the role Apps; an added directory is available once a replacement pod projects it.
+The drift check compares the pod against the directories shared by the role Apps.
+A missing owner opens no update round; the issue's next pod projects the new directory ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 An owner whose every lease GitHub refuses is in no bundle, so no pod could project it, and the next pod would lack it too.
 The daemon keeps one record per project of what its mints found refused, so the drift check never asks a pod for such a directory, and the next mint that answers for such an owner clears the record.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
 An install gives the roles of that App its token for the account, and the controller gets the review App's read-only token.
 The account joins the owners later launches are told in their addressing.
 An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
-An uninstall opens no round and replaces no pod: the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
-The one exception is the account that holds the role's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
+An uninstall opens no round and replaces no pod:
+the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
+The one exception is the account that holds the role's own issue repository:
+that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing the role's Secret, that directory holding a token GitHub would no longer mint.
-The first build that mints that owner for real fails, naming the owner; from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
+The first build that mints that owner for real fails, naming the owner;
+from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
 The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.

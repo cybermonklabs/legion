@@ -25,7 +25,6 @@ var mergedReads = []struct {
 	read func(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (string, bool, []string, error)
 }{
 	{"ReadWork", ReadWork},
-	{"ReadAllWork", ReadAllWork},
 }
 
 // unheldHead is a commit id no fixture holds: the final head of a pull request a fresh clone
@@ -210,32 +209,6 @@ func TestAReadGivenTheMergedHeadStillCountsTheWorkOverIt(t *testing.T) {
 	}
 }
 
-// The all-head read counts a commit only Git holds, through a ref jj never imports, as a
-// role's archive of the pull request's final head is. Given that head, Git's walk leaves it out as
-// jj's half does, and given no head it counts it.
-func TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	merged := pushPullRequest(t, run, Bookmark("WIDGETS-42"), "feature.txt")
-	f := newMergedFixture(t, run, merged)
-	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
-	f.fetch()
-	runSetup(t, f.issue.Dir, "jj", "new", "main", "-R", f.issue.Dir)
-	runSetup(t, f.issue.Clone, "git", "update-ref", "refs/archive/merged", merged)
-	runSetup(t, f.issue.Dir, "jj", "abandon", merged, "-R", f.issue.Dir)
-	// jj counts a hidden commit a revset names by its id as visible there, so the check lists every
-	// visible commit rather than naming the head.
-	if visible := OutputLines(runSetup(t, f.issue.Dir, "jj", "log", "-r", "all()", "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "-R", f.issue.Dir)); slices.Contains(visible, merged) {
-		t.Fatalf("jj still shows the merged head %s among %v, want it held by Git's ref alone", merged, visible)
-	}
-	if changed, work := f.readIn(ReadAllWork); changed || !sameCommits(work, []string{merged}) {
-		t.Errorf("ReadAllWork given no head says changed %v and lists %v, want the Git-only head %s counted", changed, work, merged)
-	}
-	if changed, work := f.readIn(ReadAllWork, merged); changed || len(work) != 0 {
-		t.Errorf("ReadAllWork given the merged head says changed %v and lists %v, want no change and no work", changed, work)
-	}
-}
-
 // jj takes a bare symbol as a tag, then a bookmark, then a Git ref, and as a commit id only after
 // those; Git takes 40 hexadecimal digits as an object id before any ref. A role can name a bookmark
 // or a Git ref with a merged head's id. On H's squash merge, W, a commit over H that origin does
@@ -264,9 +237,6 @@ func TestARefNamedWithAMergedHeadsIDLeavesOutNoWork(t *testing.T) {
 	}
 	for _, read := range mergedReads {
 		want := []string{over}
-		if read.name == "ReadAllWork" {
-			want = append(want, gitOnly)
-		}
 		if changed, work := f.readIn(read.read, merged); changed || !sameCommits(work, want) {
 			t.Errorf("%s given the merged head says changed %v and lists %v, want no change and %v", read.name, changed, work, want)
 		}
@@ -280,9 +250,6 @@ func TestARefNamedWithAMergedHeadsIDLeavesOutNoWork(t *testing.T) {
 	}
 	for _, read := range mergedReads {
 		want := []string{edited, over}
-		if read.name == "ReadAllWork" {
-			want = append(want, gitOnly)
-		}
 		if changed, work := f.readIn(read.read, merged); !changed || !sameCommits(work, want) {
 			t.Errorf("%s given the merged head says changed %v and lists %v, want the changed working copy and %v", read.name, changed, work, want)
 		}

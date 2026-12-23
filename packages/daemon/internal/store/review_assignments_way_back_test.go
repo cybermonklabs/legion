@@ -28,7 +28,7 @@ func TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses(t *test
 		t.Helper()
 		c := tmuxClaim(claim.Token(token))
 		c.State, c.Failure, c.FailureCause, c.FailedAt = supervise.StateFailed, "launch failures ran out: "+string(cause), cause, at(11)
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put the claim failed under %s: %v", cause, err)
 		}
 	}

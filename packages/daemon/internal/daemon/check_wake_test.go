@@ -136,7 +136,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 		t.Fatalf("open the lifecycle of %s: %v", root, err)
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")}); err != nil {
+		State: supervise.StateQueued, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")}); err != nil {
 		t.Fatalf("record the suspended implementer: %v", err)
 	}
 	writePrompt(t, cfg, implementer)
@@ -183,8 +183,8 @@ func (rig *checkWakeRig) check(t *testing.T) record.ProductionCheck {
 
 // A daemon that boots on a build containing an open check's merge commit starts no look: no boot
 // reads production any more. GitHub would answer `ahead` for this build, and the check is the one
-// a compare would have woken — open, its first look ended, its implementer suspended with its
-// session kept — so a boot that still compared would start look 2 here. Nothing is compared, the
+// a compare would have woken — open, its first look ended — so a boot that still compared would
+// start look 2 here. Nothing is compared, the
 // check stays as it was and the implementer is never resumed.
 func TestABootOnABuildCarryingTheMergeStartsNoLook(t *testing.T) {
 	t.Parallel()

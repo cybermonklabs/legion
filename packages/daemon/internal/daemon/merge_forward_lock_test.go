@@ -29,7 +29,8 @@ func (s *admitBehindTheFactLock) AdmitClaim(ctx context.Context, c supervise.Cla
 	if err != nil {
 		return supervise.Claim{}, err
 	}
-	return admitted, s.Store.PutClaim(ctx, admitted)
+	_, err = s.Store.PutClaim(ctx, admitted)
+	return admitted, err
 }
 
 type endEntered struct {
@@ -136,7 +137,7 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 // supervisor's lock would leave the row queued to tell the implementer the ask a second time.
 func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
+	runner, pool, publisher, machine := resumedWithTheAsk(t)
 	comesUp(t, machine, false)
 	publisher.setAbsent()
 	var row int64

@@ -123,20 +123,15 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			}
 			ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
 			runSetup(t, ordinary.Dir, "jj", "new", "-r", at)
-			for _, read := range []struct {
-				name string
-				read func(func(...string) (string, error), string, string, string, []string, ...string) (string, bool, []string, error)
-			}{{"read", ReadWork}, {"read of all heads", ReadAllWork}} {
-				if _, _, work, err := read.read(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
-					t.Fatalf("control: the checkout's %s found work %v (%v), want no %s", read.name, work, err, at)
-				}
-				_, _, work, err := read.read(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if slices.Contains(work, at) {
-					t.Errorf("the virtual workspace's %s found work %v, which holds %s, a commit GitHub's task branch reaches", read.name, work, at)
-				}
+			if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
+				t.Fatalf("control: the checkout's read found work %v (%v), want no %s", work, err, at)
+			}
+			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(work, at) {
+				t.Errorf("the virtual workspace's read found work %v, which holds %s, a commit GitHub's task branch reaches", work, at)
 			}
 		})
 	}
@@ -159,25 +154,12 @@ func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 			r.history.push("legion/WIDGETS-42")
 			working := r.provision()
 			readableVirtual(t, working)
-			state := filepath.Join(t.TempDir(), "ordinary")
-			checkoutOf(t, r, state)
 			r.history.git("push", "--quiet", "origin", ":legion/WIDGETS-42")
 			if _, err := r.try(); err != nil {
 				t.Fatal(err)
 			}
-			ordinary := checkoutOf(t, r, state)
-			if _, _, work, err := ReadAllWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || !slices.Contains(work, issue) {
-				t.Fatalf("control: the checkout's read of all heads found work %v (%v), want %s", work, err, issue)
-			}
 			if listed := runSetup(t, working.Clone, "git", "for-each-ref", "refs/remotes/origin/legion/WIDGETS-42"); strings.TrimSpace(listed) != "" {
-				t.Errorf("the virtual clone still holds %q, a ref of the branch GitHub deleted", listed)
-			}
-			_, _, work, err := ReadAllWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Contains(work, issue) {
-				t.Errorf("the virtual workspace's read of all heads found work %v, want %s, the commit of the branch GitHub deleted", work, issue)
+				t.Errorf("the virtual clone still holds %q, a ref of the branch GitHub deleted (commit %s)", listed, issue)
 			}
 		})
 	}

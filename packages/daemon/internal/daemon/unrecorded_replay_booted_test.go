@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -1304,9 +1307,97 @@ func (r *replayRow) seedOther() {
 }
 
 type replayAgent struct {
-	*cutoverAgent
+	*streamAgent
 	session string
 	secret  string
+}
+
+type streamAgent struct {
+	conn   net.Conn
+	lines  *bufio.Reader
+	mu     sync.Mutex
+	writer *shimwire.Writer
+	tasks  []string
+}
+
+func dialStreamAgent(t *testing.T, address, bootToken string) *streamAgent {
+	t.Helper()
+	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
+	if path, isUnix := strings.CutPrefix(address, "unix://"); isUnix {
+		network, socket = "unix", path
+	}
+	conn, err := net.Dial(network, socket)
+	if err != nil {
+		t.Fatalf("dial the worker stream %s: %v", address, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	a := &streamAgent{conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn)}
+	a.send(shimwire.Hello2{BootToken: bootToken})
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	line, err := a.lines.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read the daemon's answer to the hello: %v", err)
+	}
+	frame, err := shimwire.Decode(line)
+	if err != nil || frame.FrameType() != shimwire.TypeHelloAck {
+		t.Fatalf("the daemon answered the hello with %q (%v), want hello_ack", line, err)
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("clear the read deadline: %v", err)
+	}
+	go a.serve()
+	return a
+}
+
+func (a *streamAgent) serve() {
+	for {
+		line, err := a.lines.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			continue
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			streaming := false
+			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+			if err != nil {
+				return
+			}
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+		case shimwire.Prompt:
+			if !(supervise.Delivery{ID: f.DeliveryID}).Relaunch() {
+				a.mu.Lock()
+				a.tasks = append(a.tasks, f.Message)
+				a.mu.Unlock()
+			}
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
+			a.send(shimwire.AgentStart{})
+			a.send(shimwire.AgentEnd{})
+			a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+		case shimwire.Shutdown:
+			_ = a.conn.Close()
+			return
+		}
+	}
+}
+
+func (a *streamAgent) send(frame shimwire.Frame) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = a.writer.WriteFrame(frame)
+}
+
+func (a *streamAgent) told() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.tasks)
 }
 
 func (r *replayRow) connectImplementer() {
@@ -1324,9 +1415,9 @@ func (r *replayRow) connectImplementer() {
 	r.b.built.mu.Lock()
 	address := r.b.built.address
 	r.b.built.mu.Unlock()
-	agent := dialCutoverAgent(t, address, launch.BootToken, nil)
+	agent := dialStreamAgent(t, address, launch.BootToken)
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the hello of "+r.key+"'s implementer to reach its machine", func() bool {
-		return r.b.d.claim(r.implementer).State == string(supervise.StateShimConnected)
+		return claimHeldIn(r.b.d.claim(r.implementer), supervise.StateShimConnected, r.b.d.stored(r.implementer))
 	})
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
@@ -1346,7 +1437,7 @@ func (r *replayRow) connectImplementer() {
 		Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's implementer = %d %s", r.key, status, body)
 	}
-	r.agent = &replayAgent{cutoverAgent: agent, session: session, secret: registered.Secret}
+	r.agent = &replayAgent{streamAgent: agent, session: session, secret: registered.Secret}
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to hold its implementing task", func() bool {
 		return len(agent.told()) > 0
 	})

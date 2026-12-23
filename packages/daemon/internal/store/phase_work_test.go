@@ -34,16 +34,16 @@ func TestAClaimReadsCompletionAndProcessLifetimeTogether(t *testing.T) {
 				c.WorkAdvance = supervise.WorkAdvance{IDs: []string{"assignment"}}
 				d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: c.Generation,
 					PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-				if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+				if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 					t.Fatal(err)
 				}
 				c.WorkAdvance = supervise.WorkAdvance{}
 				want = supervise.PhaseCompletion{Session: c.Session, Generation: c.Generation, Phase: phase.Testing, Entry: 4, Revision: 1}
 				c.CompletionWrite = want
-				if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+				if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := st.PutClaim(ctx, c); err != nil {
+			} else if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			got, found, err := st.ReadClaim(ctx, c.Token)
@@ -66,18 +66,18 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
 	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
 		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatal(err)
 	}
 	// Repeating the same transaction must not advance its revision a second time.
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatalf("repeat the assignment: %v", err)
 	}
 	got, found, err := st.ReadClaim(ctx, c.Token)
@@ -89,7 +89,7 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 		invalid.WorkRevision = 1 + supervise.WorkRevision(len(ids))
 		invalid.WorkAdvance = supervise.WorkAdvance{Base: 1, IDs: ids}
 		var refused *supervise.RowRefusedError
-		if err := st.PutClaim(ctx, invalid); !errors.As(err, &refused) || refused.Rule != supervise.RuleWorkRevision {
+		if _, err := st.PutClaim(ctx, invalid); !errors.As(err, &refused) || refused.Rule != supervise.RuleWorkRevision {
 			t.Fatalf("accept invalid work operations %q: %v", ids, err)
 		}
 		after, ok, err := st.ReadClaim(ctx, c.Token)
@@ -99,13 +99,13 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	}
 	c.WorkRevision = 2
 	c.WorkAdvance = supervise.WorkAdvance{Base: 1, IDs: []string{"background-loss"}}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkAdvance = supervise.WorkAdvance{}
 	for _, revision := range []supervise.WorkRevision{1, 2} {
 		c.CompletionWrite = supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: revision}
-		if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+		if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
 			t.Fatalf("retire the old delivery with revision %d: %v", revision, err)
 		}
 		got, found, err = st.ReadClaim(ctx, c.Token)
@@ -113,7 +113,7 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 			t.Fatalf("the stale retirement left %+v, found %v, error %v", got, found, err)
 		}
 		if revision == 1 {
-			if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+			if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -136,14 +136,14 @@ func TestAStaleCompletionDoesNotRefuseRetirement(t *testing.T) {
 			ctx := context.Background()
 			st := migratedStore(t)
 			c := tmuxClaim("legion-LEGION-209-tester")
-			if err := st.PutClaim(ctx, c); err != nil {
+			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			c.WorkRevision = 1
 			c.WorkAdvance = supervise.WorkAdvance{IDs: []string{"assignment"}}
 			d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
 				PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-			if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+			if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 				t.Fatal(err)
 			}
 			c.WorkAdvance = supervise.WorkAdvance{}
@@ -157,7 +157,7 @@ func TestAStaleCompletionDoesNotRefuseRetirement(t *testing.T) {
 			if tc.differentTask {
 				c.CompletionWrite.PlanTask = "another-task"
 			}
-			if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+			if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
 				t.Fatalf("retire the delivery without its stale certificate: %v", err)
 			}
 			got, found, err := st.ReadClaim(ctx, c.Token)
@@ -174,7 +174,7 @@ func TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	stale := c
@@ -182,16 +182,16 @@ func TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion(t *testing.T) {
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
 	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
 		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkAdvance = supervise.WorkAdvance{}
 	want := supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 1}
 	c.CompletionWrite = want
-	if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+	if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, stale); err != nil {
+	if _, err := st.PutClaim(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := st.ReadClaim(ctx, c.Token)
@@ -214,14 +214,14 @@ func TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
 	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
 		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatal(err)
 	}
 	tag, err := st.Pool().Exec(ctx, `update pending_task_deliveries set delivery_id='legacy-task', task='legacy'
@@ -243,19 +243,19 @@ func TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	first := c
 	first.WorkRevision = 1
 	first.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"first"}}
-	if err := st.PutClaim(ctx, first); err != nil {
+	if _, err := st.PutClaim(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	both := c
 	both.WorkRevision = 2
 	both.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"first", "second"}}
-	if err := st.PutClaim(ctx, both); err != nil {
+	if _, err := st.PutClaim(ctx, both); err != nil {
 		t.Fatalf("commit the unrecorded suffix: %v", err)
 	}
 	// A completion written after the batch must survive a retry of that same batch.
@@ -266,10 +266,10 @@ func TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed the completion after the batch: rows %d, error %v", tag.RowsAffected(), err)
 	}
-	if err := st.PutClaim(ctx, both); err != nil {
+	if _, err := st.PutClaim(ctx, both); err != nil {
 		t.Fatalf("repeat the committed batch: %v", err)
 	}
-	if err := st.PutClaim(ctx, first); err == nil {
+	if _, err := st.PutClaim(ctx, first); err == nil {
 		t.Fatal("a late retry of the older operation was accepted over the newer one")
 	}
 	got, found, err := st.ReadClaim(ctx, c.Token)

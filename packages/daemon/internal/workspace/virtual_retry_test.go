@@ -287,7 +287,7 @@ func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
 			run := newLocalRunner(t)
 			req := provisionRequest(t)
 			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, nil, req.Log)
-			deleted := pushRemoteBranch(t, run.remote, Bookmark(req.Issue), "deleted.txt")
+			pushRemoteBranch(t, run.remote, Bookmark(req.Issue), "deleted.txt")
 			ws, err := Provision(t.Context(), run, req)
 			if err != nil {
 				t.Fatal(err)
@@ -325,20 +325,12 @@ func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, scope := range []struct {
-				name string
-				read func(func(...string) (string, error), string, string, string, []string, ...string) (string, bool, []string, error)
-			}{{"ordinary", ReadWork}, {"paused", ReadAllWork}} {
-				_, changed, work, err := scope.read(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir(), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if changed || !slices.Contains(work, own) {
-					t.Errorf("%s release lost local side-head work %s: work=%v changed=%t", scope.name, own, work, changed)
-				}
-				if scope.name == "paused" && !slices.Contains(work, deleted) {
-					t.Errorf("paused release lost deleted fetched history %s: %v", deleted, work)
-				}
+			_, changed, work, err := ReadWork(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed || !slices.Contains(work, own) {
+				t.Errorf("the release read lost local side-head work %s: work=%v changed=%t", own, work, changed)
 			}
 		})
 	}

@@ -69,20 +69,6 @@ func saysNoRoleComesBack(t *testing.T, logs *syncBuffer, line, why string) {
 	}
 }
 
-func (r *idleRig) suspendedByOperator(t *testing.T) {
-	t.Helper()
-	r.suspendedAs(t, supervise.SuspendedByOperator)
-}
-
-func (r *idleRig) suspendedAs(t *testing.T, by supervise.SuspendSource) {
-	t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update claims set state = $2, suspended_by = $3,
-		locator = null, updated_at = now() - interval '30 minutes' where token = $1`,
-		string(r.token), string(supervise.StateSuspended), string(by)); err != nil {
-		t.Fatalf("suspend the implementer as %s: %v", by, err)
-	}
-}
-
 func (r *idleRig) startQueuedAt(t *testing.T, row int64, role claim.Role) {
 	t.Helper()
 	payload := fmt.Sprintf(`{"op":"start","tree":%q,"role":%q,"generation":1}`, r.issue.Tree, string(role))
@@ -98,10 +84,7 @@ func (r *idleRig) startQueuedAt(t *testing.T, row int64, role claim.Role) {
 //
 // Every reading here is of a release that suspended no role, which is the whole of this rule:
 // the record names no role, the mark names the rule rather than a role, and both lines say that
-// the pod went with nobody in it. The idle release's own two lines say the opposite — the roles
-// resume in the same sessions, the roles go on in the same pod — and an operator reading one of
-// them over this release would wait for sessions that are failed, retired or suspended, and for a
-// pod that is gone.
+// the pod went with nobody in it.
 func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,7 +92,7 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 	t.Run("the record, the mark and the line of the release that took the pod", func(t *testing.T) {
 		rig := newIdleRig(t)
 		rig.stoppedImplementer(t, false)
-		rig.releasedArchitect(t)
+		rig.queuedArchitect(t)
 		logs, log := watchedLog()
 		rig.runner.log = log
 		began := time.Now().UTC()
@@ -130,12 +113,13 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		if recorded.Project != "legion" || recorded.Issue != rig.issue.Key || recorded.Generation != 1 {
 			t.Errorf("the release = %+v, want %s at generation 1 of legion", recorded, rig.issue.Key)
 		}
-		if len(recorded.Roles) != 0 {
-			t.Errorf("the release records the roles %v, want none: it suspended no claim, and the architect"+
-				" it found released belongs to the release that suspended it", recorded.Roles)
+		var roles, claims string
+		var bundleBytes int64
+		if err := rig.pool.QueryRow(ctx, `select roles, claims, bundle_bytes from pod_releases where id = $1`, recorded.ID).Scan(&roles, &claims, &bundleBytes); err != nil {
+			t.Fatal(err)
 		}
-		if recorded.BundleBytes != 0 {
-			t.Errorf("the release records a bundle of %d bytes, want none: no release saves one", recorded.BundleBytes)
+		if roles != "" || claims != "" || bundleBytes != 0 {
+			t.Errorf("the release records roles %q, claims %q and %d bundle bytes; want the rollback columns empty", roles, claims, bundleBytes)
 		}
 		if recorded.At.IsZero() || recorded.At.Before(began.Add(-time.Second)) ||
 			recorded.At.After(time.Now().UTC().Add(time.Second)) {
@@ -152,7 +136,7 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 			t.Fatalf("the rig's runtime holds no Sandbox name for %s, so the line has none to carry", rig.issue.Key)
 		}
 		states := store.ClaimStates{
-			{Role: claim.RoleArchitect, State: supervise.StateSuspended},
+			{Role: claim.RoleArchitect, State: supervise.StateQueued},
 			{Role: claim.RoleImplementer, State: supervise.StateFailed},
 		}
 		for _, want := range []string{"issue=" + rig.issue.Key, "sandbox=" + sandbox, states.String()} {
@@ -192,11 +176,6 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 				name: "a stopped claim still records a process in the pod",
 				hold: workflow.IdleHoldUnownedClaimProcess, recorded: true,
 				seed: func(t *testing.T, rig *idleRig) { rig.stoppedImplementer(t, true) },
-			},
-			{
-				name: "an operator's own suspension holds a claim of the pod",
-				hold: workflow.IdleHoldUnownedSuspensionHolds, recorded: true,
-				seed: func(t *testing.T, rig *idleRig) { rig.suspendedByOperator(t) },
 			},
 			{
 				name: "a start waits for delivery to a role of the pod",
@@ -301,32 +280,5 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 			t.Errorf("the cancelled release's line does not name the issue and the hold that stopped it:\n%s", line)
 		}
 		saysNoRoleComesBack(t, logs, line, "the cancelled release's line")
-	})
-
-	t.Run("an ordinary idle release cancelled before its first role stop keeps its own wording", func(t *testing.T) {
-		rig := newIdleRig(t)
-		logs, log := watchedLog()
-		rig.runner.log = log
-
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
-		rig.startQueuedAt(t, rig.boundary(t)+10, claim.RoleTester)
-		rig.drain(t)
-
-		if _, suspended := rig.rt.reads(); suspended != 0 {
-			t.Fatalf("Sandbox teardowns = %d, want none: the release stopped at its boundary", suspended)
-		}
-		if rig.marked(t) {
-			t.Fatal("the cancelled release left its mark behind")
-		}
-		line := releaseLogLine(t, logs, idleRigIdleCancel)
-		for _, want := range []string{"issue=" + rig.issue.Key,
-			"hold=" + workflow.IdleHoldOvertaken.String(), "resumed=[]"} {
-			if !strings.Contains(line, want) {
-				t.Errorf("the idle release's cancelled line does not carry %q:\n%s", want, line)
-			}
-		}
-		if strings.Contains(logs.String(), idleRigUnownedCancel) {
-			t.Errorf("the idle release's cancel wrote the line of a release that suspends no role:\n%s", logs)
-		}
 	})
 }

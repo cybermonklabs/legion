@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // KeptWaits is what a slot holder waits on and keeps its slot through, under the slot rule the
@@ -63,8 +62,7 @@ type SlotsInputs struct {
 	// Claims are the roles of the moment as a holder's state reads them (record.HolderClaim),
 	// each with what of it is on its way, and Stranded the claims among them nothing will wake
 	// (workflow.Stranded).
-	Claims   []record.HolderClaim
-	Stranded []supervise.Claim
+	Claims []record.HolderClaim
 }
 
 // SlotsReading is the project's slots reading (record.SlotsReadingOf) over what in holds, and
@@ -82,10 +80,6 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	for _, issue := range in.Issues {
 		byKey[issue.Key] = issue
 	}
-	stranded := make(map[claim.Token]bool, len(in.Stranded))
-	for _, stopped := range in.Stranded {
-		stranded[stopped.Token] = true
-	}
 	// Each holder's claims are its issue's, gathered once here rather than walked for every
 	// holder; the order within an issue is the order the claims were read in.
 	claimsOf := make(map[string][]record.HolderClaim)
@@ -100,7 +94,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		if !own {
 			continue
 		}
-		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
+		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], in.Rows, in.Facts)
 		holder := record.SlotHolder{Issue: issue, State: state, Since: since}
 		holders = append(holders, holder)
 		byHolder[issue.Key] = holder
@@ -166,11 +160,11 @@ func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []strin
 // A start the issue owes (record.LineFacts.Owed) is a start row its roles' read already holds
 // (record.HolderClaim.StartQueuedAt), and is not read a second time here: that read knows the
 // role the row starts, so a start of a claim nothing will wake is none on its way.
-func slotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim, stranded map[claim.Token]bool,
+func slotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim,
 	rows map[string]Row, facts record.LineFacts,
 ) (record.HolderState, *time.Time) {
 	holder := record.HolderFacts{Issue: issue, AdmittedAt: slot.AdmittedAt, WaitSince: slot.WaitsSince}
-	record.HolderClaimFacts(&holder, claims, stranded)
+	record.HolderClaimFacts(&holder, claims)
 	if issue.Hold != nil {
 		holder.HeldSince = issue.Hold.Since
 	}

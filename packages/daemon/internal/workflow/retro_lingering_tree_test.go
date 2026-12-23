@@ -82,11 +82,11 @@ func rootParks(t *testing.T, r *retroRig) int64 {
 	return mark
 }
 
-func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
+func assertEndedByTheLinger(t *testing.T, r *retroRig, mark int64) {
 	t.Helper()
 	supervises := supervisesSince(t, r.pool, returnedMember, mark)
 	for _, role := range claim.Roles {
-		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "end_session" {
 			t.Fatalf("stops of %s's %s at the linger's start = %+v, want the linger's one suspend", returnedMember, role, stops)
 		}
 	}
@@ -136,10 +136,10 @@ var retroLines = []struct {
 
 // With the retro-before-merge workflow, a member that the merger sent back has no open retro,
 // including when held for its children after the return. When a person moves the root to the
-// backlog, the start of linger suspends every claim of the member, including the implementer,
-// and takes its pod. The end of linger closes each role (tree_close) and removes the workspace
-// whether linger is longer or shorter than 24 hours. A retro beside the merge instead stays
-// open after the return (TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen).
+// backlog, the start of linger takes its pod. The end of linger closes each role (tree_close)
+// and removes the workspace whether linger is longer or shorter than 24 hours. A retro beside
+// the merge instead stays open after the return
+// (TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen).
 func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *testing.T) {
 	t.Parallel()
 	for _, member := range []struct {
@@ -157,7 +157,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 			assertNoRetroOfTheRunOpen(t, r)
 
 			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
+			assertEndedByTheLinger(t, r, rootParks(t, r))
 
 			r.at(2*time.Hour + configLinger + time.Minute)
 			expired := lastOutboxID(t, r.pool)
@@ -176,7 +176,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 		r := newRetroRig(t)
 		memberSentBack(t, r, true)
 		r.at(2 * time.Hour)
-		assertSuspendedByTheLinger(t, r, rootParks(t, r))
+		assertEndedByTheLinger(t, r, rootParks(t, r))
 
 		r.at(3*time.Hour + time.Minute)
 		expired := lastOutboxID(t, r.pool)
@@ -197,7 +197,7 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 	r.engine.cfg.Linger = configLinger
 	memberSentBack(t, r, true)
 	r.at(2 * time.Hour)
-	assertSuspendedByTheLinger(t, r, rootParks(t, r))
+	assertEndedByTheLinger(t, r, rootParks(t, r))
 
 	r.at(3 * time.Hour)
 	mark := lastOutboxID(t, r.pool)

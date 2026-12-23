@@ -60,16 +60,16 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	// The member's idle release as ReleaseIdleIssue marks it, its rows 5 to 10, and the claim its
 	// stops suspended.
 	if _, err := st.Pool().Exec(ctx, `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', '{}', now())`, runMember); err != nil {
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, marked_at)
+		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', now())`, runMember); err != nil {
 		t.Fatalf("mark the release of %s: %v", runMember, err)
 	}
 	token, err := claim.NewToken("acme", runMember, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: runMember, Role: claim.RoleArchitect,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: runMember, Role: claim.RoleArchitect,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	release := func() store.ReleaseDecision {

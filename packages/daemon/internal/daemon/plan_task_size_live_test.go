@@ -191,7 +191,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		implementer := r.worker(claim.RoleImplementer)
 		_ = implementer.take()
 		before := observeSizeRun(r, implementer)
-		if before.State != string(supervise.StateWorking) || before.Session == "" || before.Entry == 0 || before.Worker != implementer.token {
+		if before.State != supervise.StateWorking || before.Session == "" || before.Entry == 0 || before.Worker != implementer.token {
 			t.Fatalf("the implementer is not held working at an entry of its own claim %s: %+v", implementer.token, before)
 		}
 		first := requireSizeDocument(r, conn, artifact, 1, "45")
@@ -600,7 +600,7 @@ type sizeRunObservation struct {
 	Entry   int64
 	Worker  claim.Token
 	Session string
-	State   string
+	State   supervise.ClaimState
 	Locator string
 	Spawn   int
 	Resume  int
@@ -626,7 +626,7 @@ func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
 		r.t.Fatal(err)
 	}
 	view := r.d.claim(worker.token)
-	if view.Session != got.Session || view.State != got.State {
+	if view.Session != got.Session || !claimHeldIn(view, got.State, nil) {
 		r.t.Fatalf("the operator API and the store differ on the implementer: API %+v, store %+v", view, got)
 	}
 	return got

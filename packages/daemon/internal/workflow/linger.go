@@ -126,7 +126,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	op := record.SuperviseOp("suspend")
+	op := record.SuperviseOp("end_session")
 	if status == "done" {
 		op = "issue_close"
 	}
@@ -894,7 +894,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
-		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
+		if err := e.everyClaim(ctx, tx, member, "end_session", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
 		}
 		if len(spared[member.Key]) > 0 {
@@ -978,7 +978,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, err
 	}
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
-		return e.suspendAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
+		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
 	}
 	open, err := e.checksTheLingerWaitsOn(ctx, tx, issue.Tree)
 	if err != nil {

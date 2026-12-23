@@ -15,7 +15,7 @@ import (
 
 // The sweep's recovery of a replacement whose record stands (finishReplacements) judges the
 // issue's claims by the sweep's one list (sweepClaims), which holds an entry for each machine the
-// supervisor holds whose claim the live read does not: a reviewer retired at the read and retried
+// supervisor holds whose claim the live read does not: a reviewer retried
 // while the sweep's reconciliation runs, its launch refused for want of the replaced pod, is named
 // in the replacement's report under waitingOnThePodNotWaitedFor, as main's read of every claim
 // named it. The round's replacement landed its suspension and failed its call, so its record
@@ -23,7 +23,7 @@ import (
 // holds the reviewer's entry, and the recovery's line names it.
 func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	t.Parallel()
-	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateRetired, session: true, contract: api.DaemonAPIVersion()}
+	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester), retired)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 	rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
@@ -35,12 +35,12 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	logs := &syncBuffer{}
 	next.s.log = slog.New(slog.NewJSONHandler(logs, nil))
 	token := next.tokens[claim.RoleReviewer]
-	claims, err := next.s.sweepClaims(next.ctx)
+	claims, _, err := next.s.sweepClaims(next.ctx)
 	if err != nil {
 		t.Fatalf("the sweep's read: %v", err)
 	}
-	if at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token }); at < 0 || claims[at].State != supervise.StateRetired {
-		t.Fatalf("the sweep's list holds no retired entry of the reviewer's machine: %v", tokensOf(claims))
+	if at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token }); at < 0 || claims[at].State != supervise.StateQueued {
+		t.Fatalf("the sweep's list holds no queued entry of the reviewer's machine: %v", tokensOf(claims))
 	}
 
 	next.refuseUntilReplaced(claim.RoleReviewer)

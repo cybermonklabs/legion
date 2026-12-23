@@ -63,13 +63,13 @@ func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 // The operator's statement of the release whose owner does a step (ownerDoesAStepWayBack) leaves
 // the project whose daemon rolls back only queued rows the release before reads: it deletes its
 // owner-step notices. Another project's owner-step rows stand as they are, and so does every row
-// the release before reads, of either project: a phase-finished notice, a task-stopped notice and
-// a suspend. The rows are queued for LEGION, which rolls back, and OTHER, which does not, and the
+// the release before reads, of either project: a phase-finished notice and a task-stopped notice.
+// The rows are queued for LEGION, which rolls back, and OTHER, which does not, and the
 // block runs as the migration's header gives it (block A of its way back), as one exec, with <PROJECT> LEGION.
 // Then each row of LEGION left takes the release before's decode, and each row left, of either
 // project, takes this release's decode with the payload it was queued with. The test queues outbox
-// rows alone, for each project: an owner-step notice beside a task-stopped notice, a
-// phase-finished notice and a suspend.
+// rows alone, for each project: an owner-step notice beside a task-stopped notice and a
+// phase-finished notice.
 //
 // Two controls. Before the block, the release before's decode refuses each owner-step row and
 // takes each other row, so the test sees the rows the statement exists for. And the same block
@@ -99,7 +99,7 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 			{name: "a task-stopped notice", payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
 				StoppedBy: token, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing}},
-			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			{name: "a suspend", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
 	scoped := ownerDoesAStepWayBack(t)

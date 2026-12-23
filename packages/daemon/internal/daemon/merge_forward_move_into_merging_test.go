@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -115,27 +114,5 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		if len(asked) != 1 || asked[0]["launch"] != float64(1) {
 			t.Fatalf("the engine logged %v, want one %q line naming launch 1", asked, mergerAskedAtEntryText)
 		}
-	})
-
-	t.Run("a released merger the ask wakes", func(t *testing.T) {
-		t.Parallel()
-		runner, sup, pool, publisher, engine, _ := askOwedInRetro(t)
-		machine := releasedClaim(t, sup, claim.RoleMerger)
-		if launch, state := storedMergerClaim(t, pool); launch != 1 || state != supervise.StateSuspended {
-			t.Fatalf("before the move the store holds the merger %s at launch %d, want it released at launch 1", state, launch)
-		}
-
-		retroCompletes(t, pool, engine)
-		drainAt(t, runner, 0, "the attempts after the move into merging")
-		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-		if held := machine.Claim(); held.Released() || held.Generation < 2 {
-			t.Fatalf("after the move's attempts the merger is %s at launch %d, want it woken into a new launch", held.State, held.Generation)
-		}
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		comesUp(t, machine, true)
-		publisher.holdBy(func() string { return machine.View().Claim.Session })
-		drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
-		drainAt(t, runner, 20*time.Minute, "a later attempt")
-		askToldOnce(t, pool, publisher, mergersOwedAsk, machine.Claim().Generation)
 	})
 }

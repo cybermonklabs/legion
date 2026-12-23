@@ -66,8 +66,8 @@ func holdsIssueRole(c supervise.Claim) bool {
 // part of what a publication sends (record.Postgres.RoleHolders, which reads the same rule), so a
 // write that moves the claim between two states that both hold the role, such as the idle
 // release's suspension and the launch that resumes its session, changes no holder.
-func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session string) string {
-	if !supervise.HoldsRole(state, by) {
+func roleHolder(state supervise.ClaimState, session string) string {
+	if !supervise.HoldsRole(state) {
 		return ""
 	}
 	return session

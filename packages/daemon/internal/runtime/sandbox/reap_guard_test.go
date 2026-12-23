@@ -98,7 +98,7 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 		t.Fatal("replacement succeeded, want it to refuse reaping the legacy session volume")
 	}
 	for _, want := range []string{string(rootToken), "ses_unimported", IssueClaimName(workerToken),
-		"run legion sessions import first", "then run legion claims forget-session"} {
+		"run legion sessions import first", "then run legion claims retry --claim " + string(rootToken) + " --fresh-session"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("replacement refusal %q does not name %q", err, want)
 		}
@@ -302,7 +302,7 @@ func TestSessionVolumeReapGuardCoversEveryDeletionPath(t *testing.T) {
 }
 
 // A controller reaping refusal must leave its process running: the operator
-// can then suspend it, forget the lost session, and retry the release.
+// can then retry the release.
 func TestControllerReapRefusalLeavesTheControllerRecoverable(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -325,7 +325,7 @@ func TestControllerReapRefusalLeavesTheControllerRecoverable(t *testing.T) {
 		}
 	}
 
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatalf("suspend the refused controller: %v", err)
 	}
 	g.store.claims[0].Session, g.store.claims[0].SessionFile = "", ""

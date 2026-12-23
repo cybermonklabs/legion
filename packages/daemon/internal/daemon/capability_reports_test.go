@@ -97,7 +97,7 @@ func capabilityState(t *testing.T, d capabilities.Deployment, name capabilities.
 // A session is live in the deployment when its claim is ready, working or idle with a process and
 // its report is that process's: the report fills Sessions, in claim token order, and the rows it
 // proved read present. A report from another incarnation — the claim relaunched since, and the new
-// process not yet reported — a report of a suspended claim, and a claim with no process contribute
+// process not yet reported — and a claim with no process contribute
 // nothing: the row stays unchecked, as a session that no longer runs proves nothing of the one that
 // does.
 func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
@@ -106,7 +106,7 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	working := reportingClaim("legion-LEGION-209-architect", claim.RoleArchitect, supervise.StateWorking)
 	idle := reportingClaim("legion-LEGION-209-tester", claim.RoleTester, supervise.StateIdle)
 	relaunched := reportingClaim("legion-LEGION-209-planner", claim.RolePlanner, supervise.StateReady)
-	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateSuspended)
+	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateQueued)
 	processless := reportingClaim("legion-LEGION-209-merger", claim.RoleMerger, supervise.StateReady)
 	bare := sessionReport(processless, "")
 	bare.Locator = runtime.Locator{Claim: processless.Token}
@@ -418,7 +418,7 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 
 	restarted := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	if after := restarted.claim(token); after.State != string(supervise.StateReady) || !reflect.DeepEqual(after.Locator, ready.Locator) {
+	if after := restarted.claim(token); !claimHeldIn(after, supervise.StateReady, restarted.stored(token)) || !reflect.DeepEqual(after.Locator, ready.Locator) {
 		t.Fatalf("after the restart the claim is %+v, want it re-adopted as %+v", after, ready)
 	}
 	wantStateRedacted(t, restarted, spawn.Issue, branches)

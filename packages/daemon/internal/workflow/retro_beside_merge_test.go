@@ -241,7 +241,7 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 // step row of the retro, stops none of the implementer's claims, queues no IssueSuspend and leaves
 // the root in implementing. The retro's report after the close then ends the record passed, ends
 // its step row and rates the plan, and moves nothing: the issue stays done and no status or start
-// is queued. That end, not the close, writes the one issue_close that retires the implementer.
+// is queued. That end, not the close, writes the one issue_close.
 func TestRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -258,7 +258,7 @@ func TestRetroBesideTheMerge(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Merging)
-			seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "working", "", "ses-implementer-LEGION-209")
+			seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "working", "ses-implementer-LEGION-209")
 			if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || !row.open() {
 				t.Fatalf("the run_retros row of the child in merging = %+v (found %t), want its retro open", row, found)
 			}

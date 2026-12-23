@@ -118,15 +118,13 @@ func (k *controllerKeeper) keep() error {
 	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed && state != supervise.StateRetired {
+	if state != supervise.StateFailed {
 		k.leaveHeld()
 	}
 	switch state {
 	case supervise.StateQueued:
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateSuspended:
-		request = supervise.RequestRuleResume{Claim: token, Reason: "the daemon keeps its controller running"}
-	case supervise.StateFailed, supervise.StateRetired:
+	case supervise.StateFailed:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -196,7 +194,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 		return
 	}
 	k.confirmLaunch(c)
-	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
@@ -241,11 +239,12 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 		return nil
 	}
 	defer release()
-	if state := m.Claim().State; state != supervise.StateRetired {
+	if c := m.Claim(); !c.RunsNothing() {
+		state := c.State
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
 		stopping, endStopping := s.plan.claimCall(ctx, stopControllerCall(token))
-		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator})
+		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon})
 		endStopping()
 		if err != nil {
 			return fmt.Errorf("stop %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", token, err)

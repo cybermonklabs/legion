@@ -32,9 +32,9 @@ import (
 //
 // The controls, each left as it was: the tree's architect, whose owner's rows hold no name;
 // LEGION-210's tester, whose key's row holds no name, as the first form of 20261128145833 left
-// every row; LEGION-211's implementer, of an issue with no rows, since an agent is its issue's own;
-// and the suspend of LEGION-209's implementer, which is no start. The way back then drops the
-// column and takes the agent off each start, and the roll forward records each agent again.
+// every row; LEGION-211's implementer, of an issue with no rows, since an agent is its issue's own.
+// The way back then drops the column and takes the agent off each start, and the roll forward
+// records each agent again.
 func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,7 +76,7 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 		{"LEGION-213", keyStart},
 		{"LEGION-208", `{"op":"start","tree":"LEGION-208","role":"implementer","claim":"legion-legion-legion-208-implementer","generation":1,"phase":"implementing","entry":1,"task":"Build it."}`},
 		{"LEGION-209", `{"op":"start","tree":"LEGION-209","role":"implementer","claim":"legion-legion-legion-209-implementer","generation":1,"phase":"implementing","entry":1,"task":"Build it."}`},
-		{"LEGION-209", `{"op":"suspend","tree":"LEGION-209","role":"implementer","claim":"legion-legion-legion-209-implementer","generation":1}`},
+		{"LEGION-209", `{"op":"end_session","tree":"LEGION-209","role":"implementer","claim":"legion-legion-legion-209-implementer","generation":1}`},
 		{"LEGION-208", `{"op":"start","tree":"LEGION-208","role":"reviewer","claim":"legion-legion-legion-208-reviewer","generation":1,"phase":"reviewing","entry":1,"task":"Review it."}`},
 	} {
 		exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)

@@ -16,21 +16,17 @@ import (
 
 func mergerClaimAt(t *testing.T, pool *pgxpool.Pool, launch uint64, state supervise.ClaimState) {
 	t.Helper()
-	var by supervise.SuspendSource
-	if state == supervise.StateSuspended {
-		by = supervise.SuspendedByReleased
-	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, 'LEGION-208', 'LEGION-208', 'merger', $3, 'ses', '/sessions/ses.jsonl', $4, 0, 0, 0, 0, $5)`,
-		string(wakeToken(t, claim.RoleMerger)), wakeProjectToken(t), int64(launch), string(state), string(by)); err != nil {
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, 'LEGION-208', 'LEGION-208', 'merger', $3, 'ses', '/sessions/ses.jsonl', $4, 0, 0, 0, 0)`,
+		string(wakeToken(t, claim.RoleMerger)), wakeProjectToken(t), int64(launch), string(state)); err != nil {
 		t.Fatalf("seed the merger claim of LEGION-208: %v", err)
 	}
 }
 
 func mergerRelaunched(t *testing.T, pool *pgxpool.Pool, launch uint64, state supervise.ClaimState) {
 	t.Helper()
-	moved, err := pool.Exec(t.Context(), `update claims set generation = $1, state = $2, suspended_by = ''
+	moved, err := pool.Exec(t.Context(), `update claims set generation = $1, state = $2
 		where issue = 'LEGION-208' and role = 'merger'`, int64(launch), string(state))
 	if err != nil {
 		t.Fatalf("relaunch the merger claim of LEGION-208: %v", err)
@@ -86,7 +82,7 @@ func mergerMovesOutOfMerging(t *testing.T, pool *pgxpool.Pool, d time.Duration, 
 func askRowEndsOutsideMerging(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
 	t.Helper()
 	launch := uint64(1)
-	if state == "" || supervise.FailedOrRetired(state) {
+	if state == "" || state == supervise.StateFailed {
 		launch = 0
 	}
 	askRowEnds(t, pool, readsAfter(3*time.Minute), false, 0, launch)
@@ -202,11 +198,9 @@ func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {
 			}},
 		{name: "a relaunch whose ready comes after the move", state: supervise.StateReady, rowEnds: true,
 			atMove: atLaunch(1), after: relaunchedAfterTheMove},
-		{name: "a released merger", state: supervise.StateSuspended, rowEnds: true,
+		{name: "a released merger", state: supervise.StateQueued, rowEnds: true,
 			atMove: atLaunch(1), after: relaunchedAfterTheMove},
 		{name: "a failed merger claim", state: supervise.StateFailed, rowEnds: true,
-			atMove: none, after: readyAtLaunch2},
-		{name: "a retired merger claim", state: supervise.StateRetired, rowEnds: true,
 			atMove: none, after: readyAtLaunch2},
 		{name: "no merger claim recorded", rowEnds: true,
 			atMove: none, after: func(t *testing.T, pool *pgxpool.Pool) {

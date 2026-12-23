@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -158,11 +156,6 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 				return pool, ""
 			},
 		},
-		{name: "a wake on a CI settlement", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeChecks)},
-		{name: "a wake on a role message", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeRoleMessage)},
-		{name: "a wake on an agent message", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeAgentMessage)},
-		{name: "a wake on the backstop", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeBackstop)},
-		{name: "a wake of any other kind", rows: both, walk: wakesTheReviewerInRoundTwoNaming(aKindStillToCome)},
 		{
 			name: "the resume of an entry whose stored task is empty", rows: []string{withNone},
 			walk: func(t *testing.T, _ bool) (*pgxpool.Pool, string) {
@@ -227,15 +220,6 @@ func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, 
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
 	return pool, engine, apply
-}
-
-func wakesTheReviewerInRoundTwoNaming(kind string) func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
-	return func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
-		pool, engine, _ := reviewRoundTwoNaming(t, noCommit)
-		outboxRan(t, pool)
-		releasesTheReviewer(t, pool, engine)
-		return pool, wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headOne, kind)
-	}
 }
 
 // The stored task of an entry (enter) is the text the reviewer was sent, word for word, and the
@@ -341,7 +325,7 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.startSuspendedOwner(ctx, tx, owner, entry)
+		_, err = engine.startQueuedOwner(ctx, tx, owner, entry)
 		return err
 	})
 }
@@ -366,222 +350,5 @@ func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	}
 	if got := reviewerRow(t, pool).ReviewedHead; got != headTwo {
 		t.Fatalf("after the resumed reviewer's review the reviewer's row reads the reviewed commit %q, want %s, the head that review read", got, headTwo)
-	}
-}
-
-const aKindStillToCome = pods.WakeDelivery
-
-var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, aKindStillToCome}
-
-func releasesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-	t.Helper()
-	engine.cfg.Pods = wakePods(t, pool)
-	tag, err := pool.Exec(context.Background(), `update claims set project = $2, state = 'suspended', suspended_by = 'released',
-		serving_generation = $3 where token = $1`, string(reviewClaim), wakeProjectToken(t), int64(issueRecord(t, pool, "LEGION-208").Generation))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("release the reviewer's claim: %d rows, %v", tag.RowsAffected(), err)
-	}
-}
-
-func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, session, head, kind string) string {
-	t.Helper()
-	apply, token := applyFacts(t, pool, engine), string(wakeToken(t, role))
-	switch kind {
-	case pods.WakeChecks:
-		fact := settlement(head)
-		apply("wake-checks", fact)
-		return WakeTask(kind, settlementDetail(fact)+checksListed(recordedPR(t, pool, "LEGION-208"), false), StoppedByRelease)
-	case pods.WakeRoleMessage:
-		apply("wake-role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: reviewTestedAt, Report: "report-role"})
-		return WakeTask(kind, token, StoppedByRelease)
-	case pods.WakeAgentMessage:
-		apply("wake-agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: session, At: reviewTestedAt, Report: "report-agent"})
-		return WakeTask(kind, session, StoppedByRelease)
-	case pods.WakeFollowedTopic:
-		const topic = "notifications.team.review"
-		apply("wake-followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: session, Topic: topic, At: reviewTestedAt, Report: "report-followed"})
-		return WakeTask(kind, topic, StoppedByRelease)
-	case pods.WakeBackstop:
-		id := armBackstop(t, pool, role, reviewTestedAt)
-		apply("wake-backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, role), Role: role})
-		return WakeTask(kind, fmt.Sprintf("the backstop armed for LEGION-208's %s came due", role), StoppedByRelease)
-	}
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		token, err := claim.NewToken("legion", "LEGION-208", role)
-		if err != nil {
-			return err
-		}
-		released, found, err := engine.cfg.Pods.ReleasedClaimOfToken(ctx, tx, "LEGION-208", token)
-		if err != nil || !found {
-			return fmt.Errorf("read the released %s claim: found %t, %v", role, found, err)
-		}
-		issue, err := engine.store.Issue(ctx, tx, released.Issue)
-		if err != nil || issue == nil {
-			return fmt.Errorf("read the released %s claim's issue: found %t, %v", role, issue != nil, err)
-		}
-		woken, err := engine.wakeReleased(ctx, tx, issue, released, kind, "its detail", "")
-		if err == nil && !woken {
-			err = fmt.Errorf("the %s wake of the %s took no wake", kind, role)
-		}
-		return err
-	})
-	return WakeTask(kind, "its detail", StoppedByRelease)
-}
-
-func wakesTheReviewerInRoundTwo(kind string) func(t *testing.T) (*pgxpool.Pool, string) {
-	return func(t *testing.T) (*pgxpool.Pool, string) {
-		pool, engine, _ := reviewRoundTwo(t)
-		outboxRan(t, pool)
-		releasesTheReviewer(t, pool, engine)
-		return pool, wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headOne, kind)
-	}
-}
-
-// Each wake of the reviewer of an issue in reviewing, while the reviewer's run holds the task of
-// an entry, gives it a task that ends naming the commit the row holds (reviewround.CommitLabel),
-// once: a reviewer that waits for CI is released after the idle period, and the wake is then its
-// newest task. The wake's task is never the phase's work, and it still names the round's commit,
-// as each task of the reviewer in reviewing does. The sentence is the one the queue of every
-// worker's task appends (queuedRow, namingTheReviewRound), on each kind of wake.
-//
-// namingTheReviewRound gives each task of the reviewer that sentence, in each phase, `none` where
-// its row holds no commit or outside reviewing, and gives it to no other of Legion's roles. The
-// controls are its three other cases: a woken role that is not the reviewer, given the wake's task
-// alone; a woken reviewer whose row and run the generation's clear left with no commit and no task
-// (Engine.ClearGeneration); and a woken reviewer whose issue has left reviewing, whose row and run
-// still hold both, whose wake is delivered once the issue is back in reviewing. The last two end
-// with ` Last reviewed commit: none.`, and the start row of each carries the fact the claim's send
-// reads, so a wake queued outside reviewing is sent as it stands, ending with the daemon's
-// sentence.
-func TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
-	t.Parallel()
-	for _, kind := range wakeKinds {
-		t.Run(kind, func(t *testing.T) {
-			pool, wake := wakesTheReviewerInRoundTwo(kind)(t)
-			row, entry := reviewerRow(t, pool), reviewerEntry(t, pool)
-			if entry.Entry.Task == "" || entry.Entry.Entry < 2 || row.ReviewedHead != headOne {
-				t.Fatalf("the reviewer's run holds entry %d with the task %q and its row the commit %q, want round 2's entry, its task and %s",
-					entry.Entry.Entry, entry.Entry.Task, row.ReviewedHead, headOne)
-			}
-			task := onlyReviewerStart(t, pool).Task
-			if want := wake + reviewedPartOf(headOne); task != want {
-				t.Fatalf("the woken reviewer is delivered the task %q, want %q: it ends naming %s, the row's commit", task, want, headOne)
-			}
-			if named := strings.Count(task, reviewround.CommitLabel); named != 1 {
-				t.Fatalf("the woken reviewer's task %q names %q %d times, want once", task, reviewround.CommitLabel, named)
-			}
-		})
-	}
-	for _, tc := range []struct {
-		name  string
-		role  claim.Role
-		walk  func(t *testing.T) (*pgxpool.Pool, *Engine)
-		after string
-	}{
-		{
-			name: "a woken role that is not the reviewer", role: claim.RoleImplementer,
-			walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
-				pool, engine, _ := reviewRoundTwo(t)
-				if task := entryOf(t, pool, "LEGION-208", claim.RoleImplementer).Entry.Task; task == "" {
-					t.Fatalf("the implementer's run holds no entry's task: the control would prove nothing")
-				}
-				outboxRan(t, pool)
-				seedReleasedClaim(t, pool, claim.RoleImplementer, "session-implementer")
-				engine.cfg.Pods = wakePods(t, pool)
-				return pool, engine
-			},
-		},
-		{
-			name: "a woken reviewer whose row the clear left with no task", role: claim.RoleReviewer, after: reviewedPartOf("none"),
-			walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
-				pool, engine, _ := reviewRoundTwo(t)
-				issue := issueRecord(t, pool, "LEGION-208")
-				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.ClearGeneration(ctx, tx, *issue, engine.now())
-				})
-				if row, entry := reviewerRow(t, pool), reviewerEntry(t, pool); entry.Entry.Task != "" || row.ReviewedHead != "" || entry.Entry.Entry < 2 {
-					t.Fatalf("after the clear the reviewer's run holds entry %d and the task %q and its row the commit %q, want an entry and neither",
-						entry.Entry.Entry, entry.Entry.Task, row.ReviewedHead)
-				}
-				outboxRan(t, pool)
-				releasesTheReviewer(t, pool, engine)
-				return pool, engine
-			},
-		},
-		{
-			name: "a woken reviewer whose issue has left reviewing", role: claim.RoleReviewer, after: reviewedPartOf("none"),
-			walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
-				pool, engine, apply := reviewRoundOne(t)
-				apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-				if row, entry := reviewerRow(t, pool), reviewerEntry(t, pool); issuePhase(t, pool) != phase.Implementing || entry.Entry.Task == "" || row.ReviewedHead != headOne {
-					t.Fatalf("after the request for changes the issue is in %s and the reviewer's run holds the task %q and its row the commit %q, want implementing, round 1's task and %s",
-						issuePhase(t, pool), entry.Entry.Task, row.ReviewedHead, headOne)
-				}
-				outboxRan(t, pool)
-				releasesTheReviewer(t, pool, engine)
-				return pool, engine
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, engine := tc.walk(t)
-			session := map[claim.Role]string{claim.RoleReviewer: "ses-reviewer", claim.RoleImplementer: "session-implementer"}[tc.role]
-			wake := wakes(t, pool, engine, tc.role, session, headOne, pods.WakeRoleMessage)
-			starts := wakeStarts(t, pool)
-			if len(starts) != 1 || starts[0].Role != tc.role {
-				t.Fatalf("supervise start rows = %+v, want the one wake of the %s", starts, tc.role)
-			}
-			if want := wake + tc.after; starts[0].Task != want {
-				t.Fatalf("the woken %s is delivered the task %q, want %q", tc.role, starts[0].Task, want)
-			}
-			if named := tc.role == claim.RoleReviewer; starts[0].RoundNamed != named {
-				t.Fatalf("the woken %s's start row carries the fact that it names its round = %v, want %v", tc.role, starts[0].RoundNamed, named)
-			}
-			if tc.role == claim.RoleReviewer {
-				back := issueRecord(t, pool, "LEGION-208")
-				seedAt(t, pool, *back, phase.Reviewing)
-				if again := wakeStarts(t, pool); len(again) != 1 || again[0].Task != wake+tc.after || !again[0].RoundNamed {
-					t.Fatalf("with the issue back in reviewing the wake's start row = %+v, want it as queued: the wake's task, then the daemon's sentence, and the fact", again)
-				}
-			}
-		})
-	}
-}
-
-// A reviewer that a CI settlement brings back submits its review of the round that stands, which
-// the daemon records under the entry the woken claim serves, the run's, and the review moves the
-// commit to the head it read. The same review recorded under no entry decides the round and moves
-// nothing. Round 2 here stands at headTwo, and round 1's review read headOne.
-func TestAWokenReviewersReviewOfTheEntryItServesMovesTheCommit(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		servesEntry bool
-		want        string
-	}{
-		{name: "the entry the woken claim serves", servesEntry: true, want: headTwo},
-		{name: "no entry", want: headOne},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, apply := reviewRoundOne(t)
-			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-			backToReviewing(t, pool, engine, 2)
-			outboxRan(t, pool)
-			releasesTheReviewer(t, pool, engine)
-			wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headTwo, pods.WakeChecks)
-			deliveredTask(t, pool, "the wake on a CI settlement")
-			review := reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour))
-			if !tc.servesEntry {
-				review.Submitted = reviewerSubmitted(headTwo)
-			}
-			apply("request-changes-2", review)
-			if got := issuePhase(t, pool); got != phase.Implementing {
-				t.Fatalf("after the woken reviewer's request for changes the issue is in %s, want implementing: the review decides the round", got)
-			}
-			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
-				t.Fatalf("after the woken reviewer's review the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)
-			}
-		})
 	}
 }

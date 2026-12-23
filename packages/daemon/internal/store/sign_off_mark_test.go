@@ -18,10 +18,7 @@ import (
 // claim holds whether or not it stands: the machine reads that against the start rows it has run.
 // The machine's end of a mark (a failed launch, a start its issue left) reaches the store with its
 // next write, which nulls the time and keeps the row, so a retry of that row cannot mark it again,
-// and which never ends a newer mark the machine has not read. A retired claim takes the mark of the
-// newer start that brings it back and keeps it through that start's admission, which writes the
-// claim still retired, and through the launch's write; the move into retired ends the mark and
-// keeps its row; and a token of no claim takes none.
+// and which never ends a newer mark the machine has not read. A token of no claim takes none.
 func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -31,7 +28,7 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	c.LastStartRow = 41
 	put := func() {
 		t.Helper()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -111,27 +108,16 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	read("a write of the end of the older mark after a newer one", 46, fifth, true)
 
 	c.SignOffMarkRow, c.SignOffMarkAt = 46, fifth
-	c.State = supervise.StateRetired
+	c.State = supervise.StateQueued
 	put()
-	read("the retirement", 46, time.Time{}, false)
-	var ended bool
-	if err := st.Pool().QueryRow(ctx, `select sign_off_mark_row = 46 and sign_off_mark_at is null from claims where token = $1`,
-		string(c.Token)).Scan(&ended); err != nil {
-		t.Fatal(err)
-	}
-	if !ended {
-		t.Fatal("the retirement left the sign-off mark's time set, or dropped its row")
-	}
-	c.SignOffMarkAt = time.Time{}
-
 	// The start that brings the retired claim back runs against it (its write of the start row)
 	// and marks it, and its admission writes the claim still retired before its launch.
 	sixth := fifth.Add(time.Hour)
 	c.LastStartRow = 47
 	put()
-	mark("the sign-off's start of the retired claim", 47, sixth, 47, sixth)
+	mark("the sign-off's start of the queued claim", 47, sixth, 47, sixth)
 	put()
-	read("the admission of the retired claim", 47, sixth, true)
+	read("the admission of the queued claim", 47, sixth, true)
 	c.State = supervise.StateLaunching
 	put()
 	read("the launch that brings the claim back", 47, sixth, true)

@@ -24,9 +24,9 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part1-the-unsafe-release-is-refused-and-the-pod-kept
-  [discard-task]=part1-the-task-resumes-in-its-session
-  [discard-work]=part1-the-work-is-recovered-after-the-release
+  [replace-unsafe]=part2-the-first-round-keeps-the-pod-with-unpushed-work
+  [discard-task]=part2-the-task-resumes-in-its-session-with-its-work
+  [discard-work]=part2-the-task-resumes-in-its-session-with-its-work
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)

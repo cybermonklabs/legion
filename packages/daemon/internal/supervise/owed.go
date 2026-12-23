@@ -25,20 +25,6 @@ type owedClaimWrite struct {
 	// first is still owed adds its report here instead of replacing it, since the two name
 	// different transitions and the daemon acts on each.
 	reports []owedReport
-	// stops are the project pause's stops whose transaction did not land (Deps.PauseStopped,
-	// decision 6 of dispatch://INFRA-3759's plan), oldest first and one per pause, each with the
-	// pause's id and whether the role is owed a launch. While any is owed, every claim write the
-	// machine makes is that transaction (putStops): the repair, and each write that settles this
-	// mark when it lands — putClaim, putClaimAndPending, and retirePending, which writes them
-	// before its retirement — so no write of a stopped claim lands without the pause's records,
-	// and the one that lands is the repair, as this mark's rule is. A write that settles no mark
-	// leaves them where they are: queue, takeBackPending, interrupted and providerErrorClears
-	// write the claim beside a delivery and settle nothing, and an admission (revive) and a
-	// release of names (ReleaseNames) that land while a stop is owed leave the mark standing, so
-	// the stop stays owed and the next repair makes it. Each goes off the mark as its own
-	// transaction lands, so a stop of one pause is never written twice for a later one that
-	// fails.
-	stops []PauseStop
 	// retire is the id of the delivery a retirement whose write was owed dropped from memory
 	// (retirePending), "" for none. Memory holds the claim retired from that task, so the repair
 	// makes the retirement itself (Store.RetireDelivery, repairRetirement), which deletes the
@@ -281,7 +267,7 @@ func (m *Machine) repair(ctx context.Context) {
 	if m.owedWrite == nil {
 		return
 	}
-	if m.owedWrite.retire == "" || len(m.owedWrite.stops) > 0 {
+	if m.owedWrite.retire == "" {
 		if !m.repairWrite(ctx) {
 			return
 		}
@@ -330,7 +316,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
 	}
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
 		m.confirmWork(c.WorkAdvance)
@@ -364,7 +350,7 @@ func (m *Machine) repairFailed(method string, err error) {
 // dropOwedWrite is a repair the store refused: the refusal logged and told once (refusedWrite),
 // with what the dropped mark held on its line, and the mark dropped.
 func (m *Machine) dropOwedWrite(method string, err error) {
-	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops))
+	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports))
 	m.owedWrite = nil
 }
 
@@ -505,9 +491,8 @@ const (
 	RuleJSONEncode = "json-encode"
 	// RuleWorkRevision is a work operation or completion that no longer matches the stored revision.
 	RuleWorkRevision = "work-revision"
-	// RulePauseStop is a project pause's stop whose records the store does not take
-	// (Deps.PauseStopped): a stop that names no claim, a backstop of another issue or role, a
-	// lock of no issue key, a pause no row holds.
+	// RulePauseStop is a project pause's stop whose records the store does not take: a stop that
+	// names no claim, a lock of no issue key, a pause no row holds.
 	RulePauseStop = "pause-stop"
 	// RuleOtherDelivery is a retirement the store refused because the claim's row holds another
 	// delivery than the one the retirement deletes (ErrOtherDelivery), which a repair's retirement

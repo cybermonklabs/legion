@@ -30,7 +30,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/exit":             reflect.TypeFor[claim.ExitRequest](),
 	"POST /legion/v1/claims/turn-outcome":     reflect.TypeFor[claim.TurnOutcomeRequest](),
 	"POST /legion/v1/claims/activity":         reflect.TypeFor[claim.ActivityRequest](),
-	"POST /legion/v1/claims/release-records":  reflect.TypeFor[ReleaseRecordsRequest](),
 	"POST /legion/v1/grants":                  reflect.TypeFor[GrantRequest](),
 	"POST /legion/v1/handoff/complete":        reflect.TypeFor[HandoffCompleteRequest](),
 	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
@@ -65,31 +64,34 @@ func pluginRequests() map[string]reflect.Type {
 const sameBuild = "the `legion` command sends this body, and it is built from the daemon's own commit, so no older build sends it"
 
 var routesWithNoPluginBody = map[string]string{
-	"POST /legion/v1/controller/secret":                      sameBuild + " (`legion controller start`)",
-	"POST /legion/v1/controller/github-credential":           sameBuild + " (`legion controller start`)",
-	"POST /legion/v1/operator/claims":                        sameBuild + " (`legion claims spawn`)",
-	"POST /legion/v1/operator/claims/{token}/deliver":        sameBuild + " (`legion claims deliver`)",
-	"POST /legion/v1/operator/claims/{token}/retry":          sameBuild + " (`legion claims retry`)",
-	"POST /legion/v1/operator/claims/{token}/forget-session": sameBuild + " (`legion claims forget-session`)",
-	"POST /legion/v1/operator/project/pause":                 sameBuild + " (`legion project pause`)",
-	"POST /legion/v1/operator/project/resume":                sameBuild + " (`legion project resume`)",
-	"POST " + ProjectReleaseRoute:                            sameBuild + " (`legion project release`)",
-	"POST /legion/v1/operator/intake/replay":                 sameBuild + " (`legion intake replay`)",
-	"POST /legion/v1/operator/intake/discard":                sameBuild + " (`legion intake discard`)",
-	"POST /legion/v1/operator/project/p0-bound":              sameBuild + " (`legion project set-p0-bound`)",
-	"POST /legion/v1/operator/project/p0-bound/clear":        sameBuild + " (`legion project clear-p0-bound`)",
+	"POST /legion/v1/controller/secret":               sameBuild + " (`legion controller start`)",
+	"POST /legion/v1/controller/github-credential":    sameBuild + " (`legion controller start`)",
+	"POST /legion/v1/operator/claims":                 sameBuild + " (`legion claims spawn`)",
+	"POST /legion/v1/operator/claims/{token}/deliver": sameBuild + " (`legion claims deliver`)",
+	"POST /legion/v1/operator/claims/{token}/retry":   sameBuild + " (`legion claims retry`)",
+	"POST /legion/v1/operator/project/pause":          sameBuild + " (`legion project pause`)",
+	"POST /legion/v1/operator/project/resume":         sameBuild + " (`legion project resume`)",
+	"POST " + ProjectReleaseRoute:                     sameBuild + " (`legion project release`)",
+	"POST /legion/v1/operator/intake/replay":          sameBuild + " (`legion intake replay`)",
+	"POST /legion/v1/operator/intake/discard":         sameBuild + " (`legion intake discard`)",
+	"POST /legion/v1/operator/project/p0-bound":       sameBuild + " (`legion project set-p0-bound`)",
+	"POST /legion/v1/operator/project/p0-bound/clear": sameBuild + " (`legion project clear-p0-bound`)",
 
 	"POST /legion/v1/operator/issues/pod-release-confirmation": sameBuild + " (`legion issue confirm-pod-release`)",
 }
 
 var routesReadingNoBody = map[string]bool{
-	"POST /legion/v1/operator/claims/{token}/suspend":       true,
-	"POST /legion/v1/operator/claims/{token}/resume":        true,
-	"POST /legion/v1/operator/claims/{token}/stop":          true,
-	"POST /legion/v1/operator/claims/{token}/compact":       true,
-	"POST /legion/v1/operator/claims/{token}/release-names": true,
-	"POST /legion/v1/operator/claims/{token}/close":         true,
-	"POST /legion/v1/children/park":                         true,
+	"POST /legion/v1/operator/claims/{token}/stop":           true,
+	"POST /legion/v1/operator/claims/{token}/compact":        true,
+	"POST /legion/v1/operator/claims/{token}/release-names":  true,
+	"POST /legion/v1/operator/claims/{token}/close":          true,
+	"POST /legion/v1/children/park":                          true,
+	"POST /legion/v1/claims/release-records":                 true,
+	"POST /legion/v1/agents/suspend":                         true,
+	"POST /legion/v1/agents/resume":                          true,
+	"POST /legion/v1/operator/claims/{token}/suspend":        true,
+	"POST /legion/v1/operator/claims/{token}/resume":         true,
+	"POST /legion/v1/operator/claims/{token}/forget-session": true,
 }
 
 func requestFieldPaths(t *testing.T, typ reflect.Type) []string {

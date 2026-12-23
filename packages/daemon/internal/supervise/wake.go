@@ -61,7 +61,7 @@ import (
 type WakeKind string
 
 const (
-	// WakeLaunch is a role process this package starts: the launch a spawn, a resume, a retry or
+	// WakeLaunch is a role process this package starts: the launch a spawn, a retry or
 	// a relaunch raises, which lets the claim's previous process go at its turn (launchNow,
 	// wakeNow). Every launch carries it but one, the relaunch the stale-plugin refresh lane
 	// raises (WakePluginRefresh). The relaunch a stale registration raises keeps this kind: that
@@ -103,8 +103,8 @@ const (
 // already running. It is the question every decision about a waiting wake really asks, and each
 // of them asks it here rather than naming a kind — the delivery held back from a process a wake
 // is about to let go (sendPending), the observations and the probe that wake stands in for
-// (judge, probe), the compaction refused for it (compactStart), the held suspension it ends
-// (wakeNow), the lifecycle recheck and the turn take-back its run makes (runWake), the parked
+// (judge, probe), the compaction refused for it (compactStart), the lifecycle recheck and the turn
+// take-back its run makes (runWake), the parked
 // launch an operator's own delivery runs at once (runParkedLaunchNow), the second relaunch a
 // stale registration does not raise over it (staleRegistration), the launch in flight the
 // operator API reports of a claim (api's relaunchWaits) and the launch a delivery of the daemon's
@@ -364,7 +364,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	now := m.deps.Clock.Now()
 	place := m.placeFor(carried, now)
 	if let, out := m.bindWake(place); out {
-		m.wakeLetOut(let.At)
+		m.endKeptPlace()
 		// A place the burst let out at its join waited nothing, and the launch writes its one
 		// line; a returned kept place let out at its join waited from its first join. One whose
 		// turn came before the bind — its timer ran inside the Join, or between the Join and the
@@ -510,13 +510,16 @@ func (m *Machine) spendStart() bool {
 // decisions out of this write, and this write does not settle a full-claim write the machine owes.
 func (m *Machine) persistSpentStart(ctx context.Context) error {
 	token, generation := m.claim.Token, m.claim.Generation
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if !found || stored.Generation != generation || stored.OwedStartSince().IsZero() {
-			return nil
+		if !found {
+			return m.claim.Over, nil
+		}
+		if stored.Generation != generation || stored.OwedStartSince().IsZero() {
+			return stored.Over, nil
 		}
 		stored.StartOwedSince, stored.StartOwedGeneration = time.Time{}, 0
 		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))
@@ -539,7 +542,7 @@ func gatePaces(deps *Deps, controller bool) bool {
 // taken one for.
 func PacedLaunch(deps *Deps, c *Claim) bool {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
-	if _, held := PauseHolding(deps.Paused, controller); held {
+	if _, held := pauseHolding(deps, controller); held {
 		return false
 	}
 	return gatePaces(deps, controller)
@@ -644,24 +647,8 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	m.wake = nil
-	if let, out := waiting.letOut(); out {
-		m.wakeLetOut(let.At)
-	}
-	if m.held != nil {
-		// Every kind a machine parks today starts a process (StartsProcess), and this hold is
-		// ended for one (endHeld): the process that launch would replace is stopped by the
-		// suspension instead. The branch is what keeps a kind added later that starts no process
-		// out of a launch's own steps — such a wake replaces nothing, so ending the hold at its
-		// turn would stop the process in the middle of the turn the hold exists to keep whole
-		// (holdSuspension).
-		if !StartsProcess(waiting.kind) {
-			m.log.Info("supervise: this claim's wake came due while a suspension waits for its turn to end; the hold keeps that turn and the wake does nothing",
-				"kind", waiting.kind, "reason", m.held.Reason, "by", m.held.By)
-			// The wake is spent and nothing is left of it; the credit goes back with the
-			// decision (endRefreshLane).
-			return nil
-		}
-		return m.endHeld(ctx, true, stopOwed)
+	if _, out := waiting.letOut(); out {
+		m.endKeptPlace()
 	}
 	if pause, holds := m.pauseHolds(); holds {
 		return m.pauseGate(ctx, waiting, pause)
@@ -942,7 +929,7 @@ const WakeRanMessage = "supervise: wake ran"
 // out, and one that did not come late for its message (lateForMessage) leaves that out. reason is
 // named only for a place the first queue let out with a current reason; a restored first-queue
 // position whose old reason cleared names none. keptPlace is named only for a wake that took the
-// position a suspension or stop kept for its launch (wakepace.Let.KeptPlace, spendKeptPlace).
+// position a stop kept for its launch (wakepace.Let.KeptPlace, spendKeptPlace).
 // joinedAt is named wherever the Let records a join (wakepace.Let.JoinedAt): every let-out of the
 // pacer's, whose place's original join it is, which neither a mark nor a kept position's return
 // moves, and an unpaced run that spent a kept position, whose old place's join it is. A Let that
@@ -1068,6 +1055,9 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 	m.log.Info("supervise: a request that does not wait reached a claim the wake pacing holds over no process; dropping the wake",
 		"request", request, "kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	m.claim.State = dropped.state
+	if _, fresh := ev.(RequestFreshSession); fresh {
+		m.keepWakePlace()
+	}
 	m.detachWake()
 	m.wake = nil
 	return dropped
@@ -1192,7 +1182,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 // nothing but the controller launches while the project is paused (pauseGate), so the task is
 // queued and kept, and goes where every task held for a launch goes once the claim runs again.
 func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
-	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil || m.held != nil {
+	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil {
 		return nil
 	}
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {
@@ -1220,7 +1210,6 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	m.disarm(TimerWake)
 	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
 		"kind", waiting.kind, "due", due, "state", m.claim.State)
-	m.tellWaitEnded(m.deps.Clock.Now())
 	return m.runWake(ctx, waiting, false)
 }
 
@@ -1254,7 +1243,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
 // ends it for that start's work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
-	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
+	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil {
 		return false, nil
 	}
 	if _, paused := m.pauseHolds(); paused {
@@ -1268,7 +1257,6 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
 	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
-	m.tellWaitEnded(m.deps.Clock.Now())
 	return true, m.runWake(ctx, dropped, false)
 }
 
@@ -1337,9 +1325,6 @@ func (m *Machine) reparkWake(ctx context.Context, dropped *wake) {
 // its claim is parked launching, is refused because that claim is neither suspended nor failed,
 // and the claim keeps the turn it holds.
 func dropsWaitingWake(ev Event) bool {
-	if _, ok := ev.(RequestForgetSession); ok {
-		return true
-	}
 	return operatorDelivery(ev) || exemptWake(ev)
 }
 
@@ -1350,7 +1335,7 @@ func dropsWaitingWake(ev Event) bool {
 // makes no operator's task wait (dropsWaitingWake).
 func operatorDelivery(ev Event) bool {
 	deliver, ok := ev.(RequestDeliver)
-	return ok && deliver.ID == "" && !deliver.ResumesNothing
+	return ok && deliver.ID == ""
 }
 
 // exemptWake is whether the launch a request raises is one the wake pacing lets through: the
@@ -1375,10 +1360,10 @@ func exemptWake(ev Event) bool {
 	switch ev := ev.(type) {
 	case RequestSpawn:
 		return ev.Exempt
-	case RequestResume:
-		return ev.By == SuspendedByOperator
+	case RequestFreshSession:
+		return ev.By == AskedByOperator
 	case RequestAskedRetry:
-		return ev.By == SuspendedByOperator
+		return ev.By == AskedByOperator
 	}
 	return false
 }

@@ -31,7 +31,7 @@ func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) 
 	}{
 		{name: "control: a held role inside the hour", age: time.Minute, delivered: 1},
 		{name: "a held role past the hour", age: 2 * time.Hour, says: "the hour after the hook fired passed and no session of the implementer took it"},
-		{name: "a held role whose claim failed", age: time.Minute, failed: true, says: "the implementer's claim is failed, so no session of it will hold the role again"},
+		{name: "a held role whose claim failed", age: time.Minute, failed: true, says: "the implementer's claim failed to start, so no session of it will hold the role again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

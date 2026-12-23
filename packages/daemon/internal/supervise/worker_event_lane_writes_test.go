@@ -78,7 +78,7 @@ func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 		return nil
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -119,7 +119,7 @@ func TestAPromptTheLaneCannotRecordIsNotSentAndIsTheStores(t *testing.T) {
 				return fmt.Errorf("queue the worker event: %w", ctx.Err())
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)

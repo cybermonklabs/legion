@@ -256,7 +256,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 }
 
 func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue) error {
-	return e.everyClaim(ctx, tx, left, "suspend", fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
+	return e.everyClaim(ctx, tx, left, "end_session", fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
 func joinedTheTree(issue, root, from string) record.Notice {

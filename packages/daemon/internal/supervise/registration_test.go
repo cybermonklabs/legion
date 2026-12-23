@@ -24,7 +24,7 @@ func TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess(t *testing.T) {
 
 			h.advance(deadline)
 
-			if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
+			if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 				t.Errorf("suspended %+v, want the live process", suspends[0].Locator)
 			}
 			h.wantCalls("Release", 0)
@@ -37,7 +37,7 @@ func TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess(t *testing.T) {
 					spawns = append(spawns, i)
 				}
 			}
-			if slices.Index(methods, "Suspend") > spawns[1] {
+			if slices.Index(methods, "Stop") > spawns[1] {
 				t.Errorf("runtime calls %v: the relaunch came before the suspension", methods)
 			}
 			h.wantState(StateLaunching)
@@ -131,7 +131,7 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 				h := newBareHarness(t)
 				gated := &gatedSpawn{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 				h.deps.Runtime = gated
-				if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 					t.Fatal(err)
 				}
 				h.start(queuedClaim())
@@ -220,14 +220,14 @@ func TestTheRegistrationDeadlineWaitsOutProvisioningThenStillRetires(t *testing.
 	alive := h.locator()
 
 	h.advance(deadline)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateLaunching)
 	if h.locator() != alive {
 		t.Fatalf("locator changed to %+v before the bound ran out, want the same process still live", h.locator())
 	}
 
 	h.advance(testBoot)
-	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
+	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the live process", suspends[0].Locator)
 	}
 	h.wantCalls("Spawn", 2)
@@ -252,18 +252,18 @@ func TestTheRegistrationDeadlineReArmsAtTheBaseBoundFromTheFirstHello(t *testing
 	h.advance(2 * testBoot)
 	h.connect()
 	h.wantState(StateShimConnected)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 
 	// Just short of hello + base: not yet retired — a too-short re-arm (Boot alone, or one Probe
 	// interval) would already have fired by here.
 	h.advance(deadline - time.Nanosecond)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 
 	// hello + base exactly (2×testBoot + deadline = 5×testBoot total), nowhere near launch + base
 	// + bound (13×testBoot): still retired, since the re-arm dropped the bound rather than adding
 	// to it.
 	h.advance(time.Nanosecond)
-	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
+	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the live process", suspends[0].Locator)
 	}
 	h.wantCalls("Spawn", 2)
@@ -277,7 +277,7 @@ func TestTheRegistrationDeadlineWithADeadProcessCountsOneFailureWithoutASuspensi
 
 	h.advance(deadline)
 
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantCalls("Spawn", 2)
 }
@@ -287,19 +287,19 @@ func TestASuspendThatFailsAtTheDeadlineIsRetriedAtTheNextProbe(t *testing.T) {
 	h := newHarness(t)
 	h.launch()
 	alive := h.locator()
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 
 	h.advance(deadline)
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{})
 	h.wantState(StateLaunching)
 	if h.locator() != alive {
 		t.Fatalf("locator %+v, want the process the suspension could not end", h.locator())
 	}
 
-	h.rt.FailSuspend(nil)
+	h.rt.FailStop(nil)
 	h.advance(testProbe)
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantCalls("Spawn", 2)
 }
@@ -330,7 +330,7 @@ func TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays(t 
 	if stored := h.store.load(testToken); stored.State != StateFailed || stored.FailureCause != CauseNeverRegistered {
 		t.Fatalf("the row reads %s failed for %q, want failed for %q", stored.State, stored.FailureCause, CauseNeverRegistered)
 	}
-	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
+	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the process the failure ended", suspends[0].Locator)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: testLimits().LaunchFailures})
@@ -348,7 +348,7 @@ func TestABootingClaimIsWatchedAgainAfterARestart(t *testing.T) {
 
 	h.advance(deadline)
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -371,11 +371,11 @@ func TestARestartDoesNotReArmTheProvisioningBoundForAClaimAlreadyPastItsHello(t 
 
 	// Just short of the base deadline alone: not yet retired.
 	h.advance(deadline - time.Nanosecond)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 
 	// At the base deadline alone, nowhere near base+bound (11×testBoot here): retired.
 	h.advance(time.Nanosecond)
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
 	}
 	h.wantState(StateLaunching)
@@ -401,11 +401,11 @@ func TestARestartOfAClaimStillLaunchingKeepsTheFullProvisioningBound(t *testing.
 
 	// Just short of base+bound: not yet retired.
 	h.advance(deadline + 10*testBoot - time.Nanosecond)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 
 	// At base+bound exactly: retired.
 	h.advance(time.Nanosecond)
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
 	}
 	h.wantState(StateLaunching)
@@ -440,11 +440,11 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			// Just short of the registration plus the deadline, and past any deadline armed before
 			// the registration: left alone.
 			h.advance(deadline - time.Nanosecond)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			h.wantState(StateRegistered)
 
 			h.advance(time.Nanosecond)
-			if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
+			if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 				t.Errorf("suspended %+v, want the live process whose agent never said ready", suspends[0].Locator)
 			}
 			h.wantCalls("Release", 0)
@@ -477,9 +477,9 @@ func TestARegisteredClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	h.restart()
 
 	h.advance(deadline - time.Nanosecond)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.advance(time.Nanosecond)
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process whose agent never said ready", suspend.Locator)
 	}
 	if resumed := h.wantCalls("Resume", 1)[0]; resumed.Spec.ResumeSessionFile != sessionFile {
@@ -498,7 +498,7 @@ func TestARepeatedRegistrationDoesNotPutTheDeadlineOff(t *testing.T) {
 	h.advance(deadline / 2)
 	h.register()
 	h.advance(deadline - deadline/2)
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantState(StateLaunching)
 }
@@ -513,7 +513,7 @@ func TestARegisteredAgentWhoseProcessIsGoneAtTheDeadlineCountsOneFailureWithoutA
 
 	h.advance(deadline)
 
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantCalls("Resume", 1)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantState(StateLaunching)
@@ -534,7 +534,7 @@ func TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit(t *testing.T
 	h.advance(deadline)
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{LaunchFailures: testLimits().LaunchFailures})
-	h.wantCalls("Suspend", testLimits().LaunchFailures)
+	h.wantCalls("Stop", testLimits().LaunchFailures)
 }
 
 // Ready ends the boot watch: from it the claim is prompted, and no deadline remains.
@@ -547,7 +547,7 @@ func TestReadyEndsTheBootWatch(t *testing.T) {
 	}
 	h.advance(2 * deadline)
 	h.wantCalls("Probe", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateReady)
 }
 
@@ -574,6 +574,6 @@ func TestARetriedReadyAfterAClaimWriteFailureStaysReadyAcrossARestart(t *testing
 	h.restart()
 	h.wantState(StateReady)
 	h.advance(2 * deadline)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{})
 }

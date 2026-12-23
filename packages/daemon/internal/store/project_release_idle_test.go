@@ -11,32 +11,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A tick of the idle rules that read the daemon's mark just before the project release set it can
-// still reach ReleaseIdleIssue after the release's own transaction committed. The two take one
-// serializer, so the tick then reads the release's row and starts nothing — neither the idle
-// release nor the release of a pod no claim owns — and it asks its rule nothing. Another project's
-// release holds none of this project's pods, and once a boot has ended the release the same
-// release starts as before.
-func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
+func TestAPodReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
-	idleRows := func(view pods.IdleView) IdleReleaseMark {
-		return IdleReleaseMark{Generation: view.Generation, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+	unownedRows := func(view pods.IdleView) IdleReleaseMark {
+		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
+			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
 		}}
 	}
-	unownedRows := func(view pods.IdleView) IdleReleaseMark {
-		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
+	closeRows := func(view pods.IdleView) IdleReleaseMark {
+		return IdleReleaseMark{Generation: view.Generation, Close: true, Rows: []IdleReleaseRow{
+			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
 		}}
 	}
 	written := func() (rows, marks int) {
@@ -60,7 +52,7 @@ func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T)
 	for _, rule := range []struct {
 		name string
 		rows func(pods.IdleView) IdleReleaseMark
-	}{{"the idle release", idleRows}, {"the release of a pod no claim owns", unownedRows}} {
+	}{{"the release of a pod no claim owns", unownedRows}, {"the close of a left pod", closeRows}} {
 		t.Run(rule.name+" is refused while the project release runs", func(t *testing.T) {
 			asks := 0
 			marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
@@ -81,19 +73,19 @@ func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T)
 		})
 	}
 
-	t.Run("the boot that ends the project release lets the idle release start", func(t *testing.T) {
+	t.Run("the boot that ends the project release lets the release start", func(t *testing.T) {
 		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}
 		// The other project's release still runs, and holds none of this project's pods.
 		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-			return idleRows(view), nil
+			return unownedRows(view), nil
 		}, nil)
 		if err != nil || !marked {
 			t.Fatalf("ReleaseIdleIssue once the boot ended the project release = %t, %v; want the release marked", marked, err)
 		}
-		if rows, marks := written(); rows != 3 || marks != 1 {
-			t.Fatalf("the release wrote %d outbox rows and %d marks, want its three rows and its mark", rows, marks)
+		if rows, marks := written(); rows != 1 || marks != 1 {
+			t.Fatalf("the release wrote %d outbox rows and %d marks, want its one row and its mark", rows, marks)
 		}
 	})
 }

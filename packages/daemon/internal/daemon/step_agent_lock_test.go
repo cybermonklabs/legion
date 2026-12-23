@@ -59,8 +59,7 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	created := make(chan error, 1)
 	go func() {
 		_, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
-			Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner"}, "")
+			Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateQueued, Session: "ses-planner"}, "")
 		created <- err
 	}()
 	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
@@ -142,7 +141,7 @@ func (s *countingHolds) HoldSessions(ctx context.Context, project string, token 
 }
 
 // A step's record never names a session its claim does not hold (stepAgent, plan E's t-e-54): a
-// claim the boot could not suspend, recording a session another claim recorded first, has none
+// claim recording a session another claim recorded first has none
 // named on its step, while a claim holding its own session is named. The read is made inside a
 // fact's transaction holding the fact lock, as the engine makes it, on a machine that has not
 // seen either claim's hold answered, as after a restart.
@@ -166,8 +165,7 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 		session string
 	}{{tester, claim.RoleTester, "ses_taken"}, {reviewer, claim.RoleReviewer, "ses_own"}} {
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
-			Issue: "LEGION-208", Role: c.role, Generation: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByOperator, Session: c.session}, ""); err != nil {
+			Issue: "LEGION-208", Role: c.role, Generation: 1, State: supervise.StateQueued, Session: c.session}, ""); err != nil {
 			t.Fatalf("create %s recording %s: %v", c.token, c.session, err)
 		}
 	}
@@ -203,8 +201,7 @@ func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
 		t.Fatalf("hold ses-planner for %s: %v", planner, err)
 	}
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
-		Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByOperator, Session: "ses-planner"}, ""); err != nil {
+		Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateQueued, Session: "ses-planner"}, ""); err != nil {
 		t.Fatalf("create the planner: %v", err)
 	}
 	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})

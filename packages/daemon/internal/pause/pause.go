@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -56,55 +55,6 @@ var ErrReasonRequired = errors.New("a pause needs a reason")
 // start it owes once its pause has ended with no pause open after it, so the log names that row
 // as well.
 const HeldRowReleasedMessage = "pause: a held row released"
-
-// Setting is a setting of legion.yaml under which a daemon cannot hold a pause, spelled as the
-// file spells it, with the path of its key as the config package's own errors name a key
-// (config's readIdleRelease).
-type Setting string
-
-// The three settings under which a daemon cannot hold a pause (decision 20).
-const (
-	// SettingTmux is the tmux runtime, which has no idle release.
-	SettingTmux Setting = "runtime: tmux"
-	// SettingIdleReleaseOff is the idle release turned off (config.IdleReleaseConfig.Releases).
-	SettingIdleReleaseOff Setting = "runtime.kubernetes.idle_release.idle_minutes: 0"
-	// SettingWakePacingOff is the wake pacing turned off (config.Config.WorkerWakesPerMinute).
-	SettingWakePacingOff Setting = "worker_wakes_per_minute: 0"
-)
-
-// Unavailable is the setting under which cfg's daemon cannot hold a pause, and false when it can.
-// A pause stops a role as the idle release does and brings it back through the released role's
-// wake path and the release's backstop, which run only under runtime: kubernetes with
-// idle_minutes above 0, and the resume lets the held work out through the wake pacing, which
-// worker_wakes_per_minute: 0 turns off (dispatch://INFRA-3759/artifact/decisions-md). `legion
-// config check` names the same setting (decision 21).
-func Unavailable(cfg config.Config) (Setting, bool) {
-	switch {
-	case cfg.Runtime.Kubernetes == nil:
-		return SettingTmux, true
-	case !cfg.Runtime.Kubernetes.IdleRelease.Releases():
-		return SettingIdleReleaseOff, true
-	case cfg.WorkerWakesPerMinute == 0:
-		return SettingWakePacingOff, true
-	}
-	return "", false
-}
-
-// UnavailableError is a pause refused because the daemon runs under Setting (Unavailable).
-type UnavailableError struct {
-	Setting Setting
-}
-
-func (e *UnavailableError) Error() string {
-	why := "the resume lets the held work out through the wake pacing, which this setting turns off"
-	switch e.Setting {
-	case SettingTmux:
-		why = "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	case SettingIdleReleaseOff:
-		why = "a pause stops and wakes roles through the idle release, which this setting turns off"
-	}
-	return fmt.Sprintf("this daemon cannot pause its project under %s: %s", e.Setting, why)
-}
 
 // Effects is what the daemon does once a pause or a resume has committed: the machines, the pod
 // holds, the outbox lanes and the admission pass are the daemon's, so it supplies these steps, and
@@ -142,9 +92,6 @@ type Options struct {
 	// Project is the project's Dispatch key ("LEGION"), the spelling of project_pauses and of the
 	// outbox (internal/store/pause.go). The project token is derived from it where one is read.
 	Project string
-	// Config is the daemon's settled configuration, which says whether it can hold a pause
-	// (Unavailable).
-	Config config.Config
 	// Effects runs after each commit; nil runs nothing.
 	Effects Effects
 	// Log takes the lines of decision 23 this package writes: the pause, the resume, and each held
@@ -156,20 +103,20 @@ type Options struct {
 
 // Service pauses and resumes the daemon's project and holds its flag.
 type Service struct {
-	store       *store.Store
-	records     *record.Postgres
-	project     string
-	unavailable Setting
-	effects     Effects
-	log         *slog.Logger
-	now         func() time.Time
+	store   *store.Store
+	records *record.Postgres
+	project string
+	effects Effects
+	log     *slog.Logger
+	now     func() time.Time
 
 	// mu serializes Pause, Resume, Load and Refresh, each from before its store read or write to
 	// after its set of the flag and the Effects that follow it, so a Refresh never writes a reading
 	// taken before this daemon's own act over the flag that act set.
 	mu sync.Mutex
 	// paused is the open pause's id, 0 while the project runs. A pause's id is never 0 (bigserial).
-	paused atomic.Int64
+	paused     atomic.Int64
+	controller atomic.Int64
 	// owed is this daemon's own acts that committed and whose Effects have not run.
 	owed owedEffects
 }
@@ -254,8 +201,7 @@ func New(opts Options) (*Service, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	unavailable, _ := Unavailable(opts.Config)
-	return &Service{store: opts.Store, records: opts.Records, project: opts.Project, unavailable: unavailable,
+	return &Service{store: opts.Store, records: opts.Records, project: opts.Project,
 		effects: opts.Effects, log: opts.Log, now: opts.Now}, nil
 }
 
@@ -265,6 +211,20 @@ func New(opts Options) (*Service, error) {
 func (s *Service) Paused() (int64, bool) {
 	id := s.paused.Load()
 	return id, id != 0
+}
+
+func (s *Service) ControllerPaused() (int64, bool) {
+	id := s.paused.Load()
+	return id, id != 0 && s.controller.Load() == id
+}
+
+func (s *Service) hold(pause store.Pause) {
+	if pause.HoldsController() {
+		s.controller.Store(pause.ID)
+	} else {
+		s.controller.Store(0)
+	}
+	s.paused.Store(pause.ID)
 }
 
 // Pause pauses the project for reason, by `by` (decisions 3, 20 and 24). It refuses a blank reason
@@ -280,9 +240,6 @@ func (s *Service) Paused() (int64, bool) {
 func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error) {
 	if strings.TrimSpace(reason) == "" {
 		return store.Pause{}, ErrReasonRequired
-	}
-	if s.unavailable != "" {
-		return store.Pause{}, &UnavailableError{Setting: s.unavailable}
 	}
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
@@ -320,13 +277,13 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		// during an upgrade (such a daemon takes no project hold) since this one's last Refresh, or
 		// this daemon's own pause whose outcome the store could not say: the flag holds it from now.
 		// Its owed Effects are the next Refresh's, which reads the store under the owed acts' lock.
-		s.paused.Store(standing.Standing.ID)
+		s.hold(standing.Standing)
 	}
 	if err != nil {
 		return store.Pause{}, err
 	}
 	s.owed.takePause(pause.ID)
-	s.paused.Store(pause.ID)
+	s.hold(pause)
 	if s.effects != nil {
 		s.effects.Paused(ctx, pause, asked)
 	}
@@ -394,14 +351,14 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		// an upgrade since this one's last Refresh, or this daemon's own resume whose outcome the
 		// store could not say: the flag reads none from now. Its owed Effects are the next
 		// Refresh's, as for a refused pause.
-		s.paused.Store(0)
+		s.hold(store.Pause{})
 	}
 	if err != nil {
 		return store.Pause{}, nil, err
 	}
 	ended := resumed.Pause
 	s.owed.takeResume(ended.ID)
-	s.paused.Store(0)
+	s.hold(store.Pause{})
 	if s.effects != nil {
 		s.effects.Resumed(ctx, ended)
 	}
@@ -433,7 +390,7 @@ func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 	if err != nil {
 		return store.Pause{}, false, err
 	}
-	s.paused.Store(open.ID)
+	s.hold(open)
 	return open, found, nil
 }
 
@@ -462,7 +419,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	}
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
-	s.paused.Store(open.ID)
+	s.hold(open)
 	if s.effects == nil {
 		return nil
 	}

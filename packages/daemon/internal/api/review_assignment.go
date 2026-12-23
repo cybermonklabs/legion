@@ -153,7 +153,7 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 		return ""
 	}
 	ctx, decided := s.decision(r, token)
-	err = m.ForgetLaunchFailures(ctx, string(architect))
+	_, err = m.PrepareAskedRetry(ctx, supervise.Asker(architect), false)
 	decided()
 	if err != nil {
 		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)

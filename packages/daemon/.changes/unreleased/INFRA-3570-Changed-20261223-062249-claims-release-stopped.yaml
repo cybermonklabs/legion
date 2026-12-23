@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+    The daemon builds a new index of `claims`, `claims_release_stopped` (on `project`, for the
+    claims a project release stopped, `where release_stopped`), with `create index concurrently`
+    while it serves, as it builds `claims_architect`: claim writes go on during the build, and the
+    boot does not wait for it. The boot's read of the claims the project release stopped
+    (`record.Store.ProjectReleasedClaims`) goes through it, where a read by project would read
+    every claim the project ever held; until the build ends, that read scans `claims`. A rollback
+    past this release drops it with `drop index concurrently if exists claims_release_stopped`, or
+    with the column, in the way back of `20261222232931_claims_release_stopped`. No operator step
+    is needed.
+time: 2026-12-23T06:22:49Z
+custom:
+    Issue: INFRA-3570

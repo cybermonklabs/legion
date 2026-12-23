@@ -422,7 +422,7 @@ func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *test
 // takes it back, which this test reads at the asks.
 func TestARefreshOverAClaimWithNoProcessToReplaceGivesItsCreditBack(t *testing.T) {
 	h, gate := gatedHarness(t, wakeRate)
-	h.reach(StateSuspended)
+	h.ended()
 	h.m.deps.PluginContract = refreshContract
 
 	credit := gate.Admit()
@@ -431,10 +431,10 @@ func TestARefreshOverAClaimWithNoProcessToReplaceGivesItsCreditBack(t *testing.T
 	}
 	err := h.insideDecision(h.m, func() error { return h.m.refreshPlugin(h.ctx, "sweep", credit) })
 	if err != nil {
-		t.Fatalf("the refresh of a suspended claim = %v, want nil", err)
+		t.Fatalf("the refresh of a queued claim = %v, want nil", err)
 	}
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	h.wantCalls("Resume", 0)
 	gate.wantAsks(t, "the refresh of a claim with no process to replace", refreshAsks{asked: 1, granted: 1, released: 1})
 }
@@ -526,7 +526,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 }
 
 // A refresh whose wake is let go with the claim's process gives its credit back there. Every
-// suspension, failure and retirement of a claim ends with that one call (letGo), which drops the
+// failure of a claim ends with that one call (letGo), which drops the
 // wake parked over the process together with the process itself: no launch of the refresh is
 // owed after it, so the credit goes back at once (dispatch://INFRA-2712 R1).
 //
@@ -536,7 +536,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 // which is the one thing the bound promises cannot happen (refreshPlugin, Machine.refreshCredit).
 //
 // The negative control is the credit check removed from the end of a decision (endRefreshLane):
-// the suspended claim then holds a credit for a wake that no longer exists, which this test
+// the claim then holds a credit for a wake that no longer exists, which this test
 // reads at the asks.
 func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testing.T) {
 	h, gate := gatedHarness(t, wakeRate)
@@ -546,59 +546,15 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 	h.mustRefreshPass(gate, "sweep")
 	h.wantWaitingWake(WakePluginRefresh)
 
-	// The operator suspends the claim while its refresh waits: the stop lets the process go, and
-	// the wake parked over that process goes with it (the table's suspend row, suspendNow, letGo).
-	h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the tree", By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token, Reason: "the operator drains the tree"})
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	h.wantStarts(h.token, 1)
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	if held := h.m.View().WakeWaiting; held != nil {
-		t.Fatalf("the suspended claim names wake %+v, want none: the wake went with the process it was parked over", held)
+		t.Fatalf("the queued claim names wake %+v, want none: the wake went with the process it was parked over", held)
 	}
 	gate.wantAsks(t, "the refresh whose wake was let go with the claim's process", refreshAsks{asked: 1, granted: 1, released: 1})
-}
-
-// A refresh whose turn finds a suspension held over the claim relaunches nothing: the hold ends
-// the process the relaunch would have replaced, and the claim is suspended rather than launched
-// (wakeNow, endHeld). The wake is spent and no launch of this refresh is owed, so the credit goes
-// back with the process the suspension lets go (suspendedFor, letGo).
-//
-// It is the one of wakeNow's two turns that do not reach runWake which the machine drives: the
-// other is a wake whose kind starts no process, and every kind a machine parks today starts one
-// (StartsProcess, reserveWake).
-//
-// The negative control is the credit check removed from the end of a decision (endRefreshLane):
-// the suspended claim then holds a credit for a relaunch that never ran, which this test reads
-// at the asks.
-func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
-	h, gate := gatedHarness(t, wakeRate)
-	h.reach(StateIdle)
-	h.m.deps.PluginContract = refreshContract
-
-	h.mustRefreshPass(gate, "sweep")
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-
-	// A task starts a turn inside the wait — the task itself waits for the process the relaunch
-	// would start (sendPending) — and the operator's suspend is held for that turn's end
-	// (holdSuspension). The hold is still standing when the wake's turn comes.
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:42", Row: 42, Generation: 7})
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the operator drains the tree", By: SuspendedByOperator}); !suspensionHeld(err) {
-		t.Fatalf("the suspend of a claim in a turn = %v, want the hold", err)
-	}
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateSuspended)
-	h.wantStarts(h.token, 1)
-	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 1)
-	if held := h.m.View().WakeWaiting; held != nil {
-		t.Fatalf("the suspended claim names wake %+v, want none: its turn ended the suspension instead of launching", held)
-	}
-	gate.wantAsks(t, "the refresh whose turn ended the suspension held over its claim", refreshAsks{asked: 1, granted: 1, released: 1})
 }
 
 // cleanupReservedAfterFirstCheckStore answers one lifecycle recheck and refuses every one after

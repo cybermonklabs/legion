@@ -36,8 +36,8 @@ func TestRoleRunsReadsEveryRoleATokenIsReadFor(t *testing.T) {
 			must(t, records.Enqueue(ctx, tx, row))
 		}
 	})
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: issue.Project, Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, Generation: issue.Generation, State: supervise.StateIdle, GivenEntry: 4}))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: token, Project: issue.Project, Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleTester, Generation: issue.Generation, State: supervise.StateIdle, GivenEntry: 4})))
 
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{

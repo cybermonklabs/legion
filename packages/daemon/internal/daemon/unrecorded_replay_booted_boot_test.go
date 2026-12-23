@@ -23,11 +23,11 @@ import (
 // link a pull request the daemon does not record; one of them, on a branch of no task, has a
 // person's review kept by a first boot, whose author's permission the daemon reads before the
 // recording applies it (resolveKeptReview; the review App's own review reads nothing, so no read of
-// it can fail). The daemon stops, a claim the daemon suspended is recorded for the other issue's
+// it can fail). The daemon stops, a claim is recorded for the other issue's
 // phase, and GitHub fails every read of the kept review's author's permission. The daemon boots
 // again:
 //   - its boot fact (DaemonBooted) applies, the other pull request is recorded by the boot's read of
-//     links, and the suspended claim starts;
+//     links, and the claim starts;
 //   - the pull request whose kept review cannot be read has no row, and its review stays kept;
 //   - once GitHub answers the read, the link read the boot queued for it records the pull request
 //     and applies the review once;
@@ -60,9 +60,9 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	if _, err := st.AdmitClaim(context.Background(), supervise.Claim{Token: other.implementer, Project: b.project, Tree: other.key, Issue: other.key,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
 		Session: session, SessionFile: t.TempDir() + "/" + session + ".jsonl"}); err != nil {
-		t.Fatalf("record %s's implementer as the daemon suspended it: %v", other.key, err)
+		t.Fatalf("record %s's implementer queued with its session kept: %v", other.key, err)
 	}
 	st.Close()
 	writePrompt(t, b.cfg, other.implementer)

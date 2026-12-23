@@ -81,13 +81,13 @@ func appliedFactKinds(t *testing.T) []string {
 		"../workflow/engine.go": `
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
-			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
+			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
-			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
+			OwnersAcceptanceRepair PendingBasisRead PlanGiven ProjectResumed PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
@@ -468,9 +468,10 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
 		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
-		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
+		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.OwnersAcceptanceRepair{},
+		intake.ProjectResumed{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
-		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
+		intake.ListenerWake{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.TaskConfirmed{},

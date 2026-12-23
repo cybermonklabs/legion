@@ -32,18 +32,6 @@ const (
 	TriggerBackward     TriggerKind = "backward"
 )
 
-// EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
-// issue's close alone (Engine.leave): a phase worker stays live from its role's first assignment
-// until its issue closes, so no row that only moves the issue between phases suspends anyone.
-type EffectKind string
-
-const (
-	EffectSuspend EffectKind = "suspend"
-	EffectStart   EffectKind = "start"
-	EffectNotice  EffectKind = "notice"
-	EffectLinger  EffectKind = "linger"
-)
-
 // Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
 // counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. The
@@ -73,7 +61,6 @@ type Row struct {
 	To        phase.Phase
 	FromPlace record.TaskPlace
 	ToPlace   record.TaskPlace
-	Effects   []EffectKind
 }
 
 func allow(Snapshot) bool { return true }
@@ -126,8 +113,7 @@ var stepRows = []struct {
 // into verifying starts nobody either: no role works the wait. No row carries a status of its
 // own: every status a row writes is its target phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
-	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0),
-		Effects: effectsInto(line[0])}}
+	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0)}}
 	for _, step := range stepRows {
 		for at, from := range line {
 			if from != step.from {
@@ -136,7 +122,7 @@ func TableOf(line []phase.Phase) []Row {
 			if step.to == "" && at+1 == len(line) {
 				here := placeAt(line, at)
 				rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: phase.Done, FromPlace: here,
-					ToPlace: here, Effects: []EffectKind{EffectNotice}})
+					ToPlace: here})
 				continue
 			}
 			next := at + 1
@@ -147,16 +133,16 @@ func TableOf(line []phase.Phase) []Row {
 			}
 			to := line[next]
 			rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: to, FromPlace: placeAt(line, at),
-				ToPlace: placeAt(line, next), Effects: effectsInto(to)})
+				ToPlace: placeAt(line, next)})
 		}
 	}
 	if slices.Contains(line, phase.Merging) {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
 		rows = append(rows,
 			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Verifying,
-				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectNotice}},
+				FromPlace: merge, ToPlace: merge},
 			Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
-				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+				FromPlace: merge, ToPlace: merge})
 	}
 	return append(rows, backwardRows(line)...)
 }
@@ -193,7 +179,7 @@ func StoredTableOf(line []phase.Phase) []Row {
 					continue
 				}
 				rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: line[back], FromPlace: fromPlace,
-					ToPlace: to, Effects: effectsInto(line[back])})
+					ToPlace: to})
 			}
 		}
 	}
@@ -210,19 +196,12 @@ func placeAt(line []phase.Phase, at int) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}
 }
 
-func effectsInto(to phase.Phase) []EffectKind {
-	if to == phase.Accepting {
-		return []EffectKind{EffectNotice}
-	}
-	return []EffectKind{EffectStart, EffectNotice}
-}
-
 func backwardRows(line []phase.Phase) []Row {
 	rows := make([]Row, 0, len(line)*(len(line)-1)/2)
 	for at, from := range line {
 		for back, to := range line[:at] {
 			rows = append(rows, Row{From: from, Trigger: TriggerBackward, Guard: allow, To: to, FromPlace: placeAt(line, at),
-				ToPlace: placeAt(line, back), Effects: []EffectKind{EffectStart, EffectNotice}})
+				ToPlace: placeAt(line, back)})
 		}
 	}
 	return rows

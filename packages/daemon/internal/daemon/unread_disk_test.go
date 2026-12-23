@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,16 +29,16 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	rig := newLeftPodRig(t, parked)
 	publisher := &outboxPublisher{}
 	rig.runner.notices = publisher
-	if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', suspended_by = '', locator = null
+	if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', locator = null
 		where token = $1`, string(rig.token)); err != nil {
 		t.Fatalf("fail the planner: %v", err)
 	}
 	implementer := supervise.Claim{Token: mustClaimToken(t, rig.issue.Key, claim.RoleImplementer), Project: "legion",
 		Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		ServingGeneration: 1, State: supervise.StateQueued,
 		Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
-	if err := rig.st.PutClaim(ctx, implementer); err != nil {
-		t.Fatalf("seed the child's released implementer: %v", err)
+	if _, err := rig.st.PutClaim(ctx, implementer); err != nil {
+		t.Fatalf("seed the child's suspended implementer: %v", err)
 	}
 	quietPod(t, rig)
 	if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: mustClaimToken(t, rig.issue.Tree, claim.RoleArchitect),
@@ -107,7 +106,7 @@ func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass
 	if len(notices) != 1 {
 		t.Fatalf("%s notices to the architect of %s = %d, want one for the kept pod", record.WorkspaceKeptNotice, rig.issue.Tree, len(notices))
 	}
-	for _, want := range append([]string{"planner=failed", "implementer=suspended"}, found...) {
+	for _, want := range append([]string{"planner=failed", "implementer=queued"}, found...) {
 		if !strings.Contains(notices[0].Reason, want) {
 			t.Fatalf("the notice says %q, want it to name %q", notices[0].Reason, want)
 		}
@@ -315,16 +314,11 @@ func declinedPod(t *testing.T, rig *idleRig) (string, bool) {
 type commitWatch struct {
 	outboxTrees
 	commits atomic.Int32
-	before  func()
-	once    sync.Once
 }
 
 func (s *commitWatch) CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased,
-	fence store.PauseStopFence, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error) {
-	if s.before != nil {
-		s.once.Do(s.before)
-	}
-	decision, err := s.outboxTrees.CommitIssueRelease(ctx, project, release, fence, outOfWorkflow)
+	outOfWorkflow func(status string) bool) (store.ReleaseDecision, error) {
+	decision, err := s.outboxTrees.CommitIssueRelease(ctx, project, release, outOfWorkflow)
 	if err == nil && decision.Committed {
 		s.commits.Add(1)
 	}
@@ -458,44 +452,6 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 			t.Fatal("the release's mark still stands, want the release cancelled")
 		}
 	})
-}
-
-// The teardown's line for a pod the release's launcher read and that is gone names the scope of the
-// release's check as the teardown reads it once for each of its lines (teardownScope), as its line
-// for a pause's stop does, and not the row's own field. The pass marks the release of the pod no
-// claim owns over pod-a, whose launcher reads it clean, and pod-b then takes its place
-// (afterPodRead). The teardown row is written back as a release before the row kept its scope wrote
-// it: it binds pod-a and names no scope. The teardown takes nothing, and its one line names pod-a
-// and the scope readScopeUnrecorded, where the row's own scope is empty.
-func TestAGonePodsCancelNamesTheTeardownsScopeForARowThatNamesNone(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig, _ := noRoleRig(t, false)
-	var logs syncBuffer
-	rig.runner.log = jsonLogger(&logs)
-	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
-	rig.rt.mu.Lock()
-	rig.rt.afterPodRead = func() { rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b") }
-	rig.rt.mu.Unlock()
-	rig.w.releaseUnownedPods(ctx)
-	stripped, err := rig.pool.Exec(ctx, `update outbox set payload = payload - 'readScope'
-		where issue = $1 and kind = 'issue_release' and payload ? 'readScope'`, rig.issue.Key)
-	if err != nil || stripped.RowsAffected() != 1 {
-		t.Fatalf("write the teardown row back with no scope = %v rows, %v; want the one row the pass queued", stripped.RowsAffected(), err)
-	}
-	if pod, _, queued := rig.teardownRow(t); !queued || pod != "pod-a" {
-		t.Fatalf("the teardown row takes pod %q (queued %t), want a queued teardown of pod-a, the pod the pass read", pod, queued)
-	}
-	rig.drain(t)
-	if _, suspended := rig.rt.reads(); suspended != 0 {
-		t.Fatalf("the teardown took %d pods, want none: the clean read was of pod-a, and the runtime holds pod-b", suspended)
-	}
-	lines := loggedMessages(t, logs.String(), idleRigReadPodGone)
-	if len(lines) != 1 || lines[0]["readPod"] != "pod-a" || lines[0]["workspaceReadScope"] != readScopeUnrecorded {
-		t.Fatalf("the teardown logged %v, want one line %q naming pod-a and the scope %s: the row binds pod-a and names no scope",
-			lines, idleRigReadPodGone, readScopeUnrecorded)
-	}
 }
 
 // A pod kept for the work its launcher found is read again once a claim of the issue was started

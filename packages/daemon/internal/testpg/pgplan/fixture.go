@@ -14,12 +14,10 @@ import _ "embed"
 //go:embed testdata/history-claims.sql
 var historyClaims string
 
-// HistoryFixture writes historyClaims alone: the fixture's retired claims of other issues and
+// HistoryFixture writes historyClaims alone: the fixture's claims of other issues and
 // trees and its claims of project other, for a test that seeds the live claims and the issues of
 // its own beside them, on keys below LEGION-1000 (internal/daemon's claims-read tests).
-// A test key whose tokens sort after LEGION-1099's keeps its retired claims out of PoisonClaims'
-// 500 (LEGION-208, not LEGION-1 or LEGION-101).
-var HistoryFixture = historyClaims + "analyze claims"
+var HistoryFixture = historyClaims + "analyze claims;\nanalyze issues"
 
 // liveFixture is what ClaimsFixture writes after historyClaims: its live claims and its issues
 // rows.
@@ -36,7 +34,6 @@ var ClaimsFixture = historyClaims + liveFixture
 
 // The counts of ClaimsFixture.
 const (
-	// FixtureRetired is its retired claims, all of project legion.
 	FixtureRetired = 10000
 	// FixtureLive is its live claims of project legion.
 	FixtureLive = 204
@@ -46,7 +43,7 @@ const (
 	FixtureLegion = FixtureRetired + FixtureLive
 )
 
-// PoisonClaims makes ClaimsFixture "poisoned": 500 of the retired claims of other issues carry a
+// PoisonClaims makes ClaimsFixture "poisoned": 500 of the claims of other issues carry a
 // locator that names the tmux runtime and holds no tmux member, which the store's scanClaim
 // refuses, so a statement that returns one of them to Go fails, naming its token.
 //
@@ -54,8 +51,8 @@ const (
 var PoisonClaims string
 
 // ProjectFixture writes "the project fixture": 2,500 claims of project legion on 500 issues
-// (LEGION-1 to LEGION-500, five roles each), the 200 of LEGION-1 to LEGION-40 live and the rest
-// retired, among 30,000 claims of 30 other projects, 1,000 each (alpha1 to alpha15, other, zeta16
+// (LEGION-1 to LEGION-500, five roles each), the 200 of LEGION-1 to LEGION-40 live,
+// among 30,000 claims of 30 other projects, 1,000 each (alpha1 to alpha15, other, zeta16
 // to zeta29), whose tokens sort before and after legion's, so a read of the whole table costs the
 // planner more than claims_project, in the plan with the project's value and in the generic plan,
 // which knows only that a project holds one claim in 31. At four to one over four other projects

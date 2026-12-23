@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -283,22 +282,6 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
 			t.Fatalf("the ready of the reviewer queued the starts %+v, want none: b's step is held", starts)
-		}
-	})
-
-	t.Run("a CI settlement wakes the running task's agent alone", func(t *testing.T) {
-		rig := newWakeRigOn(t, func(pool *pgxpool.Pool) { heldReview(t, pool, "LEGION-208", wakeIssueGeneration) })
-		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
-		var woke []claim.Token
-		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
-			return err
-		}); err != nil {
-			t.Fatalf("wake on the settlement: %v", err)
-		}
-		if want := []claim.Token{wakeToken(t, claim.RoleImplementer)}; !slices.Equal(woke, want) {
-			t.Fatalf("the settlement woke %v, want %v: a's implementer, and not b's reviewer, whose step is held", woke, want)
 		}
 	})
 }

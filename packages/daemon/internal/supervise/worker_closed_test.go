@@ -17,7 +17,7 @@ func TestClosedSendCanBeConfirmedOrRefused(t *testing.T) {
 			h := newBareHarness(t)
 			events := workerFacts(h)
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)

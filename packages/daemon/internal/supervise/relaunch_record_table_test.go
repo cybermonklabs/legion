@@ -183,7 +183,7 @@ func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 // retired (RequestAskedRetry's row, askedRetry).
 func stopsForTheOperator(c *letGoCell) {
 	c.h.t.Helper()
-	c.h.must(RequestStop{Claim: c.h.token, By: SuspendedByOperator})
+	c.h.must(RequestStop{Claim: c.h.token, By: AskedByOperator})
 }
 
 // backstopsTheStall is the daemon's stall backstop once the claim's last step is past its role's
@@ -197,71 +197,15 @@ func backstopsTheStall(c *letGoCell) {
 	h.must(h.backstop(last))
 }
 
-// operatorSuspension is the operator's suspension every suspension row asks for.
-func operatorSuspension(h *harness) RequestSuspend {
-	return RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+func daemonsEnd(h *harness) RequestEnd {
+	return RequestEnd{Claim: h.token, Reason: "the tree lingers"}
 }
 
-// suspendsAtOnce is the operator's suspension of a claim nothing runs on, decided where it
-// arrives (suspend, suspendNow).
-func suspendsAtOnce(c *letGoCell) {
+func ends(c *letGoCell) {
 	c.h.t.Helper()
-	c.h.must(operatorSuspension(c.h))
-}
-
-// holdsTheSuspension is the operator's suspension of a claim working for a turn or a compaction,
-// held for its end and bounded by the stop timeout (holdSuspension).
-func holdsTheSuspension(h *harness) {
-	h.t.Helper()
-	if err := h.handle(operatorSuspension(h)); !errors.Is(err, ErrSuspendHeld) {
-		h.t.Fatalf("the suspension answered %v, want it held for what the claim is working for", err)
+	if err := c.h.handle(daemonsEnd(c.h)); err != nil && !errors.Is(err, ErrInTurn) {
+		c.h.t.Fatalf("the daemon's end answered %v, want nil or ErrInTurn", err)
 	}
-}
-
-// suspendsAtTheTurnsEnd lands the held suspension at the end of the turn it was held for
-// (turnEnded, suspendHeldAtEnd).
-func suspendsAtTheTurnsEnd(c *letGoCell) {
-	c.h.t.Helper()
-	holdsTheSuspension(c.h)
-	c.h.must(StreamTurnEnd{Claim: c.h.token})
-}
-
-// suspendsAtTheCompactionsEnd lands the held suspension at the end of the compaction it was held
-// for (compactEnded, suspendHeldAtEnd).
-func suspendsAtTheCompactionsEnd(c *letGoCell) {
-	c.h.t.Helper()
-	holdsTheSuspension(c.h)
-	c.endCompaction(ErrCompactSuspended)
-}
-
-// suspendsAtTheHoldsDeadline lands the held suspension at its deadline, while what it was held
-// for still runs (TimerSuspend, suspendAtTimeout).
-func suspendsAtTheHoldsDeadline(c *letGoCell) {
-	c.h.t.Helper()
-	holdsTheSuspension(c.h)
-	c.h.advance(testStop)
-}
-
-// suspendsAtTheTurnsEndAfterTheCompactions ends the compaction first, which leaves the claim
-// working for the turn under it with the suspension still held (compactEnded's inTurn branch);
-// that turn's end then lands it (turnEnded, suspendHeldAtEnd).
-func suspendsAtTheTurnsEndAfterTheCompactions(c *letGoCell) {
-	c.h.t.Helper()
-	holdsTheSuspension(c.h)
-	c.endCompaction(ErrCompactSuspended)
-	c.h.wantState(StateWorking)
-	c.h.must(StreamTurnEnd{Claim: c.h.token})
-}
-
-// suspendsAtTheCompactionsEndAfterTheTurns ends the turn first, which leaves the claim working for
-// the compaction with the suspension still held (turnEnded's compaction branch); the compaction's
-// end then lands it (compactEnded, suspendHeldAtEnd).
-func suspendsAtTheCompactionsEndAfterTheTurns(c *letGoCell) {
-	c.h.t.Helper()
-	holdsTheSuspension(c.h)
-	c.h.must(StreamTurnEnd{Claim: c.h.token})
-	c.h.wantState(StateWorking)
-	c.endCompaction(ErrCompactSuspended)
 }
 
 // relaunchedToReady brings the process a relaunch started up to ready (relaunched).
@@ -270,11 +214,9 @@ func relaunchedToReady(h *harness) {
 	h.relaunched()
 }
 
-// resumedByTheOperator is the operator's resume of the suspended claim, brought up to ready
-// (resume, revive).
-func resumedByTheOperator(h *harness) {
+func startedByTheOperator(h *harness) {
 	h.t.Helper()
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.relaunched()
 }
 
@@ -282,7 +224,7 @@ func resumedByTheOperator(h *harness) {
 // (askedRetry, retry, revive).
 func retriedByTheOperator(h *harness) {
 	h.t.Helper()
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	h.relaunched()
 }
 
@@ -331,7 +273,7 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	c := row.state.setup(t, row.state.kinds...)
 	h := c.h
 	letGo, process, from := h.generation(), h.locator(), len(h.prompts())
-	suspends := len(h.calls("Suspend"))
+	suspends := len(h.calls("Stop"))
 
 	row.kind.drive(c)
 	at := h.clock.Now()
@@ -341,8 +283,8 @@ func (row relaunchRecordRow) run(t *testing.T) {
 		if got := h.claim().Locator; got == nil || *got != process {
 			t.Errorf("the claim records the process %+v, want the one it ran, %+v, kept", got, process)
 		}
-		if got := len(h.calls("Suspend")); got != suspends {
-			t.Errorf("Suspend calls = %d, want %d: nothing stopped the process", got, suspends)
+		if got := len(h.calls("Stop")); got != suspends {
+			t.Errorf("Stop calls = %d, want %d: nothing stopped the process", got, suspends)
 		}
 		h.wantOnlyTheOlderRecord()
 		c.endCompaction(nil)
@@ -486,8 +428,8 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 //     backstop outside StateWorking (fillTable's onStallBackstop rows).
 //
 // Two let-gos record nothing, both over the idle claim whose task's result is still to come and
-// whose report says nothing runs: the operator's stop and the operator's suspension, each of which
-// takes nothing back (stop, suspendNow) and so cuts off no turn, no task's turn and no reported
+// whose report says nothing runs: the operator's stop and the daemon's end, each of which
+// takes nothing back (stop, endSession) and so cuts off no turn, no task's turn and no reported
 // work (recordEnd's early return), while settle retires the task. In every other state the stop
 // records under its own cause (endStopped) and settle retires any task a turn confirmed, and the
 // retry that follows lets nothing go (revive's noEnd), so the retried process, holding no task,
@@ -512,33 +454,13 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		stalePlugin       = letGoKind{name: "a stale-plugin relaunch", drive: relaunchesOntoTheCurrentPlugin, next: relaunchedToReady}
 		operatorsRetry    = letGoKind{name: "an operator's retry", drive: stopsForTheOperator, next: retriedByTheOperator}
 		stallBackstop     = letGoKind{name: "a stall backstop", drive: backstopsTheStall, next: relaunchedToReady}
-		suspensionAtOnce  = letGoKind{name: "a suspension landing at once", drive: suspendsAtOnce, next: resumedByTheOperator}
-	)
-	// The held suspension's landings: at the end of what it was held for, or at its deadline.
-	var (
-		suspensionAtTurnEnd = letGoKind{
-			name: "a suspension landing at the turn's end", drive: suspendsAtTheTurnsEnd, next: resumedByTheOperator,
-		}
-		suspensionAtCompactionEnd = letGoKind{
-			name: "a suspension landing at the compaction's end", drive: suspendsAtTheCompactionsEnd, next: resumedByTheOperator,
-		}
-		suspensionAtDeadline = letGoKind{
-			name: "a suspension landing at the hold's deadline", drive: suspendsAtTheHoldsDeadline, next: resumedByTheOperator,
-		}
-		suspensionAtTurnEndAfterCompaction = letGoKind{
-			name:  "a suspension landing at the turn's end, after the compaction's",
-			drive: suspendsAtTheTurnsEndAfterTheCompactions, next: resumedByTheOperator,
-		}
-		suspensionAtCompactionEndAfterTurn = letGoKind{
-			name:  "a suspension landing at the compaction's end, after the turn's",
-			drive: suspendsAtTheCompactionsEndAfterTheTurns, next: resumedByTheOperator,
-		}
+		theDaemonsEnd     = letGoKind{name: "the daemon's end", drive: ends, next: startedByTheOperator}
 	)
 	var (
 		died         = endDied(runtime.Observation{Kind: runtime.Gone})
 		stalledTurn  = endStalled(backstopBound, true)
 		stalledClaim = endStalled(backstopBound, false)
-		suspended    = endSuspended(SuspendedByOperator)
+		ended        = endEnded
 	)
 	for _, row := range []relaunchRecordRow{
 		{kind: retirement, state: noTurn, record: recorded{cause: endRetired}, sent: sentTask, says: saysNoTurn},
@@ -583,16 +505,12 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		{kind: stallBackstop, state: compaction, record: recorded{cause: stalledClaim}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: stallBackstop, state: turnUnderCompaction, record: recorded{cause: stalledTurn, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
-		{kind: suspensionAtOnce, state: noTurn, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtTurnEnd, state: inATurn, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtDeadline, state: inATurn, record: recorded{cause: suspended, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: suspensionAtOnce, state: resultToCome, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtOnce, state: resultToComeQuiet, sent: sentNothing},
-		{kind: suspensionAtCompactionEnd, state: compaction, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtDeadline, state: compaction, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtTurnEndAfterCompaction, state: turnUnderCompaction, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtCompactionEndAfterTurn, state: turnUnderCompaction, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtDeadline, state: turnUnderCompaction, record: recorded{cause: suspended, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
+		{kind: theDaemonsEnd, state: noTurn, record: recorded{cause: ended}, sent: sentRecordAlone, says: saysNoTurn},
+		{kind: theDaemonsEnd, state: inATurn, keeps: StateWorking},
+		{kind: theDaemonsEnd, state: resultToCome, record: recorded{cause: ended}, sent: sentRecordAlone, says: saysNoTurn},
+		{kind: theDaemonsEnd, state: resultToComeQuiet, sent: sentNothing},
+		{kind: theDaemonsEnd, state: compaction, keeps: StateWorking},
+		{kind: theDaemonsEnd, state: turnUnderCompaction, keeps: StateWorking},
 	} {
 		t.Run(row.kind.name+" / "+row.state.name, row.run)
 	}

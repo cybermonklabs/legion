@@ -211,14 +211,11 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 	})
 }
 
-// A start cut short by its own context — a suspension that stops it, or the daemon's own stop —
+// A start cut short by its own context — the daemon's own stop —
 // was refused by nothing, so it leaves the claim no leak-check cause even where the runtime's
 // answer was a LeakCheckRefusal: the sandbox runtime answers a read or a push of the check that
 // its start context ended with one (launchers.serveLeakCheck, leakguard.Source.Get), and its
-// sentence ends in that context's cancellation, not in anything wrong with the pod's check. A
-// claim suspended in the middle of that push that carried the sentence would tell an operator
-// reading `legion claims list` or the state that the pod's check could not be installed, when
-// all that happened is that the start was stopped.
+// sentence ends in that context's cancellation, not in anything wrong with the pod's check.
 func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -240,7 +237,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	testwait.Receive(t, "the start at the runtime", started)
 	suspended := make(chan error, 1)
 	go func() {
-		suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator})
+		suspended <- h.handle(RequestEnd{Claim: h.token, Reason: "the daemon suspended it"})
 	}()
 	if err := testwait.Receive(t, "the start's cut", cut); err == nil {
 		t.Fatal("the start ran to completion, want it cut short by the suspension")
@@ -251,7 +248,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	}
 	h.rt.OnResume = nil
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if got := h.claim().LeakCheckCause; got != "" {
 		t.Errorf("the suspended claim carries the leak-check cause %q, want none: its start was stopped, not refused", got)
 	}

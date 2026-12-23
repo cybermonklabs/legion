@@ -81,6 +81,8 @@ var (
 	GateClosed = json.RawMessage(`"closed"`)
 )
 
+const FieldInTurn Field = "inTurn"
+
 // FieldChange is one field a write moved. Role names the claim's role on a claim change, and is
 // empty on other changes. Step names the design gate's step (record.DesignStep) only on a
 // designGate change. Old and New use the state route's encoding, including a number for

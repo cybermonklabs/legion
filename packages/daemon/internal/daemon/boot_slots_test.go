@@ -97,8 +97,8 @@ func deliverableStarts(t *testing.T, pool *store.Pool, issue string) int {
 // the first boot's start still queued (workflow.StartFor) and queues none.
 //
 // The fixture is the state a restart is hardest in: a root whose architect is writing its spec
-// holds the one slot, and a child of its tree is mid-phase with its worker's claim suspended by
-// rule, which is exactly what the boot resumes. The resume's task therefore waits, and what the
+// holds the one slot, and a child of its tree is mid-phase with its worker's claim queued, which
+// is exactly what the boot resumes. The resume's task therefore waits, and what the
 // test watches is a durable row rather than a decision the daemon could make again for free.
 func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing.T) {
 	t.Parallel()
@@ -134,7 +134,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 		t.Fatal(err)
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: child,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
 		Session: "ses_implementer", SessionFile: "/dev/null"}); err != nil {
 		t.Fatalf("record the suspended implementer: %v", err)
 	}
@@ -194,6 +194,28 @@ const sharedReturnReportsFenceMigration = 20261222161205
 
 const workerEventsFenceMigration = 20261223023410
 
+const idleReleaseRemovedMigration = 20261222232922
+
+func withheldWithTheFence(version int) bool {
+	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
+		version == blockerMergeReadsMigration || version == workerEventsFenceMigration ||
+		version >= idleReleaseRemovedMigration
+}
+
+func namesWithheldWithTheFence(t *testing.T) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var names []string
+	for _, migration := range all {
+		if withheldWithTheFence(migration.Version) {
+			names = append(names, migration.Name)
+		}
+	}
+	return names
+}
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -206,12 +228,9 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration,
-			workerEventsFenceMigration)
-	}
+	withholds := len(versions) > 0
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return slices.Contains(versions, migration.Version)
+		return slices.Contains(versions, migration.Version) || (withholds && withheldWithTheFence(migration.Version))
 	}))
 	return st, dsn
 }

@@ -7,14 +7,14 @@
 // alone. The two are the runtime's two kinds of pod (podKind): one supervision path runs both, and
 // each kind builds the facets of its pod the other does not.
 //
-// Process Suspend leaves the shared Sandbox running, and so does Release of a claim on an issue.
+// Process Stop leaves the shared Sandbox running, and so does Release of a claim on an issue.
 // The durable issue close first stops every stored role, then sets its Sandbox Suspended, waits
 // for the pod to disappear, and deletes the Sandbox with the role Secrets it owns (SuspendIssue):
 // the issue's disk was its pod's own generic ephemeral volume and went with the pod, and no
 // session was ever on it, so the close leaves the issue nothing and its next launch makes
 // Sandbox, pod and disk afresh. Re-admission finds no Sandbox and creates one, while an
 // individual role's recovery in a healthy pod does not replace that pod. The controller's Sandbox
-// is the controller's claim's, and goes with its Release or, once the claim is retired, with the
+// is the controller's claim's, and goes with its Release or with the
 // orphan sweep.
 //
 // The Sandbox structs are Legion's own (types.go): importing sigs.k8s.io/agent-sandbox would move
@@ -221,15 +221,6 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
-	// pauseStopCovers is Options.PauseStopCovers: the daemon's reading of whether a stop of a
-	// project's pause covers a pod of the issue that a launch would end for a reason of its own,
-	// live or not (relaunch, ensureSandbox, pauseStopRead), nil for a runtime that reads no pod as
-	// covered.
-	pauseStopCovers runtime.PauseStopCovers
-	// pauseStopKept is Options.PauseStopKept: the daemon's record of a launch's keep of a pod a
-	// stop of a project's pause covers over a read of every head that found work or could not be
-	// made (pauseStopRead), nil for a runtime that records nothing.
-	pauseStopKept runtime.PauseStopKept
 	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's pod's
 	// gateway-class mark is due (relaunch, setLaunchRunning), nil for a runtime that tells nobody.
 	launchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
@@ -642,8 +633,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
-		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
@@ -1186,24 +1177,7 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 // (keptVolume), which the issue's Sandbox owns and which outlives the pod.
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
-// Suspend ends only the recorded role process. It never changes the issue Sandbox operating mode:
-// every other resident role shares that pod and stays reachable until its own explicit stop or
-// issue-level lifecycle effect. A recorded process its pod or launcher shows already ended — the
-// pod replaced or gone, or the launcher running no child or another generation — is stopped
-// already, and nothing is sent. So is one whose launcher is not connected from a pod still in, or
-// failed in, an init container (beforeLaunchers): no launcher of that pod connected since its init
-// containers last ran, and none can until they end, so there is no answer to wait for. Waiting for
-// one held the stop for the boot timeout and the termination grace and then failed it, while the
-// claim it stops stayed held behind it. The stop of one whose launcher is not connected and dials a
-// stream this daemon has moved from (movedStream) is refused at once, with an error that names the
-// moved stream, and the claim stays in the watch: that launcher never reaches this daemon, so no
-// stop can reach the process, and a launcher whose connection is gone keeps its child, so the
-// process may still run and is never answered stopped. Waiting would only refuse it later, after
-// the boot timeout and the termination grace. A relaunch that meets that refusal goes on to its
-// Resume, which replaces the pod (movedInPod, relaunch). Only a stop a launcher can answer is
-// waited on: a connected launcher's, and the reconnect of one of a pod past its init containers
-// that dials this daemon's stream.
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -1322,7 +1296,7 @@ func (r *Runtime) releaseHolds(act string) error {
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
 // sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
-// (CleanupTree, once every claim of the tree retired), the issue's close and release (SuspendIssue;
+// (CleanupTree), the issue's close and release (SuspendIssue;
 // ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
 // replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
 // keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
@@ -1339,7 +1313,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		return err
 	}
 	if k.Locator != nil {
-		if err := r.Suspend(ctx, *k.Locator); err != nil {
+		if err := r.Stop(ctx, *k.Locator); err != nil {
 			return err
 		}
 	}
@@ -1349,7 +1323,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 
 // ReleaseProjectController is Release of the controller's claim token for a project release,
 // which records the controller's Sandbox deleted once this answers nil: the controller's process
-// is already stopped, its claim stored suspended, so there is no locator to suspend, and the delete
+// is already stopped, so there is no locator to suspend, and the delete
 // refuses a Sandbox written since it was decided (deleteFencedOrRefuse) where Release keeps it for
 // the orphan sweep, which the release holds until the daemon's next boot. Under the pod's launch
 // turn it reads the Sandbox from the API server rather than the informer's store, as
@@ -1517,7 +1491,7 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
-		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
 		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
 			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
 		}
@@ -1677,11 +1651,11 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
-// retired or gone. known is every claim the daemon has not retired, a suspended one included
-// (knownClaims), so a retired controller's Sandbox goes and a suspended one's, which owns the
-// volume its working root is on, stays; known was read before this listing, so a controller
+// over or gone. known is every live claim of the daemon, a queued one included (knownClaims), so
+// a controller's Sandbox whose claim is gone from the store goes and a queued one's, which owns
+// the volume its working root is on, stays; known was read before this listing, so a controller
 // launched in between is missing from it, and a Sandbox known does not name is kept while the
-// store holds its claim unretired, read again under the pod's launch turn (controllerOwned). Every
+// store holds its claim live, read again under the pod's launch turn (controllerOwned). Every
 // delete runs under the pod's launch turn, so a launch that begins meanwhile waits for the delete
 // and then creates the Sandbox afresh, and is fenced to the Sandbox as the decision read it, its
 // uid and resourceVersion (deleteFenced): an issue Sandbox's tree is read again under the turn,
@@ -1705,8 +1679,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — an issue pod for the image at its idle release or by a round another drift or the
-// floor opens (an image alone opens none), and for the account by its update round; the
+// replaced — an issue pod for the image when the pod is next made or by a round another drift or
+// the floor opens (an image alone opens none), and for the account by its update round; the
 // controller's pod, which no round covers, by its next launch that installs no plugin (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
@@ -1786,7 +1760,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	covered := err == nil && roundCovers(kind)
 	keeps := "its next launch that installs no plugin replaces the pod"
 	if covered {
-		keeps = "the pod keeps it until its idle release, unless the floor rises above the pod's contract"
+		keeps = "the pod keeps it until it is next made, unless the floor rises above the pod's contract"
 	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
 		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
@@ -1906,11 +1880,11 @@ func (r *Runtime) controllerOwned(ctx context.Context, name string) (bool, error
 	if name != SandboxName(token) {
 		return false, nil
 	}
-	unretired, err := r.store.ClaimUnretired(ctx, token)
+	live, err := r.store.ClaimLive(ctx, token)
 	if err != nil {
 		return false, fmt.Errorf("reconcile orphans: %w", err)
 	}
-	return unretired, nil
+	return live, nil
 }
 
 // deleteFenced deletes s once, fenced to the object the caller read, and

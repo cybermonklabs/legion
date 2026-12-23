@@ -145,7 +145,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 // A refresh pass reads each claim it would post as the claim's machine holds it now, not as the
 // sweep's snapshot read it, so it spends no credit on a claim that has left the lane since. The
 // sweep reads its snapshot before its orphan reconciliation, which under Kubernetes lists every
-// Sandbox, and a claim can be suspended or start a turn in between. A credit posted to such a
+// Sandbox, and a claim can start a turn in between. A credit posted to such a
 // claim comes back only as its machine decides the post, and until then the gate counts it out,
 // so the pass refuses every claim after it and the lane admits nothing on that credit until a
 // later sweep. A machine that is busy with another decision holds the post, and the credit, for
@@ -166,8 +166,8 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 		now    func(supervise.Claim) supervise.Claim
 		posted bool
 	}{
-		{name: "suspended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
-			c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByOperator, nil
+		{name: "its session ended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
+			c.State, c.Locator = supervise.StateQueued, nil
 			return c
 		}},
 		{name: "in a turn since the snapshot", now: func(c supervise.Claim) supervise.Claim {

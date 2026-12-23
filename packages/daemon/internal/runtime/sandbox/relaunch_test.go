@@ -367,9 +367,9 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
 	spec.Tree = issue
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: issue,
-		Role: claim.RoleReviewer, State: supervise.StateRetired, Generation: 1}
+		Role: claim.RoleReviewer, State: supervise.StateQueued, Generation: 1}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, probe)
-	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.SuspendedByOperator})
+	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.AskedByOperator})
 	wantWaiting := func() {
 		t.Helper()
 		after := machine.Claim()
@@ -403,7 +403,7 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	}
 }
 
-func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
+func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
 	const reviewer = claim.Token("legion-legion-legion-209-reviewer")
@@ -419,14 +419,18 @@ func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	g.launcher(reviewer)
 	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: testTree,
-		Role: claim.RoleReviewer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Generation: 1}
+		Role: claim.RoleReviewer, State: supervise.StateQueued}
+	if c.Launched() || spec.Tree == issue {
+		t.Fatalf("premise: the claim is launched (%t) or its launch is of the issue's current tree %s (%s): the store would not leave it on a stale tree",
+			c.Launched(), issue, spec.Tree)
+	}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
 
-	err := machine.Handle(g.ctx, supervise.RequestRuleResume{Claim: reviewer, Reason: "a kept delivery woke the role"})
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
 	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
 		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
-		t.Errorf("stale resume = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
+		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
 			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
 	}
 
@@ -438,10 +442,10 @@ func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	}
 	s, pod := g.sandbox(name), g.pod(name)
 	if s == nil || pod == nil {
-		t.Fatalf("after stale resume: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
+		t.Fatalf("after stale start: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
 	}
 	if s.Labels[labelTree] != labelValue(issue) || s.mode() != modeRunning || pod.UID != currentPod {
-		t.Fatalf("after stale resume: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
+		t.Fatalf("after stale start: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
 			s.Labels[labelTree], s.mode(), pod.UID, issue, currentPod)
 	}
 }
@@ -1319,7 +1323,7 @@ func TestTheSecretsHoldTheLaunchsCredentialsWhenRunningIsPatched(t *testing.T) {
 	spec := workerSpec(t)
 	firstToken := spec.BootToken
 	first := g.spawn(spec)
-	if err := g.r.Suspend(g.ctx, first); err != nil {
+	if err := g.r.Stop(g.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	spec.Generation, spec.BootToken = 2, "boot-g2"
@@ -2490,17 +2494,17 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	held := s.claim.PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if held.Matches(c.Locator) {
 		c.PodReplacement = held
 	}
 	s.claim = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
@@ -2508,11 +2512,11 @@ func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervi
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) error {
+func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 
-func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) error {
+func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 

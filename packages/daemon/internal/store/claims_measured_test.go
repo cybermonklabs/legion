@@ -160,10 +160,15 @@ func flattenHistoricalSQL(text string) string {
 // of digests, so the rows
 // take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
 // blocks (a reference for the workload, not a measure of a row's width).
-const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+var measuredSeed = measuredFirstSeed("retired", liveAtBase)
+
+var measuredSeedAtHead = measuredFirstSeed("queued", liveAtHead)
+
+func measuredFirstSeed(closed, live string) string {
+	return measuredIssues + `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-	'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
+	'ses-l' || n, '', (array['working', 'idle', 'queued', 'launching', 'ready'])[n % 5 + 1],
 	md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 25199) as n,
@@ -171,12 +176,13 @@ from generate_series(0, 25199) as n,
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 10001) % 26 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-	'ses-r' || n, '', 'retired',
+	'ses-r' || n, '', '` + closed + `',
 	md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 115799) as n,
 	lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
-` + measuredSeedRest
+` + measuredDeliveries(live) + measuredSeedRest
+}
 
 // measuredSpreadSeed writes measuredSeed's rows, its claims in one statement ordered by each claim's
 // place within its own kind, (n + 0.5) / 25200 for the nth live claim and (n + 0.5) / 115800 for
@@ -184,20 +190,20 @@ from generate_series(0, 115799) as n,
 // pages keep the room the test leaves them (fillfactor 70), every page of claims holds a live
 // claim: the table PostgreSQL's cost model supposes when it plans a read of the live claims, on
 // which a read through claims_live saves least.
-const measuredSpreadSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+var measuredSpreadSeed = measuredIssues + `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation
 from (
 	select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-		'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
+		'ses-l' || n, '', (array['working', 'idle', 'queued', 'launching', 'ready'])[n % 5 + 1],
 		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 25200
 	from generate_series(0, 25199) as n,
 		lateral (select n / 5 + 1 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r
 	union all
 	select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 10001) % 26 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-		'ses-r' || n, '', 'retired',
+		'ses-r' || n, '', 'queued',
 		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 115800
 	from generate_series(0, 115799) as n,
@@ -205,16 +211,30 @@ from (
 ) as seeded (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, place)
 order by place;
-` + measuredSeedRest
+` + measuredDeliveries(liveAtHead) + measuredSeedRest
+
+const (
+	liveAtBase = "state <> 'retired'"
+	liveAtHead = "not over"
+)
+
+const measuredIssues = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+select 'ALPHA-' || i, 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA', 'issue ' || i, 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
+from generate_series(1, 5040) as i;
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+select 'ALPHA-' || i, 'ALPHA-' || ((i - 10001) % 26 * 200 + 1), 'ALPHA', 'issue ' || i, 'done', 1, 'done', lpad(i::text, 8, '0'), 0
+from generate_series(10001, 33160) as i;
+`
+
+func measuredDeliveries(live string) string {
+	return `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
+select token, 'delivery-' || token, 'a task', now() from claims where ` + live + ` and right(md5(token), 1) in ('0', '1', '2');
+`
+}
 
 // measuredSeedRest is what both seeds write beside their claims: a pending delivery for about every
 // fifth live claim, the issues rows of the live issues and 50 slots; then it analyzes the database.
-const measuredSeedRest = `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
-select token, 'delivery-' || token, 'a task', now() from claims where state <> 'retired' and right(md5(token), 1) in ('0', '1', '2');
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-select 'ALPHA-' || i, 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA', 'issue ' || i, 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
-from generate_series(1, 5040) as i;
-insert into slots (issue, index, admitted_at) select 'ALPHA-' || i, i, now() from generate_series(1, 50) as i;
+const measuredSeedRest = `insert into slots (issue, index, admitted_at) select 'ALPHA-' || i, i, now() from generate_series(1, 50) as i;
 analyze`
 
 // measuredRow is one pair as the run measured it.
@@ -244,10 +264,19 @@ func parameters(sql string) int {
 	return most
 }
 
+const claimWordsVersion = 20261222232922
+
 // claimsAtMeasurementBase applies the merge base's migrations in version order, including
 // claims_reads, and builds no online index. beforeClaimsReadIndexes instead serves the tests
 // of claims_reads itself, whose starting schema predates the measurement's merge base.
 func claimsAtMeasurementBase(t *testing.T) (string, *Store) {
+	t.Helper()
+	return claimsWithMigrations(t, func(migration migrations.Migration) bool {
+		return migration.Version != claimsWithoutDeduplicationVersion && migration.Version < claimWordsVersion
+	})
+}
+
+func claimsWithMigrations(t *testing.T, keep func(migrations.Migration) bool) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
 	dsn := emptyDatabase(t)
@@ -261,13 +290,28 @@ func claimsAtMeasurementBase(t *testing.T) (string, *Store) {
 		t.Fatal(err)
 	}
 	for _, migration := range all {
-		if migration.Version != claimsWithoutDeduplicationVersion {
+		if keep(migration) {
 			if _, err := st.apply(ctx, migration); err != nil {
-				t.Fatalf("apply base migration %s: %v", migration.Name, err)
+				t.Fatalf("apply migration %s: %v", migration.Name, err)
 			}
 		}
 	}
 	return dsn, st
+}
+
+func applyClaimWords(t *testing.T, st *Store) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range all {
+		if migration.Version >= claimWordsVersion {
+			if _, err := st.apply(context.Background(), migration); err != nil {
+				t.Fatalf("apply %s: %v", migration.Name, err)
+			}
+		}
+	}
 }
 
 func measurementMigration(t *testing.T) migrations.Migration {
@@ -292,8 +336,51 @@ func measurementMigration(t *testing.T) migrations.Migration {
 // table and its TOAST table, so neither visibility maps nor statistics move during measurement.
 func seededClaimsAtBase(t *testing.T, seed string) (string, *Store, [2]int) {
 	t.Helper()
-	ctx := context.Background()
 	dsn, st := claimsAtMeasurementBase(t)
+	return dsn, st, seedMeasuredClaims(t, st, seed, liveAtBase)
+}
+
+func seededClaimsAtHead(t *testing.T, seed string) (string, *Store, [2]int) {
+	t.Helper()
+	ctx := context.Background()
+	dsn, st := claimsWithMigrations(t, func(migrations.Migration) bool { return true })
+	off := deduplicateOff(t, st)
+	setDeduplication := func(value string) {
+		for _, index := range off {
+			if _, err := st.pool.Exec(ctx, fmt.Sprintf("alter index %s set (deduplicate_items = %s)", pgx.Identifier{index}.Sanitize(), value)); err != nil {
+				t.Fatalf("set deduplicate_items = %s on %s: %v", value, index, err)
+			}
+		}
+	}
+	setDeduplication("on")
+	counts := seedMeasuredClaims(t, st, seed, liveAtHead)
+	setDeduplication("off")
+	if err := st.BuildClaimIndexes(ctx); err != nil {
+		t.Fatalf("build the indexes of claims: %v", err)
+	}
+	return dsn, st, counts
+}
+
+func deduplicateOff(t *testing.T, st *Store) []string {
+	t.Helper()
+	rows, err := st.pool.Query(context.Background(), `select c.relname::text from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = 'claims'::regclass and 'deduplicate_items=off' = any(c.reloptions) order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(off) == 0 {
+		t.Fatal("no index of claims has deduplicate_items off, want those claims_without_deduplication altered")
+	}
+	return off
+}
+
+func seedMeasuredClaims(t *testing.T, st *Store, seed, live string) [2]int {
+	t.Helper()
+	ctx := context.Background()
 	if _, err := st.pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed ten times production's claims: %v", err)
 	}
@@ -304,13 +391,13 @@ func seededClaimsAtBase(t *testing.T, seed string) (string, *Store, [2]int) {
 		}
 	}
 	var counts [2]int
-	if err := st.pool.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&counts[0], &counts[1]); err != nil {
+	if err := st.pool.QueryRow(ctx, "select count(*), count(*) filter (where "+live+") from claims").Scan(&counts[0], &counts[1]); err != nil {
 		t.Fatal(err)
 	}
 	if counts[0] < 141000 || counts[1] < 25200 {
 		t.Fatalf("the seed holds %d claims, %d of them live; want at least 141,000 and 25,200", counts[0], counts[1])
 	}
-	return dsn, st, counts
+	return counts
 }
 
 // claimsPages is the heap pages of claims in st's database, read through st's own pool, which no
@@ -327,7 +414,7 @@ func claimsPages(t *testing.T, st *Store) int64 {
 // liveReads are the reads of the project's live claims this change measures on both seeds, each by
 // its inventory line: IdlePods, which it moved into storetext.LiveRead's planner setting, and
 // LiveClaimsTx and RecordClaimsTx, which plan with storetext.LiveReadPageCost at the merge base too.
-var liveReads = []string{"internal/store Store.IdlePods 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
+var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
 
 // recentClaimIssues is the inventory line of RecentClaimIssues, the one measured read that plans
 // with its caller's planner setting and reads claims through claims_issue_lifecycle.
@@ -341,16 +428,70 @@ const recentClaimIssues = "internal/record Postgres.RecentClaimIssues 1"
 // RecentClaimIssues reads through its index on the second seed too.
 var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1", recentClaimIssues}
 
-// shownReadPins is the most shared blocks a call recordedNames and RecentClaimIssues may read in
-// each plan form on the first seed. The owner accepted them as the measured numbers: at main
-// c88a0f6d each read 44 blocks more than at main b1706c03 (19,295 and 20,136), while the
-// ten-times heap of claims held 20,143 pages, as it does at the merge base. At main 7b240592 each
-// reads 13 blocks more (19,339 and 20,180 before), from #7128's column issues.gateway_class_seq,
-// which makes every issues row wider: build Job daemon-go-z9hvh, with that column's alter table
-// taken out of its migration, read 19,339 and 20,180 again.
-var shownReadPins = map[string]int64{
-	"internal/store recordedNames 1": 19352,
-	recentClaimIssues:                20193,
+var againstMainReads = []struct {
+	key      string
+	settings map[string]string
+}{
+	{"internal/store Store.ShownClaimsTx 1", liveReadSettings},
+	{"internal/store recordedNames 1", liveReadSettings},
+	{recentClaimIssues, liveReadSettings},
+	{"internal/store Store.LiveClaimsTx 1", liveReadSettings},
+	{"internal/record Postgres.ProjectClaims 1", nil},
+}
+
+const mainBar = 110
+
+var liveReadSettings = map[string]string{"random_page_cost": storetext.LiveReadPageCost}
+
+func mainArgs(key string, args []any) []any {
+	states := -1
+	switch {
+	case key == recentClaimIssues && len(args) == 5:
+		states = 4
+	case key == "internal/record Postgres.RoleHolders 1" && len(args) == 2:
+		states = 1
+	}
+	if states < 0 {
+		return args
+	}
+	held, _ := args[states].([]string)
+	return append(slices.Clone(args), make([]string, len(held)))
+}
+
+type mainRow struct {
+	key       string
+	now, main pgplan.Measurement
+}
+
+func againstMain(ctx context.Context, t *testing.T, key string, settings map[string]string, statement *pgplan.Statement, texts []string,
+	nowMeter *pgplan.Meter, nowStore *Store, mainMeter *pgplan.Meter, mainStore *Store) ([]mainRow, error) {
+	t.Helper()
+	if len(texts) != 1 || unreadHistoricalSQL.MatchString(texts[0]) {
+		return nil, fmt.Errorf("main's statement needs one readable text, got %q", texts)
+	}
+	atMain := &pgplan.Statement{SQL: texts[0], Args: mainArgs(key, statement.Args)}
+	if parameters(atMain.SQL) != len(atMain.Args) {
+		return nil, fmt.Errorf("main's statement takes %d parameters, given %d", parameters(atMain.SQL), len(atMain.Args))
+	}
+	twice := func(meter *pgplan.Meter, st *Store, statement *pgplan.Statement, form pgplan.Form) (pgplan.Measurement, error) {
+		if _, err := measureWithStore(ctx, meter, st.pool, statement, form, settings); err != nil {
+			return pgplan.Measurement{}, err
+		}
+		return measureWithStore(ctx, meter, st.pool, statement, form, settings)
+	}
+	var rows []mainRow
+	for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+		now, err := twice(nowMeter, nowStore, statement, form)
+		if err != nil {
+			return nil, fmt.Errorf("the head's %s plan: %w", form, err)
+		}
+		main, err := twice(mainMeter, mainStore, atMain, form)
+		if err != nil {
+			return nil, fmt.Errorf("main's %s plan: %w", form, err)
+		}
+		rows = append(rows, mainRow{key: key, now: now, main: main})
+	}
+	return rows, nil
 }
 
 // liveReadCalls is a call of each of liveReads and shownReads through st, by its inventory line, on
@@ -362,7 +503,6 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 		return func() error { return Transact(ctx, st.pool, body) }
 	}
 	return map[string]func() error{
-		"internal/store Store.IdlePods 1":     func() error { _, err := st.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "alpha"); return err },
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", time.Now().UTC(), []string{"ALPHA-7", "ALPHA-1"})
@@ -765,11 +905,10 @@ func spreadFailures(t *testing.T, read, alone relationExecution, seed spreadSeed
 func measureSpreadSeed(t *testing.T) spreadSeed {
 	t.Helper()
 	ctx := context.Background()
-	dsn, seeding, counts := seededClaimsAtBase(t, measuredSpreadSeed)
+	dsn, seeding, counts := seededClaimsAtHead(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
-	migrateClaimsAtHead(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
-		count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
+		count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not over),
 		pg_relation_size('claims_live') / current_setting('block_size')::bigint from claims`).
 		Scan(&seed.tablePages, &seed.claimPages, &seed.livePages, &seed.indexPages); err != nil {
 		t.Fatal(err)
@@ -779,8 +918,8 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	}
 	if err := seeding.pool.QueryRow(ctx, `with live as (
 		select (ctid::text::point)[0] as page, lag((ctid::text::point)[0]) over (order by project, tree, ctid) as previous
-		from claims where not retired)
-		select (select count(*) from (select distinct (ctid::text::point)[0], project, tree from claims where not retired) keys) - $1,
+		from claims where not over)
+		select (select count(*) from (select distinct (ctid::text::point)[0], project, tree from claims where not over) keys) - $1,
 		count(*) filter (where page is distinct from previous), count(*) filter (where page is distinct from previous) - $1 from live`,
 		seed.livePages).Scan(&seed.revisits, &seed.walkPages, &seed.walkRevisits); err != nil {
 		t.Fatal(err)
@@ -825,20 +964,20 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 		}
 	}
 	if _, err := counter.execute.Exec(ctx, `drop index claims_live;
-		create index claims_live_token_order on claims (project, md5(token)) with (deduplicate_items = off) where not retired`,
+		create index claims_live_token_order on claims (project, md5(token)) with (deduplicate_items = off) where not over`,
 		pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatal(err)
 	}
-	const idle = "internal/store Store.IdlePods 1"
+	const live = "internal/store Store.LiveClaimsTx 1"
 	for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
-		control := counter.measure(t, "IdlePods token-ordered control", statements[idle], form, true, true)
+		control := counter.measure(t, "LiveClaimsTx token-ordered control", statements[live], form, true, true)
 		if !slices.ContainsFunc(pgplan.IndexScans(t, control.Plan, "claims"), func(node pgplan.Node) bool {
 			return node.Type == "Index Scan" && node.Index == "claims_live_token_order"
 		}) {
 			t.Fatalf("the control did not use its token-ordered plain index scan:\n%s", pgplan.Outline(t, control.Plan))
 		}
 		for _, row := range seed.rows {
-			if row.key != idle || row.control || row.read.Form != form {
+			if row.key != live || row.control || row.read.Form != form {
 				continue
 			}
 			failures := spreadFailures(t, control, row.alone, seed)
@@ -846,7 +985,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 				t.Errorf("the token-ordered %s control passes the heap bar: %v", form, failures)
 			}
 			t.Logf("token-ordered %s control rejected: %s", form, strings.Join(failures, "; "))
-			seed.rows = append(seed.rows, liveReadRow{key: idle, control: true, read: control, alone: row.alone})
+			seed.rows = append(seed.rows, liveReadRow{key: live, control: true, read: control, alone: row.alone})
 			break
 		}
 	}
@@ -927,12 +1066,13 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	if took >= 30*time.Second {
 		t.Errorf("claims_without_deduplication took %s on the seed, want under 30 s", took)
 	}
+	migratedPages := claimsPages(t, migrating)
+	applyClaimWords(t, migrating)
 	began = time.Now()
 	if err := migrating.BuildClaimIndexes(ctx); err != nil {
 		t.Fatalf("build the online indexes on the first seed: %v", err)
 	}
 	buildTime := time.Since(began)
-	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
 	growth := migratedPages - mainPages
 	t.Logf("claims_without_deduplication took %s and the online build of claims_architect %s on %d claims, %d live; heap pages %d → %d",
@@ -941,8 +1081,15 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Errorf("the migration leaves claims %d pages, fewer than main's %d on the seed", migratedPages, mainPages)
 	}
 
+	head, headStore, headCounts := seededClaimsAtHead(t, measuredSeedAtHead)
+	headPages := claimsPages(t, headStore)
+	headStore.Close()
+	if headCounts != counts {
+		t.Fatalf("the head's seed holds %v claims, every one and the live ones, and the base's %v; want the same rows", headCounts, counts)
+	}
+	t.Logf("the head's seed of the same rows: heap pages %d, the base's %d", headPages, mainPages)
 	nowMeter := pgplan.New(t, "claims")
-	nowStore := meteredStore(t, pgplan.Copy(t, migrated), nowMeter)
+	nowStore := meteredStore(t, pgplan.Copy(t, head), nowMeter)
 	mainMeter := pgplan.New(t, "claims")
 	mainStore := meteredStore(t, pgplan.Copy(t, before), mainMeter)
 
@@ -971,7 +1118,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store readIdleView 2": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
+			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7")
 			return err
 		}),
 		"internal/record Postgres.RoleHolders 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -1033,13 +1180,14 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("main's %s needs one readable text, got %q", pair.main, mainTexts)
 			continue
 		}
-		if parameters(mainTexts[0]) != len(statement.Args) {
-			t.Errorf("main's %s takes %d parameters, the head sent %d", pair.main, parameters(mainTexts[0]), len(statement.Args))
+		args := mainArgs(pair.main, statement.Args)
+		if parameters(mainTexts[0]) != len(args) {
+			t.Errorf("main's %s takes %d parameters, given %d for the head's %d", pair.main, parameters(mainTexts[0]), len(args), len(statement.Args))
 			continue
 		}
 		mainMeter.Reset()
 		if _, err := ReadOnly(ctx, mainStore.pool, "measure the base's statement", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
-			_, err := tx.Exec(ctx, mainTexts[0], statement.Args...)
+			_, err := tx.Exec(ctx, mainTexts[0], args...)
 			return struct{}{}, err
 		}); err != nil {
 			t.Errorf("main's %s: %v", pair.main, err)
@@ -1074,20 +1222,26 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	for _, key := range liveReads {
 		requireThroughClaimsLive(t, key, "the first seed", firstSeed(key))
 	}
-	type shownRow struct {
-		key      string
-		measured pgplan.Measurement
-	}
-	var shown []shownRow
 	for _, key := range shownReads {
-		statement := firstSeed(key)
-		requireThroughClaimsLive(t, key, "the first seed", statement)
-		for _, measured := range statement.Measured {
-			shown = append(shown, shownRow{key: key, measured: measured})
-			blocks := pgplan.SharedBlocks(t, measured.Plan)
-			if pin, pinned := shownReadPins[key]; pinned && blocks.Hit+blocks.Read > pin {
-				t.Errorf("%s, %s plan on the first seed: %d shared blocks a call, above its pin of %d", key, measured.Form, blocks.Hit+blocks.Read, pin)
+		requireThroughClaimsLive(t, key, "the first seed", firstSeed(key))
+	}
+	var shown []mainRow
+	for _, read := range againstMainReads {
+		against, err := againstMain(ctx, t, read.key, read.settings, firstSeed(read.key), atMain[read.key], nowMeter, nowStore, mainMeter, mainStore)
+		if err != nil {
+			t.Errorf("%s against main's statement on the first seed: %v", read.key, err)
+			continue
+		}
+		for _, row := range against {
+			nowBlocks, mainBlocks := pgplan.SharedBlocks(t, row.now.Plan), pgplan.SharedBlocks(t, row.main.Plan)
+			nowTotal, mainTotal := nowBlocks.Hit+nowBlocks.Read, mainBlocks.Hit+mainBlocks.Read
+			if nowTotal*100 > mainTotal*mainBar {
+				t.Errorf("%s, %s plan on the first seed: %d shared blocks a call, above %d%% of main's %d", read.key, row.now.Form, nowTotal, mainBar, mainTotal)
 			}
+			if nowReturned, mainReturned := returnedRows(t, row.now.Plan), returnedRows(t, row.main.Plan); nowReturned != mainReturned || nowReturned == 0 {
+				t.Errorf("%s, %s plan on the first seed: returned %d rows and main's %d, want the same number, above 0", read.key, row.now.Form, nowReturned, mainReturned)
+			}
+			shown = append(shown, row)
 		}
 	}
 	nowStore.Close()
@@ -1100,7 +1254,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		"and the online build of claims_architect %s (recorded, no duration bound). Heap pages main → head: %d → %d, growth %d.\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took, buildTime, mainPages, migratedPages, growth)
 	table.WriteString(measuredProduction)
-	table.WriteString("\nOnly statements whose texts this change writes have a bar against main: StepAgentClaims below main; all other pairs and the moved IdlePods are recorded without that bar.\n\n")
+	table.WriteString("\nOnly statements whose texts this change writes have a bar against main: StepAgentClaims below main; all other pairs are recorded without that bar.\n\n")
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range rows {
@@ -1130,18 +1284,16 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
 	}
-	table.WriteString("\nThe reads of the shown claims on the first seed, each held to its index and, where it has one, its pin:\n\n")
-	table.WriteString("| Read | Plan | Hits | Reads | Hits + reads | Pin | Rows read | Heap rows | Workers | ms |\n")
-	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	table.WriteString(fmt.Sprintf("\nThe reads held to %d%% of main's statement of each on the first seed, both sides measured alike under the read's planner setting "+
+		"(random_page_cost %s for each but ProjectClaims, which plans with its caller's):\n\n", mainBar, storetext.LiveReadPageCost))
+	table.WriteString("| Read | Plan | Blocks main → head | Head / main | Rows read main → head | Heap rows main → head | ms main → head |\n")
+	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range shown {
-		blocks := pgplan.SharedBlocks(t, row.measured.Plan)
-		pin := "none"
-		if bound, pinned := shownReadPins[row.key]; pinned {
-			pin = strconv.FormatInt(bound, 10)
-		}
-		fmt.Fprintf(&table, "| %s | %s | %d | %d | %d | %s | %d | %d | %d | %.3f |\n",
-			strings.TrimPrefix(row.key, "internal/"), row.measured.Form, blocks.Hit, blocks.Read, blocks.Hit+blocks.Read, pin,
-			row.measured.RowsRead, row.measured.HeapRowsFetched, row.measured.Workers, row.measured.ExecutionTime)
+		nowBlocks, mainBlocks := pgplan.SharedBlocks(t, row.now.Plan), pgplan.SharedBlocks(t, row.main.Plan)
+		nowTotal, mainTotal := nowBlocks.Hit+nowBlocks.Read, mainBlocks.Hit+mainBlocks.Read
+		fmt.Fprintf(&table, "| %s | %s | %d → %d | %.2f | %d → %d | %d → %d | %.3f → %.3f |\n",
+			strings.TrimPrefix(row.key, "internal/"), row.now.Form, mainTotal, nowTotal, float64(nowTotal)/float64(max(mainTotal, 1)),
+			row.main.RowsRead, row.now.RowsRead, row.main.HeapRowsFetched, row.now.HeapRowsFetched, row.main.ExecutionTime, row.now.ExecutionTime)
 	}
 	// The table is written however the second seed's run ends, a seed or a migration that fails it
 	// included, so the first seed's measurement is never lost to it.
@@ -1155,6 +1307,15 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}()
 
 	writeSpreadTable(t, &table, measureSpreadSeed(t))
+}
+
+func measureWithStore(ctx context.Context, meter *pgplan.Meter, pool *Pool, statement *pgplan.Statement, form pgplan.Form, settings map[string]string) (pgplan.Measurement, error) {
+	conn, unmark, err := pool.PG().Acquire(ctx)
+	if err != nil {
+		return pgplan.Measurement{}, err
+	}
+	defer func() { conn.Release(); unmark() }()
+	return meter.MeasureWithConn(ctx, conn, statement, form, settings)
 }
 
 const measuredProduction = `Production reference (pg_stat_statements, read 2026-12-04T06:51Z; cumulative totals, not one window):

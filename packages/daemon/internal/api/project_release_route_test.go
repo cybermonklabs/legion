@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -235,45 +234,30 @@ func TestProjectReleaseRouteRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseRouteAnswersPausedWhileAPauseHoldsTheProject(t *testing.T) {
-	held := store.HeldPausePod{Issue: "LEGION-208", Pause: 7, HeldAt: fakeReleaseStarted, Claims: []claim.Token{"legion-legion-legion-208-implementer"}}
+func TestProjectReleaseRouteAnswersPausedWhileTheProjectIsPaused(t *testing.T) {
 	standing := store.Pause{ID: 7, Project: "LEGION", Since: fakeReleaseStarted, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}
-	for _, tc := range []struct {
-		name    string
-		refused *store.ProjectPausedError
-		want    []string
-	}{
-		{"paused", &store.ProjectPausedError{Project: "legion", Pause: standing, Paused: true, Held: []store.HeldPausePod{held}},
-			[]string{"the project is paused (pause 7", "LEGION-208 (resume one of legion-legion-legion-208-implementer)", "Resume the project first (legion project resume)"}},
-		{"held after the resume", &store.ProjectPausedError{Project: "legion", Held: []store.HeldPausePod{held}},
-			[]string{"a pause still holds 1 pod(s)", "LEGION-208 (resume one of legion-legion-legion-208-implementer)", "legion claims resume --claim <token>"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", tc.refused)}
-			h := projectReleaseRouteHarness(t, release)
-			for _, body := range []ProjectReleaseRequest{{DryRun: true}, {}} {
-				recorder := h.operator(http.MethodPost, ProjectReleaseRoute, body)
-				if recorder.Code != http.StatusConflict {
-					t.Fatalf("POST %+v = %d, want 409; body %s", body, recorder.Code, recorder.Body)
-				}
-				var refused PauseFailure
-				decodeInto(t, recorder, &refused)
-				if refused.Code != projectPaused || len(refused.HeldPods) != 1 || refused.HeldPods[0].Issue != "LEGION-208" ||
-					!slices.Equal(refused.HeldPods[0].Claims, held.Claims) || (refused.Pause != nil) != tc.refused.Paused {
-					t.Fatalf("POST %+v answered %+v, want PROJECT_PAUSED naming LEGION-208's hold and its claim, and the pause only while one stands", body, refused)
-				}
-				for _, want := range append(tc.want, "nothing was", "A hold also ends with no role resumed once nothing needs its pod after the resume, when the daemon's release of a pod no claim owns deletes the pod or an update round replaces it") {
-					if !strings.Contains(refused.Error, want) {
-						t.Fatalf("POST %+v answered the sentence %q, which does not say %q", body, refused.Error, want)
-					}
-				}
+	release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", &store.ProjectPausedError{Project: "legion", Pause: standing})}
+	h := projectReleaseRouteHarness(t, release)
+	for _, body := range []ProjectReleaseRequest{{DryRun: true}, {}} {
+		recorder := h.operator(http.MethodPost, ProjectReleaseRoute, body)
+		if recorder.Code != http.StatusConflict {
+			t.Fatalf("POST %+v = %d, want 409; body %s", body, recorder.Code, recorder.Body)
+		}
+		var refused PauseFailure
+		decodeInto(t, recorder, &refused)
+		if refused.Code != projectPaused || refused.Pause == nil || refused.Pause.ID != standing.ID {
+			t.Fatalf("POST %+v answered %+v, want PROJECT_PAUSED naming pause %d", body, refused, standing.ID)
+		}
+		for _, want := range []string{"the project is paused (pause 7", "Resume the project first (legion project resume)", "nothing was"} {
+			if !strings.Contains(refused.Error, want) {
+				t.Fatalf("POST %+v answered the sentence %q, which does not say %q", body, refused.Error, want)
 			}
-			if len(release.starts) != 0 || release.dryRuns != 0 {
-				t.Fatalf("a refused release started %d releases and %d dry runs, want none", len(release.starts), release.dryRuns)
-			}
-			wantRefusal(t, h.operator(http.MethodGet, ProjectReleaseRoute, nil), http.StatusNotFound, "no project release of this project was recorded")
-		})
+		}
 	}
+	if len(release.starts) != 0 || release.dryRuns != 0 {
+		t.Fatalf("a refused release started %d releases and %d dry runs, want none", len(release.starts), release.dryRuns)
+	}
+	wantRefusal(t, h.operator(http.MethodGet, ProjectReleaseRoute, nil), http.StatusNotFound, "no project release of this project was recorded")
 }
 
 func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) {

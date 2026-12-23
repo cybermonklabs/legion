@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -70,62 +69,6 @@ func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 	return c
 }
 
-func (r *idleRig) awaitedWake(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
-		values ('legion', $1, 'implementer', now() + interval '55 minutes')`, r.issue.Key); err != nil {
-		t.Fatalf("arm the earlier release's backstop: %v", err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
-		values (0, 'legion', $1, 'implementer', $3, $2, now())`,
-		r.issue.Key, pods.WakeChecks, string(r.token)); err != nil {
-		t.Fatalf("seed the open resume the earlier release's wake left: %v", err)
-	}
-}
-
-func (r *idleRig) podWakes(t *testing.T) []string {
-	t.Helper()
-	ctx := context.Background()
-	var lines []string
-	backstops, err := r.pool.Query(ctx, `select id, role, fired from pod_wake_backstops
-		where issue = $1 order by id`, r.issue.Key)
-	if err != nil {
-		t.Fatalf("read the pod's backstops: %v", err)
-	}
-	for backstops.Next() {
-		var id int64
-		var role string
-		var fired bool
-		if err := backstops.Scan(&id, &role, &fired); err != nil {
-			backstops.Close()
-			t.Fatalf("read the pod's backstops: %v", err)
-		}
-		lines = append(lines, fmt.Sprintf("backstop:%d:%s:fired=%t", id, role, fired))
-	}
-	backstops.Close()
-	if err := backstops.Err(); err != nil {
-		t.Fatalf("read the pod's backstops: %v", err)
-	}
-	resumes, err := r.pool.Query(ctx, `select role, kind from pod_resumes
-		where issue = $1 and first_turn_at is null and closed_at is null order by role, kind`, r.issue.Key)
-	if err != nil {
-		t.Fatalf("read the pod's open resumes: %v", err)
-	}
-	defer resumes.Close()
-	for resumes.Next() {
-		var role, kind string
-		if err := resumes.Scan(&role, &kind); err != nil {
-			t.Fatalf("read the pod's open resumes: %v", err)
-		}
-		lines = append(lines, fmt.Sprintf("resume:%s:%s", role, kind))
-	}
-	if err := resumes.Err(); err != nil {
-		t.Fatalf("read the pod's open resumes: %v", err)
-	}
-	return lines
-}
-
 func (r *idleRig) closedIssuesWithStoppedClaims(t *testing.T, count int) {
 	t.Helper()
 	ctx := context.Background()
@@ -136,9 +79,9 @@ func (r *idleRig) closedIssuesWithStoppedClaims(t *testing.T, count int) {
 			Title: "a finished issue", Phase: phase.Done, Generation: 1, Status: "done",
 			Rank: "U", LastDispatchSeq: 1})
 		token := mustClaimToken(t, key, claim.RoleImplementer)
-		if err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key,
+		if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key,
 			Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
-			State: supervise.StateRetired, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
+			State: supervise.StateQueued, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
 			PluginContract: api.DaemonAPIVersion()}); err != nil {
 			t.Fatalf("seed the retired claim of %s: %v", key, err)
 		}
@@ -155,15 +98,14 @@ func (s *countedSandboxReads) IssueSandbox(issue string) (string, bool) {
 	return s.issuePods.IssueSandbox(issue)
 }
 
-// An issue whose every claim is failed, retired or suspended holds a Kubernetes pod no role can
+// An issue whose every claim is failed or queued holds a Kubernetes pod no role can
 // take a turn in, and the pod's reservation with it (2 CPU and 8 GiB at the defaults), and the
 // second release rule takes it (workflow.UnownedPodRelease). That release is one act and one row,
 // the teardown: it suspends no role, checks no workspace and changes no claim, because there is no
 // live claim to stop, no shim left to read the workspace through and no role coming back to it.
 //
-// The four pods below are the four answers the rule gives a pod with no live claim in it: the one
-// it takes, the one that is already gone, the one a process still runs in, and the one that holds
-// a claim an earlier release left `released`.
+// The three pods below are the three answers the rule gives a pod with no live claim in it: the one
+// it takes, the one that is already gone, and the one a process still runs in.
 func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -259,34 +201,6 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 			t.Fatalf("holds = %+v, want the one %s", holds, workflow.IdleHoldUnownedClaimProcess)
 		}
 	})
-
-	t.Run("the pod holding a claim an earlier release left released", func(t *testing.T) {
-		rig := newIdleRig(t)
-		architect := rig.releasedArchitect(t)
-		rig.stoppedImplementer(t, false)
-		rig.awaitedWake(t)
-		owed := rig.podWakes(t)
-		if len(owed) != 2 {
-			t.Fatalf("the pod was left owing %v, want the earlier release's backstop and open resume", owed)
-		}
-
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
-			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: the released architect is already stopped", got)
-		}
-
-		rig.drain(t)
-
-		if _, suspended := rig.rt.reads(); suspended != 1 {
-			t.Fatalf("Sandbox teardowns = %d, want the one this release is made of", suspended)
-		}
-		if got := rig.podWakes(t); !slices.Equal(got, owed) {
-			t.Fatalf("the pod's wakes after the release = %v, want the earlier release's %v left as they were", got, owed)
-		}
-		if got := architect.Claim(); !got.Released() {
-			t.Fatalf("the architect = %s by %s, want the release that touched no claim to have left it released",
-				got.State, got.SuspendedBy)
-		}
-	})
 }
 
 // The quiet period is the last conjunct of the rule, and it reads the newest write of any claim
@@ -301,7 +215,7 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
-	rig.releasedArchitect(t)
+	rig.queuedArchitect(t)
 	architect := mustClaimToken(t, rig.issue.Key, claim.RoleArchitect)
 
 	quiet := func(t *testing.T, why string, act func()) {
@@ -322,24 +236,6 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 		if holds := rig.records(t).Holds; len(holds) != 0 {
 			t.Fatalf("holds = %+v, want none: a pod inside the period is not one this rule kept", holds)
 		}
-	})
-
-	t.Run("release is off", func(t *testing.T) {
-		rig.wrote(t, rig.token, 11)
-		rig.wrote(t, architect, 11)
-		period := rig.w.idlePeriod
-		rig.w.idlePeriod = 0
-		defer func() { rig.w.idlePeriod = period }()
-
-		quiet(t, "release is off", func() {
-			done := make(chan struct{})
-			go func() { defer close(done); rig.w.tickIdle(ctx) }()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("tickIdle kept running with release off")
-			}
-		})
 	})
 
 	t.Run("the whole pod has been quiet for the period", func(t *testing.T) {
@@ -765,7 +661,6 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 
 	t.Run("a release that stopped after its Secret deletes and before its record", func(t *testing.T) {
 		rig, writes, rt, name := overKeptSandbox(t)
-		pausedUnusedPod(t, rig)
 		writes.refuseRecords(1)
 		releasesOnce(t, rig, "the kept Sandbox runs and owns its Secrets")
 		frozen := time.Now().Add(time.Minute)
@@ -774,9 +669,6 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		rig.drain(t)
 		if !rig.marked(t) {
 			t.Fatal("the release whose record was refused finished, want its row to run again")
-		}
-		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
-			t.Fatalf("the failed teardown ended its pause hold %q", end)
 		}
 		stopped := writes.since(from)
 		if refused := slices.IndexFunc(stopped, func(w apiWrite) bool { return w.setsRecord(name) && w.status == http.StatusForbidden }); refused < 0 {
@@ -801,9 +693,6 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		recordedAfterDeletes(t, writes.since(from), name, http.StatusNotFound)
 		keptReleased(t, writes.api, name)
 		holds(t, rig, rt)
-		if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "deleted" {
-			t.Fatalf("the retried teardown ended its pause hold %q, want deleted", end)
-		}
 		writes.api.requireServed(t)
 	})
 }

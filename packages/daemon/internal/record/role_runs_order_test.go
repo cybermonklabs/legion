@@ -66,9 +66,9 @@ func (r *startMidRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 // two reads of its own, the owed rows first and RoleClaims after them (admit's
 // stopOutlivedStart), and that order is the same order this one holds inside.
 //
-// The run of a retired claim's own start commits the two halves of that order's one hard case
+// The run of a claim's own start commits the two halves of that order's one hard case
 // after the other: the claim's new state first, the delete of the start row second. A read that
-// took the claim before the first commit and the rows after the second would report a retired
+// took the claim before the first commit and the rows after the second would report a
 // claim with no queued start of it at all — a claim as it stood before its own start ran, beside
 // rows as they stood after — for a worker the daemon is at that moment starting again. That pair
 // is the witness this test reads for, because it can come back from no other order: a read that
@@ -89,8 +89,8 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 	const issue = "LEGION-208"
 	token := claim.Token("legion-legion-legion-208-implementer")
 	stopped := supervise.Claim{Token: token, Project: "LEGION", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses_implementer", SessionFile: "/tmp/implementer.jsonl"}
-	if err := st.PutClaim(ctx, stopped); err != nil {
+		Generation: 1, State: supervise.StateQueued, Session: "ses_implementer", SessionFile: "/tmp/implementer.jsonl"}
+	if _, err := st.PutClaim(ctx, stopped); err != nil {
 		t.Fatalf("record the stopped claim: %v", err)
 	}
 	records := NewStore()
@@ -149,7 +149,7 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 			queuedStart = true
 		}
 	}
-	if run.Claim.State == supervise.StateRetired && !queuedStart {
+	if run.Claim.State == supervise.StateQueued && !queuedStart {
 		t.Fatalf("the run of %s reads retired with no queued start, while the run of its own start was committing: that pair is a claim read before the rows, and a caller weighs the claim against the rows beside it (workflow.StartFor). The claim and the rows must be read in an order that cannot report it (record's RoleRuns)",
 			token)
 	}

@@ -258,7 +258,7 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
-func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.launcherReads = append(p.launcherReads, issue)

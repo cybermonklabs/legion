@@ -22,8 +22,7 @@ import (
 
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
-	"_attestation_block_identity.up.sql", "_tree_fence.up.sql", "_shared_return_reports_fence.up.sql",
-	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql"}
+	"_attestation_block_identity.up.sql"}
 
 type oldDefaultStepsRig struct {
 	*inFlightRig
@@ -115,7 +114,7 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, joinMigrations...)
+	st, dsn := storeBefore(t, append(slices.Clone(joinMigrations), namesWithheldWithTheFence(t)...)...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

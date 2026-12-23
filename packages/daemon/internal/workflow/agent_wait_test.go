@@ -428,31 +428,31 @@ func seedSuspendedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 		string(token), key, string(role)); err != nil {
 		t.Fatalf("seed the suspended claim of %s on %s: %v", agent, key, err)
 	}
 	return token
 }
 
-func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwner {
+func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []queuedOwner {
 	t.Helper()
 	var owners phaseOwners
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		var err error
-		owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+		owners, err = engine.queuedPhaseOwners(t.Context(), tx)
 		return err
 	}); err != nil {
 		t.Fatalf("read the boot's owners: %v", err)
 	}
-	return owners.suspended
+	return owners.queued
 }
 
 // A step that waits is no running step, so no reader that gives work reaches it: task m does its
 // step of agent k, x, a tester's that needs p, an implementation task already done, passes, and a,
 // `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
-// running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
+// running steps hold m's and not a's; of k's claim and the implementer's own, the
 // boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
 // claim of k (failedClaimOf) is m's lost worker: worker_lost holds nothing. m stays running on
 // its queued start, and a still waits without a start.
@@ -464,7 +464,7 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
 // read as k's: the lost worker owes a's entry, whose step never started, and k's completion
 // makes a done and leaves m at work), and a boot that reads the owner of a step of one of several
-// tasks from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
+// tasks from the role's phases row (its control: queuedPhaseOwners reading workers.of(step.Role),
 // under which the boot names the implementer's own claim, which works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()
@@ -509,8 +509,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 }
 
 // The boot reads a one-task plan's owner from its stored run, as it does for several tasks. The
-// step names keyed agent k. Both k and the role's own claim are suspended, but only k's claim
-// works the run, so only that claim is resumed.
+// step names keyed agent k.
 func TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

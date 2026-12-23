@@ -11,13 +11,12 @@ import (
 
 // Every registration the claim persists is told to Deps.Registered with the claim as written — the
 // first one and the recorded session registering again, which may have moved its file — and
-// nothing else is: a suspension and the issue's close tell it nothing, so the daemon's record of
-// the conversation outlives both.
+// nothing else is.
 func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 	h := newBareHarness(t)
 	var told []Claim
 	h.deps.Registered = func(_ context.Context, c Claim) { told = append(told, c) }
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -33,12 +32,12 @@ func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 		t.Fatalf("told after the re-registration = %+v, want it told with the moved file", told)
 	}
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
 	h.must(RequestIssueClose{Claim: testToken})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if len(told) != 2 {
-		t.Errorf("told after the suspension and the close = %+v, want nothing more", told[2:])
+		t.Errorf("told after the end and the close = %+v, want nothing more", told[2:])
 	}
 }
 
@@ -66,7 +65,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 		<-ctx.Done()
 		telling <- told{left: left, ended: ctx.Err()}
 	}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())

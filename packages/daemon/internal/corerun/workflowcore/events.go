@@ -88,7 +88,11 @@ func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	open, err := e.core.openRuns(ctx, tx, issue)
+	rows, err := e.core.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	open, err := e.core.openRuns(ctx, tx, issue, rows)
 	if err != nil {
 		return err
 	}

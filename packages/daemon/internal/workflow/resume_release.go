@@ -24,13 +24,17 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 	if err != nil {
 		return err
 	}
-	stopped, err := e.store.SuspendedClaims(ctx, tx, project, supervise.SuspendedByProjectRelease)
+	stopped, err := e.store.ProjectReleasedClaims(ctx, tx, project)
 	if err != nil || len(stopped) == 0 {
 		return err
 	}
 	byKey := make(map[string]record.Issue, len(owners.issues))
 	for _, issue := range owners.issues {
 		byKey[issue.Key] = issue
+	}
+	owned := make(map[claim.Token]bool, len(owners.queued))
+	for _, owner := range owners.queued {
+		owned[owner.token] = true
 	}
 	candidates := make([]releaseStopped, 0, len(stopped))
 	keys := make([]record.RoleRunKey, 0, len(stopped))
@@ -41,6 +45,9 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		}
 		candidate := releaseStopped{held: held, issue: issue}
 		if record.InWorkflow(issue) {
+			if owned[held.Token] {
+				continue
+			}
 			root, ok := byKey[issue.Tree]
 			if !ok {
 				continue
@@ -69,17 +76,13 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 	if err != nil {
 		return err
 	}
-	owned := make(map[claim.Token]*suspendedOwner, len(owners.suspended))
-	for i := range owners.suspended {
-		owned[owners.suspended[i].token] = &owners.suspended[i]
-	}
 	for _, stopped := range candidates {
 		run := ofClaim(runs[stopped.held.Token], project, stopped.issue.Key, stopped.held.Token)
 		if !run.Claim.ProjectReleased() {
 			continue
 		}
 		if !stopped.out.Starts() {
-			if err := e.startStoppedClaim(ctx, tx, project, stopped, run, owned[stopped.held.Token]); err != nil {
+			if err := e.startStoppedClaim(ctx, tx, project, stopped, run); err != nil {
 				return err
 			}
 			continue
@@ -182,8 +185,8 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Claim: named,
-		Generation: issue.GenerationOf("start", check.Role), CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(),
-		RuleResume: true}); err != nil {
+		Generation: issue.GenerationOf("start", check.Role), CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		LookID: check.CurrentLookID(), RuleResume: true}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the production check look it was in",
@@ -216,7 +219,7 @@ func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped r
 		return nil
 	}
 	root, token := stopped.issue, string(stopped.held.Token)
-	wake := wakeRow(root, claim.RoleArchitect, pods.WakeRoleMessage, token, 0, "")
+	wake := wakeRow(root, claim.RoleArchitect, pods.WakeRoleMessage, token, "")
 	wake.RetroWake, wake.RuleResume = true, true
 	if err := e.enqueue(ctx, tx, root.Key, wake); err != nil {
 		return err
@@ -237,8 +240,7 @@ func ofClaim(run record.RoleRun, project, issue string, token claim.Token) recor
 	return run
 }
 
-func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun,
-	owner *suspendedOwner) error {
+func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, root, role := stopped.issue, stopped.root, stopped.held.Role
 	left, err := LeftToTaskRestart(ctx, e.store, tx, issue, role)
 	if err != nil {
@@ -249,47 +251,6 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 			"role", role, "from", issue.Hold.From)
 		return nil
 	}
-	if owner != nil {
-		scope, stepRole, at := owner.scope, owner.role, owner.scope.at()
-		stepRun := run
-		if stepRole != role {
-			read, err := e.store.RoleRun(ctx, tx, stopped.held.Token, issue, stepRole)
-			if err != nil {
-				return err
-			}
-			stepRun = ofClaim(read, project, issue.Key, stopped.held.Token)
-		}
-		if !StartFor(stepRun, root, issue.Generation, at) {
-			return nil
-		}
-		entry, err := e.entryRunOn(ctx, tx, scope.issue, scope.walk, stepRole)
-		if err != nil {
-			return err
-		}
-		named, err := record.SuperviseClaimNamed(project, issue.Key, stepRole, stopped.held.Token)
-		if err != nil {
-			return err
-		}
-		if OwedEntry(stepRun, root, stepRole, entry.Entry.Entry) {
-			if err := e.sendOwedEntry(ctx, tx, scope, stepRole, entry, nil, startMarks{ruleResume: true}); err != nil {
-				return err
-			}
-			e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped behind the entry its run names on that entry's work",
-				"issue", issue.Key, "role", stepRole, "phase", at, "entry", entry.Entry.Entry)
-			return nil
-		}
-		resume, err := e.ResumeTask(ctx, tx, scope.of(stepRole))
-		if err != nil {
-			return err
-		}
-		request := startRequest(scope, stepRole, named, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true})
-		if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
-			return err
-		}
-		e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped", "issue", issue.Key, "role", stepRole,
-			"phase", at, "ownsPhase", true)
-		return nil
-	}
 	generation := issue.GenerationOf("start", role)
 	if !StartFor(run, root, generation, "") || !StartFor(run, root, generation, issue.Phase) {
 		return nil
@@ -298,11 +259,10 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 	if err != nil {
 		return err
 	}
-	request := record.ReleaseStoppedStart(issue.Tree, role, named, generation)
-	if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, record.ReleaseStoppedStart(issue.Tree, role, named, generation)); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped", "issue", issue.Key, "role", role,
-		"phase", issue.Phase, "ownsPhase", false)
+		"phase", issue.Phase)
 	return nil
 }

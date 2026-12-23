@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -650,8 +651,7 @@ var (
 // issue carries in hand): the read of an issue whose task the caller has just changed (workflow's
 // moveTask), or whose hold for children it has just set or cleared in hand (workflow's
 // readRunning), before its write of the issue, each at the standing that move leaves (workflow's
-// runningAt), and a backstop's read at the phase the store read (internal/daemon's
-// outbox.getsBackstop).
+// runningAt).
 func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
@@ -679,7 +679,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 // plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
 // task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
 // do. For task "", the read of a reader that holds the issue and names no task of it (a start that
-// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
+// names no plan task, admission's stalled-tree notice), it is the step of the
 // first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
 // task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
 // with, which the workflow's one function wrote: a stop holds the issue only while no task of it
@@ -1250,13 +1250,23 @@ func nullableText(text string) any {
 // does one the project release stopped (supervise.SuspendedByProjectRelease), and so does one
 // launched again over the session it kept; a failed or a retired claim holds none, and neither
 // does one any other source suspended.
-var roleHoldingStates, roleHoldingSources = roleHoldingPairs()
+var roleHoldingStates = roleHoldingStatesOf()
+
+func roleHoldingStatesOf() []string {
+	var states []string
+	for _, state := range supervise.States() {
+		if supervise.HoldsRole(state) {
+			states = append(states, string(state))
+		}
+	}
+	return states
+}
 
 // joinRoles is plan.RolesThatRunTogether, read once: the roles whose pending starts of one plan
 // task and one phase EnqueueStart leaves side by side.
 var joinRoles = plan.RolesThatRunTogether()
 
-var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
+var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
 		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce((payload->>'owedEffect')::bigint, 0)
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1

@@ -249,8 +249,7 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 	}
 }
 
-// A refusal can land after settle retired the task it names: the suspension's retire, or the
-// turn end's, failed, so the fence let the refusal through. A retire the rule refuses left the task
+// A retire the rule refuses left the task
 // held, and the settle before the row retired it, the refusal coming past the window in which no
 // claim write of the refused claim reaches the store; one whose write the rule owes retired it in
 // memory at once and owed the write (retirePending), which the row's own decision makes first
@@ -267,14 +266,14 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
 			h.store.fail("RetireDelivery", failure)
-			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+			_ = h.handle(RequestEnd{Claim: testToken})
 			return id
 		}},
 		{name: "suspended, replayed", unawaited: true, hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
 			h.store.fail("RetireDelivery", failure)
-			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+			_ = h.handle(RequestEnd{Claim: testToken})
 			return id
 		}},
 		{name: "idle", hold: func(h *harness, failure error) string {

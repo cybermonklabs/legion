@@ -142,8 +142,7 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 
 	t.Run("through a process", func(t *testing.T) {
 		t.Parallel()
-		parked := podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, contract: api.DaemonAPIVersion(),
-			suspendedBy: supervise.SuspendedByReleased}
+		parked := podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, contract: api.DaemonAPIVersion()}
 		failed := podUpdateRole{role: claim.RoleTester, state: supervise.StateFailed, session: true, contract: api.DaemonAPIVersion()}
 		rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(podUpdateBound.Add(time.Hour))},
 			readyWorker(claim.RoleArchitect), readyWorker(claim.RoleReviewer), failed, parked)
@@ -224,7 +223,7 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 	t.Run("by issue", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, controllers(answeredThenSuspended(claim.RoleTester)),
-			controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)))
+			controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 
@@ -248,7 +247,7 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		t.Parallel()
 		const launching = claim.RoleTester
 		rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(answeredThenSuspended(claim.RoleImplementer)),
-			controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)))
+			controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 
@@ -366,7 +365,7 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 	t.Run("control by issue", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, controllers(answeredThenSuspended(claim.RoleTester)),
-			controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)))
+			controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 		rig.awaitIssueReplacement("over a clean workspace")

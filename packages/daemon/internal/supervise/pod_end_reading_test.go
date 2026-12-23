@@ -89,10 +89,9 @@ func TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain(t *testi
 	}
 }
 
-// An end the daemon itself made is charged exactly as it is without the reading: a teardown or a
-// close, which the daemon makes after it has suspended or released the claim, is a death with work
-// outstanding wherever it still finds one, and a replacement of a live pod is the uncharged
-// displacement it always was. The reading says who ended the pod and changes neither.
+// An end the daemon itself made is charged exactly as it is without the reading: a close is a
+// death with work outstanding wherever it still finds one, and a replacement of a live pod is the
+// uncharged displacement it always was. The reading says who ended the pod and changes neither.
 func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -100,7 +99,7 @@ func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 		displaced bool
 		want      Budgets
 	}{
-		{name: "an issue close or idle release teardown", want: Budgets{LaunchFailures: 1, Deaths: 1}},
+		{name: "an issue close", want: Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "a relaunch's replacement of the pod", displaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -589,9 +588,7 @@ func TestAnEndFromOutsideThePodEndsTheTurnItInterruptedSoLaterDeathsAreNotCharge
 // something outside the pod made is recorded as an end from outside the pod (endFromOutside),
 // whether it is continued in a turn or finds no work outstanding, and only the daemon's own
 // replacement of the pod is recorded as a replacement (endDisplaced). Each is recorded first,
-// before its take-back (recordGoneEnd), so where a suspension is held for the turn the end cut
-// off, the stop that suspension then makes finds the record standing (endHeld): the resumed
-// process is told what ended its pod, never that it was suspended. The next process reads the
+// before its take-back (recordGoneEnd). The next process reads the
 // cause in the prompt it is sent — the task taken back from the turn, or the record alone for a
 // claim that held nothing.
 func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplacement(t *testing.T) {
@@ -606,10 +603,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 		cause     string
 	}{
 		{name: "an end from outside the pod in a turn", reading: runtime.PodEndNotOurs, cause: endFromOutside},
-		{name: "an end from outside the pod in a turn a suspension is held for", held: true, reading: runtime.PodEndNotOurs, cause: endFromOutside},
 		{name: "an end from outside the pod with no work outstanding", idle: true, reading: runtime.PodEndNotOurs, cause: endFromOutside},
 		{name: "the daemon's replacement of the pod in a turn", displaced: true, cause: endDisplaced},
-		{name: "the daemon's replacement of the pod in a turn a suspension is held for", held: true, displaced: true, cause: endDisplaced},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -623,8 +618,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			}
 			h.reportActivity("subagent")
 			if tc.held {
-				held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
-				if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
+				held := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+				if err := h.handle(held); !errors.Is(err, ErrInTurn) {
 					t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 				}
 			}
@@ -637,8 +632,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			h.wantEndedLine(tc.cause)
 			sent := len(h.prompts())
 			if tc.held {
-				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.wantState(StateQueued)
+				h.must(RequestSpawn{Claim: h.token, Exempt: true})
 				h.reach(StateReady)
 			} else {
 				h.relaunched()

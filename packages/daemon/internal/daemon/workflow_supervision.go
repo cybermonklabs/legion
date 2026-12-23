@@ -48,18 +48,15 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
-	open := make(map[string]record.Run, len(issues))
+func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string][]record.Run, error) {
+	open := make(map[string][]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		runs, err := w.records.OpenRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
 		for _, run := range runs {
-			issue := run.Ref.Issue()
-			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[issue] = run
-			}
+			open[run.Ref.Issue()] = append(open[run.Ref.Issue()], run)
 		}
 		return nil
 	})
@@ -70,6 +67,15 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	if r := w.outboxWake.Load(); r != nil {
 		r.supervisor.post(token, supervise.MessageMarked{Claim: token, At: mark})
 	}
+}
+
+func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
+	r := w.outboxWake.Load()
+	if r == nil || r.supervisor == nil {
+		return false
+	}
+	machine, ok := r.supervisor.supervisedMachine(token)
+	return ok && machine.BootRelaunchOwed()
 }
 
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
@@ -87,7 +93,6 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if state == supervise.StateWorking || state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)
 	}
-	w.podResume(c, state)
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}
@@ -190,29 +195,21 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 }
 
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil {
+	if c.Issue == "" || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
 	go func() {
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				if err := w.records.Enqueue(ctx, tx, row); err != nil {
-					return err
-				}
+			row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
+			if err != nil {
+				return err
 			}
-			return w.admission.TellController(ctx, tx, told, c.Issue)
+			return w.records.Enqueue(ctx, tx, row)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
 }

@@ -98,7 +98,7 @@ func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T)
 
 	h.must(RequestDeliver{Claim: testToken, Task: "review task b again", ID: "outbox:42", Row: 42,
 		Phase: phase.Reviewing, Generation: 7, Entry: 2, Role: claim.RoleReviewer})
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: testToken, Reason: "the tree of LEGION-208 lingers"})
 
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the suspension left %+v pending, want the reviewer's entry 2 retired with its phase", p)
@@ -116,7 +116,6 @@ func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T)
 // A tester claim serves its own entry 4 and the reviewer's entry 2 independently, during the
 // reviewer's turn and after its delivery retires. An entry-zero reviewer resume keeps the
 // reviewer's prior served entry, or 0 if it has none; it must never borrow the tester's 4.
-// ServingAt is the rule shared by completion, owed, the idle reminder hold and the backstop.
 func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 	t.Parallel()
 	// tookOwn is a tester's claim that took and retired the tester's own task of entry 4.

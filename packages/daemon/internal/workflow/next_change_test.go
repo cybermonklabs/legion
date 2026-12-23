@@ -576,7 +576,7 @@ func TestANextChangeOfARootLeavesEachOtherMemberAsItIs(t *testing.T) {
 	approvedGate(t, rig, waitChild)
 	st := openStore(t, rig)
 	for _, key := range []string{waitChild, done} {
-		putMemberClaim(t, st, key, supervise.StateIdle, "")
+		putMemberClaim(t, st, key, supervise.StateIdle)
 	}
 	rig.mergeRoot()
 	before := map[string]map[string][]string{waitChild: memberRows(t, rig, waitChild), done: memberRows(t, rig, done)}
@@ -1845,7 +1845,7 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 					implementer, worker, ours, task.Task)
 			}
 			st := openStore(t, rig)
-			if err := st.PutClaim(t.Context(), supervise.Claim{Token: worker, Project: "legion", Tree: waitRoot, Issue: waitRoot,
+			if _, err := st.PutClaim(t.Context(), supervise.Claim{Token: worker, Project: "legion", Tree: waitRoot, Issue: waitRoot,
 				Role: claim.RoleImplementer, TreeEpoch: waitGeneration, Generation: changeGeneration, ServingGeneration: changeGeneration,
 				State: supervise.StateWorking, Session: "change-implementer"}); err != nil {
 				t.Fatalf("record the implementing claim: %v", err)
@@ -2265,14 +2265,14 @@ func openStore(t *testing.T, rig *waitRig) *store.Store {
 	return st
 }
 
-func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.ClaimState, by supervise.SuspendSource) {
+func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.ClaimState) {
 	t.Helper()
 	token, err := claim.NewToken("legion", key, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
-		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state, SuspendedBy: by}); err != nil {
+	if _, err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
+		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}
 }
@@ -2292,7 +2292,7 @@ func creditsCounted(t *testing.T, rig *waitRig, key string, audience record.Desi
 }
 
 // The workflow's half of the fences of a tree's run: a root's next change, through the judge and
-// StartNextChange, raises the root's own generation and not its tree's. A member's queued idle
+// StartNextChange, raises the root's own generation and not its tree's. A member's queued
 // release still tears its pod down, the suspension of a member that left done still acts, and a
 // member's design-news credit still counts, each read before the change too.
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
@@ -2304,12 +2304,12 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	rig.seedChild(leftDone, phase.Done, "done")
 	st := openStore(t, rig)
 	if _, err := rig.pool.Exec(t.Context(), `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, $2, 5, 6, 10, 0, 'architect', '{}', now())`, waitChild, waitGeneration); err != nil {
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, marked_at)
+		values ('legion', $1, $2, 5, 6, 10, 0, '', 'unowned', now())`, waitChild, waitGeneration); err != nil {
 		t.Fatalf("mark the release of %s: %v", waitChild, err)
 	}
-	putMemberClaim(t, st, waitChild, supervise.StateSuspended, supervise.SuspendedByReleased)
-	putMemberClaim(t, st, leftDone, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	putMemberClaim(t, st, waitChild, supervise.StateQueued)
+	putMemberClaim(t, st, leftDone, supervise.StateQueued)
 	rig.mergeRoot()
 	treeRun := rig.issue(waitRoot).TreeRun()
 
@@ -2318,7 +2318,7 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		release, err := st.IssueRelease(t.Context(), "legion", store.IssueReleased{Issue: waitChild, Tree: waitRoot, IssueGeneration: waitGeneration,
 			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)
 		if err != nil || release.Act != store.ReleaseActs {
-			t.Errorf("%s: the idle release of %s = %s (%s), %v; want it to tear the pod down", when, waitChild, release.Act, release.Cause, err)
+			t.Errorf("%s: the release of %s = %s (%s), %v; want it to tear the pod down", when, waitChild, release.Act, release.Cause, err)
 		}
 		act, err := st.IssueSuspension(t.Context(), "legion", store.IssueClose{Issue: leftDone, Tree: waitRoot, IssueGeneration: waitGeneration,
 			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)

@@ -29,14 +29,11 @@ const (
 
 const askAgainLater = "Ask again later; `read_state` (`legion claims list`) shows its state"
 
-const freshSessionReason = "a fresh session was asked for"
-
 var freshSessionOp = agentAction{
 	name:        "a fresh session",
 	invalidRole: "its own agent takes no fresh session",
 	cutsTheTurn: "a fresh session would cut that turn off",
-	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is suspended, failed or retired, and one whose claim is stored working and that no process stands behind",
-	liveStates:  "registered, ready or idle",
+	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is queued or failed, and one whose claim is stored working and that no process stands behind",
 }
 
 func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
@@ -79,14 +76,14 @@ func outcomeOf(started bool) freshOutcome {
 }
 
 func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.SuspendSource) (status int, notRestarted string, effect freshOutcome, ok bool) {
+	by supervise.Asker) (status int, notRestarted string, effect freshOutcome, ok bool) {
 	if s.releaseRefused(w, r, "fresh-session") {
 		return 0, "", freshStarted, false
 	}
 	c := m.Claim()
 	if c.Role == claim.RoleController {
 		s.writeFailure(w, r, http.StatusConflict, "NOT_THE_CONTROLLER", fmt.Sprintf(
-			"%s is the project's controller: %s is what starts it — it launches a queued controller, resumes one the daemon suspended, and retries one that failed or retired — so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here",
+			"%s is the project's controller: %s is what starts it — it launches a queued controller and retries one that failed — so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here",
 			token, controllerKeeperName))
 		return 0, "", freshStarted, false
 	}
@@ -94,79 +91,39 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		return 0, "", freshStarted, false
 	}
 	view := m.View()
-	stopped := false
-	outcome := nothingChanged
-	hold := c.HeldAgainst(by)
 	switch {
-	case view.SuspensionHeld:
-		return 0, "", freshStarted, s.refuseHeldSuspension(w, r, token, c.State, c.Role, freshSessionOp, hold)
-	case hold != nil:
-		s.refuseHold(w, r, token, freshSessionOp, by, hold, nothingChanged)
-		return 0, "", freshStarted, false
 	case storedWorking(c.State):
 		if s.refuseWorkingClaim(w, r, m, token, view, freshSessionOp) {
 			return 0, "", freshStarted, false
 		}
-		fallthrough
-	case agentRunning(c.State):
-		if !s.suspendForFreshSession(w, r, m, token, by) {
-			return 0, "", freshStarted, false
-		}
-		stopped, outcome = true, itsSuspensionTakenOver
-	case heldForItsFailedLaunches(c, view):
-	case startsAgain(c.State):
-	default:
-		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
-			"%s is %s. %s. %s", token, c.State, freshSessionOp.reaches, askAgainLater))
-		return 0, "", freshStarted, false
-	}
-	forgot := ""
-	if session := m.Claim().Session; session != "" && !heldForItsFailedLaunches(c, view) {
-		switch err := s.forgetRecordedSession(r, m, token, session, by); {
-		case holdRefusal(err):
-			s.log.Warn("api: a suspension above the caller took the agent over before the fresh session's forget, which kept its session",
-				"claim", token, "session", session, "stopped", stopped, "error", err)
-			s.refuseHold(w, r, token, freshSessionOp, by, err, outcome)
-			return 0, "", freshStarted, false
-		case err != nil && stopped:
-			return s.refusedAfterTheStop(w, r, m, token, by, forgetAfterTheStop, err, "session", session)
-		case err != nil:
-			s.operationFailure(w, r, by, "forget-session", token, err)
-			return 0, "", freshStarted, false
-		}
-		outcome, forgot = sessionLeftBehind, session
-	}
-	if s.beforeFreshSessionResume != nil {
-		s.beforeFreshSessionResume()
-	}
-	if m.Claim().State != supervise.StateSuspended {
-		status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, forgot, by)
+		return s.startFresh(w, r, m, token, c, by)
+	case agentRunning(c.State), c.State == supervise.StateQueued:
+		return s.startFresh(w, r, m, token, c, by)
+	case heldForItsFailedLaunches(c, view), supervise.RunsNothingState(c.State):
+		status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, by)
 		return status, notRestarted, outcomeOf(started), ok
 	}
-	resume := supervise.RequestResume{Claim: token, By: by}
-	underWay, stopping, err := s.startUnderWay(r, m, token, "resume", resume)
+	s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
+		"%s is %s. %s. %s", token, c.State, freshSessionOp.reaches, askAgainLater))
+	return 0, "", freshStarted, false
+}
+
+func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+	before supervise.Claim, by supervise.Asker) (status int, notRestarted string, effect freshOutcome, ok bool) {
+	underWay, stopping, err := s.startUnderWay(r, m, token, "fresh session", supervise.RequestFreshSession{Claim: token, By: by})
+	var refused *supervise.RefusedError
 	switch {
-	case stopping != "" && stopped:
+	case stopping != "":
 		s.refuse(w, r, http.StatusServiceUnavailable, stopping)
 		return 0, "", freshStarted, false
-	case stopping != "":
-		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, stopping,
-			func() { s.refuse(w, r, http.StatusServiceUnavailable, stopping) })
-		return status, notRestarted, freshLeft, ok
-	case err != nil && stopped:
-		return s.refusedAfterTheStop(w, r, m, token, by, resumeAfterTheStop, err, "state", m.View().State)
-	case holdRefusal(err):
-		_, heldBy, lifts, _ := holdSentences(token, err)
-		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, "it is "+heldBy+". "+lifts,
-			func() { s.refuseHold(w, r, token, freshSessionOp, by, err, outcome) })
-		return status, notRestarted, freshLeft, ok
-	case err != nil && !refusedByTheMachine(err):
-		s.operationFailure(w, r, by, "resume", token, failedAfterTheForget(err, token, forgot))
-		return 0, "", freshLeft, false
+	case errors.As(err, &refused) && refused.State == supervise.StateWorking:
+		s.refuseFreshSessionRefusedAsWorking(w, r, m, token, m.View())
+		return 0, "", freshStarted, false
+	case err != nil && changedBefore(before, m.View().Claim):
+		return s.refusedAfterTheStop(w, r, m, token, by, err)
 	case err != nil:
-		status, notRestarted, _, ok := s.refusedAfterTheForget(w, r, m, token, forgot, err.Error(),
-			func() { s.operationFailure(w, r, by, "resume", token, err) })
-		return status, notRestarted, freshLeft, ok
+		s.operationFailure(w, r, by, "fresh session", token, err)
+		return 0, "", freshStarted, false
 	}
 	status = http.StatusOK
 	if underWay {
@@ -192,8 +149,12 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 			}
 		}
 	}
-	s.log.Info("api: a fresh session was started for a claim that was suspended", "claim", token, "underWay", underWay)
+	s.log.Info("api: a fresh session started the claim in a new session", "claim", token, "underWay", underWay)
 	return status, notRestarted, freshStarted, true
+}
+
+func changedBefore(before, after supervise.Claim) bool {
+	return after.Session != before.Session || after.State != before.State
 }
 
 func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool {
@@ -288,30 +249,12 @@ func (s *server) refuseNoLongerWorking(w http.ResponseWriter, r *http.Request, t
 		token, state, op.reaches, askAgainLater))
 }
 
-func (s *server) refuseHeldSuspension(w http.ResponseWriter, r *http.Request, token claim.Token, state supervise.ClaimState,
-	role claim.Role, op agentAction, hold error) bool {
-	code := claimUnsettled
-	if state == supervise.StateWorking {
-		code = claimInATurn
-	}
-	if _, heldBy, lifts, held := holdSentences(token, hold); held {
-		s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-			"%s has a suspension held over it, and %s reaches no agent a suspension waits over, whatever state it is in; it is %s. %s",
-			token, op.name, heldBy, lifts))
-		return false
-	}
-	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-		"%s has a suspension held over it, and %s reaches no agent a suspension waits over, whatever state it is in. Of the agents with no suspension held over them, %s reaches those that are suspended, failed or retired, and %s reaches those that are %s. %s",
-		token, op.name, startsAgainName(role), op.name, op.liveStates, askAgainLater))
-	return false
-}
-
 func relaunchWaits(view supervise.ClaimView) bool {
 	return view.WakeWaiting != nil && supervise.StartsProcess(view.WakeWaiting.Kind)
 }
 
 func startsAgain(state supervise.ClaimState) bool {
-	return state == supervise.StateSuspended || supervise.FailedOrRetired(state)
+	return supervise.RunsNothingState(state)
 }
 
 func agentRunning(state supervise.ClaimState) bool {
@@ -322,33 +265,9 @@ func storedWorking(state supervise.ClaimState) bool {
 	return state == supervise.StateWorking
 }
 
-func (s *server) suspendForFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.SuspendSource) bool {
-	posted, err := s.postClaimEvent(w, r, m, token, "suspend", supervise.RequestSuspend{
-		Claim: token, Reason: freshSessionReason, By: by, NeverHold: true,
-	})
-	var refused *supervise.RefusedError
+func (s *server) refuseFreshSessionRefusedAsWorking(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
+	token claim.Token, view supervise.ClaimView) {
 	switch {
-	case !posted:
-		return false
-	case errors.As(err, &refused) && refused.State == supervise.StateWorking:
-		s.refuseSuspensionRefusedAsWorking(w, r, m, token, m.View(), by)
-		return false
-	case holdRefusal(err):
-		s.refuseHold(w, r, token, freshSessionOp, by, err, nothingChanged)
-		return false
-	case err != nil:
-		s.operationFailure(w, r, by, "suspend", token, err)
-		return false
-	}
-	return true
-}
-
-func (s *server) refuseSuspensionRefusedAsWorking(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
-	token claim.Token, view supervise.ClaimView, by supervise.SuspendSource) {
-	switch {
-	case view.SuspensionHeld:
-		s.refuseHeldSuspension(w, r, token, view.State, view.Role, freshSessionOp, view.HeldAgainst(by))
 	case view.State != supervise.StateWorking:
 		s.refuseMovedClaim(w, r, token, freshSessionOp)
 	case !s.refuseWorkingClaim(w, r, m, token, view, freshSessionOp):
@@ -356,42 +275,24 @@ func (s *server) refuseSuspensionRefusedAsWorking(w http.ResponseWriter, r *http
 	}
 }
 
-func notStartedAgain(token claim.Token, state supervise.ClaimState, step string, refusal error) string {
-	said := fmt.Sprintf("%s was stopped for a fresh session, and %s was refused: %v", token, step, refusal)
-	if state == supervise.StateSuspended {
-		return said + ". It is suspended, and nothing starts a suspended claim by itself, so a fresh session asked again is what starts it"
-	}
-	return fmt.Sprintf("%s. It is %s now; `read_state` (`legion claims list`) shows its state", said, state)
+func notStartedAgain(token claim.Token, state supervise.ClaimState, failure error) string {
+	return fmt.Sprintf("%s was stopped for a fresh session, and the start of it in a new session was refused: %v. It is %s now; `read_state` (`legion claims list`) shows its state",
+		token, failure, state)
 }
-
-type refusedStep struct {
-	request, step, warning string
-}
-
-var (
-	forgetAfterTheStop = refusedStep{
-		request: "forget-session",
-		step:    "the forget of the session it recorded",
-		warning: "api: a fresh session stopped the claim and the forget of its session was refused",
-	}
-	resumeAfterTheStop = refusedStep{
-		request: "resume",
-		step:    "the start of it in a new session",
-		warning: "api: a fresh session stopped the claim and the start that would have brought it back was refused",
-	}
-)
 
 func (s *server) refusedAfterTheStop(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.SuspendSource, step refusedStep, err error, detail ...any) (status int, notRestarted string, effect freshOutcome, ok bool) {
-	s.log.Warn(step.warning, append(append([]any{"claim", token}, detail...), "error", err)...)
+	by supervise.Asker, err error) (status int, notRestarted string, effect freshOutcome, ok bool) {
+	state := m.View().State
+	s.log.Warn("api: a fresh session let the claim's agent go and the start of it in a new session failed",
+		"claim", token, "state", state, "error", err)
 	at, servedDown := s.readsTheStopAsAFailure(r)
 	if !servedDown {
-		return http.StatusOK, notStartedAgain(token, m.View().State, step.step, err), freshStopped, true
+		return http.StatusOK, notStartedAgain(token, state, err), freshStopped, true
 	}
-	s.operationFailure(w, r, by, step.request, token, err)
+	s.operationFailure(w, r, by, "fresh session", token, err)
 	s.log.Info(servedTheStopAsAFailure, "caller", r.RemoteAddr, "pod", at.pod,
 		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
-		"claim", token, "request", step.request, "served", servedTheRefusedStep)
+		"claim", token, "request", "fresh session", "served", servedTheRefusedStep)
 	return 0, "", freshStopped, false
 }
 

@@ -304,15 +304,6 @@ const phaseStartRow = `kind = 'supervise'
 // later one, which would delete the later task with nothing to re-place it: the issue's pending
 // delivery holds the resume pass off (StillWorked) and every completion of it is refused.
 //
-// Every insert takes a fresh number from outbox_write_mark_seq through the column's own default.
-// A row written over the one an issue owed keeps the created_at that holds its place in the
-// line, so its created_at says when the issue first came to wait and nothing about when this
-// payload was written; the write mark says the second, which is what the stop rule needs of it
-// (admit's stopOutlivedStart, and store's putClaim for what the sequence orders). A row that
-// carried the earlier row's mark would hand that rule a start written after an operator's stop
-// under the number the row took before it, and the rule would end the start the retry had just
-// written.
-//
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
 // task into it. Its wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
@@ -323,8 +314,8 @@ const phaseStartRow = `kind = 'supervise'
 // waits.
 //
 // A row taken out of another claim than row's (by role and named claim), whatever its generation,
-// whose claim holds a record stored suspended by the project release (claims.state `suspended`,
-// claims.suspended_by `project_release`, matched by claims.token: the claim the taken row names,
+// whose claim the project release stopped (claims.state `queued` with claims.release_stopped set,
+// matched by claims.token: the claim the taken row names,
 // else its role's own token, `legion-<project>-<issue, lower case>-<role>` as claim.NewToken
 // spells it from the claim's own project), leaves that claim, in the same statement, the start of
 // a claim the project release stopped (ReleaseStoppedStart), due at once. That start names the
@@ -372,7 +363,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	// caller hands over rather than asked of the caller again: a payload that names no mark
 	// carries the mark's zero (SuperviseRequest.NeedsSlot is omitempty), which is a start that
 	// waits for no slot.
-	if _, err := tx.Exec(ctx, `with owed as (
+	if _, err := tx.Exec(ctx, `with issue_claims as materialized (
+			select token, project, issue, state, release_stopped from claims where issue = $1),
+		owed as (
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
@@ -393,7 +386,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			select 'supervise', $1,
 					jsonb_build_object('op', 'start', 'tree', issues.tree, 'role', owed.payload->'role',
 						'generation', case
-							when owed.payload->>'role' = $9 and issues.key = issues.tree and issues.tree_generation <> 0
+							when owed.payload->>'role' = $8 and issues.key = issues.tree and issues.tree_generation <> 0
 								then issues.tree_generation
 							else issues.generation end,
 						'ruleResume', true)
@@ -402,10 +395,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			from owed join issues on issues.key = $1
 			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
 					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
-				and exists (select 1 from claims where claims.issue = $1
-					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
-						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
-					and claims.state = $7 and claims.suspended_by = $8))
+				and exists (select 1 from issue_claims
+					where issue_claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
+						else 'legion-' || issue_claims.project || '-' || lower(issue_claims.issue) || '-' || (owed.payload->>'role') end
+					and issue_claims.state = $7 and issue_claims.release_stopped))
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
@@ -425,7 +418,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
-		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect)); err != nil {
+		string(supervise.StateQueued), string(claim.RoleArchitect)); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -458,7 +451,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
 			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}

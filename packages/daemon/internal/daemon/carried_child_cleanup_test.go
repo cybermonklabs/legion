@@ -28,10 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// At the old root's linger expiry the new tree's hold on a carried child's role and the old tree's
-// close come due together: the hold's deadline suspends the role, its session kept, and the old
-// tree's cleanup, which no longer waits on a claim that runs nothing and whose issue has moved,
-// reaches the runtime before the new tree's start does. The cleanup deletes the child's Sandbox
+// The cleanup deletes the child's Sandbox
 // with the rest of the tree's — there is no disk to carry, since an issue pod's disk went with
 // that pod — and the new tree's start then creates a Sandbox of the child's own and resumes the
 // role's session, which the store holds, in a pod of its own.
@@ -204,12 +201,12 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	}
 	t.Cleanup(sup.stop)
 	architect := supervise.Claim{Token: "legion-legion-legion-207-architect", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: rootKey,
-		Role: claim.RoleArchitect, State: supervise.StateRetired, Generation: 1}
+		Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1}
 	implementer := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: childKey,
-		Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Generation: 1,
+		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		Session: "saved-implementer", SessionFile: "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-acme-widgets-legion-208--/implementer.jsonl"}
 	for _, c := range []supervise.Claim{architect, implementer} {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}

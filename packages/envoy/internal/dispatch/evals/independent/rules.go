@@ -58,11 +58,12 @@ const (
 
 // The fields Dispatch's Legion state intake records of the daemon that these rules read.
 const (
-	fieldPhase       = "phase"
-	fieldSlot        = "slot"
-	fieldWaitingOn   = "waiting_on"
-	fieldTree        = "tree"
-	fieldClaimPrefix = "claim."
+	fieldPhase        = "phase"
+	fieldSlot         = "slot"
+	fieldWaitingOn    = "waiting_on"
+	fieldTree         = "tree"
+	fieldClaimPrefix  = "claim."
+	fieldInTurnPrefix = "in_turn."
 )
 
 // parkedStatuses are the statuses an issue sits parked in: "A park runs from its `backlog` or
@@ -397,16 +398,21 @@ func (r *reading) turnStretches(key string) []span {
 	held := r.population.issues[key]
 	var stretches []span
 	for field, marks := range held.observed {
-		if strings.HasPrefix(field, fieldClaimPrefix) {
-			stretches = append(stretches, markStretches(marks, r.population.end(key), claimWorking)...)
+		if inTurn := turnMark(field); inTurn != nil {
+			stretches = append(stretches, markStretches(marks, r.population.end(key), inTurn)...)
 		}
 	}
 	return normalize(stretches)
 }
 
-// claimWorking is whether a recorded claim state is `working`.
-func claimWorking(value string) bool {
-	return jsonString(value) == "working"
+func turnMark(field string) func(value string) bool {
+	switch {
+	case strings.HasPrefix(field, fieldInTurnPrefix):
+		return func(value string) bool { return strings.TrimSpace(value) == "true" }
+	case strings.HasPrefix(field, fieldClaimPrefix):
+		return func(value string) bool { return jsonString(value) == "working" }
+	}
+	return nil
 }
 
 // childrenStretches is when the issue was waiting on its children: "the issue is a root with a

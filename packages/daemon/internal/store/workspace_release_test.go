@@ -302,7 +302,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	architect := claim.Token("legion-legion-legion-208-architect")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +524,7 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	implementer := claim.Token("legion-legion-legion-208-implementer")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateFailed}); err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +619,7 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 // before the confirmation does not end it. A working architect with a process in pod-a and one
 // whose launch is not yet known are each refused ErrPodReleaseInTurn, and nothing is recorded. A
 // claim that records no process blocks nothing, since it cannot write to the disk now: here an
-// implementer whose launch waits for the update round over pod-a, and a retired and a failed
+// implementer whose launch waits for the update round over pod-a, and a queued and a failed
 // claim whose last turns started and never recorded their ends. Once the architect is idle, the
 // confirmation is recorded beside the launching implementer, and the implementer's start of a
 // process after it moves its start row past the confirmation's fence, so the confirmation no
@@ -637,15 +637,15 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		{Token: architect, Role: claim.RoleArchitect, State: supervise.StateIdle, Locator: inPod},
 		{Token: implementer, Role: claim.RoleImplementer, State: supervise.StateLaunching},
-		{Token: "legion-legion-legion-208-tester", Role: claim.RoleTester, State: supervise.StateRetired},
+		{Token: "legion-legion-legion-208-tester", Role: claim.RoleTester, State: supervise.StateQueued},
 		{Token: "legion-legion-legion-208-planner", Role: claim.RolePlanner, State: supervise.StateFailed},
 	} {
 		c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation = "legion", rootIssue, rootIssue, 1, 1
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = null where issue = $1 and state in ('retired', 'failed')`,
+	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = null where issue = $1 and state = 'failed'`,
 		rootIssue, at.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		}
 	}
 
-	for _, inTurn := range []supervise.ClaimState{supervise.StateWorking, supervise.StateLaunchUncertain} {
+	for _, inTurn := range []supervise.ClaimState{supervise.StateWorking, supervise.StateLaunching} {
 		state(inTurn)
 		confirmed, err := st.ConfirmPodRelease(ctx, "legion", operator)
 		if !errors.Is(err, ErrPodReleaseInTurn) {
@@ -698,96 +698,6 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 	}
 }
 
-// A recorded pause stop that covers the pod adds warning metadata while the workflow or a retro
-// keeps it live, without refusing valid consent. No workflow rule reads the issue as still in
-// the workflow. Another pod's stop and no stop do not warn. A decline that keeps work still
-// refuses consent and returns no warning or confirmation.
-func TestAConfirmationOfAPodAPauseStopCoversRecordsConsentWithWarningMetadata(t *testing.T) {
-	t.Parallel()
-	const commitC = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b"
-	naming := func(pod string) *string { return &pod }
-	for _, tc := range []struct {
-		name string
-		// stop is the pod the recorded stop names, "" for a row written with no pod known, and nil
-		// for no stop.
-		stop   *string
-		noRule bool
-		left   bool
-		retro  bool
-		kept   bool
-		warn   bool
-		want   error
-	}{
-		{name: "a_stop_names_the_pod", stop: naming("pod-a"), warn: true},
-		{name: "a_stop_names_no_pod", stop: naming(""), warn: true},
-		{name: "a_request_that_names_no_rule", stop: naming("pod-a"), noRule: true, left: true, warn: true},
-		{name: "the_issue_left_the_workflow", stop: naming("pod-a"), left: true},
-		{name: "a_retro_keeps_the_left_pod_live", stop: naming("pod-a"), left: true, retro: true, warn: true},
-		{name: "control:_a_stop_names_another_pod", stop: naming("pod-b")},
-		{name: "control:_no_stop"},
-		{name: "the_decline_keeps_work", stop: naming("pod-a"), kept: true, want: ErrPodReleaseNotNoReader},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			st := migratedStore(t)
-			ctx := context.Background()
-			openRunningTree(t, st)
-			at := time.Now().UTC().Truncate(time.Microsecond)
-			if tc.kept {
-				if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at.Add(-time.Minute), Role: claim.RoleImplementer,
-					Reason: pods.DeclineUnpushedWork, Head: commitC, Commits: 1, PodUID: "pod-a"}); err != nil {
-					t.Fatalf("the shim's read that found C: %v", err)
-				}
-			}
-			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
-				t.Fatalf("the read of pod-a that found no reader: %v", err)
-			}
-			if tc.stop != nil {
-				stoppedAt := at.Add(-time.Hour)
-				pause, _ := pauseLegion(t, st, stoppedAt)
-				recordStopIn(t, st, pause, PauseStopClaim{Claim: "legion-legion-legion-208-implementer", Tree: rootIssue, Issue: rootIssue,
-					Role: claim.RoleImplementer}, *tc.stop, stoppedAt)
-				endPause(t, st, pause.ID, stoppedAt.Add(time.Minute))
-			}
-			if tc.left {
-				if _, err := st.Pool().Exec(ctx, `update issues set status = 'done' where key = $1`, rootIssue); err != nil {
-					t.Fatalf("take %s out of the workflow: %v", rootIssue, err)
-				}
-			}
-			if tc.retro {
-				if _, err := st.Pool().Exec(ctx, `insert into run_retros
-					(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
-					values ($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour',
-						now() - interval '1 hour', now() + interval '23 hours', 'legion-legion-legion-208-implementer')`, rootIssue); err != nil {
-					t.Fatalf("open the retro that keeps %s's pod live: %v", rootIssue, err)
-				}
-			}
-			request := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a", By: PauseActor{Kind: PauseByOperator},
-				Reason: "The person read the reader evidence and lets the workspace go.", OutOfWorkflow: record.OutOfWorkflow}
-			if tc.noRule {
-				request.OutOfWorkflow = nil
-			}
-			result, err := st.ConfirmPodRelease(ctx, "legion", request)
-			if tc.want == nil {
-				if err != nil || !result.Recorded || result.Confirmation.PodUID != "pod-a" || result.PauseStopped != tc.warn {
-					t.Fatalf("the confirmation of pod-a = %+v, %v; want it recorded with pause-stop warning %t", result, err, tc.warn)
-				}
-				again, err := st.ConfirmPodRelease(ctx, "legion", request)
-				if err != nil || again.Recorded || again.PauseStopped != tc.warn || !reflect.DeepEqual(again.Confirmation, result.Confirmation) {
-					t.Fatalf("the repeat = %+v, %v; want the original confirmation %+v with warning %t", again, err, result.Confirmation, tc.warn)
-				}
-				return
-			}
-			if !errors.Is(err, tc.want) || result != (PodReleaseConfirmationResult{}) {
-				t.Fatalf("the confirmation of pod-a = %+v, %v; want no result and refusal %v", result, err, tc.want)
-			}
-			if got := releaseRecordsOf(t, st).Confirmations; len(got) != 0 {
-				t.Fatalf("the confirmations after the refusal = %+v, want none", got)
-			}
-		})
-	}
-}
-
 // A turn that starts while a confirmation is taken, committed between the confirmation's read of
 // the issue's claims and its record (afterConfirmationClaims), on a connection of its own as a
 // claim's turn start is written, with no serializer, is a turn after the confirmation's fence. The
@@ -804,7 +714,7 @@ func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
 	architect := claim.Token("legion-legion-legion-208-architect")
 	inPod := &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: architect, Incarnation: "pod-a/1",
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-208", PodUID: "pod-a", Container: "roles", Generation: 1}}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: inPod}); err != nil {
 		t.Fatal(err)
 	}

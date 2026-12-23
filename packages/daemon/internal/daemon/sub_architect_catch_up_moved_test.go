@@ -17,8 +17,8 @@ import (
 // A child that left the workflow ends its unpublished catch-up whatever status a person writes on
 // it afterwards, short of the todo that re-enters it. A person can move a parked child to a status
 // only a running issue has (in_progress here) without a todo: the engine re-enters a child on todo
-// alone (workflow's dispatchIssue), so the child stays done at the same generation, with its own
-// architect suspended by the park, while admission records the status the person wrote (its
+// alone (workflow's dispatchIssue), so the child stays done at the same generation,
+// while admission records the status the person wrote (its
 // recordObservation). Nothing supersedes the catch-up then and its claim has not ended, so a check
 // that reads only the out-of-workflow statuses lets the row wait again on every tick, publishing to
 // a role nobody holds and warning from the seventh attempt, for as long as the child stands so.
@@ -46,7 +46,7 @@ func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.
 		Parent: &root, Title: "Child", Phase: moved.Phase, Generation: 1, Status: moved.Status})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	subArchitectOn(t, sup, supervise.StateSuspended, 1, supervise.SuspendedByDaemon)
+	subArchitectOn(t, sup, supervise.StateQueued, 1)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 	var logged bytes.Buffer
 	publisher := &holderPublisher{}

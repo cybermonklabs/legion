@@ -101,7 +101,6 @@ type Options struct {
 	PromptAgents            []string
 	CapabilityReported      func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged      func(ctx context.Context, c supervise.Claim) error
-	ReleaseRecords          ReleaseRecordStore
 	ClaimActivity           ClaimActivityStore
 	GateRegistrationRead    func(ctx context.Context, issue string)
 	AfterSignOffStatusWrite func(ctx context.Context, issue string)
@@ -118,7 +117,7 @@ type Options struct {
 
 // TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
 // an operator root opens its tree's lifecycle before its claim is stored, and the tree's close
-// reserves the tree's cleanup, then finishes it once every claim of the tree has retired. The
+// reserves the tree's cleanup. The
 // open's created runs in the open's own transaction where it created the tree's row, and is where
 // the tree's experiments are drawn (store.Store.OpenOperatorTreeLifecycle).
 type TreeLifecycles interface {
@@ -126,12 +125,6 @@ type TreeLifecycles interface {
 		created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error)
 	ReserveOperatorTreeCleanup(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
-}
-
-// ReleaseRecordStore is the store's idle-release records (store.Store) as the claim route reads
-// them: every release, resume and hold of the project recorded at or after a time.
-type ReleaseRecordStore interface {
-	PodReleaseRecords(ctx context.Context, project string, since time.Time) (store.PodReleaseRecords, error)
 }
 
 // ClaimActivityStore is the store's write of a session's activity report (store.Store) as the
@@ -155,85 +148,82 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
-	state                     StateSource
-	stateTransactions         store.TxPool
-	stateBound                time.Duration
-	consumerLag               func(ctx context.Context) []intake.ConsumerLag
-	giveUps                   GiveUps
-	callerPod                 func(addr netip.Addr) (runtime.CallerPod, bool)
-	supervisor                Supervisor
-	awaitStream               func(ctx context.Context, token claim.Token)
-	streamPoint               func(ctx context.Context) (intake.StreamPoint, error)
-	podUpdateRounds           func() PodUpdateRounds
-	requestPodUpdate          func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	bootTokens                *BootTokens
-	project                   string
-	dispatchProject           string
-	operatorSet               bool
-	operatorHash              [sha256.Size]byte
-	stateTokenSet             bool
-	stateTokenHash            [sha256.Size]byte
-	controller                ControllerStore
-	steps                     []record.DesignStep
-	deployment                plan.Deployment
-	repositoryRoles           func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
-	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
-	controllerSkills          func() []RepositorySkillFile
-	controllerLaunched        bool
-	pluginRelaunchable        bool
-	noPluginInstall           func(c supervise.Claim) bool
-	backend                   func(role claim.Role) runtime.Backend
-	controllerMu              sync.Mutex
-	tokens                    appauth.Source
-	served                    func(ghrepo.Repository) bool
-	renames                   ghrepo.Renames
-	serving                   func(recorded ghrepo.Repository) ghrepo.Repository
-	repositoryVisibilityRead  RepositoryVisibilityReader
-	githubAPI                 string
-	grants                    *credential.Grants
-	releaser                  store.TreeReleaser
-	trees                     TreeLifecycles
-	experiments               []config.Experiment
-	source                    func(uint64) (uint64, error)
-	now                       func() time.Time
-	pool                      *store.Pool
-	handlers                  []intake.Handler
-	prepare                   func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread                    func(resolved string) bool
-	await                     func(repo, tree, child, parent string) bool
-	records                   record.Store
-	dispatch                  dispatch.Client
-	claimReady                func(c supervise.Claim)
-	handoffCompleted          func(issue, task string)
-	confirmReportedMerge      func(context.Context, record.PullRequest, string, string) (bool, error)
-	workingCopyArg            func(issue record.Issue, branch string) string
-	promptAgents              []string
-	capabilityReported        func(ctx context.Context, c supervise.Claim, report capabilities.Report)
-	roleHoldersChanged        func(ctx context.Context, c supervise.Claim) error
-	releaseRecordStore        ReleaseRecordStore
-	claimActivity             ClaimActivityStore
-	gateRead                  func(ctx context.Context, issue string)
-	signOffWritten            func(ctx context.Context, issue string)
-	statusWriteRead           func(ctx context.Context, route, issue string)
-	acceptanceRetryWait       time.Duration
-	acceptance                AcceptanceJudge
-	completions               workflowcore.CompletionRunner
-	issueLocks                *issuelock.Locks
-	reviewSubmissions         issuelock.Locks
-	pause                     PauseService
-	p0BoundConfigured         *int
-	podReleases               PodReleaseConfirmer
-	issuePods                 runtime.IssuePodReader
-	readiness                 func() bool
-	stopping                  context.Context
-	drained                   context.Context
-	decisions                 *RouteDecisions
-	releaseHolds              func() bool
-	projectRelease            ProjectRelease
-	log                       *slog.Logger
-	otherViews                otherViewWarnings
-	beforeForgetSessionHandle func()
-	beforeFreshSessionResume  func()
+	state                    StateSource
+	stateTransactions        store.TxPool
+	stateBound               time.Duration
+	consumerLag              func(ctx context.Context) []intake.ConsumerLag
+	giveUps                  GiveUps
+	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
+	supervisor               Supervisor
+	awaitStream              func(ctx context.Context, token claim.Token)
+	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
+	podUpdateRounds          func() PodUpdateRounds
+	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	bootTokens               *BootTokens
+	project                  string
+	dispatchProject          string
+	operatorSet              bool
+	operatorHash             [sha256.Size]byte
+	stateTokenSet            bool
+	stateTokenHash           [sha256.Size]byte
+	controller               ControllerStore
+	steps                    []record.DesignStep
+	deployment               plan.Deployment
+	repositoryRoles          func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
+	controllerRepository     func(ctx context.Context) (ControllerRepository, error)
+	controllerSkills         func() []RepositorySkillFile
+	controllerLaunched       bool
+	pluginRelaunchable       bool
+	noPluginInstall          func(c supervise.Claim) bool
+	backend                  func(role claim.Role) runtime.Backend
+	controllerMu             sync.Mutex
+	tokens                   appauth.Source
+	served                   func(ghrepo.Repository) bool
+	renames                  ghrepo.Renames
+	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
+	repositoryVisibilityRead RepositoryVisibilityReader
+	githubAPI                string
+	grants                   *credential.Grants
+	releaser                 store.TreeReleaser
+	trees                    TreeLifecycles
+	experiments              []config.Experiment
+	source                   func(uint64) (uint64, error)
+	now                      func() time.Time
+	pool                     *store.Pool
+	handlers                 []intake.Handler
+	prepare                  func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread                   func(resolved string) bool
+	await                    func(repo, tree, child, parent string) bool
+	records                  record.Store
+	dispatch                 dispatch.Client
+	claimReady               func(c supervise.Claim)
+	handoffCompleted         func(issue, task string)
+	confirmReportedMerge     func(context.Context, record.PullRequest, string, string) (bool, error)
+	workingCopyArg           func(issue record.Issue, branch string) string
+	promptAgents             []string
+	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
+	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
+	claimActivity            ClaimActivityStore
+	gateRead                 func(ctx context.Context, issue string)
+	signOffWritten           func(ctx context.Context, issue string)
+	statusWriteRead          func(ctx context.Context, route, issue string)
+	acceptanceRetryWait      time.Duration
+	acceptance               AcceptanceJudge
+	completions              workflowcore.CompletionRunner
+	issueLocks               *issuelock.Locks
+	reviewSubmissions        issuelock.Locks
+	pause                    PauseService
+	p0BoundConfigured        *int
+	podReleases              PodReleaseConfirmer
+	issuePods                runtime.IssuePodReader
+	readiness                func() bool
+	stopping                 context.Context
+	drained                  context.Context
+	decisions                *RouteDecisions
+	releaseHolds             func() bool
+	projectRelease           ProjectRelease
+	log                      *slog.Logger
+	otherViews               otherViewWarnings
 }
 
 // NewServer builds the daemon's HTTP server on bind:port, the configured address: every interface
@@ -311,7 +301,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
-		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
 		signOffWritten:           opts.AfterSignOffStatusWrite,
@@ -410,7 +399,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/owed", s.claimOwed},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
-		{"POST /legion/v1/claims/release-records", s.releaseRecords},
+		{"POST /legion/v1/claims/release-records", s.removedReleaseRecordsRoute},
 		{"POST /legion/v1/repositories/visibility", s.repositoryVisibility},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
@@ -424,8 +413,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
-		{"POST /legion/v1/agents/suspend", s.suspendAgent},
-		{"POST /legion/v1/agents/resume", s.resumeAgent},
+		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
@@ -453,12 +442,12 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
 		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
-		{"POST /legion/v1/operator/claims/{token}/suspend", s.operator(s.claimRequest("suspend", suspendEvent, s.answeredStatus))},
-		{"POST /legion/v1/operator/claims/{token}/resume", s.operator(s.claimRequest("resume", s.resumeEvent, s.startedStatus))},
+		{"POST /legion/v1/operator/claims/{token}/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/operator/claims/{token}/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
-		{"POST /legion/v1/operator/claims/{token}/forget-session", s.operator(s.forgetSession)},
+		{"POST /legion/v1/operator/claims/{token}/forget-session", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/release-names", s.operator(s.releaseNames)},
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},
@@ -511,7 +500,7 @@ func (s *server) decision(r *http.Request, token claim.Token) (context.Context, 
 
 // RouteDecisions is the claims whose decisions an API route is running now (server.decision).
 // The daemon's stop keeps the worker stream connections of these claims open through the API's
-// drain and closes every other one: a route's suspension or stop sends its process the shutdown
+// drain and closes every other one: a route's stop sends its process the shutdown
 // frame over that connection.
 type RouteDecisions struct {
 	mu     sync.Mutex

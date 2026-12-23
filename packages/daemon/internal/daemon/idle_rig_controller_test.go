@@ -47,6 +47,8 @@ const (
 
 const idleRigHeld = "held by the controller rig"
 
+const idleRigSender = "idle-rig-sender"
+
 // R2 (a): the controller session registers, claims the role and registers its topics, then stops
 // its heartbeats until its claim is freed; the daemon holds the issue; the session registers again
 // with its agent subject alone, reads its backlog to a message sent after the hold, and then

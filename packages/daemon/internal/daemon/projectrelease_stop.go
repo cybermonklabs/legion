@@ -24,9 +24,8 @@ import (
 )
 
 func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, reason string) map[claim.Token]string {
-	refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: r.wallBound(run.bound), Reason: reason},
-		newRefusals())
-	return r.awaitSettled(ctx, tokens, false, r.stopDeadline(run), refused)
+	refused := r.endClaims(ctx, run, tokens, supervise.RequestEnd{ProjectRelease: true, Reason: reason}, newRefusals())
+	return r.awaitSettled(ctx, tokens, stopSettled, r.stopDeadline(run), refused)
 }
 
 func (r *projectReleaser) settlementClock() clock.Clock {
@@ -49,7 +48,7 @@ func (r *projectReleaser) stopDeadline(run *releaseRun) time.Time {
 }
 
 func (r *projectReleaser) stopWaitRanOut() string {
-	return "not stored suspended within the stop timeout of " + r.stopTimeout.String() + " after the later of its stop and the bound"
+	return "not stored stopped within the stop timeout of " + r.stopTimeout.String() + " after the later of its stop and the bound"
 }
 
 type refusals struct {
@@ -72,26 +71,63 @@ func (f *refusals) of(token claim.Token) (string, bool) {
 	return why, ok
 }
 
-func (r *projectReleaser) suspend(ctx context.Context, tokens []claim.Token, request supervise.RequestSuspend, refused *refusals) *refusals {
+func (r *projectReleaser) endClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, request supervise.RequestEnd, refused *refusals) *refusals {
 	for _, token := range tokens {
 		m, ok := r.machines.Machine(token)
 		if !ok {
 			refused.set(token, releaseNoMachine)
 			continue
 		}
-		go requestSuspend(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
+		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, request, run.bound, refused)
 	}
 	return refused
 }
 
-func requestSuspend(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestSuspend, refused *refusals) {
-	request.Claim = token
-	if err := m.Handle(ctx, request); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
-		refused.set(token, err.Error())
+func (r *projectReleaser) endClaim(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestEnd,
+	bound time.Time, refused *refusals) {
+	request.Claim, bound = token, r.wallBound(bound)
+	for {
+		request.CutsTurn = !time.Now().Before(bound)
+		err := m.Handle(ctx, request)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, supervise.ErrInTurn) || request.CutsTurn {
+			refused.set(token, err.Error())
+			return
+		}
+		select {
+		case <-ctx.Done():
+			refused.set(token, err.Error())
+			return
+		case <-time.After(min(r.poll, time.Until(bound))):
+		}
 	}
 }
 
-func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token, byOperator bool, until time.Time,
+func (r *projectReleaser) stopHeld(ctx context.Context, m *supervise.Machine, token claim.Token, bound time.Time, refused *refusals) {
+	bound = r.wallBound(bound)
+	for {
+		var err error
+		if time.Now().Before(bound) && m.View().State == supervise.StateWorking {
+			err = supervise.ErrInTurn
+		} else if err = m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon}); err == nil {
+			return
+		}
+		if !errors.Is(err, supervise.ErrInTurn) || !time.Now().Before(bound) {
+			refused.set(token, err.Error())
+			return
+		}
+		select {
+		case <-ctx.Done():
+			refused.set(token, err.Error())
+			return
+		case <-time.After(min(r.poll, time.Until(bound))):
+		}
+	}
+}
+
+func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token, settledBy func(supervise.Claim) bool, until time.Time,
 	refused *refusals) map[claim.Token]string {
 	if len(tokens) == 0 {
 		return nil
@@ -116,7 +152,7 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 				unsupervised = append(unsupervised, token)
 				continue
 			}
-			if v := m.View().Claim; stopSettled(v, byOperator) {
+			if v := m.View().Claim; settledBy(v) {
 				settled = append(settled, v)
 			} else {
 				unsettled[token] = v
@@ -128,14 +164,14 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 				if stored[c.Token] == standing {
 					continue
 				}
-				if why := r.storedStopRefusal(ctx, c.Token, byOperator); why == "" {
+				if why := r.storedStopRefusal(ctx, c.Token, settledBy); why == "" {
 					stored[c.Token] = standing
 				} else {
 					pending[c.Token] = "it stands " + standing + ", and " + why
 				}
 			}
 			for _, token := range unsupervised {
-				if why := r.storedStopRefusal(ctx, token, byOperator); why != "" {
+				if why := r.storedStopRefusal(ctx, token, settledBy); why != "" {
 					pending[token] = why
 				}
 			}
@@ -167,14 +203,14 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 	}
 }
 
-func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Token, byOperator bool) string {
+func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Token, settledBy func(supervise.Claim) bool) string {
 	row, found, err := r.store.ReadClaim(ctx, token)
 	switch {
 	case err != nil:
 		return "its stored record could not be read: " + err.Error()
 	case !found:
 		return "the store holds no record of it"
-	case !stopSettled(row, byOperator):
+	case !settledBy(row):
 		return "the store holds it " + claimStanding(row)
 	default:
 		return ""
@@ -182,20 +218,18 @@ func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Tok
 }
 
 func claimStanding(c supervise.Claim) string {
-	if c.State == supervise.StateSuspended && c.SuspendedBy != "" {
-		return string(c.State) + " by " + string(c.SuspendedBy)
+	if c.ProjectReleased() {
+		return string(c.State) + " by " + string(api.ReleasedClaimStopped)
 	}
 	return string(c.State)
 }
 
-func stopSettled(c supervise.Claim, byOperator bool) bool {
-	switch c.State {
-	case supervise.StateFailed, supervise.StateRetired:
-		return true
-	case supervise.StateSuspended:
-		return !byOperator || c.SuspendedBy == supervise.SuspendedByOperator
-	}
-	return false
+func stopSettled(c supervise.Claim) bool {
+	return c.State == supervise.StateQueued || c.State == supervise.StateFailed
+}
+
+func heldSettled(c supervise.Claim) bool {
+	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || c.State == supervise.StateFailed
 }
 
 func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {

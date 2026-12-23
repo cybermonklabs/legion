@@ -372,17 +372,6 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	return s, err == nil, err
 }
 
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
-	if pr.Task == "" {
-		return scope, issue.Running, false, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return scope, issue.Running, false, err
-	}
-	return e.settlementReachOn(ctx, tx, issue, pr, stored)
-}
-
 func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, stored *record.StoredPlan) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
 	if pr.Task == "" || stored == nil {
 		return scope, issue.Running, false, nil
@@ -402,7 +391,7 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 // ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
 // (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
 // (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
-// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
+// (queuedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
 // the resume for each running step of the issue it resumes, and the ready for the ask and
 // the hold too (claimReady).
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {

@@ -53,14 +53,26 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	if stopping {
 		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
 	}
+	var delivering []supervise.Claim
 	for _, machine := range r.supervisor.supervised() {
 		if machine.Published().Issue != issue.Key {
 			continue
 		}
 		held := machine.Claim()
-		if held.Issue == issue.Key && held.State != supervise.StateRetired && held.Pending != nil && held.Pending.Branch == payload.Branch {
-			return wait.Errorf("the removal of task %s's working copy of %s waits for claim %s (%s), whose delivery %s is on %s",
-				payload.Task, issue.Key, held.Token, held.State, held.Pending.ID, payload.Branch)
+		if held.Issue == issue.Key && held.Pending != nil && held.Pending.Branch == payload.Branch {
+			delivering = append(delivering, held)
+		}
+	}
+	if len(delivering) > 0 {
+		over, err := r.overClaimsOf(ctx, issue.Key)
+		if err != nil {
+			return fmt.Errorf("read the claims of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
+		}
+		for _, held := range delivering {
+			if !over[held.Token] {
+				return wait.Errorf("the removal of task %s's working copy of %s waits for claim %s (%s), whose delivery %s is on %s",
+					payload.Task, issue.Key, held.Token, held.State, held.Pending.ID, payload.Branch)
+			}
 		}
 	}
 	repo, err := issue.Repository()

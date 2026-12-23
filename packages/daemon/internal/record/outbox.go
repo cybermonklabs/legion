@@ -313,10 +313,9 @@ func OutboxLanes() []OutboxLane {
 //     a start queued for news of the approved design alone (SuperviseRequest.News), the launch
 //     a project pause owed a role it stopped, WakeKind pods.WakePause, and the two starts of a
 //     retro after a close, its agent's (SuperviseRequest.RetroRun) and the wake of its tree root's
-//     architect for its finding (SuperviseRequest.RetroWake)) or stops one for an idle release
-//     (op `release`, whose release the project release took over);
-//   - the rows that publish to a role or its architect, each of which prompts a turn or waits for
-//     a released pod to come back: notice (the architect's notices of a root's design-gate basis
+//     architect for its finding (SuperviseRequest.RetroWake));
+//   - the rows that publish to a role or its architect, each of which prompts a turn:
+//     notice (the architect's notices of a root's design-gate basis
 //     and of a parent's wait on its children, resting-root, basis-ended, basis-changes-requested,
 //     awaiting-children and retro-held, among them), controller_notice of a wake or an escalation
 //     (a project pause's project-paused and project-resumed notices among them), role_message,
@@ -330,7 +329,7 @@ func OutboxLanes() []OutboxLane {
 //   - the production check's rows, which start and end the checking role's looks: check_wake,
 //     check_look and check_bound;
 //   - the time of a worker's declared wait (wait_due), whose fact ends the wait and hands the
-//     worker the task of its wait's time or wakes its released pod for it;
+//     worker the task of its wait's time;
 //   - the idle release's own workspace check and teardown (issue_bundle, issue_release), and the
 //     workspace check of a left pod's close, of the same kind, which the project release took over;
 //   - an update round's ask (update_ask), but for the asks of the daemon's own release
@@ -342,7 +341,7 @@ func OutboxLanes() []OutboxLane {
 // (internal/daemon's keptRoleMessageEnded) included. At the next boot it runs as any row of its
 // kind. One for a role the release stopped that the boot starts again waits for that start until
 // its session holds the role again, and the hour cannot end it while that start is coming (the
-// daemon's wakeComing and bootStartComing); its hour then runs from that session's ready. For any
+// daemon's bootStartComing); its hour then runs from that session's ready. For any
 // other role the release's time counts toward the hour.
 //
 // Every other row runs: a controller notice of an alert (ClassAlert: claim-write-refused,
@@ -370,7 +369,7 @@ func OutboxLanes() []OutboxLane {
 // of the open ones on each branch a task of it holds (pull_request_branch_read) and of whether a
 // merge into its default branch holds the change a done issue's production check waits for
 // (stacked_carry_read), each of which applies what it read as a fact, a supervise
-// row that stops a role (op `suspend`, `issue_close`, `tree_close`, a stopped task's `step_stop`,
+// row that stops a role (op `issue_close`, `tree_close`, a stopped task's `step_stop`,
 // and a project pause's `pause_stop`, which stops a live role and keeps its session, phase and
 // task, and stops nothing once its pause has ended), the retirement of the task of a phase the
 // workflow stopped (op `retire_task`) or of a look that ended (op `retire_look`), each of which
@@ -385,14 +384,12 @@ func OutboxLanes() []OutboxLane {
 // (pending_basis_seed, reparent_seed), each of which applies what it read as a fact, and an
 // issue's branch and the branch of a task of its plan (issue_branch, task_branch). None of them
 // makes a pod or prompts a role, and a start or a notice one of them queues is a row this holds. A
-// `pause_stop` that runs while the release holds suspends a role the release has not stopped yet
-// with the idle release's source, which the release's own suspension then takes over
-// (supervise's suspensionRank), and leaves a role the release stopped as it stands, ending its
-// stop as taken over (internal/daemon's pauseStopAnswered).
+// `pause_stop` that runs while the release holds leaves a role the release stopped as it stands,
+// ending its stop as taken over (internal/daemon's pauseStopAnswered).
 func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	switch value := payload.(type) {
 	case SuperviseRequest:
-		return value.Op == "start" || value.Op == "release"
+		return value.Op == "start"
 	case UpdateAsk:
 		return releaseRound == "" || value.Round != releaseRound
 	case ControllerNotice:
@@ -526,18 +523,9 @@ type PauseHeldRow struct {
 // lease has lapsed is still owed, and that repair must name the token the dead lane left to
 // finish it (Store.FinishOutbox).
 type OwedStart struct {
-	Issue     string
-	CreatedAt time.Time
-	ID        int64
-	// WriteMark is the number outbox_write_mark_seq handed the write that last put this payload
-	// in the row: the insert that queued it, which takes one through the column's own default,
-	// whether that insert is an issue's first start or the one written in place of the start it
-	// already owed (Store.EnqueueStart). It is the row's side of the stop rule, which weighs it
-	// against the mark a claim's retirement took (store's putClaim) to tell a start written
-	// after the stop from one the stop outlived (admit's stopOutlivedStart). The created_at
-	// cannot do that work: a start written in place of an owed one carries that row's
-	// created_at, which is how the issue keeps its place in the line.
-	WriteMark  int64
+	Issue      string
+	CreatedAt  time.Time
+	ID         int64
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64

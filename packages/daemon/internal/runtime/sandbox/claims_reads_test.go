@@ -28,14 +28,14 @@ func retiredElsewhere() []supervise.Claim {
 		issue := fmt.Sprintf("LEGION-%d", 1000+n/5)
 		claims = append(claims, supervise.Claim{
 			Token: claim.Token(fmt.Sprintf("legion-legion-legion-%d-%s", 1000+n/5, roles[n%5])), Project: testProject,
-			Tree: fmt.Sprintf("LEGION-%d", 1000+n/20*4), Issue: issue, Role: roles[n%5], State: supervise.StateRetired,
+			Tree: fmt.Sprintf("LEGION-%d", 1000+n/20*4), Issue: issue, Role: roles[n%5], State: supervise.StateQueued,
 		})
 	}
 	return claims
 }
 
 // A workspace read through the running pod's claim reads that one claim by the token the caller
-// names (ReadClaim), and no other claims, among 10,000 retired claims of other issues, reaches the
+// names (ReadClaim), and no other claims, among 10,000 claims of other issues, reaches the
 // process through the claim's stored locator and answers the shim's reading, as on main.
 func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 	t.Parallel()
@@ -65,7 +65,7 @@ func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 
 // The minute refresh of the GitHub credentials reads the stored claims of the issues of the issue
 // pods it refreshes alone, and no claim of the controller; a build reads its one issue's. Among
-// 10,000 retired claims of other issues, the recorded reads name only those issues.
+// 10,000 claims of other issues, the recorded reads name only those issues.
 func TestTheGitHubRefreshReadsOnlyTheClaimsOfItsPodsIssues(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -87,11 +87,11 @@ func TestTheGitHubRefreshReadsOnlyTheClaimsOfItsPodsIssues(t *testing.T) {
 }
 
 // The minute refresh of the GitHub credentials reads the claims of its pods' issues in every
-// state, as on main: a retired claim still decides its slot's App. The implementer's agent ended
+// state, as on main: a claim still decides its slot's App. The implementer's agent ended
 // on a tester step at generation 3, later than the launch record of the implementer slot's Secret
-// (generation 2, the implementer), so among 10,000 retired claims of other issues the refresh
+// (generation 2, the implementer), so among 10,000 claims of other issues the refresh
 // gives the slot the review App's lease, where the record and the slot's own name would each give
-// it the implement App's. The control is slotHolders skipping retired and failed claims, which
+// it the implement App's. The control is slotHolders skipping queued and failed claims, which
 // gives the slot the implement App's lease and fails this test alone; skipping every claim whose
 // state is not in supervise.LiveStates() fails it too.
 func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
@@ -104,7 +104,7 @@ func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
 	g.store.claims = append(g.store.claims, retiredElsewhere()...)
 	g.store.claims = append(g.store.claims, supervise.Claim{
 		Token: implementerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester,
-		State: supervise.StateRetired, Generation: 3,
+		State: supervise.StateQueued, Generation: 3,
 	})
 	g.store.mu.Unlock()
 	editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {
@@ -167,8 +167,8 @@ func TestPodAtAnswersThePodsIssue(t *testing.T) {
 // The reap guard of a Sandbox-owned volume reads the claims whose sessions can be on it and no
 // other: for an issue Sandbox the claims of the exact key its pod template's workspace-init names,
 // by that key (IssueClaims), a key longer than its label included; for the controller's, the
-// controller's claim by its token (ReadClaim). Among 10,000 retired claims of other issues and
-// trees, a retired claim with a file session still refuses its volume's reap, the long key's
+// controller's claim by its token (ReadClaim). Among 10,000 claims of other issues and
+// trees, a claim with a file session still refuses its volume's reap, the long key's
 // claim refuses its own where main, reading by the label, let it go, and a Sandbox whose issue has
 // no claim is let go though a claim of another issue records a session.
 func TestTheVolumeReapGuardReadsOnlyItsIssuesClaims(t *testing.T) {
@@ -178,9 +178,9 @@ func TestTheVolumeReapGuardReadsOnlyItsIssuesClaims(t *testing.T) {
 	g.store.mu.Lock()
 	g.store.claims = append(retiredElsewhere(),
 		supervise.Claim{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester,
-			State: supervise.StateRetired, Session: "ses-tester"},
+			State: supervise.StateQueued, Session: "ses-tester"},
 		supervise.Claim{Token: claim.Token("legion-legion-long-implementer"), Project: testProject, Tree: longIssue, Issue: longIssue,
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses-long"},
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Session: "ses-long"},
 		supervise.Claim{Token: controller, Project: testProject, Role: claim.RoleController, State: supervise.StateIdle, Session: "ses-controller"})
 	g.store.mu.Unlock()
 	volume := func(labels map[string]string, issue string) *sandbox {

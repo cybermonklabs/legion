@@ -298,8 +298,8 @@ func TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits(t *testing.T) {
 }
 
 // A request the daemon can open no round for is refused, and opens nothing: an issue no claim of
-// this daemon is on (404 NO_CLAIM), an issue whose claims record no pod — each suspended, which
-// clears the locator — and one whose claims run no worker in their pod — none has a session yet —
+// this daemon is on (404 NO_CLAIM), an issue whose claims record no pod
+// and one whose claims run no worker in their pod — none has a session yet —
 // (404 NO_POD), and an issue whose pod is changing (409 POD_CHANGING): its claims record two pods,
 // a replacement in flight, or a round over the pod before this one, which the next sweep ends. Each
 // refusal's sentence names the reading that refused it.
@@ -318,8 +318,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}{
 		{name: "no claim records a pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " records a process in a pod",
 			roles: []podUpdateRole{
-				{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(),
-					suspendedBy: supervise.SuspendedByOperator},
+				{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()},
 			}},
 		{name: "no claim runs a worker in the pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " runs a worker in its pod " + podUpdatePod,
 			roles: []podUpdateRole{

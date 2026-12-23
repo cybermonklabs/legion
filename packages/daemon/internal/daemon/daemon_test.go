@@ -1003,7 +1003,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 // A due lifecycle row held behind its issue's running one is on the state the daemon serves
 // (api.State.HeldOutboxRows, contract 28). The architect's accepted retry_or_escalate of a held
 // phase enqueues the implementer's start while the issue's lifecycle lane is still running an
-// earlier row of the issue — here the planner's suspend, under a live lease — so GET
+// earlier row of the issue, so GET
 // /legion/v1/state lists each row the start is, by kind and id, with the row it waits on; once
 // that row's lease has ended, nothing is held. The retry is applied through the workflow engine the phase/retry
 // route applies it with (intake.ApplyFact): the API-only daemon this harness boots carries no
@@ -1024,7 +1024,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	records := record.NewStore()
 	held := runningRoot(issue, phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing}
-	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
+	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1333,6 +1333,8 @@ type daemon struct {
 	client    *http.Client
 	base      string
 	stopped   atomic.Bool
+	storeOnce sync.Once
+	st        *store.Store
 }
 
 const testOwedPassRest = 10 * time.Millisecond
@@ -1653,12 +1655,42 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	return listedClaim(d.t, list.Claims, token)
 }
 
+func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
+	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
+		return false
+	}
+	return stored == nil || stored() == want
+}
+
+func (d *daemon) stored(token claim.Token) func() supervise.ClaimState {
+	return func() supervise.ClaimState {
+		d.t.Helper()
+		return storedClaimState(d.t, d.storePool(), token)
+	}
+}
+
+func (d *daemon) storePool() *store.Pool {
+	d.t.Helper()
+	d.storeOnce.Do(func() {
+		st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+		if err != nil {
+			d.t.Fatalf("open a store on the daemon's database: %v", err)
+		}
+		d.t.Cleanup(st.Close)
+		d.st = st
+	})
+	if d.st == nil {
+		d.t.Fatal("the store on the daemon's database did not open")
+	}
+	return d.st.Pool()
+}
+
 func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-legion-legion-3-reviewer"
 	claims := []api.OperatorClaim{
-		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+		{Token: token, State: string(api.ClaimWordOf(supervise.StateWorking)), InTurn: true, Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(api.ClaimWordOf(supervise.StateQueued))},
 	}
 	for _, single := range []bool{true, false} {
 		t.Run(strconv.FormatBool(single), func(t *testing.T) {
@@ -1683,11 +1715,11 @@ func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 			defer server.Close()
 			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			if single {
-				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+				if got := d.claim(token); got.Token != token || !claimHeldIn(got, supervise.StateWorking, nil) || got.Session != "kept-session" {
 					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
 				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || !claimHeldIn(got[1], supervise.StateQueued, nil) {
+				t.Fatalf("inventory = %+v, want both working and queued claims", got)
 			}
 		})
 	}

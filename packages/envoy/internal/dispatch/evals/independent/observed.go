@@ -50,11 +50,12 @@ func (i *issue) sightingAt(at time.Time) sighting {
 		seen.parked = slices.Contains(parkedStatuses, newest.value)
 	}
 	for field, marks := range i.observed {
-		role, claim := strings.CutPrefix(field, fieldClaimPrefix)
-		if !claim {
+		inTurn := turnMark(field)
+		if inTurn == nil {
 			continue
 		}
-		if newest, held := newestAt(marks, at); held && jsonString(newest.value) == "working" {
+		role := strings.TrimPrefix(strings.TrimPrefix(field, fieldClaimPrefix), fieldInTurnPrefix)
+		if newest, held := newestAt(marks, at); held && inTurn(newest.value) {
 			seen.working[role] = true
 		}
 	}
@@ -128,7 +129,7 @@ func recordedBy(marks []mark, at time.Time, through bool) []mark {
 func (i *issue) cuts() []time.Time {
 	var moments []time.Time
 	for field, marks := range i.observed {
-		if field != fieldPhase && field != fieldSlot && !strings.HasPrefix(field, fieldClaimPrefix) {
+		if field != fieldPhase && field != fieldSlot && turnMark(field) == nil {
 			continue
 		}
 		for _, recorded := range marks {

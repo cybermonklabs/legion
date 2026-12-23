@@ -222,9 +222,7 @@ type EnumeratedValue struct {
 // file (contracts.go's enumeratedValues): the gate-basis entry adds `awaiting_children` to a held
 // row's `reason` and to an issue's `phase`, `heldFrom` and `pendingTask.phase`, and
 // `open_on_basis` and `pending_on_basis` to `gatedSteps[].status`, and deploymentRolesContract's
-// entry adds `step` to an issue's `phase`, `heldFrom` and a held task's `phase`. (`suspendedBy`
-// gained `released` at 48 and is no row here: the operator claim answers carry it and no plugin
-// parses them.)
+// entry adds `step` to an issue's `phase`, `heldFrom` and a held task's `phase`.
 func EnumeratedFields() []EnumeratedField { return registry().enumeratedFields }
 
 func enumeratedFields() []EnumeratedField {
@@ -311,8 +309,8 @@ var waitAnswers = []EnumeratedValue{
 
 var strandedStates = []EnumeratedValue{
 	{Value: string(supervise.StateFailed), Since: ServingFloor},
-	{Value: string(supervise.StateRetired), Since: retiredStrandedContract},
-	{Value: string(supervise.StateSuspended), Since: ServingFloor},
+	{Value: "retired", Since: retiredStrandedContract},
+	{Value: "suspended", Since: ServingFloor},
 }
 
 var phases = []EnumeratedValue{
@@ -352,7 +350,7 @@ var failureCauses = valuesFrom(recordFieldsContract,
 	supervise.CauseUnrecorded)
 
 var lineParts = valuesFrom(whyAndLineFieldsContract, "returned", "starting")
-var whyStates = valuesFrom(whyAndLineFieldsContract, WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted)
+var whyStates = valuesFrom(whyAndLineFieldsContract, "claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted)
 
 var lineKinds = []EnumeratedValue{
 	{Value: "answered", Since: whyAndLineFieldsContract},
@@ -385,10 +383,10 @@ var holdReasons = []EnumeratedValue{
 }
 
 var claimViewStates = valuesFrom(ServingFloor,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
-	supervise.StateRetired)
+	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
+	supervise.ClaimState("retired"))
 
 var floorRoles = []claim.Role{
 	claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,

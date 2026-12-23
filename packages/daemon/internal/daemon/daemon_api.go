@@ -151,7 +151,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PromptAgents:            promptAgents(p.roleReferences),
 		CapabilityReported:      s.capabilityReported,
 		RoleHoldersChanged:      roleHoldersChanged,
-		ReleaseRecords:          st,
 		ClaimActivity:           st,
 		ProjectReleaseHolds:     p.release.held,
 		ProjectRelease:          newProjectReleaser(s, st, workflow),
@@ -207,23 +206,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			p.beforeServingLatched(serving)
 		}
 		ready.reach()
-		return nil
-	})
-	group.Go(func() error {
-		select {
-		case <-serverStarted:
-		case <-serving.Done():
-			return nil
-		}
-		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
-		defer cancel()
-		if p.strandedReportContext != nil {
-			report = p.strandedReportContext(report)
-		}
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
-		if p.strandedReported != nil {
-			p.strandedReported()
-		}
 		return nil
 	})
 	group.Go(func() error {

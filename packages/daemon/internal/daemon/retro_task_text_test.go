@@ -35,24 +35,24 @@ func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	}
 }
 
-func (r *ownerStepsRig) releaseIdlePod(c *stepClaimant) {
+func (r *ownerStepsRig) endIdleWorker(c *stepClaimant) {
 	t := r.t
 	t.Helper()
 	c.waitState(supervise.StateIdle)
 	architect := r.worker(claim.RoleArchitect)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "nothing of "+r.key+" on its way before its pod's release", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "nothing of "+r.key+" on its way before the end of its implementer's session", func() bool {
 		return r.unfinishedRows(record.OutboxKindSupervise) == 0 && r.d.claim(c.token).Pending == nil && r.d.claim(architect.token).Pending == nil
 	})
 	architect.awaitAlone(architect.workedAlone())
 	delete(r.claims, c.token)
 	r.restartWith(func() {
-		r.exec(`update claims set state = $2, suspended_by = $3, locator = null where token = $1`,
-			string(c.token), string(supervise.StateSuspended), string(supervise.SuspendedByReleased))
+		r.exec(`update claims set state = $2, locator = null where token = $1`,
+			string(c.token), string(supervise.StateQueued))
 	})
-	if held := r.d.claim(c.token); held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByReleased) ||
+	if held := r.d.claim(c.token); !claimHeldIn(held, supervise.StateQueued, nil) ||
 		held.Locator != nil || held.Pending != nil {
-		t.Fatalf("the implementer after its pod's release = %s by %q, process %v, holding %+v; want it released with no process and no task",
-			held.State, held.SuspendedBy, held.Locator, held.Pending)
+		t.Fatalf("the implementer after the end of its session = %s, process %v, holding %+v; want it queued with no process and no task",
+			held.State, held.Locator, held.Pending)
 	}
 }
 
@@ -72,13 +72,13 @@ func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 
 // Check s1-text. Issue A runs its owner's task a, `implementer tester acceptance:owner`, with the
 // text "Text one". The implementer completes and ends its turn, the tester passes the work, and the
-// idle release takes the pod (releaseIdlePod). The owner's sign-off then moves A into merging,
+// implementer's session ends. The owner's sign-off then moves A into merging,
 // which starts the merger and gives the implementer the retro beside the merge, a task of no
-// phase: its start resumes the released claim, and the task, composed with "Text one", waits for
+// phase: its start resumes the claim, and the task, composed with "Text one", waits for
 // the ready of the process that resume launched. While it waits, the owner gives version 2, whose
 // one change is the text "Text two": register_plan answers 200 and names the merge running, and no
 // step row starts or ends and task a stays as it stood. The record still holds the task as its
-// start composed it. The pod comes back (reattach), and the retro's task the implementer is sent
+// start composed it. The retro's task the implementer is sent
 // holds "Text two" and not "Text one", and the record holds the task that send carried. That is
 // root R16 for the retro: every held task carries the plan's text at its send (supervise's
 // currentTaskText, the daemon's taskText). The control answers every held delivery of no phase as
@@ -99,7 +99,7 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
-	r.releaseIdlePod(implementer)
+	r.endIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)

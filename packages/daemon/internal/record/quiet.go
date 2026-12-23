@@ -43,9 +43,7 @@ type TreeClaim struct {
 // again. A tree all of whose agents sit idle with nobody about to prompt them is exactly the tree
 // this measure exists to find, so a reader that took the pod rule for this one would never find a
 // stopped tree at all. Merging them would carry that exception into a cut it is wrong for.
-var restingStates = []supervise.ClaimState{
-	supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired,
-}
+var restingStates = []supervise.ClaimState{supervise.StateIdle, supervise.StateQueued, supervise.StateFailed}
 
 // AtWork is whether this one claim is work under way (restingStates).
 func (c TreeClaim) AtWork() bool { return !slices.Contains(restingStates, c.State) }

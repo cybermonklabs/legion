@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -264,17 +263,19 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		})
 	})
 
-	t.Run("the idle and unowned ticks", func(t *testing.T) {
-		w, _, logged := wakeRuntime(t)
-		w.releaseMark = releasedMark(t)
-		w.idlePass(context.Background())
-		if strings.Contains(logged.String(), "idle release") || strings.Contains(logged.String(), "unowned release") {
-			t.Fatalf("the idle tick decided pods while the release holds; it logged %q", logged)
+	t.Run("the pod tick", func(t *testing.T) {
+		rig := newIdleRig(t)
+		rig.stoppedImplementer(t, false)
+		rig.w.releaseMark = releasedMark(t)
+		queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) })
+		if marked := rig.marked(t); len(queued) != 0 || marked {
+			t.Fatalf("the tick queued %v and marked a release (%t) while the release holds, want neither", queued, marked)
 		}
-		w.releaseMark.unmark()
-		w.idlePass(context.Background())
-		if !strings.Contains(logged.String(), "has not once reported itself ready") {
-			t.Fatalf("the idle tick with the mark clear logged %q, want it to have read the listener's report", logged)
+		rig.w.releaseMark.unmark()
+		queued = rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) })
+		if marked := rig.marked(t); !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) || !marked {
+			t.Fatalf("the tick with the mark clear queued %v and marked a release (%t), want the release of the pod no claim owns: "+
+				"its workspace check and its teardown, marked", queued, marked)
 		}
 	})
 
@@ -359,8 +360,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the launch a project pause owed a role it stopped", record.SuperviseRequest{Op: "start", Pause: 3, WakeKind: pods.WakePause}, true},
 			{"the start of a retro's agent after a close", record.SuperviseRequest{Op: "start", RetroRun: 3}, true},
 			{"the wake of a root architect for a retro's finding", record.SuperviseRequest{Op: "start", WakeKind: pods.WakeRoleMessage, RetroWake: true}, true},
-			{"an idle release's role stop", record.SuperviseRequest{Op: "release"}, true},
-			{"a suspend", record.SuperviseRequest{Op: "suspend"}, false},
+			{"the end of a role's session", record.SuperviseRequest{Op: "end_session"}, false},
 			{"an issue's close", record.SuperviseRequest{Op: "issue_close"}, false},
 			{"a tree's close", record.SuperviseRequest{Op: "tree_close"}, false},
 			{"a project pause's role stop", record.SuperviseRequest{Op: "pause_stop", Pause: 3}, false},
@@ -515,7 +515,7 @@ func runDue(t *testing.T, runner *outbox, now time.Time) int {
 	return len(rows)
 }
 
-func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *testing.T) {
+func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 	t.Parallel()
 	t.Run("a delivery", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
@@ -525,9 +525,10 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 			Tree: "LEGION-208", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
 		putOutboxIssue(t, pool, records, root)
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		rt.InPod = true
 		token := mustClaimToken(t, root.Key, claim.RoleTester)
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key, Role: claim.RoleTester,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
+			Generation: 1, State: supervise.StateQueued, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -542,8 +543,8 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 		if ran := runDue(t, released, time.Now().UTC()); ran != 1 {
 			t.Fatalf("rows run while released = %d, want the start", ran)
 		}
-		if got := machine.Claim(); got.State != supervise.StateSuspended || len(rt.CallsOf("Resume")) != 0 || got.Pending != nil {
-			t.Fatalf("while released the tester is %s with %d resumes, holding %+v; want it suspended, unresumed, given nothing",
+		if got := machine.Claim(); got.State != supervise.StateQueued || len(rt.CallsOf("Resume")) != 0 || got.Pending != nil {
+			t.Fatalf("while released the tester is %s with %d resumes, holding %+v; want it queued, unresumed, given nothing",
 				got.State, len(rt.CallsOf("Resume")), got.Pending)
 		}
 		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
@@ -593,37 +594,6 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 		}
 		if _, _, present := outboxRowState(t, pool, "LEGION-2"); present {
 			t.Fatal("the notice row is still in the outbox after the next process published it")
-		}
-	})
-
-	t.Run("a backstop", func(t *testing.T) {
-		w, pool, _ := wakeRuntime(t)
-		ctx := context.Background()
-		due := time.Now().UTC().Add(-time.Minute)
-		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: "LEGION-208",
-			Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Role: claim.RoleImplementer, ArmedAt: due.Add(-10 * time.Minute), DueAt: due}); err != nil {
-			t.Fatalf("arm the backstop: %v", err)
-		}
-		records, err := w.idleStore.PodRecordsOf("legion")
-		if err != nil {
-			t.Fatal(err)
-		}
-		fired := &backstopHandler{records: records}
-		w.handlers = []intake.Handler{fired}
-		w.releaseMark = releasedMark(t)
-		w.wakePass(ctx, time.Now().UTC())
-		if fired.facts != 0 {
-			t.Fatalf("backstops fired while released = %d, want none", fired.facts)
-		}
-		if due, err := w.idleStore.DuePodBackstops(ctx, "legion", time.Now().UTC()); err != nil || len(due) != 1 {
-			t.Fatalf("backstops still due after the held pass = %d, %v; want the one, waiting in its table", len(due), err)
-		}
-
-		booted := &workflowRuntime{pool: pool, projectID: "legion", idleStore: w.idleStore, idlePeriod: w.idlePeriod,
-			log: quietLogger(), handlers: w.handlers, releaseMark: &projectRelease{}}
-		booted.wakePass(ctx, time.Now().UTC())
-		if fired.facts != 1 {
-			t.Fatalf("backstops fired by the next process = %d, want the one", fired.facts)
 		}
 	})
 }

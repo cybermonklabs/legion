@@ -114,13 +114,13 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	kept := testwait.Until(t, "A's running process is adopted by the restarted daemon", func() (api.OperatorClaim, bool) {
 		held := r.d.claim(a)
 		r.requireNotFailed(held)
-		return held, held.State == string(supervise.StateIdle) && !held.ProcessGone
+		return held, claimHeldIn(held, supervise.StateIdle, r.storedState(a)) && !held.ProcessGone
 	})
 	if kept.Generation != first.Generation || kept.Session != first.Session {
-		t.Fatalf("restart changed A before the operator's relaunch: generation %d, session %s", kept.Generation, kept.Session)
+		t.Fatalf("restart changed A before the operator's retry: generation %d, session %s", kept.Generation, kept.Session)
 	}
 	r.requirePod(kept, layoutOlderImage, first.Pod.UID)
-	r.suspend(a)
+	r.stop(a)
 	before := filepath.Join(r.dir, "A-resumed-older-before-pod.log")
 	if err := r.keepPodLog(r.ctx, before, first.Pod.Name); err != nil {
 		t.Fatal(err)
@@ -138,10 +138,10 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	second.PodLogBeforeBytes = count
 	second.PodLogBeforeHash = fmt.Sprintf("%x", digest.Sum(nil))
 	r.writeJSON(filepath.Join(r.dir, "launches", second.Name, "capture.json"), second)
-	r.suspend(a)
+	r.stop(a)
 
 	r.capture("C-new-head", c, r.headImage, nil)
-	r.suspend(c)
+	r.stop(c)
 }
 
 const layoutCaptureSpan = testwait.Span(90 * time.Minute)
@@ -334,8 +334,8 @@ func (r *layoutCaptureRun) seed(number int) claim.Token {
 		r.t.Fatalf("open the lifecycle of %s: %v", issue, err)
 	}
 	if _, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: r.ptoken, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
-		r.t.Fatalf("record the suspended implementer of %s: %v", issue, err)
+		Generation: 1, State: supervise.StateQueued}); err != nil {
+		r.t.Fatalf("record the queued implementer of %s: %v", issue, err)
 	}
 	writePrompt(r.t, r.cfg, token)
 	r.board.place(issue, "in_progress", "", true)
@@ -356,19 +356,23 @@ func (r *layoutCaptureRun) requireAccepted(token claim.Token, action string, bod
 	}
 }
 
-func (r *layoutCaptureRun) suspend(token claim.Token) {
-	r.requireAccepted(token, "suspend", nil)
-	testwait.Until(r.t, string(token)+": the operator suspension ended its process", func() (string, bool) {
+func (r *layoutCaptureRun) stop(token claim.Token) {
+	r.requireAccepted(token, "stop", nil)
+	testwait.Until(r.t, string(token)+": the operator's stop ended its process", func() (string, bool) {
 		held := r.d.claim(token)
 		r.requireNotFailed(held)
-		return held.State, held.State == string(supervise.StateSuspended) && !held.SuspensionHeld
+		return held.State, claimHeldIn(held, supervise.StateQueued, nil) && held.Locator == nil
 	})
 }
 
 func (r *layoutCaptureRun) requireNotFailed(held api.OperatorClaim) {
-	if held.State == string(supervise.StateFailed) || held.State == string(supervise.StateRetired) {
+	if claimHeldIn(held, supervise.StateFailed, nil) {
 		r.t.Fatalf("claim %s is %s (start failure %q; death %q)", held.Token, held.State, held.LastStartFailure, held.LastDeathCause)
 	}
+}
+
+func (r *layoutCaptureRun) storedState(token claim.Token) func() supervise.ClaimState {
+	return func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) }
 }
 
 func (r *layoutCaptureRun) capture(name string, token claim.Token, image string, previous *layoutLaunchCapture) *layoutLaunchCapture {
@@ -378,16 +382,16 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		r.t.Fatal(err)
 	}
-	var resumed time.Time
+	var retried time.Time
 	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
-		if c.State == string(supervise.StateSuspended) && !c.SuspensionHeld && time.Since(resumed) > 10*time.Second {
-			resumed = time.Now()
-			r.operatorAction(token, "resume", nil)
+		if claimHeldIn(c, supervise.StateQueued, nil) && time.Since(retried) > 10*time.Second {
+			retried = time.Now()
+			r.operatorAction(token, "retry", nil)
 		}
 		newGeneration := previous == nil || c.Generation > previous.Generation
-		return c, newGeneration && c.State == string(supervise.StateIdle) && r.answers.ready(token, c.Generation)
+		return c, newGeneration && claimHeldIn(c, supervise.StateIdle, r.storedState(token)) && r.answers.ready(token, c.Generation)
 	}, layoutCaptureSpan)
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
@@ -395,12 +399,12 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	if previous != nil {
 		uid = previous.Pod.UID
 		if held.Session != previous.Session {
-			r.t.Fatal("A's operator resume did not retain its Claude session")
+			r.t.Fatal("A's operator retry did not retain its Claude session")
 		}
 	}
 	capture.Pod = r.requirePod(held, image, uid)
 	if previous != nil && layoutImageDigest(capture.Pod.ImageID) != layoutImageDigest(previous.Pod.ImageID) {
-		r.t.Fatal("A's operator resume changed its actual older imageID")
+		r.t.Fatal("A's operator retry changed its actual older imageID")
 	}
 	capture.TaskMarker = "claude-layout-" + name + "-" + randomSuffix(r.t)
 	r.awaitStartupDrained(name, held)
@@ -412,7 +416,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		if c.Generation != capture.Generation {
 			r.t.Fatalf("%s moved from generation %d to %d during capture", name, capture.Generation, c.Generation)
 		}
-		completed := c.State == string(supervise.StateIdle) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
+		completed := claimHeldIn(c, supervise.StateIdle, r.storedState(token)) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
 			!c.LastTurnStart.Before(capture.DeliveredAt) && !c.LastTurnEnd.Before(*c.LastTurnStart)
 		return c, completed && r.model.requestsHolding(capture.TaskMarker) > 0
 	}, testwait.Span(10*time.Minute))
@@ -508,11 +512,11 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 		if run.Claim.Launch != ready.Generation {
 			r.t.Fatalf("%s stored launch moved from generation %d to %d before marker delivery", name, ready.Generation, run.Claim.Launch)
 		}
-		if run.Claim.State == supervise.StateFailed || run.Claim.State == supervise.StateRetired {
+		if run.Claim.State == supervise.StateFailed || run.Claim.State == supervise.StateQueued {
 			r.t.Fatalf("%s stored claim %s is %s before marker delivery", name, ready.Token, run.Claim.State)
 		}
 		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
-			held.State == string(supervise.StateIdle) && held.Pending == nil
+			claimHeldIn(held, supervise.StateIdle, nil) && held.Pending == nil
 	}, testwait.Span(10*time.Minute))
 }
 

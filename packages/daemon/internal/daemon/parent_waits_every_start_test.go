@@ -8,15 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-var droppedForward = record.DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
-
-var endedDroppingTheForward = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
-	Reason: endedByTheWait.Reason, MergeForward: &droppedForward}
-
-var endedTheImplementersPhase = record.PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren,
-	Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 
 var waitingParentsAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1",
 	Base: "main", Phase: phase.Testing, PullRequest: 86, Why: record.ConflictRulesUnread}
@@ -44,14 +37,10 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 // (workflow.MergeForwardAt), with no publish and no wake of the released implementer.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
-	t.Run("the phase-ended message naming the dropped merge forward wakes the released tester and tells it to write and push nothing more", func(t *testing.T) {
-		keptAcrossTheWake(t, endedDroppingTheForward, claim.RoleTester, endedDroppingTheForward.Message("LEGION-208"))
-	})
-
-	t.Run("the implementer's merge-forward ask still queued once the pass dropped the merge forward finishes undelivered, waking no role", func(t *testing.T) {
+	t.Run("the implementer's merge-forward ask still queued once the pass dropped the merge forward finishes undelivered, starting no role", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, logs := waitingParentRunner(t, publisher)
-		implementer := releasedClaim(t, sup, claim.RoleImplementer)
+		implementer := queuedClaim(t, sup, claim.RoleImplementer)
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", waitingParentsAsk, time.Now().Add(-time.Minute)))
 
 		drainAt(t, runner, 0, "the ask's attempt")
@@ -62,11 +51,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if lines := loggedLines(t, logs.String(), mergeForwardLeftLine); len(lines) != 1 || lines[0]["why"] != "the record holds no merge forward" {
 			t.Fatalf("the ask logged %v, want one line naming why: the record holds no merge forward", lines)
 		}
-		if held := implementer.Claim(); !held.Released() {
-			t.Fatalf("the implementer is %s by %s, want it still released: the ask woke no role", held.State, held.SuspendedBy)
-		}
-		if resumes := podResumes(t, pool, "LEGION-208"); resumes != 0 {
-			t.Fatalf("recorded wakes = %d, want none: the ask woke no role", resumes)
+		if held := implementer.Claim(); held.State != supervise.StateQueued {
+			t.Fatalf("the implementer is %s, want it still queued: the ask started no role", held.State)
 		}
 	})
 }

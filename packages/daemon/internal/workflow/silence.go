@@ -200,7 +200,7 @@ func workerSilentDid(behind bool, entry, given int64) string {
 	default:
 		did = "the daemon wrote the start row that sends the phase's task again"
 	}
-	return did + ". A suspension the operator or the controller holds over the agent refuses that start when the outbox runs it"
+	return did + "."
 }
 
 const configuredSilence = "this deployment gives a phase worker (worker_silence_minutes)"

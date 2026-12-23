@@ -13,7 +13,6 @@ import (
 )
 
 // ClaimRequest names an agent by issue and role, optionally selecting its claim or plan task.
-// A role shared by multiple non-retired claims requires a claim token or a plan task.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`
@@ -23,16 +22,12 @@ type ClaimRequest struct {
 }
 
 type agentAction struct {
-	name                 string
-	invalidRole          string
-	request              string
-	did                  string
-	refusesATurn         bool
-	controllerPassesHold bool
-	startsTheAgent       bool
-	cutsTheTurn          string
-	reaches              string
-	liveStates           string
+	name        string
+	invalidRole string
+	request     string
+	did         string
+	cutsTheTurn string
+	reaches     string
 }
 
 type claimTarget struct {
@@ -41,7 +36,7 @@ type claimTarget struct {
 	token   claim.Token
 	issue   string
 	role    claim.Role
-	by      supervise.SuspendSource
+	by      supervise.Asker
 	request *http.Request
 }
 
@@ -114,7 +109,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if req.Claim != "" {
 		token = claim.Token(req.Claim)
 	}
-	by := supervise.SuspendedByController
+	by := supervise.AskedByController
 	m, release, supervised, err := s.supervisor.MachineOf(r.Context(), token)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the agent's claim")
@@ -125,20 +120,12 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
-	if req.Claim != "" || !op.controllerPassesHold {
-		view := m.View()
-		if req.Claim != "" && view.Role != role {
+	if req.Claim != "" {
+		if held := m.View().Role; held != role {
 			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
-				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Role, req.Issue, role))
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, held, req.Issue, role))
 			release()
 			return claimTarget{}, false
-		}
-		if !op.controllerPassesHold {
-			if err := view.HeldAgainst(by); err != nil {
-				s.refuseHold(w, r, token, op, by, err, nothingChanged)
-				release()
-				return claimTarget{}, false
-			}
 		}
 	}
 	request := r
@@ -158,7 +145,7 @@ func (s *server) ambiguousRoleClaims(ctx context.Context, issue string, role cla
 	}
 	var tokens []string
 	for _, c := range claims {
-		if c.Role == role && c.State != supervise.StateRetired {
+		if c.Role == role && !supervise.ClaimOver(&c) {
 			tokens = append(tokens, string(c.Token))
 		}
 	}

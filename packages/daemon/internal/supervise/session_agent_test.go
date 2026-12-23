@@ -42,12 +42,11 @@ func TestASpawnForAStepsAgentRecordsTheAgentOfTheSession(t *testing.T) {
 // A workflow start names the agent of the step it brings its claim back for (StartWork.Agent),
 // and the claim records the agent whose session it holds (Claim.SessionAgent). A start for
 // another agent leaves that session behind in the decision that brings the claim back, recording
-// the new agent with it, so the launch spawns that agent in a session of its own: the rule's resume
-// of a suspended claim and the retry of a retired one alike. A start for the recorded agent and a
-// start that names none resume the session; so does a start of a claim that records no agent, a
-// claim the release before last ran, which then records the start's agent as the agent of the
-// session it holds. The fault: a new agent on a held name continues the session of the agent that
-// held it before, or an agent's own return is given a new session.
+// the new agent with it, so the launch spawns that agent in a session of its own. A start for the
+// recorded agent and a start that names none resume the session; so does a start of a claim that
+// records no agent, a claim the release before last ran, which then records the start's agent as
+// the agent of the session it holds. The fault: a new agent on a held name continues the session
+// of the agent that held it before, or an agent's own return is given a new session.
 func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 	t.Parallel()
 	for _, bring := range []struct {
@@ -58,18 +57,18 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 		{
 			name: "the rule's resume of a suspended claim",
 			stop: func(h *harness) {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
-				h.wantState(StateSuspended)
+				h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
+				h.wantState(StateQueued)
 			},
 			start: func(agent plan.AgentID) Event {
-				return RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: agent}}
+				return RequestSpawn{Claim: testToken, Start: StartWork{Agent: agent}}
 			},
 		},
 		{
 			name: "the retry of a retired claim",
 			stop: func(h *harness) {
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-				h.wantState(StateRetired)
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+				h.wantState(StateQueued)
 			},
 			start: func(agent plan.AgentID) Event { return RequestRetry{Claim: testToken, Start: StartWork{Agent: agent}} },
 		},
@@ -134,11 +133,11 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 		another bool
 	}{
 		{name: "another agent's session", another: true, leave: func(h *harness) {
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
-			h.must(RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: keyAgentB}})
+			h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
+			h.must(RequestSpawn{Claim: testToken, Start: StartWork{Agent: keyAgentB}})
 		}},
 		{name: "control: the operator's fresh session", leave: func(h *harness) {
-			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 		}},
 	} {
@@ -194,7 +193,7 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 // that hour.
 func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	t.Parallel()
-	c := byIDClaim(StateRetired, 3)
+	c := byIDClaim(StateQueued, 3)
 	c.SessionAgent = stepAgentA
 	r := newByIDRig(t, c, nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
@@ -255,18 +254,18 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 		{
 			name: "the rule's resume for another agent",
 			stop: func(h *harness) {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
+				h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
 			},
-			start: RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: keyAgentB}},
+			start: RequestSpawn{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry for another agent",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 			start: RequestRetry{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry that asks for a new session",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 			start: RequestRetry{Claim: testToken, FreshSession: true},
 		},
 	} {
@@ -296,8 +295,8 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 			store.reserved = false
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 			var own Event = RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
-			if stopped == StateSuspended {
-				own = RequestRuleResume{Claim: testToken, Reason: "start row 10", Start: StartWork{Agent: stepAgentA}}
+			if stopped == StateQueued {
+				own = RequestSpawn{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
 			}
 			h.must(own)
 			if spawned, resumed := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; spawned != 0 || resumed != 1 || h.claim().Session != session {
@@ -330,8 +329,8 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			c.SessionAgent = stepAgentA
 			h := newHarnessOf(t, c)
 			h.reach(StateIdle)
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
-			h.wantState(StateSuspended)
+			h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
+			h.wantState(StateQueued)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 
 			if err := h.insideDecision(h.m, func() error {
@@ -388,11 +387,14 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			t.Fatalf("the boot's relaunch of the released launch = %v, want it launched", err)
 		}
 	}
+	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
 	probeRelaunch := func(t *testing.T, h *harness, s *refusingStore) {
 		s.refuseWhere(nil)
 		h.advance(testProbe)
+		if err := h.handle(startForB(h)); err != nil {
+			t.Fatalf("the start asked again after the refused write = %v, want it launched", err)
+		}
 	}
-	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
 	wantHandOverToB := func(t *testing.T, s Claim) {
 		if s.Session != "" || s.SessionAgent != keyAgentB || s.Abandoned.Session != session || s.Abandoned.Agent != stepAgentA {
 			t.Fatalf("the row records session %q of agent %q, abandoned %+v; want no session, agent %s, and %q left behind as %s's",
@@ -441,12 +443,12 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			name: "a fresh-session retry through a refused launching write",
 			claim: func() Claim {
 				c := releasedOfA()
-				c.State, c.Generation, c.Budgets.LaunchFailures = StateRetired, 3, 2
+				c.State, c.Generation, c.Budgets.LaunchFailures = StateQueued, 3, 2
 				c.EndedWork = endedTells
 				return c
 			},
 			request: func(h *harness) Event {
-				return RequestAskedRetry{Claim: h.token, FreshSession: true, By: SuspendedByOperator}
+				return RequestAskedRetry{Claim: h.token, FreshSession: true, By: AskedByOperator}
 			},
 			wantRow: func(t *testing.T, s Claim) {
 				if s.Session != "" || !s.EndedWork.Told || s.Abandoned.Session != session {
@@ -499,8 +501,8 @@ func TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions(t *testing.T)
 	c.SessionAgent = stepAgentA
 	h := newHarnessOf(t, c)
 	h.reach(StateIdle)
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateRetired)
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+	h.wantState(StateQueued)
 
 	h.must(RequestRetry{Claim: h.token, FreshSession: true, Start: StartWork{Agent: keyAgentB}})
 

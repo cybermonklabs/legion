@@ -9,8 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -28,13 +31,14 @@ func stepAgentIn(t *testing.T, st *store.Store, sup *supervisor, token claim.Tok
 	return agent
 }
 
-func retiredStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, claim.Token) {
+func overStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, claim.Token) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Implementing))
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	life, err := st.OpenTreeLifecycle(ctx, "legion", "LEGION-209", treelifecycle.AuthorityWorkflow)
 	if err != nil {
@@ -50,41 +54,44 @@ func retiredStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store
 	if err := machine.Handle(ctx, supervise.StreamAnswered{Claim: token, Model: "second/tester-model", Generation: 3}); err != nil {
 		t.Fatalf("keep=%t: the tester's answer: %v", keep, err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if _, err := pool.Exec(ctx, `update issues set status = 'done' where key = 'LEGION-209'`); err != nil {
+		t.Fatalf("keep=%t: close LEGION-209: %v", keep, err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {
 		t.Fatalf("keep=%t: stop the tester: %v", keep, err)
 	}
+	if held := machine.Claim(); !supervise.ClaimOver(&held) {
+		t.Fatalf("keep=%t: the stopped tester is %s, over %t, want it queued and over: its stop's write left the mark", keep, held.State, held.Over)
+	}
 	release()
-	requireRetiredMachines(t, sup, keep)
+	if !keep {
+		testwait.Eventually(t, "the over tester's machine to leave the supervisor", func() bool { return sup.count() == 0 })
+	}
+	requireOverMachines(t, sup, keep)
 	return stepAgentIn(t, st, sup, token), st, token
 }
 
-// The record of a step names the session and the model of its agent where the engine writes the
-// step's end (Engine.endRun, Config.StepAgent), and a run can end after its claim retired: an
-// operator's stop retires a worker without ending its step's run. The end names the same session
-// and the same model whether the daemon still holds the retired claim's machine or has evicted it,
-// and a machine the daemon builds again from that stored claim, as a later lookup of it does, names
-// them too.
-func TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
+func TestAnOverClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	want := workflow.StepAgent{Session: "ses-fixed", Model: "second/tester-model"}
-	held, _, _ := retiredStepAgent(t, true)
-	evicted, st, token := retiredStepAgent(t, false)
+	held, _, _ := overStepAgent(t, true)
+	evicted, st, token := overStepAgent(t, false)
 	if held != want || evicted != want {
-		t.Fatalf("the retired tester's step agent: held %+v, evicted %+v; want %+v both", held, evicted, want)
+		t.Fatalf("the over tester's step agent: held %+v, evicted %+v; want %+v both", held, evicted, want)
 	}
 	rebuilt, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(rebuilt, st, true)
-	loadRetiredMachine(t, rebuilt, token)
-	requireRetiredMachines(t, rebuilt, true)
+	loadOverMachine(t, rebuilt, token)
+	requireOverMachines(t, rebuilt, true)
 	if got := stepAgentIn(t, st, rebuilt, token); got != want {
-		t.Fatalf("the retired tester's step agent read off a machine built from its row = %+v, want %+v", got, want)
+		t.Fatalf("the over tester's step agent read off a machine built from its row = %+v, want %+v", got, want)
 	}
 }
 
 var errEndTheFact = errors.New("end the fact")
 
 // A step's end is written in the fact's transaction after the read of its agent, so a read of an
-// evicted retired claim that fails names no agent and leaves that transaction usable: the read runs
+// evicted claim that fails names no agent and leaves that transaction usable: the read runs
 // under a savepoint (storedClaimIn), which a failed read rolls back. The claims table is hidden
 // inside the transaction, so the read fails there; the statement after it must still run. The
 // same read with the table in place names the claim's session and kept model, which is the control.
@@ -95,17 +102,15 @@ func TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable(t *testing.T) 
 	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, false)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Implementing))
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl", Generation: 3,
-		AnsweredModel: "second/tester-model"}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
+	c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
+		Role: claim.RoleTester, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl", Generation: 3,
+		AnsweredModel: "second/tester-model"})
 	if holders, err := st.HoldSessions(ctx, "legion", token, supervise.RecordedHolds(c.Session, c.SessionFile)); err != nil {
 		t.Fatalf("hold the session names: holders %v, %v", holders, err)
 	}
-	requireRetiredMachines(t, sup, false)
+	requireOverMachines(t, sup, false)
 	if got, want := stepAgentIn(t, st, sup, token), (workflow.StepAgent{Session: "ses-fixed", Model: "second/tester-model"}); got != want {
 		t.Fatalf("the evicted claim's step agent with its row readable = %+v, want %+v", got, want)
 	}

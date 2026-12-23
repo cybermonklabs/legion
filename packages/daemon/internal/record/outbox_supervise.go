@@ -12,13 +12,10 @@ import (
 )
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "release" stops its process and keeps
-// its session too, as one role stop of an idle pod's release, and is its own op rather than a
-// second "suspend" because the open-issue invariant reads the op to say which act it is reading —
-// a suspend stops a role of an issue the workflow is taking out, a release stops a role whose
-// claim and session wait for its next wake; "step_stop" stops the process
-// of the step a stopped task ran and keeps its session, as a suspend does and from the same source
-// (the daemon), and is its own op for the same reason a release is: the stopped task's issue stays
+// claim; "end_session" ends its session, keeping it, and leaves the claim queued
+// (supervise.RequestEnd); "step_stop" stops the process
+// of the step a stopped task ran and keeps its session, and is its own op because the stopped
+// task's issue stays
 // in the workflow, held, until a later version of its plan starts the task again (workflow's
 // stopTask); "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
@@ -32,7 +29,7 @@ import (
 // look has ended, and stops nothing either: the checking role keeps its process, its turn and its
 // session, and Reported says the look ended with the role's report; "pause_stop" is a
 // project pause's stop of one live role (store's Pause), which stops its process and keeps its
-// session, phase and task as an idle release's stop does, and is its own op because it is bound to
+// session, phase and task, and is its own op because it is bound to
 // its pause (Pause below) and does nothing once that pause has ended.
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
@@ -199,12 +196,6 @@ type SuperviseRequest struct {
 	// this row rather than retrying it as RequestRetry with fresh budgets: the failed claim stays
 	// failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
-	// ReleaseResume marks the resume a cancelled idle release queues for each claim it suspended
-	// (the daemon's releaseResume): a start that brings a role back where it stands, naming no agent.
-	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
-	// back of 20261203131223_step_suspension_and_delivery_agent takes the key off each queued
-	// supervise row.
-	ReleaseResume bool `json:"releaseResume,omitempty"`
 	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
 	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
 	// started whose change is still to write, so what it must bound is the start of a phase that
@@ -400,21 +391,6 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/rollbacks/20261120210000_issue_release_committed.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
-	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
-	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the
-	// architect's own exit stopped its session and that this wake starts it again (workflow.WakeTask,
-	// StoppedByExit), so the start executor finishes it without acting once the claim is no longer
-	// suspended by its exit: another start or the daemon's exitWake resumed it, or another holder
-	// took it over, and those words would then be false. It is a start of the architect with a wake
-	// kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a
-	// retro's finding (RetroWake) nor a first message's start (FirstMessage), and the validation
-	// refuses any other row that carries it. The
-	// field is decoded strictly, as every field is (DecodeOutboxPayload), so a daemon of an earlier
-	// release refuses a row this one wrote and retries it on its backoff until this release runs
-	// again; a rollback deletes such rows first
-	// (docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md,
-	// store's exit_wake_way_back.sql). Every other request carries none.
-	ExitWake bool `json:"exitWake,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
 	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
 	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
@@ -502,8 +478,8 @@ type StartAt struct {
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 
-// ReleaseStoppedStart is the start of a claim the project release stopped (stored suspended by
-// `project_release`): resumed by rule (RuleResume), with no phase, task, entry or slot mark, so
+// ReleaseStoppedStart is the start of a claim the project release stopped: resumed by rule
+// (RuleResume), with no phase, task, entry or slot mark, so
 // no phase or entry fence holds it and it waits for no slot. named is the claim the start names
 // (SuperviseRequest.Claim, SuperviseClaimNamed's answer): empty for the role's own token. The
 // boot starts with it each such claim of an issue in the workflow that works no open step of it
@@ -514,7 +490,7 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // retro's agent gets both starts.
 // The boot writes no start for a claim a queued start already covers (workflow's
 // startReleaseStopped), so a queued start may be that claim's one start, and ended unrun it would
-// leave the claim suspended with every delivery for it waiting (the daemon's bootStartComing). A
+// leave the claim with every delivery for it waiting (the daemon's bootStartComing). A
 // next change raises the issue's generation and deletes no queued row, so such a start may also
 // serve a generation, or a look, the issue has left. So each of six places that would end a start
 // of such a claim unrun puts this start in its place, at the generation a start of its role serves
@@ -537,6 +513,8 @@ func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, genera
 // LevelResume identifies a resume of an entry the claim has already been given. Its row fences
 // the entry, while the delivery carries entry zero.
 func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }
+
+func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
 
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the

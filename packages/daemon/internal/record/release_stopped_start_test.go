@@ -22,7 +22,7 @@ import (
 // too: a next change raises the issue's generation and deletes no queued row, and the outbox's
 // generation fence starts that claim (the daemon's releaseStoppedInRun). The statement leaves none
 // where no such start is owed: for a row of the caller's own role, whose later start starts the
-// claim itself, and for a row whose role's claim the daemon suspended, which the phase fence
+// claim itself, and for a row whose role's claim the daemon ended, which the phase fence
 // finishes.
 func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *testing.T) {
 	ctx := context.Background()
@@ -38,22 +38,22 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 		role       claim.Role
 		stands     phase.Phase
 		generation uint64
-		by         supervise.SuspendSource
+		released   bool
 		// started is whether the call leaves that role a start of its own.
 		started bool
 		why     string
 	}{
 		{name: "a tester's start an implementer's takes out", key: "LEGION-301", role: claim.RoleTester, stands: phase.Testing,
-			generation: 3, by: supervise.SuspendedByProjectRelease, started: true,
+			generation: 3, released: true, started: true,
 			why: "the tester's start was its claim's one start, which the outbox's phase fence would have run as a start with no task"},
 		{name: "an implementer's start a later one of its own takes out", key: "LEGION-302", role: claim.RoleImplementer,
-			stands: phase.Implementing, generation: 3, by: supervise.SuspendedByProjectRelease,
+			stands: phase.Implementing, generation: 3, released: true,
 			why: "the later start of the same role starts that claim itself"},
-		{name: "a tester's start whose claim the daemon suspended", key: "LEGION-303", role: claim.RoleTester, stands: phase.Testing,
-			generation: 3, by: supervise.SuspendedByDaemon,
-			why: "the outbox's phase fence finishes the start of a claim no project release stopped"},
+		{name: "a tester's start whose claim's session the daemon ended", key: "LEGION-303", role: claim.RoleTester, stands: phase.Testing,
+			generation: 3,
+			why:        "the outbox's phase fence finishes the start of a claim no project release stopped"},
 		{name: "a tester's start of an earlier generation", key: "LEGION-304", role: claim.RoleTester, stands: phase.Testing,
-			generation: 2, by: supervise.SuspendedByProjectRelease, started: true,
+			generation: 2, released: true, started: true,
 			why: "a next change left the tester's start of generation 2 its claim's one start, which the outbox's generation fence would have run as a start with no task at generation 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,7 +63,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 				Task: "Merge main into the branch and resolve the conflict.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
 				seedAt(t, tx, issueFixture(tc.key), phase.Implementing)
-				putSuspendedClaim(t, tx, tc.key, tc.role, tc.by)
+				putEndedClaim(t, tx, tc.key, tc.role, tc.released)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.role, Generation: tc.generation,
 					Phase: tc.stands, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
 				must(t, err)
@@ -137,24 +137,24 @@ func startRows(t *testing.T, tx pgx.Tx, issue string) []startRow {
 	return starts
 }
 
-func putSuspendedClaim(t *testing.T, tx pgx.Tx, key string, role claim.Role, by supervise.SuspendSource) {
+func putEndedClaim(t *testing.T, tx pgx.Tx, key string, role claim.Role, released bool) {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")
 	must(t, err)
 	token, err := claim.NewToken(project, key, role)
 	must(t, err)
-	putSuspendedClaimToken(t, tx, key, token, role, by)
+	putEndedClaimToken(t, tx, key, token, role, released)
 }
 
-func putSuspendedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Token, role claim.Role, by supervise.SuspendSource) {
+func putEndedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Token, role claim.Role, released bool) {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")
 	must(t, err)
 	if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, release_stopped)
 		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0, $6)`,
-		string(token), project, key, string(role), string(supervise.StateSuspended), string(by)); err != nil {
-		t.Fatalf("record the claim %s (%s) on %s suspended by %s: %v", token, role, key, by, err)
+		string(token), project, key, string(role), string(supervise.StateQueued), released); err != nil {
+		t.Fatalf("record the claim %s (%s) on %s queued, stopped by the project release %t: %v", token, role, key, released, err)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 				Generation: 3, Phase: phase.Implementing, Task: "Carry on.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
 				seedAt(t, tx, issueFixture(tc.key), phase.Implementing)
-				putSuspendedClaimToken(t, tx, tc.key, tc.storedTok, tc.storedRole, supervise.SuspendedByProjectRelease)
+				putEndedClaimToken(t, tx, tc.key, tc.storedTok, tc.storedRole, true)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owedRole,
 					Claim: tc.owedClaim, Generation: 3, Phase: phase.Testing, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
 				must(t, err)
@@ -338,7 +338,7 @@ func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRo
 				if stored.GenerationOf("start", claim.RoleArchitect) != 2 || stored.GenerationOf("start", claim.RoleTester) != 3 {
 					t.Fatalf("the root as stored = %+v, want its architect's start at the tree's run 2 and every other start at its generation 3: the case's premise", stored)
 				}
-				putSuspendedClaim(t, tx, tc.key, tc.owed, supervise.SuspendedByProjectRelease)
+				putEndedClaim(t, tx, tc.key, tc.owed, true)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owed, Generation: tc.generation,
 					Phase: tc.stands, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
 				must(t, err)

@@ -390,12 +390,13 @@ func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 // (to none otherwise), and a claim is stored unretired only when unretired names it. The store's
 // own rule for a Sandbox's home is held by its tests (store.IssueSandboxHome); here a test sets it.
 type fakeStore struct {
-	mu        sync.Mutex
-	closed    map[string]bool
-	running   map[string]runningClaim
-	homes     map[string]string
-	unretired map[claim.Token]bool
-	claims    []supervise.Claim
+	mu      sync.Mutex
+	closed  map[string]bool
+	running map[string]runningClaim
+	homes   map[string]string
+	live    map[claim.Token]bool
+	claims  []supervise.Claim
+	over    map[claim.Token]bool
 	// shownTrees are the trees whose retired claims LongClaimIssues reads, as the store reads those
 	// of a tree that is open or lingers; a retired claim of any other tree gives no key.
 	shownTrees map[string]bool
@@ -461,7 +462,7 @@ type runningClaim struct{ tree, claim string }
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
-		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		live: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
 		gatewayClasses: map[string]runtime.GatewayClass{},
 	}
 }
@@ -561,10 +562,10 @@ func (s *fakeStore) plan(issue string, agents map[claim.Agent]claim.Role) {
 	s.agents[issue] = agents
 }
 
-func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
+func (s *fakeStore) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.unretired[token], nil
+	return s.live[token], nil
 }
 
 func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
@@ -590,8 +591,8 @@ func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.C
 }
 
 // LongClaimIssues answers as the store's read of the shown claims does: the key of each claim that
-// is not retired, and of each retired claim whose tree is shown (open or lingering), here the trees
-// the test names in shownTrees. A retired claim of any other tree gives no key.
+// is not over, and of each over claim whose tree is shown (open or lingering), here the trees
+// the test names in shownTrees. An over claim of any other tree gives no key.
 func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -601,7 +602,7 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 	}
 	var keys []string
 	for _, c := range s.claims {
-		shown := c.State != supervise.StateRetired || s.shownTrees[c.Tree]
+		shown := !s.over[c.Token] || s.shownTrees[c.Tree]
 		if c.Project == project && shown && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
 			keys = append(keys, c.Issue)
 		}
@@ -615,14 +616,13 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 func (s *fakeStore) admit(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unretired[token] = true
+	s.live[token] = true
 }
 
-// retire records token's claim as retired.
-func (s *fakeStore) retire(token claim.Token) {
+func (s *fakeStore) forget(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.unretired, token)
+	delete(s.live, token)
 }
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {

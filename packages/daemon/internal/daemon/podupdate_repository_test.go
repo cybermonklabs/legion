@@ -491,7 +491,7 @@ func TestARoundOpensOnlyOnATickThatReadThePodsRepository(t *testing.T) {
 // (workspaceTakenMessage), and that notice says where the work is as the message on a gone pod
 // does. The round here opens over a drift that breaks the pod (roundBreakingDrift), which is
 // replaced whatever its read finds (roundKeeps, R7 of #5285), over a pod of podUpdateRepo; the
-// daemon suspended the planner, and the read through the implementer finds one commit that no
+// read through the implementer finds one commit that no
 // branch holds, or fails. Where Dispatch moves the issue to podUpdateCorrectedRepo while the round
 // runs, the notice names the work by podUpdateRepo and not by origin, in what it says the read
 // found or could not know as in what it says of the disk: the read ran in the round's pod, whose
@@ -532,7 +532,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			ofThePods + " is lost.", pushedMovedTo(podUpdateCorrectedRepo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 			read := "Before the replacement, the daemon read the issue workspace. " +
 				"The read found work that " + tc.held + ". " +
 				"The workspace held one commit that " + tc.held + ": " + passedOverCommit + "."
@@ -559,7 +559,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			rig.settleAll()
 			rig.awaitReplacement(1, "once the implementer answered")
 
-			planner := holdName(t, claim.RolePlanner) + " (suspended)"
+			planner := holdName(t, claim.RolePlanner) + " (queued)"
 			notice := wantToldTaken(t, rig, planner)
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
@@ -643,7 +643,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
 	const held = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
 
@@ -657,7 +657,7 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
-	planner := holdName(t, claim.RolePlanner) + " (suspended)"
+	planner := holdName(t, claim.RolePlanner) + " (queued)"
 	notice := wantToldTaken(t, rig, planner)
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +

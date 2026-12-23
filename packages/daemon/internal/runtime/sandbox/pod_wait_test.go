@@ -63,7 +63,7 @@ func refusalContext(t *testing.T, g *rig) context.Context {
 func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 	t.Helper()
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	g.store.plan(testTree, map[claim.Agent]claim.Role{"coder": "coder"})
@@ -235,8 +235,7 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	}
 }
 
-// A launch the supervisor makes itself — an operator's resume of a claim of a role of the plan,
-// which reaches the runtime with no outbox row to wait on — meets the same refusal through
+// A launch the supervisor makes itself meets the same refusal through
 // Resume, and its text names the pod and the role, so the operator who reads the claim's last
 // start failure can tell which pod holds the role back. The resume runs under refusalBound.
 func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingThePodAndTheRole(t *testing.T) {

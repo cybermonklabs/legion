@@ -67,6 +67,10 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
+func LeftWorkflowForGood(status string) bool {
+	return status == DoneStatus || status == "triage" || status == "icebox"
+}
+
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
 // and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
 // backlog, icebox or triage on a child as it takes a person's move (workflow's
@@ -951,7 +955,7 @@ func treeRoots(issues []Issue) []string {
 
 // ReadLifecycles is the lifecycle of each tree root among issues, by root key, in one read
 // whatever the number of trees: ReadLineFacts's first read, and the whole of what a judgement
-// that asks only whether a tree runs needs (workflow.Stranded). project is the Dispatch project
+// that asks only whether a tree runs needs. project is the Dispatch project
 // key; the lifecycles are keyed by the claim project token the tree_lifecycles table uses
 // (claim.ProjectToken), which is derived here so no caller has to remember the difference.
 func ReadLifecycles(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (map[string]treelifecycle.Lifecycle, error) {
@@ -1175,7 +1179,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // release, the line, the waits, the held words — reads the one rule its reader was given rather
 // than one of its own choosing. It is how each reader of the slot rule that reads its own facts
 // sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
-// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
+// its own, and the state projection with the one it was handed
 // (projection.Inputs.SlotRule), which for the daemon is its own.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
@@ -2169,12 +2173,12 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // lifecycle stands open under the workflow's own authority, the root does not linger after its
 // close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
 //
-// It is the one statement of "the tree runs", and the three readers that must agree all call it:
-// the claims nothing will wake (workflow.Stranded), the boot's resume of a suspended phase
+// It is the one statement of "the tree runs", and the two readers that must agree both call it:
+// the boot's start of a queued phase
 // worker (workflow's booted) and the question whether a session's status write lands on a
 // running tree (workflow's sessionStatusWrite). Each of them acts on the tree as it stands
 // now, and a root waiting in the line runs nothing yet: its architect's first task comes with
-// its promotion, so a claim of it is not stranded, a suspended worker of it is not resumed, and
+// its promotion, so a queued worker of it is not started, and
 // a status write on it is a person's move. The last clause is what a re-admission inside a
 // linger needs: readmit clears the linger while the lifecycle of the run that ended still
 // stands open, so the lifecycle alone would call such a root running.

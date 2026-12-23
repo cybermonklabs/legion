@@ -7,23 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-type podEndFaults struct {
-	outboxTrees
-	refused bool
-}
-
-func (s *podEndFaults) EndPausePodHold(ctx context.Context, project, issue string, end store.PausePodHoldEnd, at time.Time) (bool, error) {
-	if !s.refused {
-		s.refused = true
-		return false, errors.New("the pause's hold on the pod cannot be read")
-	}
-	return s.outboxTrees.EndPausePodHold(ctx, project, issue, end, at)
-}
 
 func holdTeardownBack(t *testing.T, rig *idleRig) {
 	t.Helper()
@@ -77,7 +63,7 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 		{name: "an attempt that took the pod and whose daemon died before its record", died: true,
 			failure: "the Secrets of the issue's Sandbox could not be deleted", note: store.TeardownReached, records: 1, line: idleRigUnownedTeardown},
 		{name: "an attempt that found no Sandbox and failed after the runtime's answer", foundNothing: true,
-			failure: "the pause's hold on the pod cannot be read", note: store.TeardownNotReached, records: 0, line: idleRigUnownedFoundNothing},
+			failure: "the release's mark cannot be cleared", note: store.TeardownNotReached, records: 0, line: idleRigUnownedFoundNothing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
@@ -88,7 +74,7 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 				defer rig.rt.mu.Unlock()
 				rig.rt.sandboxGone = true
 			}
-			faults := &podEndFaults{outboxTrees: rig.st}
+			faults := &clearFaults{outboxTrees: rig.st}
 			if tc.foundNothing {
 				rig.runner.trees = faults
 			} else {
@@ -109,7 +95,7 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 			}
 			failed := loggedMessages(t, logs.String(), "outbox row failed")
 			if len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), tc.failure) || faults.refused != tc.foundNothing {
-				t.Fatalf("the failed attempt's lines = %v and the end of the pod's hold was refused = %t; want one failure naming %q, refused only for a teardown that found nothing",
+				t.Fatalf("the failed attempt's lines = %v and the clear of the mark was refused = %t; want one failure naming %q, refused only for a teardown that found nothing",
 					failed, faults.refused, tc.failure)
 			}
 			if releases := rig.records(t).Releases; len(releases) != 0 {
@@ -137,7 +123,10 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 				failed[0]["error"], note, asked, tc.records)
 			for _, line := range []string{idleRigUnownedTeardown, idleRigUnownedFoundNothing} {
 				want := 0
-				if line == tc.line {
+				switch {
+				case line == tc.line && tc.foundNothing:
+					want = 2
+				case line == tc.line:
 					want = 1
 				}
 				if got := loggedMessages(t, logs.String(), line); len(got) != want {
@@ -187,11 +176,6 @@ func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 		line         string
 		refuseRecord bool
 	}{
-		{
-			name:  "the idle release",
-			queue: func(_ *testing.T, rig *idleRig) { rig.w.releaseIdlePod(ctx, rig.issue.Key) },
-			line:  idleRigIdleTeardown,
-		},
 		{
 			name:  "the release of a pod no claim owns",
 			queue: queueUnowned,

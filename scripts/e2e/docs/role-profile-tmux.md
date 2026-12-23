@@ -47,7 +47,7 @@ The daemon boots five times through the function that `legion start` calls:
 Each leg seeds a root in planning, a child architect whose launch an earlier daemon left unfinished, and children for each phase worker.
 The full legs launch nine roles: controller, root and child architects, planner, implementer, tester, reviewer, merger and retro worker.
 The implementer runs Claude Code through `worker_backends`, and every other role runs Oh My Pi.
-The driver releases one held start at a time, reads its first request, then suspends it.
+The driver releases one held start at a time, reads its first request, then stops it through the operator's API.
 Every model request reaches the driver's Anthropic stand-in and is saved whole.
 The GitHub stand-in serves real Git trees and blobs from each scratch repository copy.
 Plain, overlay and replace copies have one role file per role, plus a skill under each repository skill directory.

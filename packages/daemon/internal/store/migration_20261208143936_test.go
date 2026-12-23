@@ -192,13 +192,16 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
-	if len(mains) != len(all)-len(notOnMainVersions) {
-		t.Fatalf("the embedded migrations hold not every one of %v", notOnMainVersions)
+	for _, version := range notOnMainVersions {
+		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == version }) {
+			t.Fatalf("the embedded migrations hold not every one of %v", notOnMainVersions)
+		}
 	}
+	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
+	notMain := len(all) - len(mains)
 	store := emptyStore(t)
 	if _, err := store.migrate(ctx, mains); err != nil {
-		t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
+		t.Fatalf("migrate as main did, every migration but %v and the claim words': %v", notOnMainVersions, err)
 	}
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -234,8 +237,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		values ('LEGION-208', 'sjawhar/legion', 41, 'legion/LEGION-208', 'h4', now(), '[]', '[]', 0, 0, '[]',
 		1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE', 'clean', 'main')`)
 
-	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions) {
-		t.Fatalf("the upgrade of main's database applied %d migrations, %v; want each of %v", applied, err, notOnMainVersions)
+	if applied, err := store.migrate(ctx, all); err != nil || applied != notMain {
+		t.Fatalf("the upgrade of main's database applied %d migrations, %v; want the %d main never ran", applied, err, notMain)
 	}
 	const runs = `select concat_ws(' ', place, starts, generation, claim, run, quote_literal(start_commit), quote_literal(end_commit),
 		coalesce(pr_repo, '-'), coalesce(pr_number::text, '-')) from step_starts where issue = 'LEGION-208' order by place, starts`
@@ -265,6 +268,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	blockerMergeWayBack := wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges")
 	sharedReturnReportsFenceWayBack := wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports")
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
+	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack,
 			wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
@@ -278,8 +282,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("the version rows of the step runs after way back run %d = %d, want none", run, got)
 		}
 	}
-	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions) {
-		t.Fatalf("the roll forward applied %d migrations, %v; want each of %v", applied, err, notOnMainVersions)
+	if applied, err := store.migrate(ctx, all); err != nil || applied != notMain {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the %d main never ran", applied, err, notMain)
 	}
 	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
 		t.Fatalf("the runs after the roll forward = %q, want %q", got, upgraded)
@@ -287,6 +291,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
 	execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease))
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
@@ -301,8 +306,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("step_starts.%s after the ways back is %q, want it dropped", column, shape)
 		}
 	}
-	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
+	if applied, err := store.migrate(ctx, all); err != nil || applied != notMain+1 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and the %d main never ran", applied, err, notMain)
 	}
 	readsCommits("after the full roll forward", testing3, "", "")
 	readsCommits("after the full roll forward", reviewing4, "", "")

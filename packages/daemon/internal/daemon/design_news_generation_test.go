@@ -199,8 +199,8 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 // A root set back to todo starts a new generation of its whole tree: the clear empties what the
 // holders of every issue of it took, and raises the root's generation alone. The reviewer of a
 // child is in the turn that confirmed the news of version 5 when a person closes the root and
-// sets it back to todo inside the linger, before the suspension the linger queued has stopped
-// that turn. The child keeps its own generation, so its tree root's is what says the credit is of
+// sets it back to todo inside the linger. The child keeps its own generation, so its tree root's is
+// what says the credit is of
 // the run that ended: the child's holder reads as having taken nothing. The tree's next run then
 // learns from the review history that its holder stood on version 4 (record.Store.FillTold, the
 // reconcile's write), and that is what it took: version 5 is owed to it, while the old credit
@@ -277,7 +277,7 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	at := time.Now().UTC()
 	confirmed := supervise.Delivery{ID: "outbox:900", Task: "Read the design.\n\nThe approved design changed.", QueuedAt: at,
 		News: copied, Carried: copied, ConfirmedAt: at}
-	if err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
+	if _, err := st.PutClaimAndDelivery(r.ctx, holder, confirmed); err != nil {
 		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
 	}
 

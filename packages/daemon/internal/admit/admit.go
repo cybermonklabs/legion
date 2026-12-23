@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -72,8 +71,6 @@ type Admission struct {
 	workerSilence    time.Duration
 	workerBackground time.Duration
 
-	releasedWakes func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)
-
 	p0Configured *int
 
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
@@ -106,17 +103,6 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 // controller's periodic turn names each gap in the day's report. No other wake carries it.
 func (a *Admission) ReportCapabilities(open func() []string) {
 	a.openCapabilities = open
-}
-
-// UseReleasedWakes registers read, the daemon's read of the wakes of its released pods that have
-// not reached the woken role's first turn, through the transaction it is handed: what the
-// stranded judgement reads a released claim by (workflow.Stranded), which the tick's slots
-// reading counts a holder `stopped` by, as `legion state` does (internal/daemon's
-// strandedReleaseWakes reads both). claims are the project's stopped claims, which say whether
-// any is released at all. It is a setter rather than a parameter of New for the reason
-// ReportCapabilities is, and an admission given none judges no released claim stranded.
-func (a *Admission) UseReleasedWakes(read func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)) {
-	a.releasedWakes = read
 }
 
 // UseExperiments registers the project's declared experiments
@@ -801,32 +787,8 @@ func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.Slo
 	if in.Claims, err = a.store.HolderClaims(ctx, tx, project, a.project); err != nil {
 		return record.SlotsReading{}, err
 	}
-	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {
-		return record.SlotsReading{}, err
-	}
 	reading, _ := blockers.SlotsReading(in)
 	return reading, nil
-}
-
-func (a *Admission) strandedClaims(ctx context.Context, tx pgx.Tx, project string, claims []record.HolderClaim) ([]supervise.Claim, error) {
-	stopped := make([]supervise.Claim, 0, len(claims))
-	for _, held := range claims {
-		if supervise.IsGone(held.State) {
-			stopped = append(stopped, supervise.Claim{Token: held.Token, Project: project, Tree: held.Tree, Issue: held.Issue,
-				Role: held.Role, State: held.State, SuspendedBy: held.SuspendedBy})
-		}
-	}
-	if len(stopped) == 0 {
-		return nil, nil
-	}
-	var wakes []workflow.ReleasedWake
-	if a.releasedWakes != nil {
-		var err error
-		if wakes, err = a.releasedWakes(ctx, tx, stopped); err != nil {
-			return nil, err
-		}
-	}
-	return workflow.Stranded(ctx, tx, a.store, a.project, a.engine.GatedSteps(), stopped, wakes, a.now())
 }
 
 func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Issue) {
@@ -3246,13 +3208,6 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), current, c.State) {
 			continue
 		}
-
-		if c := run.Claim; c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
-			continue
-		}
-		if c := run.Claim; c != nil && c.State == supervise.StateRetired {
-			continue
-		}
 		if held.role == claim.RoleArchitect {
 			reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
 			if err != nil {
@@ -3393,7 +3348,6 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		})
 		return nil
 	}
-	kept := make([]record.OwedStart, 0, len(facts.OwedRows))
 	var moved []record.OwedStart
 	tokens := make([]claim.Token, 0, len(facts.OwedRows))
 	for _, owed := range facts.OwedRows {
@@ -3401,8 +3355,6 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		root, rooted := byKey[issue.Tree]
 		runs := recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() && owed.Generation == issue.Generation
 		if runs && owed.Stands {
-			kept = append(kept, owed)
-			tokens = append(tokens, owed.Claim)
 			continue
 		}
 		if runs && owed.Phase != "" {
@@ -3420,72 +3372,41 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			return finished, err
 		}
 	}
-	if len(tokens) == 0 {
+	if len(moved) == 0 {
 		return finished, nil
 	}
 	held, err := a.store.RoleClaims(ctx, tx, tokens)
 	if err != nil {
 		return finished, err
 	}
-	if len(moved) > 0 {
-		project, err := claim.ProjectToken(a.project)
+	project, err := claim.ProjectToken(a.project)
+	if err != nil {
+		return finished, err
+	}
+	for _, owed := range moved {
+		if !held[owed.Claim].ProjectReleased() {
+			if err := finishPast(owed); err != nil {
+				return finished, err
+			}
+			continue
+		}
+		named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, owed.Claim)
 		if err != nil {
 			return finished, err
 		}
-		for _, owed := range moved {
-			if !held[owed.Claim].ProjectReleased() {
-				if err := finishPast(owed); err != nil {
-					return finished, err
-				}
-				continue
-			}
-			named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, owed.Claim)
-			if err != nil {
-				return finished, err
-			}
-			if err := finishOwed(owed); err != nil {
-				return finished, err
-			}
-			issue := byKey[owed.Issue]
-			if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role)), a.now()); err != nil {
-				return finished, err
-			}
-			pg.OnCommit(ctx, func() {
-				a.log.Info("admission: a held start whose issue has moved past it starts the claim the project release stopped with no task",
-					"issue", owed.Issue, "row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
-			})
-		}
-	}
-	for _, owed := range kept {
-		if !stopOutlivedStart(held[owed.Claim], owed) {
-			continue
-		}
-		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
-			return finished, fmt.Errorf("finish the start %s owed a stopped worker: %w", owed.Issue, err)
-		}
-		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+		if err := finishOwed(owed); err != nil {
 			return finished, err
 		}
-		finished = true
+		issue := byKey[owed.Issue]
+		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role)), a.now()); err != nil {
+			return finished, err
+		}
 		pg.OnCommit(ctx, func() {
-			a.log.Info("admission: finished a held start owed a stopped worker", "issue", owed.Issue,
-				"row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
+			a.log.Info("admission: a held start whose issue has moved past it starts the claim the project release stopped with no task",
+				"issue", owed.Issue, "row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})
 	}
 	return finished, nil
-}
-
-func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
-	if held == nil || held.State != supervise.StateRetired {
-		return false
-	}
-	if owed.WriteMark > held.RetiredAtWriteMark {
-		return false
-	}
-	if p := held.Pending; p != nil && p.StillWorked(owed.Generation, owed.Phase, held.State) {
-		return false
-	}
-	return true
 }
 
 func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {

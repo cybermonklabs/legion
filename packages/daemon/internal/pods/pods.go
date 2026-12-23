@@ -18,28 +18,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Wake kinds, the vocabulary of a recorded resume's kind: the eight ways a released pod comes
-// back. WakeDelivery is a delivery the daemon already had for a role of the
+// WakeDelivery is a delivery the daemon already had for a role of the
 // pod — a phase start, a task, a backward move, a notice, a phase-ended message, a merge forward's
 // message, a production check's look, a slot resume; WakeChecks is a CI settlement on the head of
 // the issue's pull request; WakeRoleMessage, WakeAgentMessage and WakeFollowedTopic are what only
 // the Envoy listener sees, a message published to a role topic of the pod, one sent to the agent
 // subject of a released session and one published on a topic a released session follows;
-// WakeBackstop is the stored backstop a release armed; WakePause is the launch a project's pause
-// owed a role it stopped, held until the resume (store's PodRecords.TakePodWake); WakeWaitTime is
+// WakeWaitTime is
 // the time of a worker's declared wait coming due (workflow's waitDue), whose start carries the
 // wait's id (record.SuperviseRequest.WaitID).
-//
-// They are records rather than the rule's own, because the rule that names a wake (workflow) and
-// the store that files it under this word are different packages, and one vocabulary is what
-// keeps a wake's resume row and the task it writes saying the same thing.
 const (
 	WakeDelivery      = "delivery"
 	WakeChecks        = "checks"
 	WakeRoleMessage   = "role_message"
 	WakeAgentMessage  = "agent_message"
 	WakeFollowedTopic = "followed_topic"
-	WakeBackstop      = "backstop"
 	WakePause         = "pause"
 	WakeWaitTime      = "wait_time"
 )
@@ -96,13 +89,7 @@ type IdleClaim struct {
 	// step, as record.FillIdleClaims reads its stored run, from another claim of that role.
 	Token claim.Token
 	Role  claim.Role
-	// WorkTask, WorkRole and WorkPhase identify the work of this claim's open stored run. They
-	// are projections for the pod rules, not stored identities or another worker resolver.
-	WorkTask       string
-	WorkRole       claim.Role
-	WorkPhase      phase.Phase
-	State          supervise.ClaimState
-	PluginContract int
+	State supervise.ClaimState
 	// HasProcess is whether the claim's row still records a locator, the process its role was
 	// last launched as. It is read beside the state because the two can disagree: a claim the
 	// supervisor has already marked failed, retired or suspended whose locator is still there is
@@ -112,41 +99,6 @@ type IdleClaim struct {
 	// release whose teardown waits for a process nothing is going to stop, so the pod would stay
 	// and the mark would stand.
 	HasProcess bool
-	// SuspendedBy is the source recorded on the claim's suspension (supervise.Claim.SuspendedBy),
-	// "" for a claim that is not suspended: who stopped this role — the operator, the project's
-	// controller, the workflow's own close, an idle release. The rule reads it to tell the
-	// suspensions no daemon rule may undo, the operator's and the controller's, from every other
-	// (IdleClaim.SuspensionHolds).
-	SuspendedBy supervise.SuspendSource
-	// ServingGeneration and ServingEntry are the run and the phase entry the claim serves, read at
-	// the issue's run and phase by the one reading every reader of what a claim owes takes
-	// (supervise.Claim.ServingAt, through ReadServing, which the store applies to the claim it
-	// reads: store's readIdleView). The run tells a phase worker of the issue's current run from
-	// one left over by an older one, and a fresh claim whose first task of the run is not yet
-	// delivered serves that task's run and entry. Each is 0 for a claim that serves none.
-	ServingGeneration uint64
-	ServingEntry      int64
-	// RowEntry and RowCompleted are read from the claim's run (record.FillIdleClaims): the run it
-	// runs at the issue's generation, else its run whose start came last. They are the entry that
-	// run's start raised (record.Run.Entry) and whether the phases row of that run's step records
-	// the completion (record.PhaseRow.Completed); an architect's are its phases row's
-	// (record.ArchitectRow). They are 0 and false where the claim ran no run.
-	RowEntry     int64
-	RowCompleted bool
-	// WaitStanding is read from this claim's stored run, never written on the claim.
-	WaitStanding bool
-	// MergeForwardHeld is whether a merge forward of the issue's pull request holds the claim's
-	// role at the phase the issue stands in (record.MergeForwardHolds).
-	MergeForwardHeld bool
-	// MergedInMerging is whether the issue stands in merging with its pull request merged
-	// (record.MergedInMerging), which finishes merging. It is the issue's and the same on every
-	// claim of the pod.
-	//
-	// It, MergeForwardHeld, RowEntry and RowCompleted are the record's, read in the view's own
-	// transaction (record.FillIdleClaims). With ServingGeneration and ServingEntry they are what the
-	// reminder hold asks of a claim that works the open phase: whether it owes that phase
-	// (record.PhaseOwed, workflow's IdleRelease).
-	MergedInMerging bool
 	// LastStartRow is the newest start row the outbox ran against the claim. The release records
 	// the highest of the pod's as its mark's started_row, which is what tells a start queued
 	// before the boundary and already run from one of the release's own rows.
@@ -171,59 +123,22 @@ type IdleClaim struct {
 	// them on every write that moves the claim's generation). So the release holds no pod on
 	// background work a pod replacement killed, or on a reminder that died with the process
 	// that armed it.
-	ActivityAt             time.Time
-	ActivityBackground     bool
-	ActivityKinds          []string
-	ActivityNextReminderAt time.Time
-	// UpdateRound is the update round the claim is in, "" when none is open: the pod round every
-	// claim of a drifted pod shares, or the claim's own plugin round (supervise.Claim.UpdateRound,
-	// read with supervise.IsPodRound as Claim.InPodRound() reads it).
-	UpdateRound string
+	ActivityAt         time.Time
+	ActivityBackground bool
+	ActivityKinds      []string
 	// UpdatedAt is when the claim's row was last written: every state the machine persisted and
 	// every activity report. The newest UpdatedAt of a pod's claims is when the pod last did
 	// anything the daemon recorded, which is what the idle period is measured from.
 	UpdatedAt time.Time
 }
 
-// ReadServing sets c's ServingGeneration and ServingEntry to what of, the claim c is read from,
-// serves for a role while its issue stands at run generation in phase at (supervise.Claim.ServingAt):
-// the role of the run the claim works (WorkRole) where it works one, else its own role.
-// The store's idle view reads them so (store's readIdleView), for the reminder hold (workflow's
-// IdleRelease), and so does the backstop of a released or pause-stopped worker (internal/daemon's
-// getsBackstop).
-func (c *IdleClaim) ReadServing(of supervise.Claim, generation uint64, at phase.Phase) {
-	role := c.Role
-	if c.WorkTask != "" {
-		role = c.WorkRole
-	}
-	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at, role)
-}
-
-// Live is whether the claim still holds its place in the pod: a failed, retired or already
-// suspended claim stays as it is and holds no pod.
+// Live is whether the claim still holds its place in the pod.
 func (c IdleClaim) Live() bool {
 	switch c.State {
-	case supervise.StateFailed, supervise.StateRetired, supervise.StateSuspended:
+	case supervise.StateQueued, supervise.StateFailed:
 		return false
 	}
 	return true
-}
-
-// SuspensionHolds is whether a suspension that holds is over this claim's agent: the operator's
-// own or the project's controller's, the suspensions no daemon rule undoes, which only a resume
-// ends (supervise.SuspendSource.Holds). The hold it decides keeps the name it had before the
-// controller's suspension, which holds the pod for the same reason
-// (workflow.IdleHoldUnownedSuspensionHolds), since release records carry that hold's key.
-//
-// The expression is written here rather than called on supervise.Claim because there is no such
-// method on supervise.Claim to call: Claim.RuleHolds and Claim.RuleMayResume are where it lives
-// today, and neither takes the shape this view needs. RuleHolds's other arm — such a suspension
-// held for its agent's turn — is about a claim that is still live, and a live claim
-// holds the pod through the rule's own live-claim conjunct, so repeating it here would say
-// nothing the rule does not already read. The view carries the two columns and not a
-// supervise.Claim (IdleClaim), so the predicate is the view's.
-func (c IdleClaim) SuspensionHolds() bool {
-	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
 }
 
 // IdleRoot is the tree root of the issue the idle rule is deciding, read with it.
@@ -232,20 +147,6 @@ type IdleRoot struct {
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
-	// AwaitingPerson is whether the root waits on a person (phase awaiting_person) and Answered
-	// whether that person has answered, which leaves the root waiting only for the admission pass
-	// that resumes it on the slot it holds.
-	AwaitingPerson bool
-	Answered       bool
-}
-
-// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
-// view reads it: Role is the role of its step, and Slot the slot its claim runs in
-// (claim.Token.Slot), the role's own where its row names no claim. Two agents of one role
-// (`implementer-2`, `implementer-3`) are two starts.
-type PodWaitingStart struct {
-	Role claim.Role
-	Slot claim.Agent
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
@@ -327,7 +228,7 @@ func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
 		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
-		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+		and t.state in ('running', 'held') and t.step_wait = '' order by t.task limit 1), '')`
 }
 
 // RunningRow is one step of an issue's plan rows as the read of its steps gives it (RunningColumn,
@@ -567,7 +468,7 @@ type StepStanding struct {
 // (store.readIdleView).
 //
 // It is a record type rather than a store type because the rule that reads it is the workflow's
-// (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
+// and the store is what fills it, so neither of the two imports the other
 // for it.
 type IdleView struct {
 	Issue string
@@ -596,16 +497,6 @@ type IdleView struct {
 	// it is counted in WaitingStarts instead. The rule reads only whether there is one, so the store
 	// reads only that.
 	Waiting bool
-	// WaitingStarts are the starts that wait for the issue's pod, each role and slot once, in the
-	// order their rows were queued (PodWaitingStart): built before the issue's plan named the role
-	// or without their claim's slot (an outbox start row StartWaitsForPodSQL holds). Only the pod's
-	// update round or its release lets them start. The release of a pod no claim owns reads them for
-	// its notice of a held wait, which names what the pod lacks of each start, its role or its slot,
-	// as the runtime reads the pod, and names no one cause of a start the runtime reads no lack of
-	// (internal/daemon's unownedPodWaiters).
-	WaitingStarts []PodWaitingStart
-	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
-	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
@@ -653,32 +544,6 @@ type IdleView struct {
 	// readOpenPauseByToken says why). A paused project's pods stay: the pause starts no release
 	// (decision 12 of dispatch://INFRA-3759).
 	Paused bool
-	// PauseHeld is whether a pause's hold stands on the pod (project_pause_pod_holds): a pod whose
-	// roles a pause stopped, kept with its disk. The hold ends when the resume finds a role of the
-	// pod live, when a role of it becomes ready, or when something takes the pod, the release of
-	// an unused held pod after the resume included (store.PausePodHoldEnd).
-	PauseHeld bool
-	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
-	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
-	// nothing of the disk: the release of such a pod reads a pod-owned disk first
-	// (workflow.UnownedPodRelease). The store leaves it false where roles of PauseRolesOnly still
-	// need the pod; a reader that asks the runtime sets it where the issue's live pod was built
-	// without every one of those roles (runtime.IssuePodRoles).
-	PauseUnused bool
-	// PauseRolesOnly is, where a hold stands over a pod that is not yet unused (PauseHeld and not
-	// PauseUnused), no pause of the project stands, no held outbox row is queued, and no claim
-	// records a process, each role that still needs the pod — by a claim that may run without a
-	// recorded process or a launch a pause still owes — in role order; nil otherwise. Where the
-	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacks), the hold reads
-	// as unused while PauseHeld stays true for the all-heads read.
-	PauseRolesOnly []claim.Role
-	// PauseStops is what the stops of the project's pauses that stopped a role of the issue say of
-	// its pods (PauseStopCovers): the store fills it from the rows of project_pause_stops that
-	// ended `stopped`, of any pause, ended or open (store's readIdleView), and the daemon's release
-	// passes add the stops the issue's claims' machines owe the store (supervise.ClaimView.OwedStops)
-	// before a rule reads the view. A pod a stop covers is removed only after a read of every head
-	// of its disk finds nothing that origin lacks, however many roles of it have run since the stop.
-	PauseStops PauseStopPods
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
@@ -698,57 +563,8 @@ type IdleView struct {
 	CheckOpen bool
 }
 
-// IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
-// holds: the children of a root that waits on a person are released like any other issue.
+// IsRoot is whether the issue is its tree's root.
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
-
-// PauseStopCovers is whether a stop of a pause covers the issue's live pod (PauseStops,
-// PauseStopPods.Covers). It is false where the runtime could not say which pod the issue has
-// (PodUID ""), since a stop covers a pod and no pod is named.
-func (v IdleView) PauseStopCovers() bool { return v.PauseStops.Covers(v.PodUID) }
-
-// PauseStopPods is what the stops of a project's pauses that stopped roles of one issue say of the
-// issue's pods: the pods those stops stopped a role in, and whether a stop names no pod yet. A
-// stop covers the pod it names until that pod goes. It is a record type for the reason IdleView
-// is: the store reads it, the daemon adds what the claims' machines owe the store, and the rules
-// that read it are the daemon's.
-type PauseStopPods struct {
-	// Pods are the uids of the pods the stops name, each once, sorted.
-	Pods []string
-	// Unbound is whether a stop names no pod yet: a stop row written before the store kept a
-	// stop's pod, or one whose pod was not known, that the daemon has not yet bound to the issue's
-	// live pod (store.Store.BindPauseStopPods), or a stop a claim's machine owes the store whose
-	// pod the machine could not name (supervise.PauseStop.PodUID ""). Such a stop covers whatever
-	// pod the issue has.
-	Unbound bool
-}
-
-// With adds pod once in sorted order, or marks the stops Unbound when pod is unknown (""). It never
-// writes p's array, which a caller may still hold: the insert is into the pods clipped to their
-// length, which leaves it no spare capacity to write in place.
-func (p PauseStopPods) With(pod string) PauseStopPods {
-	if pod == "" {
-		p.Unbound = true
-	} else if at, found := slices.BinarySearch(p.Pods, pod); !found {
-		p.Pods = slices.Insert(slices.Clip(p.Pods), at, pod)
-	}
-	return p
-}
-
-// Merge adds every pod covered by other and keeps Unbound from either set of stops.
-func (p PauseStopPods) Merge(other PauseStopPods) PauseStopPods {
-	for _, pod := range other.Pods {
-		p = p.With(pod)
-	}
-	p.Unbound = p.Unbound || other.Unbound
-	return p
-}
-
-// Covers is whether a stop covers pod: pod names a pod, and a stop names it, or a stop names none
-// yet (Unbound).
-func (p PauseStopPods) Covers(pod string) bool {
-	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
-}
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
 // Dispatch status, whether it lingers after a close, whether a retro after its close holds its
@@ -798,15 +614,6 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 // run: neither is out of the workflow by status or phase (InWorkflow), and neither lingers after
 // its close. An open production check or a retro after a close also keeps the pod eligible for
 // release. Wakes after a close separately check whether the particular claim serves that work.
-//
-// It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
-// wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
-// own authorization of a release's teardown — because a pod whose tree has stopped being the
-// workflow's is a close's to stop, never a release's to take or a wake's to bring back, unless an
-// open production check or a retro after the close still uses it. Such a pod is a release's to
-// take, and a wake brings back only the claim that serves that work: the check's worker between
-// looks (workflow.CheckWakeOf), or a claim the retro uses (workflow.RetroWakeOf). The store is
-// one of the four and sits below workflow, so the rule lives here, where both reach it.
 func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
 	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
 	return check || issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
@@ -913,22 +720,14 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 // same count of commits and the same change) keeps At and tells nobody (store's
 // DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
 // nothing.
-//
-// ControllerTold is whether the row is the project's controller's, which told the controller of
-// the pod the row names: its role is the controller, and the pod the row told of is that pod, or
-// one the runtime could not name (store's recordDecline, which queues the controller's
-// update-stalled notice in the transaction that writes such a row). Every other decline told the
-// controller nothing, the silent keep of a read of every head (internal/daemon's
-// silentKeptDecline), which told nobody, among them.
 type IdleDecline struct {
-	At             time.Time
-	CheckedAt      time.Time
-	Reason         string
-	StartedRow     int64
-	PodUID         string
-	Work           bool
-	ControllerTold bool
-	Confirmation   ReleaseConfirmation
+	At           time.Time
+	CheckedAt    time.Time
+	Reason       string
+	StartedRow   int64
+	PodUID       string
+	Work         bool
+	Confirmation ReleaseConfirmation
 }
 
 // Stands is whether the decline still holds the pod at now, so that the pass marks no release,

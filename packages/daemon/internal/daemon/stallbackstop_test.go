@@ -155,7 +155,13 @@ func (r *backstopRig) settled(c supervise.Claim) {
 	}
 	testwait.Eventually(r.t, "the claim to answer a close posted behind the sweep's own events", func() bool {
 		m, ok := r.sup.Machine(c.Token)
-		return !ok || m.Claim().State == supervise.StateRetired
+		if !ok {
+			if !c.Over {
+				r.t.Fatalf("the supervisor holds no machine of %s, whose claim is not over, after the close posted behind the sweep's own events", c.Token)
+			}
+			return true
+		}
+		return m.Claim().State == supervise.StateQueued
 	})
 }
 
@@ -738,51 +744,12 @@ func TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd(t *testing.T) {
 	}
 }
 
-// A turn a held suspension ended is told as that. The machine ends such a turn in a suspension
-// rather than a relaunch (replaceProcess, endHeld), so the notice names the suspension, says
-// the claim is suspended with nothing queued for it, and names what it waits on — a resume, or
-// a close that retires it — rather than promising a resume nobody has asked for.
-func TestTheStallBackstopTellsASuspendedEndAsSuspended(t *testing.T) {
-	t.Parallel()
-	rig := newBackstopRig(t)
-	stalled := rig.claim(claim.RoleImplementer, "LEGION-222", backstopBound+time.Hour, true)
-	claims := rig.supervising(stalled)
-	m, ok := rig.sup.Machine(stalled.Token)
-	if !ok {
-		t.Fatal("the stalled claim is not supervised")
-	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
-	}
-
-	rig.sweep(claims)
-
-	testwait.Eventually(t, "the held suspension to end the stalled turn", func() bool {
-		return m.Claim().State == supervise.StateSuspended
-	})
-	notices := rig.awaitNotices("LEGION-222", 1)
-	if resumes := rig.resumes(stalled.Token); len(resumes) != 0 {
-		t.Fatalf("resumes = %d, want none: the held suspension ended the process rather than replacing it", len(resumes))
-	}
-	for _, want := range []string{"still owed", "a suspension that was already waiting for this claim ran instead of a replacement",
-		"the claim is suspended with nothing queued for it", "what it waits on is a resume, or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
-		stallProcessStopped} {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the notice says %q, which does not carry %q", notices[0].Reason, want)
-		}
-	}
-	if strings.Contains(notices[0].Reason, "brought back") {
-		t.Errorf("the notice says the session was brought back, and none was: %q", notices[0].Reason)
-	}
-}
-
 // A turn the daemon ended whose replacement the store would not write reaches its owner all the
 // same, and the notice says what is true of it: the worker's process was stopped, the launch
 // that replaces it was not written, and the daemon tries that launch again at its probe
 // interval (supervise's launchTries, relaunchLater) — with the ends that can come instead named,
-// since a retry can be refused for a reserved cleanup, meet a suspension that arrived
-// meanwhile, or run the claim's launch budget out (relaunchRefused, relaunchAgain, fail). It is
+// since a retry can be refused for a reserved cleanup,
+// or run the claim's launch budget out (relaunchRefused, relaunchAgain, fail). It is
 // the store's transient refusal that this exists for — the one a sweep sees often enough to
 // have been measured — so a stall that falls in it is a worker stopped and an owner who would
 // otherwise hear nothing at all.
@@ -813,7 +780,7 @@ func TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite(t *testing.T)
 		"the launch that replaces it has not started",
 		"either its write was refused, which the daemon tries again at its probe interval",
 		"or the daemon's own shutdown cut the launch short, which the daemon's next start takes up",
-		"leaves it suspended or failed with nothing started for it instead", "nothing was charged to the claim",
+		"leaves it queued or failed with nothing started for it instead", "nothing was charged to the claim",
 		stallProcessStopped} {
 		if !strings.Contains(notices[0].Reason, want) {
 			t.Errorf("the notice says %q, which does not carry %q", notices[0].Reason, want)
@@ -826,8 +793,8 @@ func TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite(t *testing.T)
 	}
 }
 
-// And the same end over a runtime that would not stop the process. The claim is suspended all
-// the same (supervise's endHeld), so the machine goes on with a process nobody has seen end,
+// And the same end over a runtime that would not stop the process.
+// The machine goes on with a process nobody has seen end,
 // and the owner is told that rather than that it was stopped: a pod the runtime still runs goes
 // on holding its node's room and its disk, which is the half of this the owner acts on.
 func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
@@ -835,21 +802,13 @@ func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
 	rig := newBackstopRig(t)
 	stalled := rig.claim(claim.RoleImplementer, "LEGION-227", backstopBound+time.Hour, true)
 	claims := rig.supervising(stalled)
-	m, ok := rig.sup.Machine(stalled.Token)
-	if !ok {
-		t.Fatal("the stalled claim is not supervised")
+	for range rig.sup.deps.Limits.LaunchFailures {
+		rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the replacement would not start")})
 	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
-	}
-	rig.rt.FailSuspend(errors.New("the pod would not stop"))
+	rig.rt.FailStop(errors.New("the pod would not stop"))
 
 	rig.sweep(claims)
 
-	testwait.Eventually(t, "the held suspension to end the stalled turn", func() bool {
-		return m.Claim().State == supervise.StateSuspended
-	})
 	notices := rig.awaitNotices("LEGION-227", 1)
 	if !strings.Contains(notices[0].Reason, stallStopRefused) {
 		t.Errorf("the notice says %q, which does not carry %q", notices[0].Reason, stallStopRefused)
@@ -892,7 +851,7 @@ func TestTheStallBackstopTellsTheOwnerOfAnEndThatFailedTheClaim(t *testing.T) {
 	for _, want := range []string{"still owed", "every try at the replacement was refused",
 		"the claim is failed and nothing is queued for it",
 		"what it waits on is a retry, a later start of its role (a child's next phase start starts that child's failed architect again), " +
-			"or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
+			"or a close that makes it queued (its tree's close, or, for a claim of a child, that child's close as done)",
 		fmt.Sprintf("the %d launch failures the replacement charged are what it was charged", rig.sup.deps.Limits.LaunchFailures),
 		stallProcessStopped} {
 		if !strings.Contains(notices[0].Reason, want) {
@@ -987,9 +946,8 @@ func TestTheStallBackstopCountsALaunchFailureChargedBeforeAPendingRelaunch(t *te
 // process (stallTurnClause), and the kept process is the daemon's own sentence too, which says
 // that the daemon made no stop of it and says nothing of whether it is alive, which the daemon
 // has not looked at (stallStopClause). The row's own clause says what the park settled and
-// then names what can change it, as an open list rather than a closed one: a suspension that
-// arrived while the launch waited ends the turn in a stop
-// (supervise's wakeNow, endHeld), a lifecycle recheck refuses the launch when it comes due and
+// then names what can change it, as an open list rather than a closed one:
+// a lifecycle recheck refuses the launch when it comes due and
 // keeps the process (runWake, relaunchRefused), a tree close drops the wake with the process
 // (letGo), the take-back the launch itself makes can be refused by the store (runWake), the
 // launch can fail its own write or its start (launchTries, relaunchLater, fail), and an
@@ -1039,7 +997,6 @@ func TestTheStallBackstopTellsAParkedRelaunchAsWhatParkTimeSettles(t *testing.T)
 		"for example a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later",
 		"What the park settled is that launch queued and the claim waiting on it until the pacing lets it out",
 		"What the pacing lets out then may be nothing at all, or not the launch the park queued",
-		"a suspension waiting for this claim",
 		"the lifecycle recheck every launch makes refusing this one",
 		"the tree's close dropping the queued launch",
 		"a take-back the store refuses when that launch comes due",
@@ -1107,11 +1064,11 @@ func TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod(t *testing.T) {
 		t.Fatalf("the claim is %s with locator %+v, want it launching with no process while its replacement waits at the gate", c.State, c.Locator)
 	}
 	var stopped bool
-	for _, call := range rig.rt.CallsOf("Suspend") {
+	for _, call := range rig.rt.CallsOf("Stop") {
 		stopped = stopped || call.Locator == *stalled.Locator
 	}
 	if !stopped {
-		t.Fatalf("the runtime's stops = %+v, want the stalled process stopped where its replacement parked", rig.rt.CallsOf("Suspend"))
+		t.Fatalf("the runtime's stops = %+v, want the stalled process stopped where its replacement parked", rig.rt.CallsOf("Stop"))
 	}
 	for _, want := range []string{
 		"the daemon ended the implementer's turn and queued the replacement launch at its issue's start gate",

@@ -58,7 +58,7 @@ func TestALaunchCountsItsGitHubCallsUnderTheLaunchKind(t *testing.T) {
 		kinds.add("spawn", ctx)
 		return nil
 	}
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

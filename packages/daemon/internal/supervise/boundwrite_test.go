@@ -20,7 +20,7 @@ type boundSeeingStore struct {
 	left []time.Duration
 }
 
-func (s *boundSeeingStore) PutClaim(ctx context.Context, c Claim) error {
+func (s *boundSeeingStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	_, from := ctx.Value(boundWriteKey{}).(bool)
 	left := time.Duration(-1)
 	if deadline, ok := ctx.Deadline(); ok {
@@ -48,7 +48,7 @@ func TestADecisionsClaimWriteTakesItsBoundFromDepsBoundWrite(t *testing.T) {
 		h := newBareHarness(t)
 		c := queuedClaim()
 		h.token = c.Token
-		if err := h.store.PutClaim(h.ctx, c); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		h.deps.Timeouts.ClaimWrite = write

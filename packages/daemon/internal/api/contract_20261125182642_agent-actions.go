@@ -147,10 +147,10 @@ func init() {
 // contract the answer arrived at with its four routes, since no reader below it parses that
 // answer at all.
 var agentActionStates = valuesFrom(agentActionsContract,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
-	supervise.StateRetired)
+	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
+	supervise.ClaimState("retired"))
 
 // suspendSources is every source a suspension can be recorded under (supervise.SuspendSource),
 // which the agent actions' `suspendedBy` and `suspensionHeldBy` share. Both arrived with that
@@ -158,8 +158,7 @@ var agentActionStates = valuesFrom(agentActionsContract,
 // names each constant rather than reading a roster, as failureCauses does its causes, because a
 // source added later arrives at its own contract.
 var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+	"unknown", "operator", "controller", "daemon", "exit", "released")
 
 const AnswerAgentAction AnswerID = "agent-action"
 

@@ -62,10 +62,14 @@ func (c *operatorCall) bound(ctx context.Context) (context.Context, context.Canc
 
 func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Writer) *operatorCall {
 	flags := cmd.Flags()
+	tokenFile := new(string)
+	if tokenUsage != "" {
+		tokenFile = flags.String("operator-token-file", "", tokenUsage)
+	}
 	return &operatorCall{
 		cmd:        cmd,
 		flags:      flags,
-		tokenFile:  flags.String("operator-token-file", "", tokenUsage),
+		tokenFile:  tokenFile,
 		configPath: flags.String("config", "", "path to legion.yaml (default "+defaultConfigPath+")"),
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,
@@ -160,7 +164,6 @@ func (c *operatorCall) printAnswer(op operator, path string, answer []byte, prin
 type operator struct {
 	base                string
 	bearer              string
-	onSuccess           func(http.Header)
 	configuredTokenFile string
 }
 
@@ -192,9 +195,6 @@ func (op operator) do(ctx context.Context, method, path string, body any) (int, 
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the answer to %s %w", method, redact.RequestError(daemonServer, route, err))
-	}
-	if response.StatusCode/100 == 2 && op.onSuccess != nil {
-		op.onSuccess(response.Header)
 	}
 	return response.StatusCode, answer, nil
 }

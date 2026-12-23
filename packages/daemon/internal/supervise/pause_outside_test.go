@@ -38,9 +38,9 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 	// endedWhilePaused brings an implementer to ready and sends it its task, which stays
 	// unconfirmed, pauses its project (pause 7), and ends its pod from outside it with an
 	// observation of kind. It answers the locator of the process that ended.
-	endedWhilePaused := func(t *testing.T, kind runtime.ObservationKind) (*harness, *pauseFlag, *stopTransaction, runtime.Locator) {
+	endedWhilePaused := func(t *testing.T, kind runtime.ObservationKind) (*harness, *pauseFlag, runtime.Locator) {
 		t.Helper()
-		h, flag, stops := pauseHarness(t, queuedClaim())
+		h, flag := pauseHarness(t, queuedClaim())
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: owedTask})
 		h.wantPrompts(1)
@@ -56,15 +56,15 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 			t.Fatalf("the gate holds the claim's launch for pause %d (held %v), want pause 7's", pause, held)
 		}
 		if !h.armed(TimerPause) {
-			t.Fatal("no stop of the claim is posted for its next decision")
+			t.Fatal("no end of the claim's session is posted for its next decision")
 		}
 		for _, retry := range []TimerKind{TimerWake, TimerRelaunch} {
 			if h.armed(retry) {
 				t.Fatalf("timer %s is armed, want no retry of the held launch", retry)
 			}
 		}
-		stops.wantStops(t)
-		return h, flag, stops, ended
+		h.wantNoEnd()
+		return h, flag, ended
 	}
 	// launchedOnceAfterThePause fails unless the claim was launched exactly once since its pod
 	// ended — a resume of its own recorded session after the ended process — charged nothing, and
@@ -87,7 +87,7 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 
 	for _, kind := range []runtime.ObservationKind{runtime.Gone, runtime.NotRecordedProcess} {
 		t.Run("the resume's event lets out the launch the gate held/"+string(kind), func(t *testing.T) {
-			h, flag, stops, ended := endedWhilePaused(t, kind)
+			h, flag, ended := endedWhilePaused(t, kind)
 			flag.set(0)
 
 			h.must(ResumePause{Claim: h.token, Pause: 7})
@@ -95,58 +95,46 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 			// The gate's stop the end posted finds the launch gone and stops nothing.
 			h.advance(0)
 			h.wantState(StateLaunching)
-			stops.wantStops(t)
+			h.wantNoEnd()
 			launchedOnceAfterThePause(t, h, ended)
 		})
 
-		t.Run("the gate's stop owes the launch and the resume's start makes it/"+string(kind), func(t *testing.T) {
-			h, flag, stops, ended := endedWhilePaused(t, kind)
+		t.Run("the gate ends the session and the desired state's start after the resume makes the launch/"+string(kind), func(t *testing.T) {
+			h, flag, ended := endedWhilePaused(t, kind)
 
 			h.advance(0)
 
-			h.wantState(StateSuspended)
-			if got := h.claim().SuspendedBy; got != SuspendedByReleased {
-				t.Fatalf("the claim is suspended by %q, want released", got)
-			}
-			stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+			h.wantSessionEnded(session)
 			h.wantStarts(h.token, 1)
-			h.wantNothingCharged("the gate's stop")
+			h.wantNothingCharged("the gate's end")
 
 			flag.set(0)
 			h.must(ResumePause{Claim: h.token, Pause: 7})
-			// The start row the pause held runs once the resume wakes its lane (the daemon's
-			// projectPause.Resumed, outbox's start of a suspended claim).
-			h.must(RequestRuleResume{Claim: h.token, Reason: "the start the pause held runs at the resume"})
+			h.must(RequestSpawn{Claim: h.token})
 
 			launchedOnceAfterThePause(t, h, ended)
 		})
 	}
 
-	t.Run("a role the pause already stopped stays stopped", func(t *testing.T) {
-		h, flag, stops := pauseHarness(t, queuedClaim())
+	t.Run("a role whose session the pause already ended stays queued", func(t *testing.T) {
+		h, flag := pauseHarness(t, queuedClaim())
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: owedTask})
 		h.wantPrompts(1)
 		ended := h.locator()
 		flag.set(7)
-		h.must(pauseStop(h.token, 7))
-		h.wantState(StateSuspended)
-		stopped := stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true}
-		stops.wantStops(t, stopped)
+		h.must(pauseEnd(h.token, 7))
+		h.wantSessionEnded(session)
 
 		h.must(RuntimeObservation{Observation: runtime.Observation{
 			Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), EndReading: runtime.PodEndNotOurs,
 		}})
 
-		h.wantState(StateSuspended)
-		if got := h.claim().SuspendedBy; got != SuspendedByReleased {
-			t.Fatalf("the claim is suspended by %q, want released", got)
-		}
+		h.wantSessionEnded(session)
 		h.wantStarts(h.token, 1)
-		h.wantNothingCharged("the end from outside of the stopped role")
+		h.wantNothingCharged("the end from outside of the ended role")
 		if pause, held := h.gatedFor(); held {
-			t.Fatalf("the gate holds a launch of the stopped role for pause %d, want none", pause)
+			t.Fatalf("the gate holds a launch of the ended role for pause %d, want none", pause)
 		}
-		stops.wantStops(t, stopped)
 	})
 }

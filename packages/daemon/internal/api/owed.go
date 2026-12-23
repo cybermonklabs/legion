@@ -32,7 +32,7 @@ type OwedRequest struct {
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
 // the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim, a retired claim
+// the claim owes, and left out for an architect, the controller, a failed claim
 // and an issue the workflow does not record. The reminder's architect notice goes to it
 // (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
 // notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
@@ -58,8 +58,8 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
-		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
-		if (failed || retired) && provesTerminalClaim(c, req.Secret) {
+		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(req.SessionID)
+		if (failed || ended) && provesTerminalClaim(c, req.Secret) {
 			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 			return
 		}

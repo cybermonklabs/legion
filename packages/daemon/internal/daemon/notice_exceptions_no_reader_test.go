@@ -111,7 +111,7 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
 	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, stopped, "LEGION-1", supervise.StateSuspended, "ses_arch")
+	architectClaimOn(t, stopped, "LEGION-1", supervise.StateQueued, "ses_arch")
 	rig.runner.supervisor = stopped
 }
 
@@ -124,10 +124,10 @@ func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 //     and the record says no delivery while it waits; the copy publishes and writes delivered at
 //     its own moment. A second report of the same publish queues nothing and leaves that delivery;
 //   - a_failed_forward_report_to_an_architect_stopped_with_its_finished_tree: the publish wrote
-//     delivered, and the close suspended the architect before the report came. No copy is queued,
+//     delivered. No copy is queued,
 //     and the report writes over the delivery that the notice ended undelivered;
-//   - a_late_report_of_a_publish_whose_copy_was_delivered: a report queued a copy, the copy wrote
-//     delivered, and the close then suspended the architect. A second report of the first publish
+//   - a_late_report_of_a_publish_whose_copy_was_delivered: a report queued a copy and the copy
+//     wrote delivered. A second report of the first publish
 //     arrives late: it is the same publish, so it writes nothing over the copy's delivery;
 //   - a_failed_forward_report_of_the_last_copy: the last copy the schedule allows published and
 //     wrote delivered, and the report of its failed forward writes over it that the notice ended
@@ -137,7 +137,7 @@ func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 //     which queues none, writes that the notice ended undelivered, so the record does not stay with
 //     no outcome once the last row is gone;
 //   - a_receipt_timeout_to_an_architect_stopped_with_its_finished_tree: the answer of the publish
-//     comes once the close has suspended the architect. No copy is queued, and the answer writes
+//     comes once the close has stopped the architect. No copy is queued, and the answer writes
 //     that the notice ended undelivered.
 //
 // An exit that queues no copy and writes no outcome, a delivery that stays on the record while a

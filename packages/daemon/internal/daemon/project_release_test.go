@@ -12,8 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -55,14 +53,11 @@ func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string) 
 }
 
 // Over the real store: the release, a dry run included, answers a
-// *store.ProjectPausedError while the project is paused, and again after the resume while the pod
-// the pause stopped is still held, naming that pod and the claim of it the pause stopped. A queued
-// tester of the pod, a claim that may run, keeps the pod needed after the resume, so no release of
-// an unused held pod ends that hold here. Each refusal comes before anything of the release acts:
+// *store.ProjectPausedError while the project is paused.
+// Each refusal comes before anything of the release acts:
 // the mark is not set, no Sandbox is listed, read, stopped or deleted, no release is recorded, and
 // the stopped claim stays as the pause left it. A pause that commits between the release's first
-// read and its transaction is refused there, and the mark the release set is cleared again. Once
-// the last hold has ended at a role's ready, the release is taken, and deletes the pod.
+// read and its transaction is refused there, and the mark the release set is cleared again.
 func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -71,7 +66,7 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	running := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 		Generation: 1, Session: "ses_implementer", State: supervise.StateIdle}
-	if err := st.PutClaim(ctx, running); err != nil {
+	if _, err := st.PutClaim(ctx, running); err != nil {
 		t.Fatal(err)
 	}
 	paused, asked, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator},
@@ -80,18 +75,9 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 		t.Fatalf("pause = %d stops asked, %v; want the implementer's", len(asked), err)
 	}
 	stopped := running
-	stopped.State, stopped.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-	if err := st.PutClaim(ctx, stopped); err != nil {
+	stopped.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, stopped); err != nil {
 		t.Fatal(err)
-	}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := store.LockIssueForPause(ctx, tx, "LEGION-208"); err != nil {
-			return err
-		}
-		_, err := store.OpenPausePodHoldTx(ctx, tx, paused, "LEGION-208", time.Now())
-		return err
-	}); err != nil {
-		t.Fatalf("hold the pod of LEGION-208: %v", err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
@@ -99,15 +85,14 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	mark := &projectRelease{}
 	r := testReleaser(ctx, mark, releasingStore{st}, sup, pods)
 
-	refused := func(when string, wantPaused bool, dryRuns ...bool) {
+	refused := func(when string, dryRuns ...bool) {
 		t.Helper()
 		for _, dryRun := range dryRuns {
 			_, started, err := r.Start(ctx, time.Second, dryRun)
 			var held *store.ProjectPausedError
-			if !errors.As(err, &held) || started || held.Paused != wantPaused || wantPaused && held.Pause.ID != paused.ID ||
-				len(held.Held) != 1 || held.Held[0].Issue != "LEGION-208" || !slices.Equal(held.Held[0].Claims, []claim.Token{token}) {
-				t.Fatalf("%s, Start(dryRun %v) = started %v, %v (%+v); want the pause's refusal naming LEGION-208 and %s, paused %t",
-					when, dryRun, started, err, held, token, wantPaused)
+			if !errors.As(err, &held) || started || held.Pause.ID != paused.ID {
+				t.Fatalf("%s, Start(dryRun %v) = started %v, %v (%+v); want the pause's refusal naming pause %d",
+					when, dryRun, started, err, held, paused.ID)
 			}
 		}
 		if mark.held() {
@@ -122,42 +107,30 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 		if release, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
 			t.Fatalf("%s, the refused release left the record %+v (%v), want none", when, release, err)
 		}
-		if c, ok, err := st.ReadClaim(ctx, token); err != nil || !ok || c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByReleased {
-			t.Fatalf("%s, the claim the pause stopped is stored %s by %q (%t, %v), want it as the pause left it", when, c.State, c.SuspendedBy, ok, err)
+		if c, ok, err := st.ReadClaim(ctx, token); err != nil || !ok || c.State != supervise.StateQueued || c.ProjectReleaseStopped {
+			t.Fatalf("%s, the claim the pause stopped is stored %s with the release mark %t (%t, %v), want it as the pause left it", when, c.State, c.ProjectReleaseStopped, ok, err)
 		}
 	}
-	refused("while the project is paused", true, true, false)
+	refused("while the project is paused", true, false)
 
 	r.store = pausePreCheckSkipped{releasingStore{st}}
-	refused("with a pause committed after the release's first read", true, false)
+	refused("with a pause committed after the release's first read", false)
 	r.store = releasingStore{st}
 
 	if _, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now()}); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester), Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, State: supervise.StateQueued}); err != nil {
-		t.Fatal(err)
-	}
-	if hold, stands, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-208"); err != nil || !stands || !hold.UnusedSince.IsZero() {
-		t.Fatalf("LEGION-208's hold after the resume = %+v, %t, %v; want it standing over a pod its queued tester needs", hold, stands, err)
-	}
-	refused("after the resume, with the pod still held", false, true, false)
-
-	if ended, err := st.EndPausePodHold(ctx, "LEGION", "LEGION-208", store.PausePodHoldReady, time.Now()); err != nil || !ended {
-		t.Fatalf("end the hold of LEGION-208 at a role's ready = %t, %v", ended, err)
-	}
 	if view, started, err := r.Start(ctx, time.Second, false); err != nil || !started || view.ID == 0 {
-		t.Fatalf("Start once the last hold ended = %+v, started %v, %v; want the release recorded", view, started, err)
+		t.Fatalf("Start once the project resumed = %+v, started %v, %v; want the release recorded", view, started, err)
 	}
-	testwait.Eventually(t, "the release taken once the last hold ended finished", func() bool {
+	testwait.Eventually(t, "the release taken once the project resumed finished", func() bool {
 		release, found, err := st.ReadProjectRelease(ctx, "legion")
 		return err == nil && found && !release.FinishedAt.IsZero()
 	})
 	pods.mu.Lock()
 	defer pods.mu.Unlock()
 	if !slices.Equal(pods.deleted, []string{"LEGION-208"}) {
-		t.Fatalf("the release taken once the last hold ended deleted the pods of %v, want LEGION-208's", pods.deleted)
+		t.Fatalf("the release taken once the project resumed deleted the pods of %v, want LEGION-208's", pods.deleted)
 	}
 }
 
@@ -183,10 +156,10 @@ func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestM
 	}
 	claimsStore := sup.deps.Store.(*outboxClaimStore)
 	for _, c := range []supervise.Claim{
-		{Token: reviewer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleReviewer, State: supervise.StateRetired},
+		{Token: reviewer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleReviewer, State: supervise.StateQueued},
 		{Token: otherIssue, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateIdle},
 	} {
-		if err := claimsStore.PutClaim(context.Background(), c); err != nil {
+		if _, err := claimsStore.PutClaim(context.Background(), c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -490,13 +463,13 @@ func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(
 	}
 }
 
-// A claim of the stop set that failed or retired before the release came to its pod holds no
-// process, so the release does not wait for it to be stored suspended: the pod is deleted rather
+// A claim of the stop set that failed before the release came to its pod holds no
+// process, so the release does not wait for it: the pod is deleted rather
 // than left once the wait for its stop runs out, and the claim's line says how it ended, which no
 // boot starts.
 func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testing.T) {
 	t.Parallel()
-	for _, ended := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
+	for _, ended := range []supervise.ClaimState{supervise.StateFailed} {
 		t.Run(string(ended), func(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
@@ -598,13 +571,13 @@ func releaseTheController(t *testing.T, records *releaseRecord, pods *releasePod
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	controller := claim.ControllerToken("legion")
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController,
-		Session: "ses_controller", State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+		Session: "ses_controller", State: supervise.StateQueued, ProjectReleaseStopped: true}, ""); err != nil {
 		t.Fatal(err)
 	}
 	records.claims = sup.deps.Store.(*outboxClaimStore)
 	records.finished = make(chan json.RawMessage, 1)
 	records.stop = []store.ProjectReleaseClaim{{Token: controller, Role: claim.RoleController, Session: "ses_controller",
-		State: supervise.StateSuspended}}
+		State: supervise.StateQueued}}
 	return api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, configure...)}
 }
 
@@ -669,7 +642,7 @@ func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
 	records := &releaseRecord{claimsFails: 1}
 	release := releaseTheController(t, records, controllerPods())
 	if line := releaseClaimLine(t, release, claim.ControllerToken("legion")); len(release.Result.Claims) != 1 ||
-		line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts || line.Detail != "" {
+		line.Ended != api.ReleasedClaimStopped || !line.BootStarts || line.Detail != "" {
 		t.Fatalf("the claim lines are %+v, want the controller's ended project_release, which the next boot starts, with no detail", release.Result.Claims)
 	}
 	if reads := records.claimReads(); reads != 2 {
@@ -677,42 +650,9 @@ func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
 	}
 }
 
-// The release arms the backstop each idle release it took over would
-// have armed for the claims it had stopped, which is what wakes those claims after the next boot
-// when no delivery does, and one arm that failed does not leave them without it: the arm is made
-// again. An idle release that had stopped no claim is armed nothing.
-func TestProjectReleaseArmsAgainTheBackstopOfATakenOverReleaseAfterAnArmThatFailed(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	var tries, armed []string
-	arm := func(_ context.Context, issue string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		tries = append(tries, issue)
-		if len(tries) == 1 {
-			return errors.New("the store refused the backstop")
-		}
-		armed = append(armed, issue)
-		return nil
-	}
-	records := &releaseRecord{takenOver: []store.TakenOverIdleRelease{
-		{Issue: "LEGION-209", Suspended: []claim.Role{claim.RoleReviewer}},
-		{Issue: "LEGION-210"},
-	}}
-	releaseTheController(t, records, controllerPods(), func(r *projectReleaser) { r.armBackstops = arm })
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(tries, []string{"LEGION-209", "LEGION-209"}) || !slices.Equal(armed, []string{"LEGION-209"}) {
-		t.Fatalf("the release tried the arms of %v and armed the backstops of %v; want LEGION-209's tried twice, the refused arm and the one that landed, and armed once",
-			tries, armed)
-	}
-}
-
 // A controller's pod the release leaves — here because the runtime's
-// release of the controller's claim failed — has the controller's claim held for an operator, as
-// a left issue pod's claims are, so no boot starts the controller while its pod stands. The claim
-// is stored suspended by an operator, and its line ends `operator`, which the next boot does not
-// start.
+// release of the controller's claim failed — has the controller's claim queued with no release mark, as
+// a left issue pod's claims are, so no boot starts the controller while its pod stands.
 func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) {
 	t.Parallel()
 	pods := controllerPods()
@@ -724,12 +664,12 @@ func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) 
 	}
 	controller := claim.ControllerToken("legion")
 	if line := releaseClaimLine(t, release, controller); len(release.Result.Claims) != 1 ||
-		line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByOperator) || line.BootStarts {
-		t.Fatalf("the claim lines are %+v, want the controller's ended operator, which the next boot does not start", release.Result.Claims)
+		line.Ended != api.ReleasedClaimEnd(supervise.StateQueued) || line.BootStarts {
+		t.Fatalf("the claim lines are %+v, want the controller's ended queued by the daemon's stop, which the next boot does not start", release.Result.Claims)
 	}
 	stored, ok, err := records.ReadClaim(context.Background(), controller)
-	if err != nil || !ok || stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatalf("the controller's claim is stored %s by %q (%t, %v), want suspended by an operator", stored.State, stored.SuspendedBy, ok, err)
+	if err != nil || !ok || stored.State != supervise.StateQueued || stored.ProjectReleaseStopped {
+		t.Fatalf("the controller's claim is stored %s with the release mark %t (%t, %v), want queued with no mark", stored.State, stored.ProjectReleaseStopped, ok, err)
 	}
 }
 
@@ -747,7 +687,7 @@ func TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed(t *testing.T) {
 			t.Fatalf("the finish was written %d times, want twice: the refused write and the one that landed", writes)
 		}
 		if line := releaseClaimLine(t, release, claim.ControllerToken("legion")); len(release.Result.Claims) != 1 ||
-			line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts {
+			line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 			t.Fatalf("the finished record's claim lines are %+v, want the controller's ended project_release, which the next boot starts", release.Result.Claims)
 		}
 		if line := releaseLine(t, release, releaseController); line.Outcome != api.ReleaseDeleted {
@@ -806,7 +746,7 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}, ""); err != nil {
 					t.Fatal(err)
 				}
 				records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),

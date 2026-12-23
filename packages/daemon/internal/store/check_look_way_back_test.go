@@ -32,7 +32,7 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 		c := tmuxClaim(claim.Token("claim-" + fixture.key))
 		c.Issue, c.Tree, c.Project = fixture.key, fixture.key, fixture.project
 		c.ServingCheckLook = supervise.CheckLook{Look: 2, OpenedAt: time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)}
-		if err := s.PutClaim(t.Context(), c); err != nil {
+		if _, err := s.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
 	}

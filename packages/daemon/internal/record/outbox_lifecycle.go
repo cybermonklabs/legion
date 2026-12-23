@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -163,8 +164,8 @@ func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 // LingerClose records the issue generation whose linger should close. RetrosEnded, set, makes it
 // the hour after the end of the tree's last retro after a close (at RetrosEnded) coming due: the
 // end of that retro queues it, due then. In a tree whose linger still runs it stops the root
-// architect a retro's wake brought back, and the root's pod with it (the workflow's
-// suspendArchitectAfterRetros and suspendAfterRetros); in a tree past its linger it closes what the
+// architect a retro's wake brought back, and the root's pod with it; in a tree past its
+// linger it closes what the
 // linger's end left to the tree's retros (the workflow's closeTreeAfterRetros and
 // closeAfterRetros). A row with none is the linger's own end.
 type LingerClose struct {
@@ -181,7 +182,7 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // issue fresh on a Sandbox its next launch makes.
 //
 // TurnStart, on the suspension of a left pod's close that stops a role, is the turn start its
-// workspace check read, as each of that close's `suspend` rows carries it
+// workspace check read, as each of that close's `end_session` rows carries it
 // (SuperviseRequest.TurnStart): the suspension finishes without acting where a claim of the issue
 // started a turn after it (store.IssueSuspension), as the stop of that claim's role did, so
 // nothing of the close outlives a stop its fence held and the next idle pass decides the close
@@ -208,19 +209,14 @@ type IssueSuspend struct {
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
-// IssueWorkspaceCheck is the first act of an idle pod's release: it asks the shim of Role — a role
-// whose process is still running in the pod, because this row runs before the `release` rows that
-// stop them — to read whether the workspace every role of the issue shares holds work that no
-// branch or tag on origin holds (runtime.WorkspaceWorkReader). Only a shim can read it: it runs the
-// `jj` of the workspace it already works in, and it dies with its role's process, so the read has
-// to happen while that process is there. A read that finds work, or that fails, declines the
-// release: the pod stays with the work, and Role is told once that the release waits for its push
-// (internal/daemon's checkIssueWorkspace). The daemon pushes nothing for a role.
+// IssueWorkspaceCheck reads whether the workspace every role of the issue shares holds work that no
+// branch or tag on origin holds (runtime.WorkspaceWorkReader), before an act that deletes it. A
+// read that finds work, or that fails, declines that act: the pod stays with the work. A read
+// pushes nothing for a role.
 //
-// It stops nothing, so a release cancelled here costs only the read, and it sits before the
-// release's boundary (the first `release` row), so a delivery queued while it runs, save a start
-// that waits for its pod, still cancels the whole release (outbox.cancelRelease). The teardown
-// waits for it (store.IssueRelease).
+// It stops nothing, so a release cancelled here costs only the read, and a delivery queued while it
+// runs, save a start that waits for its pod, still cancels the whole release (outbox.cancelRelease).
+// The teardown waits for it (store.IssueRelease).
 //
 // CloseRoles, where it names any role, makes the row the first act of another act: the close of a
 // pod whose issue left the workflow while its tree runs on (workflow.LeftPodClose), which marks no
@@ -231,9 +227,8 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 //
 // TurnStart, on a close's row, is the newest turn start of the issue's claims in the view the pass
 // queued the close from (pods.IdleView.NewestTurnStart), zero where none had had a turn: the close
-// stops no role after a turn that started since, as a release's mark holds the same moment for its
-// own stops (issue_releases.turn_start). The check holds the close on a turn before its decision
-// (workflow.LeftPodCloseAfterCheck), and each `suspend` it queues carries the moment on
+// stops no role after a turn that started since. The check holds the close on a turn before its
+// decision (workflow.LeftPodCloseAfterCheck), and each `end_session` it queues carries the moment on
 // (SuperviseRequest.TurnStart), so a turn between the decision and the stop holds that stop. A
 // release's row leaves it zero, since its mark holds it.
 //
@@ -244,9 +239,6 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // pod with no live claim, which marks no release and stops no role: its clean read queues the
 // Sandbox suspension alone, fenced on TurnStart. Such a row names no Role, since no role's shim
 // reads it; a decline it records tells the issue's architect (workspace-kept, WorkspaceKeptNotice).
-// With AllHeads it is also the check of the idle release of a pod a stop of a project's pause
-// covers (internal/daemon's idleReleaseRows), since no role's shim
-// makes that read: the release's mark names the role it tells, and the row names none.
 // A release before these two fields refuses a row that carries either (DisallowUnknownFields), so
 // a rollback waits for such rows to run (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps
 // no saved workspace").
@@ -274,15 +266,6 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld)
-	// or one a stop of a project's pause covers (pods.IdleView.PauseStopCovers; internal/daemon's
-	// unownedReleaseRows and idleReleaseRows), asks the launcher for its all-heads read
-	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
-	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
-	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
-	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
-	// (docs/rollbacks/20261129151407_pod_replacement_pause_hold.md, "Rolling back the release that reads every head of a held pod").
-	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -292,9 +275,8 @@ func (c IssueWorkspaceCheck) LeftPodClose() bool { return len(c.CloseRoles) > 0 
 func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
 
 // IssueRelease is the last act of an idle pod's release, queued behind the workspace check
-// (IssueWorkspaceCheck) and the per-role `release` supervise rows that stopped the pod's role
-// processes: it asks the runtime's release (runtime.IssueReleaser), which suspends the issue's
-// Sandbox and waits its pod out, keeps a Sandbox that owns the issue's kept volume and deletes
+// (IssueWorkspaceCheck): it asks the runtime's release (runtime.IssueReleaser), which suspends the
+// issue's Sandbox and waits its pod out, keeps a Sandbox that owns the issue's kept volume and deletes
 // every other Sandbox with the role Secrets it owns, and records the release. Both workflow
 // generations and this row's ID fence a start or a re-admission that came after, as an
 // IssueSuspend's do.
@@ -315,32 +297,11 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such
 // rows to run, an issue_release row behind its check among them (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back
 // the release that keeps no saved workspace").
-//
-// ReadScope is the scope of the read the release's workspace check made before the teardown, in
-// the words the daemon's lines name a read's scope by (shimwire.ReadScope):
-// shimwire.ReadScopeAllHeads for the pod's launcher's read of every head of the disk, which a
-// release of a pod a project's pause holds or one of its stops covers makes
-// (IssueWorkspaceCheck.AllHeads), and shimwire.ReadScopeOrdinary for the read of the work under
-// working copies and bookmarks. The teardown names it in its line, with the pod and what the read
-// found. "" is a release whose check read no disk (the release of a pod no claim owns whose Sandbox
-// keeps the volume), and on an idle release's row one the release before wrote, whose check made
-// the ordinary read. No row carries "unrecorded", which is only a word of the teardown's line
-// (internal/daemon's teardownScope). A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so the way back of 20261222022812_pause_stop_pod takes the key off each
-// queued issue_release row; the release before then names no scope.
-//
-// ReadConfirmed is true when explicit no-reader confirmation let the workspace check proceed,
-// rather than a read proving the workspace clean. ReadScope stays set for the teardown's log, but
-// a confirmed all-head check is no clean-read proof. Missing or false preserves existing clean
-// checks. A release before this field refuses a row that carries it (DisallowUnknownFields), so
-// the way back of 20261222022812_pause_stop_pod takes it off each queued issue_release row.
 type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"treeGeneration"`
 	PodUID         string `json:"podUid,omitempty"`
-	ReadScope      string `json:"readScope,omitempty"`
-	ReadConfirmed  bool   `json:"readConfirmed,omitempty"`
 }
 
 func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }

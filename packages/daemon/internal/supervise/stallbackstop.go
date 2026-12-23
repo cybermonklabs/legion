@@ -25,7 +25,7 @@ func (s StepRecord) LastStep() time.Time {
 // once the machine has done it (Deps.StallBackstopped, the daemon's stallBackstopped): the
 // record the request carried, the moment the machine judged from, the bound it passed, the
 // end the machine reached — relaunched, the relaunch parked on the wake pacing, the relaunch
-// waiting at its issue pod's gate, the relaunch still to make, suspended, or the claim failed
+// waiting at its issue pod's gate, the relaunch still to make, or the claim failed
 // (ProcessEnd) — the moment a parked launch's turn comes, whether the process that end let go was
 // left possibly running, and what the replacement charged the claim on its way to that end. The
 // owner's notice is written from this and not from what the sweep asked for, because the sweep
@@ -153,7 +153,6 @@ func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) err
 			"kind", m.wake.kind, "due", m.wake.due(), "bound", ev.Bound, "deadline", ev.Deadline, "lastStep", last)
 		return nil
 	}
-	suspended := m.held != nil
 	// The claim's process is read through a guard, and the two reads this recovery's own other
 	// entries make are too (repoint, displaced, noProcessRecorded). No live path reaches any of
 	// the three with no process recorded: the sweep posts this event only over a claim in
@@ -175,7 +174,7 @@ func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) err
 	m.log.Warn("supervise: the daemon's stall backstop ends a turn whose agent stopped stepping; the task it was serving stays owed",
 		"incarnation", incarnation, "bound", ev.Bound, "deadline", ev.Deadline,
 		"lastStep", last, "turnStartedAt", ev.Step.TurnStartedAt, "tool", ev.Step.Tool, "callId", ev.Step.CallID,
-		"callStartedAt", ev.Step.StartedAt, "heldSuspension", suspended)
+		"callStartedAt", ev.Step.StartedAt)
 	// What this replacement charges is read across it: the claim's budget holds every launch
 	// failure of the claim's life, and the owner of a stalled worker is told what this one
 	// replacement took out of it (StallBackstopStop.LaunchFailures).

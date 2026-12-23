@@ -105,24 +105,25 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 	}
 	var facts []sweptFact
 	for _, c := range owners {
-		run, open := runs[c.Issue]
-		if !open {
-			continue
-		}
-		last := c.Step.LastStep()
-		since := workflow.OwnerSilentSince(last, run)
 		ownerBound := bound
 		if waiting[c.Issue] {
 			ownerBound = workflow.WaitSilenceBound
 		}
-		if !workflow.OwnerSilentPast(since, ownerBound, now) {
-			continue
+		last := c.Step.LastStep()
+		for _, run := range runs[c.Issue] {
+			if run.Role != claim.RoleArchitect || (run.Claim != "" && run.Claim != c.Token) {
+				continue
+			}
+			since := workflow.OwnerSilentSince(last, run)
+			if !workflow.OwnerSilentPast(since, ownerBound, now) {
+				continue
+			}
+			facts = append(facts, sweptFact{
+				ID: ownerSilentEventID(c.Token, c.Generation, since, run),
+				Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
+					LastStep: last, Bound: bound},
+			})
 		}
-		facts = append(facts, sweptFact{
-			ID: ownerSilentEventID(c.Token, c.Generation, since, run),
-			Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
-				LastStep: last, Bound: bound},
-		})
 	}
 	return facts
 }

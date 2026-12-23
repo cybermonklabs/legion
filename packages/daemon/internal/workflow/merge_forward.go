@@ -236,7 +236,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 		return err
 	}
 	var launch uint64
-	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
+	if merger := held[token]; merger != nil && merger.State != supervise.StateFailed {
 		launch = merger.Launch
 	}
 	pr, err := askAgain(ctx, e.store, e.log, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
@@ -393,7 +393,7 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
 // claim the delivery reached, which the executor reads before the publish, and 0 for a row that
 // ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
-// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
+// has failed or the daemon holds none. It answers whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and

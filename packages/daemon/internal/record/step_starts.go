@@ -798,6 +798,19 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 	return run, found, nil
 }
 
+func (s *Postgres) TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct task from step_starts
+		where issue = $1 and generation = $2 and claim = $3 order by task`, issue, int64(generation), string(token))
+	if err != nil {
+		return nil, fmt.Errorf("read the tasks of %s whose runs at generation %d %s runs: %w", issue, generation, token, err)
+	}
+	tasks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the tasks of %s whose runs at generation %d %s runs: %w", issue, generation, token, err)
+	}
+	return tasks, nil
+}
+
 // Phase is the phase of the run's stored role and place, independent of later plan changes: the
 // phase of that run's place on its task's line, read from the role the run stores (Run.Role,
 // pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as
@@ -830,30 +843,6 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 // stepStandsSQL reads the same task/run fence that admission and the slot wait apply to queued
 // starts (queuedStartStandsSQL), without a selected plan task for a claim's delivery.
 var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
-
-// WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
-// slot while no slot of the issue stands (startWaitsForSlot, outboxInOrder's rule). The outbox
-// holds such a start back until the slot comes, so a backstop must not wake the worker while the
-// admission cap says the issue may not run.
-//
-// Only a start whose selected task and actual claim still have an open run at its phase and
-// current generation counts (queuedStartStandsSQL), as admission's finishFencedStarts reads it
-// (OwedStarts). A stale row stays in the outbox until admission finishes it, which a pause defers
-// and a dead lane's lease delays; such a row brings no worker back and must not silence the
-// backstop. This shared fence leaves the other refusals to their callers. The backstop's wake
-// refuses a left issue or a lingering tree itself (the workflow's wakeReleased reads
-// InWorkflowNotLingering), and a retired claim is never the released claim the backstop wakes.
-func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var waits bool
-	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {
-		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
-	}
-	return waits, nil
-}
-
-var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue = $1
-	and outbox.kind = '` + string(OutboxKindSupervise) + `' and ` + startWaitsForSlot + `
-	and ` + queuedStartStandsSQL("outbox") + `)`)
 
 // queryRuns is every run query answers on args, each read by scanRun.
 // Callers add their read's context only on failure.

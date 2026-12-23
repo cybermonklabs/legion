@@ -58,12 +58,12 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	migrateWithoutRequestAsker := func(t *testing.T, store *Store) {
+	migrateWithoutRequestAsker := func(t *testing.T, store *Store, claimWordsPending bool) {
 		t.Helper()
 		for _, migration := range all {
 			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
 				migration.Version == sharedReturnReportsFenceVersion || migration.Version == blockerMergeReadsVersion ||
-				migration.Version == workerEventsFenceVersion {
+				migration.Version == workerEventsFenceVersion || (claimWordsPending && migration.Version >= idleReleaseRemovedVersion) {
 				continue
 			}
 			if _, err := store.apply(t.Context(), migration); err != nil {
@@ -72,7 +72,7 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		}
 	}
 	store := emptyStore(t)
-	migrateWithoutRequestAsker(t, store)
+	migrateWithoutRequestAsker(t, store, true)
 	execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2),
 		`insert into defects (issue, generation, kind, text, role, reported_at) values ('ACME-1', 2, 'request', 'found at the upgrade', 'person', now())`)
 	if _, err := store.Pool().Exec(ctx, requestAskerColumn); err == nil {
@@ -227,7 +227,7 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 			t.Fatalf("the way back run again printed %q, want the first and the third list empty, the kept requests as before and the two skipped drops", again)
 		}
 		released := emptyStore(t)
-		migrateWithoutRequestAsker(t, released)
+		migrateWithoutRequestAsker(t, released, false)
 		if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 			extra, missing := shapeDiff(got, want)
 			t.Fatalf("the store after the way back is not the schema without the request-asker migration:\nit holds besides: %q\nit lacks: %q", extra, missing)

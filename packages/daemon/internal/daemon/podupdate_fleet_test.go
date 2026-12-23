@@ -492,9 +492,8 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 			r.t.Errorf("the round queued the Dispatch status %q for %s; it parks no issue", status, issue)
 		}
 		architect := r.claimOf(issue, claim.RoleArchitect)
-		if architect.State == supervise.StateSuspended || architect.SuspendedBy != "" || architect.SuspensionHeld {
-			r.t.Errorf("%s's architect is %s, suspended by %q (held %t); the round suspends no root",
-				issue, architect.State, architect.SuspendedBy, architect.SuspensionHeld)
+		if architect.State == supervise.StateQueued {
+			r.t.Errorf("%s's architect is %s; the round ends no root's session", issue, architect.State)
 		}
 	}
 }
@@ -508,7 +507,7 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 // update message (supervise.UpdateTask) completes its phase through the daemon's own route, the
 // issue moves on, and the round it is in stays open — the worker does those steps, answers and
 // is replaced after, which is what the round is for. And nothing of any of it moves a root out
-// of the workflow: no root waits on a person, none is parked, and no architect is suspended.
+// of the workflow: no root waits on a person, and none is parked.
 func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,

@@ -71,12 +71,10 @@ const (
 // at any step where the claim records the ended launch working in a turn of its pending task,
 // confirmed, its pod read as ended or not (promptResult says why), after a restart too; the steps
 // of a process a running verdict found running (live): the end of its turn with an activity
-// report that says nothing runs, the turn start of the task sent again, a suspension held for that
-// turn, and an end of the process; and, once in a walk, an operator's suspension, held for the
-// turn where the claim is in one over a process the daemon does not hold gone (holdSuspension),
-// and landing where it arrives otherwise. An event the machine answers with an error is allowed.
+// report that says nothing runs, the turn start of the task sent again, and an end of the process.
+// An event the machine answers with an error is allowed.
 // The walk closes with the faults cleared, the replay still owed, one report read neither way, the
-// relaunch's turn, the operator's resume where the claim is suspended, and the relaunch's ready.
+// relaunch's turn, and the relaunch's ready.
 //
 // After every step, with the seed and the steps walked in each failure:
 //
@@ -126,7 +124,7 @@ const (
 //     process a running verdict found running can let the wait for a turn of a prompt sent to it
 //     run out, which charges a prompt failure as for any live process.
 //  7. A record that tells a turn cut off (EndedWork.Turn, TaskTurn) is told only where an end cut
-//     one off: it is a record an end of the process made — a report judged, a suspension landing,
+//     one off: it is a record an end of the process made — a report judged,
 //     the relaunch's turn — that came while the claim was in a turn or held its task confirmed, or
 //     one joined over such a record while that record still told (outsideWalk.cutAts). A record
 //     an end made over a turn that ended normally, or over a task a turn confirmed and ran to its
@@ -144,7 +142,7 @@ const (
 //     ended nothing worth telling over the earlier launch's record still untold keeps that
 //     record's words (leaveRecord), which are no cause of the ended launch.
 //  9. No end is told to a process that has not ended. While a process a running verdict found
-//     running lives — no report has found it gone, no suspension stopped it and no launch
+//     running lives — no report has found it gone and no launch
 //     replaced it — the claim holds no record of the ended launch that tells, in memory or in
 //     the store, so no prompt, relaunch task or catch-up tells it an end of its own; no prompt to
 //     it says that it ended, that a turn of it was cut off or that its pod ran out of memory
@@ -206,7 +204,7 @@ const (
 // The test fails unless some seed walks each of the orders the walk was given for them: the
 // running read, the late acknowledgement over a gone process, a report read neither way over
 // displaced's record, an idle turn end, a turn start of the task sent again after a running
-// verdict, a suspension held for a turn, an operator's suspension that lands where it arrives,
+// verdict,
 // after a running verdict, a displacement, a death and an end from outside the pod, a running
 // verdict over the earlier launch's death still untold, the task sent again behind that death's
 // words, the sweep's report of the process running, a prompt's result of each kind that ran no
@@ -245,7 +243,7 @@ func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 			resultsAfterRead += min(w.resultsAfterRead, 1)
 		})
 	}
-	t.Logf("seeds that walk a running read: %d; a late acknowledgement over a gone process: %d; a report read neither way over displaced's record: %d; an idle turn end: %d; a turn start after a running verdict: %d; a suspension held for a turn: %d; an operator's suspension landing: %d; after a running verdict, a displacement: %d, a death: %d, an end from outside the pod: %d; a running verdict over an earlier launch's end still untold: %d; the task sent again behind that end's words: %d; the sweep's report of the process running: %d",
+	t.Logf("seeds that walk a running read: %d; a late acknowledgement over a gone process: %d; a report read neither way over displaced's record: %d; an idle turn end: %d; a turn start after a running verdict: %d; a suspension held for a turn: %d; a daemon suspension landing: %d; after a running verdict, a displacement: %d, a death: %d, an end from outside the pod: %d; a running verdict over an earlier launch's end still untold: %d; the task sent again behind that end's words: %d; the sweep's report of the process running: %d",
 		reads, acks, displacedReports, turnEnds, turnStarts, held, suspended, liveEnds[0], liveEnds[1], liveEnds[2], earlierReads, earlierSentAgain, sweeps)
 	t.Logf("sweep reports of the process running while a death's relaunch waits in the pacing: %d; while any launch waits: %d; ready or idle: %d; in a turn: %d; after a restart: %d",
 		sweepsAt[0], sweepsAt[1], sweepsAt[2], sweepsAt[3], sweepsAt[4])
@@ -822,15 +820,15 @@ func (w *outsideWalk) idleTurnEnd() {
 func (w *outsideWalk) suspend() {
 	w.suspensions++
 	w.ending = true
-	w.step("an operator's suspension", func() error {
+	w.step("a daemon suspension", func() error {
 		h := w.h
-		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		err := h.handle(RequestEnd{Claim: h.token})
 		switch {
-		case errors.Is(err, ErrSuspendHeld):
+		case errors.Is(err, ErrInTurn):
 			w.held++
 			w.ending = false
 			return nil
-		case h.claim().State == StateSuspended:
+		case h.claim().State == StateQueued:
 			w.suspended++
 			w.alive = false
 		}
@@ -1033,16 +1031,16 @@ func (w *outsideWalk) replay() {
 // (advanceToTurn).
 func (w *outsideWalk) relaunch() {
 	h := w.h
-	if c := h.claim(); c.Generation == w.generation && c.State != StateSuspended {
+	if c := h.claim(); c.Generation == w.generation && c.State != StateQueued {
 		if waiting := h.m.View().WakeWaiting; waiting == nil || waiting.Kind != WakeLaunch {
 			w.fail("the claim waits for %+v, want its relaunch waiting its turn", waiting)
 		}
 		w.ending = true
 		w.step("the relaunch's turn", func() error { h.advanceToTurn(h.m); return nil })
 	}
-	if h.claim().State == StateSuspended {
-		w.step("the operator's resume", func() error {
-			return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	if h.claim().State == StateQueued {
+		w.step("the operator's start", func() error {
+			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		})
 		if h.m.View().WakeWaiting != nil {
 			w.step("the resumed launch's turn", func() error { h.advanceToTurn(h.m); return nil })

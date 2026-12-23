@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The `legion` tool no longer tells its agent that a claim is suspended or whose suspension is over
+  it: the agent actions answer the claim's state alone, a fresh session ends the session over a
+  dead process and starts the agent again in a new one, and no refusal names a held suspension.
+time: 2026-12-15T19:42:14Z
+custom:
+    Issue: INFRA-3570

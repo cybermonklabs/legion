@@ -18,7 +18,7 @@ import (
 // it named (Run.Entry: RunEntry.Entry and Task, RoleEntryRun over EntryRuns), and its claim names
 // the entry it was last queued a task of (RoleClaim.GivenEntry, which RoleRuns reads beside the
 // queued rows). A claim below its role's entry is owed that entry's work, whether the claim is
-// live or suspended, and a role the daemon holds no claim row of is owed it with nothing to read
+// live or queued, and a role the daemon holds no claim row of is owed it with nothing to read
 // but the run.
 func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.T) {
 	ctx := context.Background()
@@ -34,7 +34,6 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		given   int64
 		claimed bool
 		state   supervise.ClaimState
-		by      supervise.SuspendSource
 		owed    bool
 	}{
 		{
@@ -47,8 +46,8 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		},
 		{
 			role: claim.RoleReviewer, token: "legion-legion-288-reviewer",
-			task: "Review it.", entry: 1, claimed: true, state: supervise.StateSuspended,
-			by: supervise.SuspendedByDaemon, owed: true,
+			task: "Review it.", entry: 1, claimed: true, state: supervise.StateQueued,
+			owed: true,
 		},
 		{role: claim.RoleMerger, token: "legion-legion-288-merger", task: "Merge it.", entry: 1, owed: true},
 	}
@@ -70,9 +69,9 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		if !r.claimed {
 			continue
 		}
-		must(t, st.PutClaim(ctx, supervise.Claim{Token: r.token, Project: issue.Project, Tree: issue.Tree,
-			Issue: issue.Key, Role: r.role, Generation: issue.Generation, State: r.state, SuspendedBy: r.by,
-			GivenEntry: r.given}))
+		must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: r.token, Project: issue.Project, Tree: issue.Tree,
+			Issue: issue.Key, Role: r.role, Generation: issue.Generation, State: r.state,
+			GivenEntry: r.given})))
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1`, issue.Key); err != nil {

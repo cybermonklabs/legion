@@ -4,8 +4,8 @@
 // task of one of its roles is on its way. Its time is the start of the oldest open turn, or the
 // time the start was queued", "`stopped`: ... nothing will wake it" and "`idle`: each other holder:
 // no turn, nothing on its way and no named wait"). Each row is one place the daemon keeps a start
-// or a task of a role on its way, or one where it keeps none although a start or a wake stands
-// in the record. The red test of a refused launch waiting in the outbox to retry is
+// or a task of a role on its way.
+// The red test of a refused launch waiting in the outbox to retry is
 // slots_reading_launch_test.go's.
 package daemon
 
@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -67,7 +66,7 @@ func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, s
 	token := r.token("LEGION", onItsWayHolder, role)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: onItsWayHolder, Issue: onItsWayHolder,
 		Role: role, Generation: 1, ServingGeneration: 1, State: state, Session: "ses_" + string(role)}
-	if state != supervise.StateQueued && state != supervise.StateLaunchUncertain && !supervise.IsGone(state) {
+	if state != supervise.StateQueued && state != supervise.StateLaunching && !supervise.IsGone(state) {
 		c.Locator = controllerClaimPodLocator(token, "legion-legion-legion-208", "6e1f0b3a-2c94-4d7e-9a58-1b3c5d7e9f20", runtime.IssuePodContainer)
 	}
 	if shape != nil {
@@ -117,28 +116,6 @@ func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest
 	return id, queued.UTC()
 }
 
-func (r *onItsWayRig) released(role claim.Role) {
-	r.t.Helper()
-	_, _, err := r.st.RecordPodRelease(r.ctx, store.PodRelease{Project: "legion", Issue: onItsWayHolder, Generation: 1,
-		Roles: []string{string(role)}, At: r.before(time.Hour)})
-	r.must("the release of "+onItsWayHolder+"'s pod", err)
-}
-
-func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
-	r.t.Helper()
-	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), role, pods.WakeRoleMessage, at, 0)
-	r.must("the wake of "+onItsWayHolder+"'s "+string(role), err)
-	if !taken {
-		r.t.Fatalf("seed the wake of %s's %s: the store took none", onItsWayHolder, role)
-	}
-	var id int64
-	if err := r.st.Pool().QueryRow(r.ctx, `select id from pod_resumes where issue = $1 and role = $2 and first_turn_at is null
-		and closed_at is null`, onItsWayHolder, string(role)).Scan(&id); err != nil {
-		r.t.Fatalf("read the resume of %s's %s: %v", onItsWayHolder, role, err)
-	}
-	return id
-}
-
 func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 	r.t.Helper()
 	var state api.State
@@ -151,17 +128,12 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 // TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking seeds one slot holder per row with one
 // place the daemon keeps a start or a task of one of its roles on its way, and reads the holder's
 // slot and the reading's counts from the state route: each such holder is working, since the
-// moment that start or task was queued or that wake was taken. A start row is on its way whatever
+// moment that start or task was queued. A start row is on its way whatever
 // its lease, its due time or a pause (record.HolderClaim.StartQueuedAt), and a role with no claim
 // yet is read from its start alone. A claim not yet ready and a ready or idle claim holding a task
 // no turn took are dated by that task, and a claim not yet ready also by the moment its start
 // began, whose row is the architect retried or woken with no task (record.HolderClaimFacts,
-// record.HolderClaim.StartingSince). A released pod's wake is on its way until the woken role's
-// first turn (record.HolderClaim.WakeAt). The three rows after the wakes' are where a start or a
-// wake stands in the record and nothing will wake the role, or the wake is over: a released claim
-// whose wake ran out and a claim the operator's suspension holds, whose starts wait on that
-// suspension, are stopped since their stop (workflow.Stranded), and a role whose wake a stuck pass
-// marked is idle since its last turn.
+// record.HolderClaim.StartingSince).
 //
 // The six rows after those are holders the reading must date by the move or the task itself. A
 // claim a retry or a paced wake moved into launching holding no task, and one a relaunch moved into
@@ -216,7 +188,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			return "working", queued
 		}},
 		{name: "a claim queued, holding its task", seed: startingWithTask(supervise.StateQueued)},
-		{name: "a claim whose launch is uncertain, holding its task", seed: startingWithTask(supervise.StateLaunchUncertain)},
+		{name: "a claim whose launch is uncertain, holding its task", seed: startingWithTask(supervise.StateLaunching)},
 		{name: "a claim launching, holding its task", seed: startingWithTask(supervise.StateLaunching)},
 		{name: "a claim whose shim connected, holding its task", seed: startingWithTask(supervise.StateShimConnected)},
 		{name: "a claim registered, holding its task", seed: startingWithTask(supervise.StateRegistered)},
@@ -238,50 +210,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", queued
 		}},
-		{name: "a released pod a wake is bringing back for its role", seed: func(r *onItsWayRig) (string, time.Time) {
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, r.before(time.Hour), func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByReleased
-			})
-			r.released(claim.RoleImplementer)
-			wake := r.before(2 * time.Minute)
-			r.woken(claim.RoleImplementer, wake)
-			return "working", wake
-		}},
-		{name: "a woken role ready again in its pod before its first turn", seed: func(r *onItsWayRig) (string, time.Time) {
-			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, nil)
-			r.released(claim.RoleImplementer)
-			wake := r.before(3 * time.Minute)
-			r.woken(claim.RoleImplementer, wake)
-			return "working", wake
-		}},
-		{name: "a released pod whose wake ran out with no turn is stopped", seed: func(r *onItsWayRig) (string, time.Time) {
-			stopped := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, stopped, func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByReleased
-			})
-			r.released(claim.RoleImplementer)
-			r.woken(claim.RoleImplementer, r.before(30*time.Minute))
-			return "stopped", stopped
-		}},
-		{name: "a start of a role the operator's suspension holds is stopped", seed: func(r *onItsWayRig) (string, time.Time) {
-			stopped := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, stopped, func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByOperator
-			})
-			r.start(claim.RoleImplementer, nil)
-			return "stopped", stopped
-		}},
-		{name: "a role whose wake a stuck pass marked is idle", seed: func(r *onItsWayRig) (string, time.Time) {
-			end := r.before(40 * time.Minute)
-			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, turnEndedAt(end))
-			r.released(claim.RoleImplementer)
-			resume := r.woken(claim.RoleImplementer, r.before(20*time.Minute))
-			r.must("the stuck mark of the wake", r.st.MarkPodResumeStuck(r.ctx, resume))
-			return "idle", end
-		}},
 		{name: "a failed claim a retry moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
 			moved := r.moved(claim.RoleArchitect, supervise.StateFailed, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
@@ -292,10 +220,9 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", moved
 		}},
-		{name: "a claim its root's exit suspended, a paced wake moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
-			moved := r.moved(claim.RoleArchitect, supervise.StateSuspended, func(c *supervise.Claim) {
+		{name: "a claim its root's exit left queued, a paced start moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
+			moved := r.moved(claim.RoleArchitect, supervise.StateQueued, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByExit
 			}, supervise.StateLaunching, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
 				c.Locator = nil

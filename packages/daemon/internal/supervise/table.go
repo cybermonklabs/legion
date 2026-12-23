@@ -215,9 +215,6 @@ const (
 	TimerTurn TimerKind = "turn"
 	// TimerProbe is the re-probe of an uncertain process.
 	TimerProbe TimerKind = "probe"
-	// TimerSuspend is the held suspension's timer (holdSuspension): the stop timeout of its wait for
-	// the agent's turn, and the retry of a stop that failed.
-	TimerSuspend TimerKind = "suspend"
 	// TimerRelaunch is the retry of a relaunch left waiting with no process (relaunchLater): one whose
 	// lifecycle check failed with no cleanup reserved, a launch whose write failed, or a request's
 	// revive the window after a refused claim write held back (reviveAfterWindow). The claim waits
@@ -343,8 +340,8 @@ type RecordedDeath struct {
 // taken, and a claim whose record moved in between is one whose agent is moving. Deadline is the
 // moment the daemon decided it would wait no longer — that record's last step plus Bound — which
 // is already past when the sweep posts. The request carries it rather than waiting for the turn
-// to end, as a suspension held for a turn does (holdSuspension): the turn this exists for is one
-// that never ends. Step is the record the sweep read, the store's own: the machine judges the
+// to end: the turn this exists for is one that never ends. Step is the record the sweep read, the
+// store's own: the machine judges the
 // moment from its own two sources (backstopStalledTurn) and reports this record to the daemon
 // when it acts, because the claim a machine holds carries the record as it stood when that
 // machine was built and the owner's notice must name the call the agent is actually in.
@@ -648,101 +645,36 @@ type RequestReady struct {
 	Session    string
 }
 
-// RequestSuspend stops the claim's process and keeps its session. Reason is why, for the line the
-// suspension logs; By is who asks, which the suspended claim records (Claim.SuspendedBy) and every
-// suspension must name. For a daemon suspension, Deadline, when set, stops a hold at that moment
-// when its turn has not ended (holdSuspension); without one, the hold waits for the turn's end. A
-// suspension that holds (By.Holds: the operator's or the controller's) always uses the stop
-// timeout from its arrival, whatever Deadline says.
-//
-// NeverHold is a suspension that may not be held: one a caller posts only because it read the
-// claim in no turn, and whose refusal it reports to its own caller as nothing having happened. A
-// claim whose state moved under it — into a turn (holdSuspension), or into a launch that has not
-// registered (holdSuspendUntilReady) — refuses it with a *RefusedError naming that state, and
-// records nothing: no hold, no timer, no write. Without it the hold would stop the agent at the
-// turn's end, behind an answer that told the caller its request did nothing (api's freshSession).
-// Every other suspension leaves it false and is held as above: the outbox retries its rows until
-// the claim answers nil, and `legion claims suspend` waits the hold out.
-//
-// Pause is the project pause this suspension stops the claim for (store.Pause.ID, decision 4 of
-// dispatch://INFRA-3759's plan), 0 for a suspension of no pause. It is set by the daemon's
-// `pause_stop` row and by the gate's own stop of a launch it held (pauseStopDue), only with By
-// SuspendedByReleased — any other source with a pause, or a negative id, is refused
-// (suspendRequest). A suspension that carries one ends in the pause's stop transaction rather than
-// the plain claim write (Deps.PauseStopped, suspendedFor), and a hold of one is the pause's: kept
-// across a start while its pause is open (StartedBy), and dropped at the start of the claim's next
-// decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
-// them. A request of the operator or the controller that takes a pause's hold over clears its
-// Pause (holdSuspension).
-//
-// Asked means a person's or the controller's route originated this suspension: directly, or as
-// part of a request they made. It is set by the operator's suspendEvent and the controller's
-// suspendAgent. A suspension the daemon decides is not asked, whatever source it names: a boot's
-// session-conflict suspension sends SuspendedByOperator and is the daemon's own. An asked
-// suspension's claim write is the one the window after a refused write does not hold back
-// (withheld): the asker is told the end was made or why it was not, and no answer of theirs
-// waits on a probe interval. False, the default, is the safe side: a caller that never set it is
-// paced as every decision of the daemon's own is.
-type RequestSuspend struct {
-	Claim     claim.Token
-	Reason    string
-	By        SuspendSource
-	Deadline  time.Time
-	NeverHold bool
-	Pause     int64
-	Asked     bool
-	// StepSuspend leaves the previous session behind for the agent of the step or retro that
-	// this start serves. Claim.StepSuspended records that ownership.
-	StepSuspend bool
-	// sessionNotHeld is a suspension whose sender read that the claim records a session name it
-	// does not hold. Only SuspendSessionNotHeld sets it, and only the boot's suspension of such a
-	// claim sends one (internal/daemon's suspendSessionConflicts); no package outside this one can
-	// set it, so every other sender leaves it false. A suspension with it sends no clean stop of
-	// the claim's Envoy session and asks the store nothing for one (RequestSuspend.owes, which
-	// suspendedFor reads for every suspension of a request, and suspendOverADeadProcess): the hold
-	// check of that stop (sessionGone) would refuse the stop of such a claim anyway, and it asks the
-	// store on Machine.write's own bounds, which neither the boot call's bound nor a stop of the
-	// daemon ends. A held suspension keeps it (holdSuspension, holdSuspendUntilReady), and a request
-	// that takes a held one over sets it to its own. Keeping it is its one cost: an operator's
-	// settle statement that makes the claim the holder of its name before the held suspension runs
-	// leaves that suspension sending no clean stop, and the session's registration lapses when its
-	// record expires, the outcome sessionGone gives a store that does not answer.
-	sessionNotHeld bool
+type RequestEnd struct {
+	Claim          claim.Token
+	Reason         string
+	Pause          int64
+	CutsTurn       bool
+	ProjectRelease bool
 }
 
-// SuspendSessionNotHeld is the operator's suspension of claim token for reason, sent by one that
-// read that the claim records a session name it does not hold (RequestSuspend.sessionNotHeld):
-// the boot's suspension of such a claim (internal/daemon's suspendSessionConflicts), its one
-// caller.
-func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
-	return RequestSuspend{Claim: token, Reason: reason, By: SuspendedByOperator, sessionNotHeld: true}
-}
-
-// RequestResume starts a suspended agent again in the session its claim records. By is who asks,
-// and every resume names it (askedBy): SuspendedByOperator for the operator, through its own
-// resume and its fresh session (api's resumeEvent, freshSession), whose resume lifts every
-// suspension, whoever placed it; and SuspendedByController for the project's controller, through
-// its own `legion` tool (api's resumeAgent), whose resume lifts every suspension but the
-// operator's own and is refused that one (Claim.HeldAgainst: ErrOperatorHolds), since the
-// controller does not undo a decision of the operator's. The wake pacing reads it too: the
-// operator's resume is one a person waits on and is let through unpaced, and the controller's
-// takes its turn in it (exemptWake).
-type RequestResume struct {
+type RequestFreshSession struct {
 	Claim claim.Token
-	By    SuspendSource
+	By    Asker
 }
+
+type Asker string
+
+const (
+	AskedByOperator   Asker = "operator"
+	AskedByController Asker = "controller"
+	AskedByDaemon     Asker = "daemon"
+)
 
 // ResumePause is the daemon's word, posted to every machine of its project once a resume of the
 // project has committed (decision 22 of dispatch://INFRA-3759's plan), that pause Pause is over.
-// The daemon clears its flag (Deps.Paused) before it posts this, so the decision drops a
-// suspension the machine holds for that pause before its row runs, as every decision drops the
-// hold of a pause that has ended (dropEndedPauseHold): a role in a turn runs on and a launch held
-// until its agent is ready goes ahead. The row takes a launch the pause's gate held for that pause
-// into the wake pacing — a reservation from the limiter, then its timer — or, where a later pause
+// The daemon clears its flag (Deps.Paused) before it posts this. The row takes a launch the pause's
+// gate held for that pause into the wake pacing — a reservation from the limiter, then its timer —
+// or, where a later pause
 // holds the project by then, stops the claim for that one (pauseStopDue); and it sends the task
 // the claim holds where it may now go (sendPending), so the daemon's resume needs nothing else to
 // hand a role its held task.
-// It touches nothing of any other pause: a hold or a held launch a later pause took over carries
+// It touches nothing of any other pause: a held launch a later pause took over carries
 // that pause's id, so an event that arrives after the next pause began finds nothing of its own.
 // Pause is the ended pause's id (store.Pause.ID), never 0, which is refused.
 type ResumePause struct {
@@ -750,44 +682,23 @@ type ResumePause struct {
 	Pause int64
 }
 
-// RequestRuleResume is the daemon's own resume, by rule: it relaunches a suspended claim's session
-// unless an operator or the controller suspended its agent (Claim.RuleMayResume): that suspension
-// holds until a resume lifts it. The daemon asks it of a claim that owns its issue's current phase
-// (the outbox's start of that phase, the boot's included), of every claim the project release
-// stopped (the outbox's start the next boot writes for each, workflow's booted) and of its own
-// controller. It resumes nothing that is not suspended — a failed claim's launch budget is spent,
-// and only the workflow's retry relaunches it — so it is asked again as often as the rule meets
-// the claim without ever relaunching one that is running. Reason is the rule, for the line it logs.
-type RequestRuleResume struct {
-	Claim  claim.Token
-	Reason string
-	// Start is the work a workflow start resumes the claim for, judged as RequestSpawn's is. Where
-	// it names a step's agent whose session the claim does not hold, the resume starts that agent
-	// in a new session (revive).
-	Start StartWork
-	// Readmission is the person's re-admission whose start resumes the claim
-	// (record.SuperviseRequest.Readmission): the claim takes it once it is admitted, which starts
-	// the hour of its failed launches over where it has not taken that re-admission
-	// (takeReadmission), so the resume launches the claim without waiting
-	// out that hour. Every other resume by rule, and a resume of a re-admission the claim took,
-	// leaves the hour.
-	Readmission Readmission
-}
-
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
 // the listener's report of a message for the claim's role or session, or a start row whose wake
 // carried one (dispatch://INFRA-5682 R1). At is the mark the daemon's write answered, which need
 // not stand. The claim takes the mark the store holds when the event reaches it, and At where that
-// read fails (Claim.MessageMarkAt, markMessage), since a write since, such as the claim's
-// retirement, may have ended At; and a wake of the claim waiting in the pacing's second queue
-// moves to the first, so a role whose message Envoy keeps an hour is not woken behind a restart's
+// read fails (Claim.MessageMarkAt, markMessage), since a write since may have ended At; and a wake
+// of the claim waiting in the pacing's second queue moves to the first, so a role whose message
+// Envoy keeps an hour is not woken behind a restart's
 // backlog. It writes nothing to the store: the daemon persists the mark before it posts this, and
 // posts it before the start it belongs to, so the launch that start raises joins the first queue.
-// Every state takes it and none moves, since the mark decides nothing else; a retired claim takes
-// no mark from it, as the store's mark takes none.
+// Every state takes it and none moves, since the mark decides nothing else.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time
+}
+
+type OverMoved struct {
+	Claim claim.Token
 }
 
 // SignOffMarked is the daemon's word that the merger's start the move into merging owes after the
@@ -804,15 +715,7 @@ type SignOffMarked struct {
 	Entry int64
 }
 
-// RequestStop ends one claim. The tree's root claim is not one it can end: a root ends only with
-// its tree, so any other stop of it is refused, and suspending it is how its process is stopped.
-// By is who asks, and every stop names it (askedBy): SuspendedByOperator for the operator's own
-// stop, the stop of a tree's other agents its close makes (api's stopEvent, closeTree), and the
-// stop of a controller an earlier boot launched on a daemon that leaves the controller to its
-// operator (the daemon's stopLaunchedController); and SuspendedByController for the project's
-// controller, through its own `legion` tool (api's stopAgent). The controller's is refused for an
-// agent the operator's suspension holds, held or landed (Claim.HeldAgainst), since a stop retires
-// the agent and a retry then relaunches it, which would get past that hold.
+// RequestStop ends one claim.
 //
 // Asked means a person's or the controller's route originated this stop: directly, or as part of
 // a request they made. It is set by the operator's stopEvent and the controller's stopAgent, and
@@ -821,7 +724,7 @@ type SignOffMarked struct {
 // stop of a controller an earlier boot launched (stopLaunchedController) is the daemon's own, and
 // nothing asks a boot's decision again. Of the stops, only an asked one makes a claim write the
 // window after a refused write does not hold back (withheld); the operator's close, its own
-// event, is asked the same way. False, the default, is the safe side, as RequestSuspend's is.
+// event, is asked the same way. False, the default, is the safe side.
 //
 // A close is its own event rather than a flag here, and there are two of them, because who decided
 // the close is what says whether TreeClosable is asked. A flag has an unsafe default, and the
@@ -829,7 +732,7 @@ type SignOffMarked struct {
 // close it is making, and the table holds a row for each.
 type RequestStop struct {
 	Claim claim.Token
-	By    SuspendSource
+	By    Asker
 	Asked bool
 }
 
@@ -865,8 +768,8 @@ type RequestIssueClose struct{ Claim claim.Token }
 // linger expires, never by hand.
 type RequestOperatorClose struct{ Claim claim.Token }
 
-// RequestRetry relaunches a failed or retired claim with fresh budgets. It has two callers: the
-// outbox's start of a failed or retired claim (the daemon's outbox), which every start the workflow
+// RequestRetry relaunches a failed claim with fresh budgets. It has two callers: the
+// outbox's start of a failed claim (the daemon's outbox), which every start the workflow
 // or admission queues for such a claim goes through, and the daemon's controller keeper.
 //
 // FreshSession asks for a new session in place of the recorded one. It is a field rather than an
@@ -905,58 +808,31 @@ type RequestRetry struct {
 // caller's retry its own way. FreshSession is `legion claims retry --fresh-session`, as
 // RequestRetry takes it.
 //
-// By is who asks, and every retry names it (askedBy): SuspendedByOperator for the operator's own
-// retry and its fresh session's (api's retryClaim), and SuspendedByController for the retry and
+// By is who asks, and every retry names it (askedBy): AskedByOperator for the operator's own
+// retry and its fresh session's (api's retryClaim), and AskedByController for the retry and
 // the fresh session of the controller through the agent door (api's retryAgent,
 // claimFreshSession). The wake pacing reads it: the operator's retry is one a person waits on and
 // is let through unpaced, and the controller's takes its turn (exemptWake).
 //
-// It reaches a retired claim as well as a failed one. `legion claims stop` retires a claim, and
-// while the operator's retry refused that state an operator who stopped a worker could start it
-// again only by editing the claims store with the daemon stopped; that is the recovery
-// dispatch://INFRA-956 R3 asked to be made of `legion` commands alone. The claim's tree lifecycle
-// still decides whether the relaunch runs at all: a tree whose cleanup is reserved refuses the
-// launch (revive, Store.AdmitClaim), as it refuses the workflow's own retry of a retired claim.
+// The claim's tree lifecycle still decides whether the relaunch runs at all: a tree whose cleanup
+// is reserved refuses the launch (revive, Store.AdmitClaim).
 type RequestAskedRetry struct {
 	Claim        claim.Token
 	FreshSession bool
-	By           SuspendSource
+	By           Asker
 }
 
-// RequestForgetSession drops the named recorded session of a claim that runs nothing — queued,
-// suspended, failed, or retired — so that whatever launches it next spawns a fresh agent instead
-// of resuming those turns: the operator's own `legion claims forget-session`, and `legion claims
-// retry --fresh-session` of a phase worker that failed or that an operator stopped, whose session
-// is the operator's to leave behind (api's forgetSession and retryClaim). Session is the session
-// the operator means, and a claim recording another is refused, so a decision that changed the
-// claim since it was read cannot clear a session nobody asked about.
-//
-// By is who asks, and every forget names it (askedBy): SuspendedByOperator for the operator's own
-// forget and its fresh session's, and SuspendedByController for the fresh session of the
-// controller (api's claimFreshSession). The fresh session forgets the session in order to start
-// the agent in a new one, and between its own suspension and this forget the operator's
-// suspension can take the agent over (suspendedAgain). So the forget is refused, with the session
-// kept, for an agent whose resume its caller may not run (Claim.HeldAgainst): dropped, the session
-// would be gone from the claim of an agent that caller could then not start again, under a hold it
-// cannot lift.
-//
-// It launches nothing, which is what makes it its own event rather than another retry: a phase
-// worker is relaunched by the workflow's start of its phase, so the two halves of that retry have
-// different owners — which session the claim starts on is the operator's to say, and when it
-// starts is the workflow's.
-type RequestForgetSession struct {
-	Claim   claim.Token
-	Session string
-	By      SuspendSource
+type SessionConflict struct {
+	Claim  claim.Token
+	Reason string
 }
 
 // RequestDeliver gives the claim a task. ID is a durable outbox delivery id when an outbox row
 // drives the request; an empty ID asks the machine to mint an ordinary operator delivery id.
 //
 // Phase is the issue phase the task is for, and says when the task stops being the work to do: a
-// task of a phase the issue has left is dropped rather than sent, and a suspension, which ends
-// that phase, retires it. The workflow names it; an operator's own delivery names none, is never
-// dropped for its issue's phase, and waits out a suspension to be sent on the resume.
+// task of a phase the issue has left is dropped rather than sent. The workflow names it; an
+// operator's own delivery names none and is never dropped for its issue's phase.
 type RequestDeliver struct {
 	Claim  claim.Token
 	Task   string
@@ -1052,17 +928,6 @@ type RequestDeliver struct {
 	// every phase task of a next change's generation (record.SuperviseRequest.StartAt). Every other
 	// task names none (Delivery.StartAt, workingCopyLine).
 	StartAt StartAt
-	// ResumesNothing marks the daemon's own task that carries no ID and is no operator's: the
-	// controller keeper's start message (internal/daemon's controllerKeeper.ready). A suspended
-	// claim refuses it with a *RefusedError, queuing nothing and launching nothing (deliverResuming),
-	// since the next launch's ready sends it again; and it is no operator's delivery to the pacing
-	// (operatorDelivery). Without it an operator's suspension of the controller at or after its
-	// ready would be undone by the message, which reads as an operator's delivery and resumes the
-	// claim whoever suspended it, keeping a session older than its age (replaceAgedSession,
-	// dispatch://INFRA-2045 R3): a suspension that lands between the ready and the message, and one
-	// an operator made while the controller was launching, held until that ready and ended there
-	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
-	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
 	// prompt's acknowledgement records on a running claim that records none, the rule Delivery.Agent owns.
@@ -1145,9 +1010,8 @@ func (PodUpdateSignalled) isEvent()    {}
 func (RequestSpawn) isEvent()          {}
 func (RequestRegister) isEvent()       {}
 func (RequestReady) isEvent()          {}
-func (RequestSuspend) isEvent()        {}
-func (RequestResume) isEvent()         {}
-func (RequestRuleResume) isEvent()     {}
+func (RequestEnd) isEvent()            {}
+func (RequestFreshSession) isEvent()   {}
 func (RequestStop) isEvent()           {}
 func (RequestTreeClose) isEvent()      {}
 func (RequestSpawnRetire) isEvent()    {}
@@ -1155,7 +1019,6 @@ func (RequestIssueClose) isEvent()     {}
 func (RequestOperatorClose) isEvent()  {}
 func (RequestRetry) isEvent()          {}
 func (RequestAskedRetry) isEvent()     {}
-func (RequestForgetSession) isEvent()  {}
 func (RequestDeliver) isEvent()        {}
 func (RequestExit) isEvent()           {}
 func (RequestTurnOutcome) isEvent()    {}
@@ -1163,8 +1026,10 @@ func (RequestCompact) isEvent()        {}
 func (CompactEnded) isEvent()          {}
 func (ResumePause) isEvent()           {}
 func (MessageMarked) isEvent()         {}
+func (OverMoved) isEvent()             {}
 func (SignOffMarked) isEvent()         {}
 func (PodSessionTaken) isEvent()       {}
+func (SessionConflict) isEvent()       {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
@@ -1187,7 +1052,6 @@ const (
 	onDeadline              eventKind = timerPrefix + eventKind(TimerRegistration)
 	onTurnTimer             eventKind = timerPrefix + eventKind(TimerTurn)
 	onProbeTimer            eventKind = timerPrefix + eventKind(TimerProbe)
-	onSuspendTimer          eventKind = timerPrefix + eventKind(TimerSuspend)
 	onRelaunchTimer         eventKind = timerPrefix + eventKind(TimerRelaunch)
 	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
 	// The wait a turn that ended in a provider error arms (promptResulted).
@@ -1208,9 +1072,8 @@ const (
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
 	onReady         eventKind = "request_ready"
-	onSuspend       eventKind = "request_suspend"
-	onResume        eventKind = "request_resume"
-	onRuleResume    eventKind = "request_rule_resume"
+	onEnd           eventKind = "request_end"
+	onFreshSession  eventKind = "request_fresh_session"
 	onStop          eventKind = "request_stop"
 	onTreeClose     eventKind = "request_tree_close"
 	onSpawnRetire   eventKind = "request_spawn_retire"
@@ -1218,7 +1081,6 @@ const (
 	onOperatorClose eventKind = "request_operator_close"
 	onRetry         eventKind = "request_retry"
 	onAskedRetry    eventKind = "request_asked_retry"
-	onForgetSession eventKind = "request_forget_session"
 	onDeliver       eventKind = "request_deliver"
 	onExit          eventKind = "request_exit"
 	onTurnOutcome   eventKind = "request_turn_outcome"
@@ -1240,8 +1102,10 @@ const (
 	onResumePause eventKind = "resume_pause"
 
 	onMessageMarked   eventKind = "message_marked"
+	onOverMoved       eventKind = "over_moved"
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
+	onSessionConflict eventKind = "session_conflict"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -1298,12 +1162,10 @@ func kindOf(ev Event) eventKind {
 		return onRegister
 	case RequestReady:
 		return onReady
-	case RequestSuspend:
-		return onSuspend
-	case RequestResume:
-		return onResume
-	case RequestRuleResume:
-		return onRuleResume
+	case RequestEnd:
+		return onEnd
+	case RequestFreshSession:
+		return onFreshSession
 	case RequestStop:
 		return onStop
 	case RequestTreeClose:
@@ -1318,8 +1180,6 @@ func kindOf(ev Event) eventKind {
 		return onRetry
 	case RequestAskedRetry:
 		return onAskedRetry
-	case RequestForgetSession:
-		return onForgetSession
 	case RequestDeliver:
 		return onDeliver
 	case RequestExit:
@@ -1334,10 +1194,14 @@ func kindOf(ev Event) eventKind {
 		return onResumePause
 	case MessageMarked:
 		return onMessageMarked
+	case OverMoved:
+		return onOverMoved
 	case SignOffMarked:
 		return onSignOffMarked
 	case PodSessionTaken:
 		return onPodSessionTaken
+	case SessionConflict:
+		return onSessionConflict
 	}
 	return ""
 }
@@ -1351,10 +1215,10 @@ func requestName(ev Event) (string, bool) {
 		return "register", true
 	case RequestReady:
 		return "ready", true
-	case RequestSuspend:
-		return "suspend", true
-	case RequestResume, RequestRuleResume:
-		return "resume", true
+	case RequestEnd:
+		return "end", true
+	case RequestFreshSession:
+		return "fresh session", true
 	case RequestStop:
 		return "stop", true
 	case RequestTreeClose, RequestOperatorClose, RequestIssueClose:
@@ -1363,8 +1227,6 @@ func requestName(ev Event) (string, bool) {
 		return "retire unlaunched spawn", true
 	case RequestRetry, RequestAskedRetry:
 		return "retry", true
-	case RequestForgetSession:
-		return "forget-session", true
 	case RequestDeliver:
 		return "deliver", true
 	case RequestExit:
@@ -1375,6 +1237,8 @@ func requestName(ev Event) (string, bool) {
 		return "compact", true
 	case PodUpdateSignalled:
 		return "ready_for_update", true
+	case SessionConflict:
+		return "fail over a session name not its own", true
 	}
 	return "", false
 }
@@ -1399,16 +1263,16 @@ var (
 	live        = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 	booting     = []ClaimState{StateLaunching, StateShimConnected}
 	prompted    = []ClaimState{StateReady, StateIdle}
-	processless = []ClaimState{StateQueued, StateLaunchUncertain, StateSuspended, StateFailed, StateRetired}
+	processless = []ClaimState{StateQueued, StateFailed}
 	// unready is every state of a start under way that has not reached its agent's ready: queued,
 	// launch_uncertain, launching, shim_connected and registered. It is the one statement of the
 	// set: the table's rows read it, and the slots reading and the claim store take it
 	// (UnreadyStates, IsStarting).
-	unready = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
+	unready = []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered}
 	// gone is where a claim's process has been let go: suspended, failed or retired. It is the one
 	// statement of the set: Claim.Gone reads it in memory, and the store's queries take it as a
 	// parameter (GoneStates).
-	gone = []ClaimState{StateSuspended, StateFailed, StateRetired}
+	gone = []ClaimState{StateFailed}
 	// runsNothing is where a claim has no process of its own, running or coming up: queued, for which
 	// nothing was launched, or gone. A launch whose outcome is uncertain may still run, so it is not
 	// here. It is the one statement of the set: Claim.RunsNothing reads it in memory, and the store's
@@ -1420,11 +1284,11 @@ var (
 	// still resume the session the claim records or start a fresh one (startFresh), so the session
 	// it will run is not known. It is the one statement of the set: the table's pod-update rows
 	// read it, and so does the daemon's delivery of a message held for a launch (Unregistered).
-	unregistered = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected}
+	unregistered = []ClaimState{StateQueued, StateLaunching, StateShimConnected}
 )
 
 // LiveStates are the states of a claim whose process is up or coming up: launched, and not
-// suspended, failed or retired. It is a copy, so no caller changes the table's own set.
+// failed. It is a copy, so no caller changes the table's own set.
 func LiveStates() []ClaimState {
 	return slices.Clone(live)
 }
@@ -1442,7 +1306,7 @@ func GoneStates() []ClaimState {
 }
 
 // UnreadyStates are the states of a claim whose start is under way and has not reached its agent's
-// ready (unready: queued, launch_uncertain, launching, shim_connected, registered). It is a copy,
+// ready (unready: queued, launching, shim_connected, registered). It is a copy,
 // so no caller changes the table's own set.
 func UnreadyStates() []ClaimState {
 	return slices.Clone(unready)
@@ -1455,12 +1319,11 @@ func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
 // agent has not said it is ready.
 func IsStarting(state ClaimState) bool { return slices.Contains(unready, state) }
 
+func RunsNothingState(state ClaimState) bool { return slices.Contains(runsNothing, state) }
+
 // IsBooting is whether state is one of a launched process whose agent has not registered yet:
 // launching or shim_connected (booting).
 func IsBooting(state ClaimState) bool { return slices.Contains(booting, state) }
-
-// FailedOrRetired is whether state is failed or retired: gone, and started again by a retry alone.
-func FailedOrRetired(state ClaimState) bool { return state == StateFailed || state == StateRetired }
 
 // Unregistered is whether state is one of unregistered: the claim's launch has no registered
 // agent, so the session it will run is not known yet.
@@ -1480,7 +1343,6 @@ const (
 	noProcess     = "no process of this claim is running"
 	noSend        = "no prompt is sent in this state"
 	failedClaim   = "the claim failed; what happens to it next is not the supervisor's decision"
-	retiredClaim  = "the claim is retired"
 	notRegistered = "the agent has not registered"
 )
 
@@ -1510,7 +1372,6 @@ func fillTable(t *builder) {
 	t.row(onHello, "the shim reconnected mid-turn: after a restart, ask whether the turn is still running",
 		reconnectedMidTurn, []ClaimState{StateIdle, StateWorking}, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
-	t.ignore(onHello, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onHello, noProcess, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
@@ -1525,12 +1386,12 @@ func fillTable(t *builder) {
 	t.ignore(onAcked, noSend, gone...)
 
 	t.row(onRefused, "the prompt was refused (charged, unless the agent is in a turn of its own, which records the claim working) or lost (not charged): re-queue it", refused,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
 
 	t.row(onLateRefusal, "the agent refused an acknowledged prompt (in a turn of its own, which records the claim working)", lateRefused,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.row(onLateRefusal, "a prompt was refused while no process can be prompted: the mark it set goes",
 		refusedUnprompted, nil, slices.Concat(unready, gone)...)
 
@@ -1575,7 +1436,7 @@ func fillTable(t *builder) {
 	t.ignore(onAnswered, noProcess, processless...)
 
 	t.row(onPromptResult, "the prompt's work ended: that names the turn it ran, and ends its delivery (busy, it records the claim working)", promptResulted,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onPromptResult, noSend, unready...)
 	t.ignore(onPromptResult, noSend, gone...)
 
@@ -1586,11 +1447,11 @@ func fillTable(t *builder) {
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
 	t.row(onDeadline, "the registration deadline: the agent never registered, or never said it was ready", registrationDeadline,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching, StateShimConnected, StateRegistered)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching, StateShimConnected, StateRegistered)
 	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
 
-	t.row(onTurnTimer, "an outstanding prompt started no turn", noTurn, []ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
+	t.row(onTurnTimer, "an outstanding prompt started no turn", noTurn, []ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, prompted...)
 	t.ignore(onTurnTimer, "the turn started", StateWorking)
 	t.ignore(onTurnTimer, noSend, unready...)
 	t.ignore(onTurnTimer, noSend, gone...)
@@ -1608,34 +1469,22 @@ func fillTable(t *builder) {
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
-	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,
-		[]ClaimState{StateSuspended}, StateWorking, StateIdle, StateReady, StateLaunching, StateShimConnected, StateRegistered)
-	t.ignore(onSuspendTimer, "no suspension is held", StateQueued, StateLaunchUncertain, StateSuspended, StateRetired, StateFailed)
-
-	// A request's revive the window after a refused claim write held back is made over the claim as
-	// the request found it (reviveAfterWindow), so an admission the tree lifecycle refuses leaves it
-	// queued, suspended, failed or retired, as it was.
-	t.row(onRelaunchTimer, "the waiting relaunch is tried again, or a suspension held meanwhile ends it", relaunchAgain,
-		[]ClaimState{StateFailed, StateSuspended, StateQueued, StateRetired}, StateLaunching)
-	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateLaunchUncertain, StateShimConnected, StateRegistered,
-		StateReady, StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired)
+	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
+		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
+	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
+		StateReady, StateWorking, StateIdle, StateFailed)
 
 	// The turn the wake pacing gave a launch it held back. A claim with no process of its own
 	// waits launching; one whose process still runs waits in the state the wake found it, which
 	// is every other live state.
-	t.row(onWakeTimer, "the wake the pacing held runs its launch now, or a suspension held meanwhile ends it instead", wakeNow,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, live...)
-	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and a suspension, a failure, a retirement and an undecided pane each leave the claim without one",
+	t.row(onWakeTimer, "the wake the pacing held runs its launch now", wakeNow,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
+	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
 
-	// The gate's own stop of a launch it held while the project is paused (pauseGate). A claim
-	// with no process of its own waits launching for it; one whose process still runs waits in
-	// the state the gate found it, which is every other live state. The stop ends the claim
-	// suspended, or holds it for a turn's deadline of now (holdSuspension); a launch whose pause
-	// has ended by then goes to the pacing instead, and may launch here (letOutHeldLaunch).
-	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: stop the claim for the pause, or let the launch out if the pause is over", pauseStopDue,
-		[]ClaimState{StateSuspended, StateLaunching, StateFailed}, live...)
-	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and a suspension, a failure, a retirement and an undecided pane each leave the claim without one",
+	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: end the claim's session for the pause, or let the launch out if the pause is over", pauseStopDue,
+		[]ClaimState{StateQueued, StateLaunching, StateFailed}, live...)
+	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
 
 	// The grant of its issue pod's start to a launch parked at the pod's gate (askPod). The park
@@ -1648,10 +1497,10 @@ func fillTable(t *builder) {
 	// the daemon, where the start the launch is for is of work its issue left during the park
 	// (startLeftWhileParked, startLeft).
 	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
-		StateQueued, StateLaunchUncertain, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
-		StateSuspended, StateFailed, StateRetired)
+		StateQueued, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
+		StateFailed)
 
 	// The next try of the read of the claim's row after a refused claim write whose read failed
 	// (settleRefusal). While that read is owed, handle decides every event before the table
@@ -1673,7 +1522,7 @@ func fillTable(t *builder) {
 	// plugin's relaunch held for the turn, which can end launching, failed or suspended, or a turn
 	// the agent is found in.
 	t.row(onRestoredResultTimer, "no result came within the bound for a task whose confirmation is in doubt: ask the agent about a prompt still outstanding, or take the task back to go out again", restoredResultDue,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, prompted...)
 	t.ignore(onRestoredResultTimer, "the claim is in a turn or a compaction: a turn that starts counts the bound again from its own end (startTurn), and the end of a compaction arms it again, due at once where it has passed (armRestoredResult)",
 		StateWorking)
 	t.ignore(onRestoredResultTimer, "the bound is armed only over a ready or idle claim, and nothing takes such a claim to one of these states without letting its process go, which disarms every timer (letGo)",
@@ -1684,7 +1533,7 @@ func fillTable(t *builder) {
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
 		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
+		StateQueued, StateLaunching, StateShimConnected, StateFailed)
 
 	// A restored claim whose stored record says its process's end is decided, at boot
 	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing.
@@ -1698,14 +1547,14 @@ func fillTable(t *builder) {
 	// (backstopStalledTurn). A held suspension ends in a suspension rather than a relaunch
 	// (replaceProcess, endHeld), which is why suspended is among the destinations.
 	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
 	t.ignore(onStallBackstop, "the claim is in no turn, so its record names no turn to end",
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
+		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.ignore(onStallBackstop, noProcess, gone...)
 
 	// A reviewer's process found working at another head than its record's (ReviewHeadMoved).
 	t.row(onReviewHead, "the reviewer's process reads another head than its record's: start it again at the record's head", relaunchAtReviewHead,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, prompted...)
 	t.ignore(onReviewHead, "the claim is in a turn; the end of that turn asks again", StateWorking)
 	t.ignore(onReviewHead, "a launch is under way or none is made, and the launch that starts its process reads the record's head itself", unready...)
 	t.ignore(onReviewHead, noProcess, gone...)
@@ -1715,156 +1564,104 @@ func fillTable(t *builder) {
 	// the machine re-reads the turn before it acts (turnPastBound), and a held suspension ends in
 	// a suspension rather than a relaunch (replaceProcess, endHeld).
 	t.row(onTurnPastBound, "the turn stayed open past its bound: end the launch, keep the task owed, and bring the session back", turnPastBound,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
 	t.ignore(onTurnPastBound, "the claim is in no turn, so no turn of it is open past the bound",
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
+		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.ignore(onTurnPastBound, noProcess, gone...)
 
 	// The update round over the process holding this claim: opened and kept open by the daemon's
 	// sweep, and ended once the replacement it waited for has been made. inRound is every state a
 	// claim can hold an open round in.
-	inRound := []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected,
-		StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended}
+	inRound := []ClaimState{StateQueued, StateLaunching, StateShimConnected,
+		StateRegistered, StateReady, StateWorking, StateIdle}
 	t.row(onPodUpdateOpen, "record the update round, and send the task the old round's answer held; the sweep publishes the round's ask", openPodUpdate,
 		[]ClaimState{StateWorking}, inRound...)
 	t.ignore(onPodUpdateOpen, "the claim failed; what happens to it next is not the supervisor's decision, and no process of it would read the ask", StateFailed)
-	t.ignore(onPodUpdateOpen, "the claim is retired; nothing of it runs on the pod being replaced", StateRetired)
 
 	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
-	t.ignore(onPodUpdateEnded, "the claim is retired; its update round ended with it", StateRetired)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
 	// Release may arrive after the claim leaves the prepared process, so every state accepts it;
 	// its operation/incarnation/pod fence decides whether anything is still held.
 	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
 
 	// The worker's answer to the round's ask: its work is pushed and its process may be
 	// replaced. Answering is every state a claim whose agent is registered can give an answer
 	// in, and unregistered is every state before that agent, where no process is there to
 	// signal, whatever answer the claim's record still carries.
-	answering := []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended}
+	answering := []ClaimState{StateQueued, StateRegistered, StateReady, StateWorking, StateIdle}
 	t.row(onPodUpdateSignalled, "the worker signalled that its work is pushed and its process may be replaced", podUpdateSignalled,
 		nil, answering...)
-	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", unregistered...)
+	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", StateLaunching, StateShimConnected)
 	t.ignore(onPodUpdateSignalled, "the claim failed; the process that would have signalled is gone", StateFailed)
-	t.ignore(onPodUpdateSignalled, "the claim is retired; its update round ended with it", StateRetired)
 
-	// Requests. A workflow start's spawn and retry end suspended for the daemon where a try of the
-	// launch they raised failed and the issue left the start's work before the next (launchTries,
-	// startLeft), and the boot's relaunch of an unfinished launch where the issue left it while the
-	// daemon was down (RequestSpawn.Unfinished). A workflow start's rule resume, which begins
-	// suspended, can end suspended the same way, and needs no row to name it: a decision that ends
-	// in the state it began in ends inside every row (Machine.handle).
-	t.row(onSpawn, "launch", spawn, []ClaimState{StateLaunching, StateFailed, StateSuspended}, StateQueued)
-	t.ignore(onSpawn, "the previous launch's pane is still uncertain", StateLaunchUncertain)
+	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
 	t.ignore(onSpawn, "the claim is already launched", live...)
-	t.ignore(onSpawn, "a suspended claim is resumed, not spawned", StateSuspended)
 	t.ignore(onSpawn, failedClaim, StateFailed)
-	t.ignore(onSpawn, retiredClaim, StateRetired)
 
 	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed}, booting...)
 	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking},
 		StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onRegister, "no launch has minted a boot token", StateQueued)
-	t.ignore(onRegister, "the previous launch's pane is still uncertain", StateLaunchUncertain)
-	t.ignore(onRegister, "the claim is suspended and its process stopped", StateSuspended)
 	t.ignore(onRegister, failedClaim, StateFailed)
-	t.ignore(onRegister, retiredClaim, StateRetired)
 
-	t.row(onReady, "the agent is ready", ready, []ClaimState{StateReady, StateWorking, StateSuspended}, StateRegistered)
+	t.row(onReady, "the agent is ready", ready, []ClaimState{StateReady, StateWorking}, StateRegistered)
 	t.row(onReady, "the agent said ready again", reready, []ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onReady, notRegistered, booting...)
 	t.ignore(onReady, "no launch has minted a boot token", StateQueued)
-	t.ignore(onReady, "the previous launch's pane is still uncertain", StateLaunchUncertain)
-	t.ignore(onReady, "the claim is suspended and its process stopped", StateSuspended)
 	t.ignore(onReady, failedClaim, StateFailed)
-	t.ignore(onReady, retiredClaim, StateRetired)
 
-	t.row(onSuspend, "suspend: stop the process, keep the session", suspend, []ClaimState{StateSuspended},
-		StateRegistered, StateReady, StateIdle)
-	t.row(onSuspend, "a suspension of a claim in a turn is held for that turn's end, since stopping the agent now would cut its turn off, unless no process stands behind the claim: that one is suspended here",
-		holdSuspension, []ClaimState{StateSuspended}, StateWorking)
-	t.row(onSuspend, "a suspension of a launch stops the start, and is otherwise held until the agent is ready, unless its paced wake, or its wait out of the hour of its failed launches, waits over no process: that one is suspended here", holdSuspendUntilReady,
-		[]ClaimState{StateSuspended}, StateLaunching, StateShimConnected)
-	t.row(onSuspend, "already suspended: an operator's suspend takes the suspension over", suspendedAgain, nil, StateSuspended)
-	t.ignore(onSuspend, notRegistered,
-		StateQueued, StateLaunchUncertain)
-	t.ignore(onSuspend, failedClaim, StateFailed)
-	t.ignore(onSuspend, retiredClaim, StateRetired)
+	t.row(onEnd, "end the session: stop the process or the launch under way, keep the session, leave the claim queued", endSession,
+		[]ClaimState{StateQueued}, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
+	t.row(onEnd, "a claim in a turn or a compaction is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
+		[]ClaimState{StateQueued}, StateWorking)
+	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateQueued, StateFailed)
 
-	t.row(onResume, "resume the same session", resume, []ClaimState{StateLaunching, StateFailed}, StateSuspended)
-	t.ignore(onResume, "the claim is not suspended", live...)
-	t.ignore(onResume, "an agent whose claim is queued is spawned, not resumed", StateQueued)
-	t.ignore(onResume, "the previous launch's pane is still uncertain", StateLaunchUncertain)
-	t.ignore(onResume, failedClaim, StateFailed)
-	t.ignore(onResume, retiredClaim, StateRetired)
+	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
+		failSessionConflict, []ClaimState{StateFailed},
+		StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.ignore(onSessionConflict, "no process runs, and each launch of the claim is refused under the name until its launch budget fails it",
+		StateQueued)
+	t.ignore(onSessionConflict, failedClaim, StateFailed)
 
-	t.row(onRuleResume, "resume by rule, unless a suspension that holds is over it: the same session, or a new one for a step's agent whose session the claim does not hold", resumeByRule,
-		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
-	t.row(onRuleResume, "the claim runs: nothing to resume", nothingToDo, nil, live...)
-	t.row(onRuleResume, "a queued claim is spawned by its start, not resumed", nothingToDo, nil, StateQueued)
-	t.row(onRuleResume, "the previous launch's pane is still uncertain: the boot's reconciliation decides it", nothingToDo, nil, StateLaunchUncertain)
-	t.row(onRuleResume, "a failed claim spent its launch budget or was refused in a way no try changes: only the workflow's retry relaunches it", nothingToDo, nil, StateFailed)
-	t.row(onRuleResume, "the claim is retired", nothingToDo, nil, StateRetired)
+	t.row(onFreshSession, "a fresh session: let the process or the launch go, leave the session behind and launch a new agent", freshSessionOf,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
+	t.row(onFreshSession, "a fresh session of a claim in a turn is refused, since it cuts off no turn, unless no process stands behind the claim: that one is ended over its dead process and a new agent launched", freshSessionOf,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
+	t.ignore(onFreshSession, "a failed agent starts in a new session by its retry in a new session", StateFailed)
 
-	stoppable := []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered,
-		StateReady, StateWorking, StateIdle, StateSuspended, StateFailed}
-	t.row(onStop, "release the claim and retire it; the tree's root only at the tree's close", stop, []ClaimState{StateRetired}, stoppable...)
-	t.row(onStop, "already retired", nothingToDo, nil, StateRetired)
+	stoppable := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered,
+		StateReady, StateWorking, StateIdle, StateFailed}
+	t.row(onStop, "release the claim and end its session, keeping it queued", stop, []ClaimState{StateQueued}, stoppable...)
 
-	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
-	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
+	t.row(onTreeClose, "the workflow's close of the tree: release the claim and end its session, keeping it queued", treeClose, []ClaimState{StateQueued}, stoppable...)
 
-	t.row(onSpawnRetire, "release and retire the claim the operator's spawn stored but did not launch", spawnRetire, []ClaimState{StateRetired}, StateQueued)
-	t.ignore(onSpawnRetire, "only a queued claim without a locator can be retired by its spawn",
-		StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
-		StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired)
+	t.row(onSpawnRetire, "release the claim the operator's spawn stored but did not launch, keeping it queued", spawnRetire, []ClaimState{StateQueued}, StateQueued)
+	t.ignore(onSpawnRetire, "only a queued claim without a locator can be let go by its spawn",
+		StateLaunching, StateShimConnected, StateRegistered, StateReady,
+		StateWorking, StateIdle, StateFailed)
 
-	t.row(onIssueClose, "the workflow's close of the issue as done: release the claim and retire it, its session kept for a reopen", issueClose,
-		[]ClaimState{StateRetired}, stoppable...)
-	t.row(onIssueClose, "already retired, with its session kept for a reopen", nothingToDo, nil, StateRetired)
+	t.row(onIssueClose, "the workflow's close of the issue as done: release the claim and end its session, kept for a reopen", issueClose,
+		[]ClaimState{StateQueued}, stoppable...)
 
-	t.row(onOperatorClose, "the operator's close of the tree, if no workflow issue backs it", operatorClose, []ClaimState{StateRetired}, stoppable...)
-	// A close of a tree already retired is the outcome the operator asked for, so it answers as
-	// the close that did it: an operator retrying after a timeout is not told their close failed.
-	// It is still refused for a claim that is not its tree's root, and for a tree a workflow issue
-	// backs: retiring is not a way past either.
-	t.row(onOperatorClose, "the tree is already closed", operatorCloseRetired, nil, StateRetired)
+	t.row(onOperatorClose, "the operator's close of the tree, if no workflow issue backs it", operatorClose, []ClaimState{StateQueued}, stoppable...)
 
-	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one, is for a step's agent whose session the claim does not hold, or no store holds it", retry, []ClaimState{StateLaunching, StateFailed, StateSuspended}, StateFailed, StateRetired)
-	t.ignore(onRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
-	t.ignore(onRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
+	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one, is for a step's agent whose session the claim does not hold, or no store holds it", retry, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateFailed, StateQueued)
 	t.ignore(onRetry, "the claim has not failed", live...)
-	t.ignore(onRetry, "a suspended agent is resumed, not retried", StateSuspended)
 
-	// A retired claim is retried here as the workflow's own retry retries one: `legion claims stop`
-	// retires a claim, and while this row refused that state the only way to start a stopped worker
-	// again was an edit of the claims store with the daemon stopped (dispatch://INFRA-956 R3).
-	t.row(onAskedRetry, "the retry the operator or the controller asks of an architect or a phase worker, failed or stopped: fresh budgets, and the same session relaunched unless the retry asked for a new one or no store holds it", askedRetry,
-		[]ClaimState{StateLaunching, StateFailed}, StateFailed, StateRetired)
-	t.ignore(onAskedRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
-	t.ignore(onAskedRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
+	t.row(onAskedRetry, "the retry the operator or the controller asks of an architect or a phase worker, failed or ended: fresh budgets, and the same session relaunched unless the retry asked for a new one or no store holds it", askedRetry,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateFailed, StateQueued)
 	t.ignore(onAskedRetry, "the claim has not failed", live...)
-	t.ignore(onAskedRetry, "a suspended agent is resumed, not retried", StateSuspended)
-
-	t.row(onForgetSession, "drop the session so the next launch is fresh", forgetSession, nil,
-		StateQueued, StateSuspended, StateFailed, StateRetired)
-	t.ignore(onForgetSession, "the claim has a live process or launch", StateLaunchUncertain, StateLaunching,
-		StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle)
 
 	t.row(onDeliver, "queue the task; it goes when the claim is next ready or idle", deliverLater, nil,
 		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateWorking)
-	t.ignore(onDeliver, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
-	t.row(onDeliver, "queue the task and resume the claim for it", deliverResuming,
-		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
 	t.ignore(onDeliver, failedClaim, StateFailed)
-	t.ignore(onDeliver, retiredClaim, StateRetired)
 
-	t.row(onExit, "the agent reported its exit: release a worker's claim, suspend the tree's root", exit,
-		[]ClaimState{StateRetired, StateSuspended}, StateRegistered, StateReady, StateWorking, StateIdle)
-	t.row(onExit, "the exit of a process the daemon already ended", nothingToDo, nil, gone...)
-	t.ignore(onExit, notRegistered, StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected)
+	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session", exit,
+		[]ClaimState{StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.row(onExit, "the exit of a process the daemon already ended (a queued claim a registered agent reports from has had its session ended)", nothingToDo, nil, slices.Concat([]ClaimState{StateQueued}, gone)...)
+	t.ignore(onExit, notRegistered, StateLaunching, StateShimConnected)
 
 	// The outcome of a turn, from the producer that ended it. Every live state takes one: the
 	// report is the producer's HTTP call, which races the turn's end on the worker stream and the
@@ -1875,10 +1672,7 @@ func fillTable(t *builder) {
 	t.row(onTurnOutcome, "record the turn's outcome, and judge a turn that ran no prompt of the daemon's from it: a refusal that cannot clear fails the claim",
 		turnOutcome, []ClaimState{StateFailed}, live...)
 	t.ignore(onTurnOutcome, "no launch has minted a boot token", StateQueued)
-	t.ignore(onTurnOutcome, "the previous launch's pane is still uncertain", StateLaunchUncertain)
-	t.ignore(onTurnOutcome, "the claim is suspended and its process stopped", StateSuspended)
 	t.ignore(onTurnOutcome, failedClaim, StateFailed)
-	t.ignore(onTurnOutcome, retiredClaim, StateRetired)
 
 	// The compaction of the claim's Oh My Pi session, which reaches an agent that is running and
 	// in no turn: the claim is working for as long as it runs, and the end gives it back
@@ -1897,13 +1691,8 @@ func fillTable(t *builder) {
 	t.ignore(onCompactEnded, "the agent is not ready, so the compaction's process is gone", unready...)
 	t.ignore(onCompactEnded, "no process of this claim is running, so the compaction's own is gone", gone...)
 
-	// The project's resume, which the daemon posts to every machine of the project (ResumePause),
-	// so every state takes it. A claim that holds nothing of the pause it names is changed by
-	// nothing but the send of the task it holds (sendPending); one whose held launch is let out
-	// launches, or fails, or is suspended by a tree whose cleanup is reserved, as a wake's turn is
-	// (runWake), and one that is sent its task can be found in a turn already (sendPending).
-	t.row(onResumePause, "the project's pause is over: drop that pause's held suspension, let out the launch its gate held, and send the task that waits", resumePause,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
+	t.row(onResumePause, "the project's pause is over: let out the launch its gate held, and send the task that waits", resumePause,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
 
 	// A wake for a waiting Envoy message reaching the claim (MessageMarked). The mark decides nothing
 	// but the queue a paced wake of the claim waits in (WakeQueue), so every state takes the event and
@@ -1911,6 +1700,9 @@ func fillTable(t *builder) {
 	// changes. The claim takes the mark the store holds, and a retired claim takes none
 	// (markMessage).
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
+		nil, slices.Concat(live, processless)...)
+
+	t.row(onOverMoved, "the claim's issue moved into or out of the workflow: the claim takes the over mark its row holds", overMoved,
 		nil, slices.Concat(live, processless)...)
 
 	// A taken registration changes no state. Stale incarnations and an inline success already
@@ -3214,18 +3006,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.askFirst, m.busyTurn = false, false
 	m.lostCompaction = nil
-	if m.held != nil && !m.stopWaitsForResult() {
-		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
-			if m.held == nil {
-				// The stop landed and let the process go; only its write failed, and the claim is
-				// suspended in memory (suspended).
-				return err
-			}
-			m.claim.State = StateIdle
-			return errors.Join(err, m.persist(ctx))
-		}
-		return nil
-	}
 	m.claim.State = StateIdle
 	if err := m.persist(ctx); err != nil {
 		return err
@@ -3474,10 +3254,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		m.completedTask = m.claim.Pending.ID
 	}
 	if r.Error != "" {
-		if err := m.providerErrored(ctx, r); err != nil {
-			return err
-		}
-		return m.stopAtResult(ctx)
+		return m.providerErrored(ctx, r)
 	}
 	// Only a turn that ran with no provider error completed the task (Machine.ranTask): one that
 	// ended in an error keeps the task owed, and a send of it still in flight is still the only
@@ -3523,8 +3300,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	switch {
 	case m.claim.State == StateWorking:
 		err = m.sendPending(ctx)
-	case m.pauseHoldAtResult():
-		err = m.suspendHeld(ctx)
 	default:
 		if err = m.settle(ctx); err == nil {
 			err = m.afterTurn(ctx)
@@ -3821,9 +3596,6 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 // records no pending cause and waits no backoff. An agent that registered as the session records
 // its file, so its deadline is named and charged as every other one is.
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
-	if m.held != nil && m.held.By.Holds() {
-		return m.suspendHeld(ctx)
-	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"
@@ -3837,7 +3609,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
 		fails := m.relaunchSpends(o)
 		if !fails {
-			if err := m.suspendProcess(ctx, endNeverReady(never)); err != nil {
+			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
 				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
 				return fmt.Errorf("retire %s, whose agent %s: suspend: %w", m.claim.Token, never, err)
 			}
@@ -3933,7 +3705,13 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), true, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	if m.claim.Launched() {
+		if err := m.resumeRefusal(ctx, "spawn", start); err != nil {
+			return err
+		}
+	}
+	requested := exemptWake(ev) || !m.claim.ProjectReleased()
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -4063,9 +3841,6 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
 	m.disarm(TimerRegistration)
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
 	return finishReady(m, ctx)
 }
 
@@ -4096,27 +3871,7 @@ func finishReady(m *Machine, ctx context.Context) error {
 // suspension still wins: the retry completes that suspension instead of publishing ready and
 // releasing notices to a claim the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
 	return finishReady(m, ctx)
-}
-
-// resume starts a suspended agent again in the session its claim records: the operator's whoever
-// suspended the agent, and the controller's for every suspension but the operator's own
-// (RequestResume.By, askedBy, Claim.HeldAgainst).
-func resume(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestResume).By
-	if err := askedBy(m, "resume", by); err != nil {
-		return err
-	}
-	if err := m.current().HeldAgainst(by); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
-	}
-	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
-		return err
-	}
-	return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
 }
 
 // resumeRefusal is a RefusedError when a suspended claim's recorded session is one it does not
@@ -4151,45 +3906,8 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 		return nil
 	}
 	return &RefusedError{State: m.claim.State, Request: request, Err: fmt.Errorf(
-		"%s records session %s, which it does not hold (%w), so a relaunch that resumed its agent in that session would be refused at every try until the claim failed; leave that session behind first (the operator's `legion claims forget-session --claim %s --session %s`), then ask the %s again, or use the `fresh_session` of the controller's `legion` tool, which starts the agent in a new session",
-		m.claim.Token, m.claim.Session, err, m.claim.Token, m.claim.Session, request)}
-}
-
-// resumeByRule is the daemon's own resume of a suspended claim (RequestRuleResume): the same
-// session relaunched, as the operator's resume relaunches it, unless an operator or the controller
-// suspended the agent: that suspension holds until a resume lifts it (Claim.RuleMayResume). A
-// launch that fails is charged to the claim's launch budget like any other, so a claim the rule
-// resumes that keeps failing fails once the budget is spent, and a failed claim is never resumed
-// by rule. A claim recording a session it does not hold is not resumed by rule either
-// (resumeRefusal): it stays suspended, and the line says why. A resume for a step's agent whose
-// session the claim does not hold (RequestRuleResume.Start's Agent) leaves the recorded session
-// behind instead once the claim is admitted (revive), so the launch spawns that agent, and is not
-// refused for a session it does not resume.
-//
-// The rule resumes a claim the project release stopped at the daemon's next boot (workflow's
-// startReleaseStopped), which starts every role of the pods the release deleted at once, as a
-// roles container's restart does. So no request raised that start, and the pod's start gate puts
-// the role working the issue's phase first among the starts that wait behind a load (revive's
-// requested, podQueue.next). An operator's resume of such a claim (resume) stays a request.
-func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
-	resume := ev.(RequestRuleResume)
-	rule := resume.Reason
-	if !m.claim.RuleMayResume() {
-		m.log.Info("supervise: not resumed by rule: its suspension holds until a resume lifts it", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
-		return nil
-	}
-	if err := m.startHolds(ctx, resume.Start); err != nil {
-		return err
-	}
-	if err := m.resumeRefusal(ctx, "resume by rule", resume.Start); err != nil {
-		m.log.Info("supervise: not resumed by rule: the claim records a session it does not hold", "rule", rule, "error", err)
-		return nil
-	}
-	m.log.Info("supervise: resuming by rule", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
-	// A re-admission's start starts the hour of the claim's failed launches over once the claim is
-	// admitted, before its launch reads that hour, where the claim has not taken that re-admission
-	// (RequestRuleResume.Readmission, takeReadmission).
-	return m.revive(ctx, "resume by rule", exemptWake(ev), !m.claim.ProjectReleased(), nil, resume.Start, "", m.takingReadmission(resume.Readmission))
+		"%s records session %s, which it does not hold (%w), so a relaunch that resumed its agent in that session would be refused at every try until the claim failed; ask a fresh session of the agent (the `fresh_session` of the controller's `legion` tool, or the operator's), which leaves that session behind and starts the agent in a new one, instead of the %s",
+		m.claim.Token, m.claim.Session, err, request)}
 }
 
 // retry is a failed or retired claim given another run: its budgets start over, and its session,
@@ -4335,21 +4053,10 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // The controller's stop of an agent the operator's suspension holds is refused before any of that
 // (RequestStop.By, askedBy, Claim.HeldAgainst).
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
-	if err := askedBy(m, "stop", by); err != nil {
+	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
 		return err
 	}
-	if err := m.current().HeldAgainst(by); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
-	}
-	if !m.claim.treeRoot() {
-		return m.end(ctx, endStopped)
-	}
-	closable, err := m.treeClosable(ctx)
-	if err != nil {
-		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
-	}
-	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
+	return m.end(ctx, stopEnd)
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the
@@ -4361,7 +4068,7 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, closeEnd)
 }
 
 // spawnRetire refuses a queued claim that already has a process locator.
@@ -4370,7 +4077,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, closeEnd)
 }
 
 // issueClose is the workflow's close of a child issue as done: it releases the claim through the
@@ -4399,44 +4106,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 // outcome R8 forbids. Nothing of the workspace is recovered either way: a later start of the
 // issue runs on a pod and a disk of its own, resuming the agent's session on it.
 func issueClose(m *Machine, ctx context.Context, _ Event) error {
-	return m.end(ctx, noEnd)
-}
-
-// forgetSession drops the named session record from a processless claim: the operator's
-// `legion claims forget-session`, and the forget a fresh session sends, the half of that action
-// the machine runs rather than the workflow (api's retryClaim, claimFreshSession). It launches
-// nothing — whatever starts the agent next, for a phase worker the workflow's own start of its
-// phase, spawns a fresh agent rather than resuming the turns the asker meant to leave behind. The
-// comparison runs under the machine lock, so a decision that changed the claim since an operator
-// saw it cannot clear a later session, and so does the read of a hold the asker may not lift,
-// which refuses the forget with the session kept (RequestForgetSession.By, askedBy,
-// Claim.HeldAgainst). A session the claim records but does not hold is cleared only once the
-// Envoy listener no longer names it as the claim's role holder (mayForget). The log line and the
-// reason the claim records name who asked (forgottenBy).
-func forgetSession(m *Machine, ctx context.Context, ev Event) error {
-	request := ev.(RequestForgetSession)
-	if err := askedBy(m, "forget-session", request.By); err != nil {
-		return err
-	}
-	if err := m.current().HeldAgainst(request.By); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "forget-session", Err: err}
-	}
-	if !m.claim.HoldsSession(request.Session) {
-		return &RefusedError{Request: "forget-session", Err: fmt.Errorf(
-			"%s records session %s; pass --session %s to start fresh", m.claim.Token, m.claim.Session, m.claim.Session,
-		)}
-	}
-	reason, err := forgottenBy(request.By)
-	if err != nil {
-		return &RefusedError{State: m.claim.State, Request: "forget-session", Err: err}
-	}
-	if err := m.mayForget(ctx, "forget-session"); err != nil {
-		return err
-	}
-	m.log.Info("supervise: forgetting the recorded session at the asker's request", "by", string(request.By),
-		"session", m.claim.Session, "sessionFile", m.claim.SessionFile, "state", string(m.claim.State))
-	m.forgetSession(reason)
-	return m.persist(ctx)
+	return m.end(ctx, closeEnd)
 }
 
 // forgottenBy is why a forget left the claim's session behind, as the claim records it
@@ -4448,14 +4118,14 @@ func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 // session must not read that an operator cleared it. askedBy has refused every other source
 // before this is read; a source it let through that has no sentence here is an error naming that
 // source, rather than a sentence naming some other asker.
-func forgottenBy(by SuspendSource) (string, error) {
+func forgottenBy(by Asker) (string, error) {
 	switch by {
-	case SuspendedByOperator:
-		return "an operator cleared it with `legion claims forget-session` or `legion claims retry --fresh-session`, so this agent starts in a new session", nil
-	case SuspendedByController:
+	case AskedByOperator:
+		return "an operator asked for a fresh session of this agent, or retried it in a new session, so it starts in a new session", nil
+	case AskedByController:
 		return "the project's controller asked for a fresh session of this agent, so it starts in a new session", nil
 	}
-	return "", fmt.Errorf("the forget names source %q, and no sentence says why a forget of that source left the session", by)
+	return "", fmt.Errorf("the forget names asker %q, and no sentence says why a forget it asked left the session", by)
 }
 
 // askedBy refuses a resume, a stop, a forget of the session or a caller's retry
@@ -4466,11 +4136,12 @@ func forgottenBy(by SuspendSource) (string, error) {
 // (exemptWake), so a request naming none, or one of the daemon's own, is a wiring error: it is
 // refused before anything is asked, rather than read as the operator's, whom nothing refuses, as
 // suspendRequest refuses a suspension that names no source.
-func askedBy(m *Machine, request string, by SuspendSource) error {
-	if by.Holds() {
+func askedBy(m *Machine, request string, by Asker) error {
+	switch by {
+	case AskedByOperator, AskedByController, AskedByDaemon:
 		return nil
 	}
-	return fmt.Errorf("%s %s: the request names source %q, not operator or controller", request, m.claim.Token, by)
+	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
 // operatorClose is the operator's own close, asked of a claim through the API. TreeClosable is
@@ -4480,17 +4151,7 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
-	return m.end(ctx, noEnd)
-}
-
-// operatorCloseRetired answers a close of a claim that has already retired. The outcome the
-// operator asked for holds, so an operator retrying after a timeout is not told their close
-// failed — but only for a close that would have been allowed: a claim that is not its tree's
-// root, and a tree a workflow issue backs, are refused whatever state the claim is in. The caller
-// reads a nil here as the close that did it and goes on to stop the rest of the tree, which is
-// the whole tree's fate to hand to a claim that never held it.
-func operatorCloseRetired(m *Machine, ctx context.Context, _ Event) error {
-	return m.closeRefusal(ctx)
+	return m.end(ctx, closeEnd)
 }
 
 // closeRefusal is the refusal an operator's close earns, or nil. It is the two questions the
@@ -4529,31 +4190,11 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 // registration, the tree's cleanup reservation and the process it could not release stand as they
 // were, across a restart too, and the stop or the close can be asked again. What the retirement
 // ends outside the machine follows its record (retire, releaseMade).
-func (m *Machine) end(ctx context.Context, cause string) error {
+func (m *Machine) end(ctx context.Context, kind endKind) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	return m.retire(ctx, cause, releaseMade)
-}
-
-// rootStopRefusal is ErrRootStop with what stops the root's process in state instead: a suspension,
-// which takes a registered agent, and nothing where no process runs. A tree no workflow issue backs
-// (closable) ends by the operator's close, which the refusal names; a workflow issue's tree ends
-// when its linger expires.
-func rootStopRefusal(state ClaimState, closable bool) error {
-	var err error
-	switch {
-	case slices.Contains(processless, state):
-		err = fmt.Errorf("%w; %s", ErrRootStop, noProcess)
-	case slices.Contains(booting, state):
-		err = fmt.Errorf("%w; suspend it to stop its process once its agent has registered", ErrRootStop)
-	default:
-		err = fmt.Errorf("%w; suspend it to stop its process", ErrRootStop)
-	}
-	if closable {
-		return fmt.Errorf("%w; no workflow issue backs its tree, so legion claims close ends it", err)
-	}
-	return err
+	return m.ended(ctx, kind, stopMade)
 }
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {
@@ -4567,40 +4208,13 @@ func deliverNow(m *Machine, ctx context.Context, ev Event) error {
 	return m.sendPending(ctx)
 }
 
-// deliverResuming queues a task on a suspended claim and resumes it for that task, for two of the
-// three kinds of task. The workflow's task (an outbox delivery, which carries a durable id) resumes
-// an agent unless a suspension that holds is over it: the operator's or the controller's answers
-// that holder's wait (RuleHoldError), queuing nothing, and its start waits for a resume to lift it.
-// The operator's own delivery (no id) resumes the agent whoever suspended it. The daemon's own task
-// of no id, the controller keeper's start message (RequestDeliver.ResumesNothing), resumes nothing:
-// a suspended claim refuses it with a *RefusedError, queuing nothing, and the next launch's ready
-// sends it again.
-//
-// Which of the first two it is decides the pacing too, and the id is what says which
-// (RequestDeliver.ID, which the API's deliver route leaves empty). The workflow's own task is a
-// wake of the daemon's own and waits its turn like every other (reserveWake): the task waits on
-// the claim until the launch it waits for runs. The operator's task never waits — a person is
-// waiting on it, as they are on the resume and the retry the same route sends (exemptWake) — so it
-// launches where it arrives and takes nothing from the rate. A wake the pacing already holds over
-// the claim is dropped before this row is reached, so the claim this decides is the claim the gate
-// found (dropsWaitingWake, dropWakeFor).
-func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
-	d := ev.(RequestDeliver)
-	if d.ResumesNothing {
-		return &RefusedError{State: m.claim.State, Request: "deliver", Reason: "the claim is suspended, and the daemon's own task resumes nothing: the next launch's ready sends it again"}
+func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
+	if m.claim.State == StateWorking {
+		if err := m.interrupted(ctx, "the daemon failed the claim, whose session name is not its own", ordinaryEnd); err != nil {
+			return fmt.Errorf("take back the task of %s before its failure: %w", m.claim.Token, err)
+		}
 	}
-	if d.ID != "" && !m.claim.RuleMayResume() {
-		return fmt.Errorf("deliver %s to %s: %w", d.ID, m.claim.Token, m.current().RuleHoldError())
-	}
-	// A delivery that resumes the claim relaunches its recorded session, so it is refused one the
-	// claim does not hold before the task is queued (resumeRefusal).
-	if err := m.resumeRefusal(ctx, "deliver", StartWork{}); err != nil {
-		return err
-	}
-	if err := m.queue(ctx, d); err != nil {
-		return err
-	}
-	return m.revive(ctx, "deliver", d.ID == "", true, nil, StartWork{}, "", nil)
+	return m.fail(ctx, CauseLaunchRefused, ev.(SessionConflict).Reason)
 }
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is
@@ -4617,10 +4231,7 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 // none for a stop the runtime refused.
 func exit(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
-	if m.claim.treeRoot() {
-		return m.suspended(ctx, SuspendedByExit, nil, stopOwed)
-	}
-	return m.retire(ctx, noEnd, releaseOwed)
+	return m.ended(ctx, exitEnd, releaseAfter)
 }
 
 // openPodUpdate records this claim's update round (PodUpdateOpen). The daemon's sweep posts the
@@ -4733,17 +4344,6 @@ func updateRoundOf(id string) (string, bool) {
 	return rest[:cut], true
 }
 
-// dropsUpdateTask is whether the claim's pending delivery is the ask of the round the claim
-// records now that no turn has confirmed: the one delivery a round leaving the claim takes
-// back. It is a question of its own, apart from the drop, for the claim that ends in the same
-// step: the retirement reads it, clears the round's fields and then writes the claim and the
-// delete together, where a drop made first would store a retired claim that still records its
-// round (machine.go's retire).
-func (m *Machine) dropsUpdateTask() bool {
-	p := m.claim.Pending
-	return updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero()
-}
-
 // dropUpdateTask retires an ask of this claim's round that an older daemon queued as a task and
 // that no turn has confirmed. This daemon queues no such task and sends none (sendPending drops
 // it), but a claim it restored from the store can hold one, and a round leaving the claim takes
@@ -4771,6 +4371,17 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 		}
 	}
 	return m.answerAskFirstAfterDrop(ctx)
+}
+
+// dropsUpdateTask is whether the claim's pending delivery is the ask of the round the claim
+// records now that no turn has confirmed: the one delivery a round leaving the claim takes
+// back. It is a question of its own, apart from the drop, for the claim that ends in the same
+// step: the retirement reads it, clears the round's fields and then writes the claim and the
+// delete together, where a drop made first would store a retired claim that still records its
+// round (machine.go's retire).
+func (m *Machine) dropsUpdateTask() bool {
+	p := m.claim.Pending
+	return updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero()
 }
 
 // endPodUpdate is the round over for this claim (PodUpdateEnded): the ask it left unread goes,

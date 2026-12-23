@@ -28,7 +28,7 @@ func TestADeliveryKeepsItsBranch(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	of := supervise.Delivery{ID: "outbox:7", Task: "Implement task b.", Phase: phase.Implementing, QueuedAt: at(1), Branch: "legion/LEGION-213.b"}

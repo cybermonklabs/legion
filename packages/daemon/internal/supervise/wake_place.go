@@ -60,7 +60,7 @@ func (w *wake) leave() {
 // and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
 // them sorts a claim apart.
 //
-// A controller's or operator's suspension or stop keeps a waiting launch's position
+// A controller's or operator's stop keeps a waiting launch's position
 // (keepWakePlace). The claim's next launch takes it back ahead of later joins, including after a
 // daemon restart. The let-out counts its wait from the original join and its turns within the
 // current boot (wakepace.Pacer).
@@ -293,9 +293,6 @@ func messageMarked(m *Machine, ctx context.Context, ev Event) error {
 // the next run's first wake a turn ahead in the first queue, not a message.
 func (m *Machine) markMessage(ctx context.Context, marked MessageMarked) error {
 	c := &m.claim
-	if c.State == StateRetired {
-		return nil
-	}
 	reading, cancel := m.bounded(ctx)
 	stored, found, err := m.deps.Store.ReadClaim(reading, c.Token)
 	cancel()

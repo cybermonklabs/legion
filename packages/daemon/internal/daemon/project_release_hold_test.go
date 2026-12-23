@@ -19,9 +19,8 @@ func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	t.Cleanup(cancel)
 	st := outboxTreeStore(t, isolatedOutboxPool(t))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordPodHold(ctx, store.PodHold{Project: "legion", Issue: "LEGION-208", Reason: "turn", At: time.Now()}); err != nil {

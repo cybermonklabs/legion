@@ -152,7 +152,7 @@ func TestWorkspaceReadAdminHelper(t *testing.T) {
 		}
 		return nestedReadStarter(cmd)
 	}
-	if _, _, _, err := readWith(context.Background(), start, p.Workspace, "LEGION-208", home, time.Minute, false, nil); err != nil {
+	if _, _, _, err := readWith(context.Background(), start, p.Workspace, "LEGION-208", home, time.Minute, nil); err != nil {
 		t.Fatal(err)
 	}
 }

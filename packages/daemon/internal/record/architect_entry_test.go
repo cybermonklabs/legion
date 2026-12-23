@@ -42,12 +42,12 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 	})
 	// The architect was queued the work of entry 2 and its turn took it; the tester holds the
 	// work of the entry its own run names. Both claims are read the same way.
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateReady,
-		GivenEntry: 2, ServedEntry: 2}))
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: testerToken, Project: issue.Project, Tree: issue.Tree,
+		GivenEntry: 2, ServedEntry: 2})))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: testerToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleTester, Generation: issue.Generation, State: supervise.StateWorking,
-		GivenEntry: 2, ServedEntry: 2}))
+		GivenEntry: 2, ServedEntry: 2})))
 
 	rows := map[claim.Role]PhaseRow{}
 	var tester Run
@@ -111,9 +111,9 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 
 	// The entry the architect's claim is queued is what closes that difference, as it is for a
 	// phase worker: queue it the work of the entry its row names and it holds its work.
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateWorking,
-		GivenEntry: 3, ServedEntry: 2}))
+		GivenEntry: 3, ServedEntry: 2})))
 	assertOwed("once the architect's claim was queued entry 3's task", false, false)
 
 	// The entry its worker took is the claim's own record of the turn that confirmed that task,

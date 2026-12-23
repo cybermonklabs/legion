@@ -53,39 +53,39 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		contract int
-		held     bool
-		wantBy   string
+		inTurn   bool
+		want     string
 	}{
-		{"current/suspended", at, false, "project_release"},
-		{"current/held", at, true, "project_release"},
-		{"legacy/suspended", at - 1, false, ""},
-		{"legacy/held", at - 1, true, ""},
+		{"stopped, below the claim words", at, false, string(supervise.StateQueued)},
+		{"in a turn, below the claim words", at, true, string(supervise.StateWorking)},
+		{"stopped", DaemonAPIVersion(), false, string(ClaimQueued)},
+		{"in a turn", DaemonAPIVersion(), true, string(ClaimRunning)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			token := readyImplementer(t, h)
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-				http.StatusOK, AgentActionResponse{State: "retired", Claim: string(token)})
+				http.StatusOK, AgentActionResponse{State: string(ClaimQueued), Claim: string(token)})
 			m, found := h.supervisor.Machine(token)
 			if !found {
-				t.Fatal("the retry fixture has no retired worker")
+				t.Fatal("the retry fixture has no stopped worker")
 			}
 			overlapped := false
 			log := releaseDuringRetryLog{Handler: slog.NewTextHandler(h.serverLog, nil), overlap: func() {
 				overlapped = true
-				if err := m.Handle(h.ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByController}); err != nil {
+				if err := m.Handle(h.ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByController}); err != nil {
 					t.Fatalf("apply queued retry: %v", err)
 				}
 				h.ready(token, "ses_implementer", m.View().Generation)
-				if tc.held {
+				if tc.inTurn {
 					if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 						t.Fatalf("start worker turn: %v", err)
 					}
 				}
 				released.Store(true)
-				err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByProjectRelease})
-				if tc.held && !errors.Is(err, supervise.ErrSuspendHeld) || !tc.held && err != nil {
-					t.Fatalf("release's suspension (held=%t): %v", tc.held, err)
+				err := m.Handle(h.ctx, supervise.RequestEnd{Claim: token, Reason: "the project release stopped it", ProjectRelease: true})
+				if tc.inTurn && !errors.Is(err, supervise.ErrInTurn) || !tc.inTurn && err != nil {
+					t.Fatalf("release's stop (in a turn=%t): %v", tc.inTurn, err)
 				}
 			}}
 			h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -101,16 +101,16 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 			}
 			var got AgentActionResponse
 			decodeInto(t, answer, &got)
-			want := AgentActionResponse{State: "suspended", SuspendedBy: tc.wantBy, PhaseNotRestarted: got.PhaseNotRestarted}
-			if tc.held {
-				want.State, want.SuspendedBy, want.SuspensionHeld, want.SuspensionHeldBy = "working", "", true, tc.wantBy
-			}
-			if got != want {
+			if want := (AgentActionResponse{State: tc.want, PhaseNotRestarted: got.PhaseNotRestarted}); got != want {
 				t.Fatalf("retry answer = %+v, want %+v", got, want)
+			}
+			if stopped := m.Claim().ProjectReleased(); stopped == tc.inTurn {
+				t.Fatalf("the claim holds the release's stop = %t, want %t", stopped, !tc.inTurn)
 			}
 		})
 	}
 }
+
 func wantReleaseRefusal(t *testing.T, recorder *httptest.ResponseRecorder, request string) {
 	t.Helper()
 	if recorder.Code != http.StatusConflict {
@@ -165,27 +165,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			}
 		},
 
-		"resume": func(t *testing.T) {
-			h, released := projectReleaseHarness(t)
-			token := suspendedImplementer(t, h, supervise.SuspendedByOperator)
-			resumes := len(h.runtime.CallsOf("Resume"))
-			released.Store(true)
-			route := "/legion/v1/operator/claims/" + string(token) + "/resume"
-			wantReleaseRefusal(t, h.operator(http.MethodPost, route, nil), "resume")
-			if got := h.stored(token); got.State != supervise.StateSuspended || len(h.runtime.CallsOf("Resume")) != resumes {
-				t.Fatalf("after the refused resume the claim is %s with %d resumes, want it suspended and none", got.State,
-					len(h.runtime.CallsOf("Resume"))-resumes)
-			}
-			released.Store(false)
-			if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusAccepted {
-				t.Fatalf("resume with the mark clear = %d, want 202; body %s", recorder.Code, recorder.Body)
-			}
-			startEnded(h, token)
-			if got := len(h.runtime.CallsOf("Resume")) - resumes; got != 1 {
-				t.Fatalf("resumes with the mark clear = %d, want 1", got)
-			}
-		},
-
 		"retry": func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
@@ -216,15 +195,12 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			}
 		},
 
-		"the controller's resume, retry and pod update": func(t *testing.T) {
+		"the controller's retry and pod update": func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
-			implementer := controllerSuspendedImplementer(t, h)
 			tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 			h.ready(tester, "ses_tester", 1)
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleTester),
-				http.StatusOK, AgentActionResponse{State: "retired", Claim: string(tester)})
-			reviewer, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleReviewer)
-			h.ready(reviewer, "ses_reviewer", 1)
+				http.StatusOK, AgentActionResponse{State: string(ClaimQueued), Claim: string(tester)})
 			planner, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RolePlanner)
 			h.ready(planner, "ses_planner", 1)
 
@@ -235,7 +211,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := len(h.runtime.Calls())
-			wantReleaseRefusal(t, askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-209", claim.RoleImplementer), "resume")
 			wantReleaseRefusal(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleTester), "retry")
 			wantReleaseRefusal(t, askPodUpdate(h, grant, "LEGION-209"), "the pod update of LEGION-209")
 			after, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
@@ -249,24 +224,16 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 				t.Fatalf("the refused requests reached the runtime: %v", h.runtime.Methods()[calls:])
 			}
 
-			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleReviewer),
-				http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RolePlanner),
-				http.StatusOK, AgentActionResponse{State: "retired", Claim: string(planner)})
+				http.StatusOK, AgentActionResponse{State: string(ClaimQueued), Claim: string(planner)})
 
 			released.Store(false)
 			resumes := len(h.runtime.CallsOf("Resume"))
-			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-209", claim.RoleImplementer),
-				http.StatusAccepted, AgentActionResponse{State: "launching"})
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleTester),
-				http.StatusAccepted, AgentActionResponse{State: "launching"})
-			startEnded(h, implementer)
+				http.StatusAccepted, AgentActionResponse{State: string(ClaimStarting)})
 			startEnded(h, tester)
-			if got := len(h.runtime.CallsOf("Resume")) - resumes; got != 2 {
-				t.Fatalf("the resume and the retry with the mark clear made %d resumes of a session, want 2: the implementer's and the tester's", got)
-			}
-			if got := h.stored(implementer); got.State != supervise.StateLaunching {
-				t.Fatalf("after the resume with the mark clear the implementer is %s, want launching", got.State)
+			if got := len(h.runtime.CallsOf("Resume")) - resumes; got != 1 {
+				t.Fatalf("the retry with the mark clear made %d resumes of a session, want the tester's", got)
 			}
 			refused(t, askPodUpdate(h, grant, "LEGION-209"), http.StatusNotFound, "NO_POD")
 		},
@@ -320,25 +287,24 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 	refusedBy := map[string][]string{
 		"POST /legion/v1/operator/claims":                 {"spawn"},
 		"POST /legion/v1/operator/claims/{token}/deliver": {"deliver"},
-		"POST /legion/v1/operator/claims/{token}/resume":  {"resume"},
 		"POST /legion/v1/operator/claims/{token}/retry":   {"retry", "fresh session: the operator's retry --fresh-session"},
 		"POST /legion/v1/claims/fresh-session":            {"fresh session: the controller's fresh_session"},
 		"POST /legion/v1/operator/claims/{token}/compact": {"compaction: the operator's claims compact"},
 		"POST /legion/v1/claims/compact":                  {"compaction: the controller's compact"},
-		"POST /legion/v1/agents/resume":                   {"the controller's resume, retry and pod update"},
-		"POST /legion/v1/agents/retry":                    {"the controller's resume, retry and pod update"},
-		"POST /legion/v1/issues/pod-update":               {"the controller's resume, retry and pod update"},
+		"POST /legion/v1/agents/retry":                    {"the controller's retry and pod update"},
+		"POST /legion/v1/issues/pod-update":               {"the controller's retry and pod update"},
 	}
 	const (
 		reads     = "it reads, and starts or prompts no role"
 		rolesOwn  = "a role's own report or request: the machines hand no claim a task while the release holds, and a start of the fact it records waits in the outbox until the next boot (record.HeldByProjectRelease)"
-		stops     = "it stops or suspends processes and starts none, which a release needs of a left pod's claims"
+		stops     = "it ends processes' sessions and starts none, which a release needs of a left pod's claims"
 		hands     = "it hands the controller a grant or a credential, and starts or prompts no role"
 		fact      = "it records a fact of the project or of its intake, and a start the fact leads to waits in the outbox until the next boot (record.HeldByProjectRelease)"
 		consents  = "it records a person's confirmation and starts or prompts no role"
 		names     = "it changes what a claim's record holds of its sessions, and starts or prompts no role"
 		pauses    = "a project pause, which the store refuses while a release runs (store.ProjectReleasingError), or its resume, whose launches wait in the outbox until the next boot (record.HeldByProjectRelease)"
 		ownRoutes = "the project release's own route"
+		removed   = "a removed route, which answers every request 410 ROUTE_REMOVED and changes nothing"
 	)
 	lets := map[string]string{
 		"GET /legion/v1/state":                                     reads,
@@ -352,7 +318,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/claims/turn-outcome":                      rolesOwn,
 		"POST /legion/v1/claims/activity":                          rolesOwn,
 		"POST /legion/v1/claims/owed":                              reads,
-		"POST /legion/v1/claims/release-records":                   reads,
+		"POST /legion/v1/claims/release-records":                   removed,
 		"POST /legion/v1/claims/wait":                              rolesOwn,
 		"POST /legion/v1/claims/wait-news":                         rolesOwn,
 		"POST /legion/v1/repositories/visibility":                  reads,
@@ -367,7 +333,8 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/handoff/complete":                         rolesOwn,
 		"POST /legion/v1/issues/status":                            rolesOwn,
 		"POST /legion/v1/agents/stop":                              stops,
-		"POST /legion/v1/agents/suspend":                           stops,
+		"POST /legion/v1/agents/suspend":                           removed,
+		"POST /legion/v1/agents/resume":                            removed,
 		"POST /legion/v1/gates/register":                           rolesOwn,
 		"POST /legion/v1/plans/register":                           rolesOwn,
 		"POST /legion/v1/tasks/stop":                               rolesOwn,
@@ -389,9 +356,10 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/issues/pod-release-confirmation":          consents,
 		"GET /legion/v1/issues/pod-release-records":                reads,
 		"GET /legion/v1/operator/claims":                           reads,
-		"POST /legion/v1/operator/claims/{token}/suspend":          stops,
+		"POST /legion/v1/operator/claims/{token}/suspend":          removed,
+		"POST /legion/v1/operator/claims/{token}/resume":           removed,
 		"POST /legion/v1/operator/claims/{token}/stop":             stops,
-		"POST /legion/v1/operator/claims/{token}/forget-session":   names,
+		"POST /legion/v1/operator/claims/{token}/forget-session":   removed,
 		"POST /legion/v1/operator/claims/{token}/release-names":    names,
 		"POST /legion/v1/operator/claims/{token}/close":            stops,
 		"POST /legion/v1/operator/intake/replay":                   fact,
@@ -456,29 +424,17 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseLeavesTheSuspendOfAClaimToTheOperator(t *testing.T) {
-	t.Run("suspend", func(t *testing.T) {
-		h, released := projectReleaseHarness(t)
-		token := readyImplementer(t, h)
-		released.Store(true)
-		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusOK {
-			t.Fatalf("suspend while the project is released = %d, want 200; body %s", recorder.Code, recorder.Body)
-		}
-		if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator {
-			t.Fatalf("after the suspend the claim is %s by %q, want suspended by the operator", got.State, got.SuspendedBy)
-		}
-	})
-	t.Run("stop", func(t *testing.T) {
-		h, released := projectReleaseHarness(t)
-		token := readyImplementer(t, h)
-		released.Store(true)
-		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
-			t.Fatalf("stop while the project is released = %d, want 200; body %s", recorder.Code, recorder.Body)
-		}
-		if state := h.stored(token).State; state != supervise.StateRetired {
-			t.Fatalf("after the stop the claim is %s, want it retired", state)
-		}
-	})
+func TestProjectReleaseLeavesTheStopOfAClaimToTheOperator(t *testing.T) {
+	h, released := projectReleaseHarness(t)
+	token := readyImplementer(t, h)
+	released.Store(true)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("stop while the project is released = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if got := h.stored(token); got.State != supervise.StateQueued || got.ProjectReleaseStopped {
+		t.Fatalf("after the stop the claim is %s (stopped by the release %t), want it queued by the operator's stop alone",
+			got.State, got.ProjectReleaseStopped)
+	}
 }
 
 func TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError(t *testing.T) {

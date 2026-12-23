@@ -44,7 +44,7 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 		}
 		return hears, nil
 	}
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, rootToken, *restored.Pending); err != nil {
@@ -93,7 +93,7 @@ func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	h := newBareHarness(t)
 	h.token = rootToken
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, rootToken, *restored.Pending); err != nil {

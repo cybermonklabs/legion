@@ -87,7 +87,7 @@ type Store interface {
 	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
 	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
 	// write that queued no row.
-	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (string, error)
+	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (StandingWrite, error)
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.
@@ -635,15 +635,7 @@ type Store interface {
 	// claim store's IssueRunsElsewhere reads the same column the same way), so the caller
 	// converts. The read is through claims_issue, on (issue, project).
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
-	// SuspendedClaims is every claim of the project on an issue that is suspended by source, in
-	// token order: its token, issue and role. It is what the boot reads the claims the project
-	// release stopped by (workflow's booted, its start of every such claim), whatever their role
-	// and wherever their issue stands, since the release lists them nowhere the boot reads.
-	//
-	// project is the claim project token (claim.ProjectToken), as ProjectClaims takes it. A claim
-	// on no issue — the project's own controller — is left out, since it stands in no tree and
-	// its own keeper resumes it.
-	SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error)
+	ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
 	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
@@ -1134,14 +1126,11 @@ type Store interface {
 	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
+	TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
-	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
-	// admission slot while no slot of the issue stands, by the task/run fence admission reads
-	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.

@@ -110,8 +110,6 @@ const (
 	fullCheckoutOutcomeMargin = 5 * time.Minute
 )
 
-const fullCheckoutIdleReleaseOff = "    idle_release:\n      idle_minutes: 0\n"
-
 const (
 	fullCheckoutKeptLine = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
 		"the round ends with no replacement, and the pod and its roles keep working on the old image and settings"

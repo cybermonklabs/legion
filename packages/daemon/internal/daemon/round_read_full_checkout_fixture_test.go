@@ -169,15 +169,12 @@ func (f *fullCheckoutRun) census(s *fullCheckoutStep, commit string) (files, fol
 func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
 	t, r := f.t, f.r
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, f.host, f.image, f.kubeconfig, f.kubeContext,
-		issuePodStartLiveResources+fullCheckoutIdleReleaseOff+firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+		issuePodStartLiveResources+firstMessagePodBroker(t, kindBrokerFromEnv(t)))
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		s.fail("load the kind configuration: %v", err)
 	}
 	r.cfg.Runtime = podConfig.Runtime
-	if minutes := r.cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes; minutes != 0 {
-		s.fail("the idle release waits %d minutes, where the run switches it off", minutes)
-	}
 	r.cfg.DaemonURL = podURLForward(t, f.host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, f.host, r.front.url)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = podURLForward(t, f.host, r.scratch.base), true, ""
@@ -221,7 +218,7 @@ func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
 	f.streamURL = "tcp://" + podTCPForward(t, f.host, net.JoinHostPort("127.0.0.1", strconv.Itoa(f.streamPort)))
 	f.roleEnter = f.roleEnterProgram(s)
 	r.d = startDaemonLoggingFor(t, t, r.cfg, f.overrides(), slog.New(r.daemon))
-	s.note("the daemon serves with slow_command_timeout_seconds %d, pod_update_grace_minutes %s, a sweep every %s and the idle release off; its worker stream is held at 127.0.0.1:%d and told to pods as %s",
+	s.note("the daemon serves with slow_command_timeout_seconds %d, pod_update_grace_minutes %s and a sweep every %s; its worker stream is held at 127.0.0.1:%d and told to pods as %s",
 		int(r.cfg.SlowCommandTimeout.Seconds()), r.cfg.PodUpdateGrace, fullCheckoutSweep, f.streamPort, f.streamURL)
 }
 

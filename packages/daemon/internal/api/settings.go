@@ -69,6 +69,7 @@ type Settings struct {
 	NatsURLs                                []string                   `json:"nats_urls"`
 	DispatchURL                             string                     `json:"dispatch_url,omitempty"`
 	DispatchTokenBroker                     bool                       `json:"dispatch_token_broker,omitempty"`
+	StartPaused                             bool                       `json:"start_paused,omitempty"`
 	BlockerMergeEndsWait                    bool                       `json:"blocker_merge_ends_wait,omitempty"`
 	Projects                                map[string]ProjectSettings `json:"projects"`
 	Gates                                   GatesSettings              `json:"gates"`
@@ -157,7 +158,6 @@ type KubernetesSettings struct {
 	TestPostgres           bool                    `json:"test_postgres"`
 	TestPostgresDisk       string                  `json:"test_postgres_disk,omitempty"`
 	RepositoryCache        RepositoryCacheSettings `json:"repository_cache"`
-	IdleRelease            IdleReleaseSettings     `json:"idle_release"`
 	MemoryGuard            MemoryGuardSettings     `json:"memory_guard"`
 	VolumeTrim             VolumeTrimSettings      `json:"volume_trim"`
 	Sandbox                SandboxSettings         `json:"sandbox"`
@@ -192,13 +192,6 @@ type MicroVMSettings struct {
 type MetadataSettings struct {
 	WorkloadPool     string `json:"workload_pool"`
 	IdentityProvider string `json:"identity_provider"`
-}
-
-// IdleReleaseSettings is the settled `runtime.kubernetes.idle_release`. Zero `idle_minutes` is
-// release switched off.
-type IdleReleaseSettings struct {
-	IdleMinutes     int `json:"idle_minutes"`
-	BackstopMinutes int `json:"backstop_minutes"`
 }
 
 // MemoryGuardSettings is the settled `runtime.kubernetes.memory_guard`, by the kind of pod a
@@ -482,6 +475,7 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
+		StartPaused:                             cfg.StartPaused,
 		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
@@ -625,10 +619,6 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
 			RetainHours:    block.RepositoryCache.RetainHours,
 			Resources:      reservationSettingsOf(block.RepositoryCache.Resources),
-		},
-		IdleRelease: IdleReleaseSettings{
-			IdleMinutes:     block.IdleRelease.IdleMinutes,
-			BackstopMinutes: block.IdleRelease.BackstopMinutes,
 		},
 		Sandbox: SandboxSettings{
 			Type:         string(block.Sandbox.Type),

@@ -228,10 +228,6 @@ func (e *NamesCarriedError) Error() string {
 // have freed the names, which the operator's next run, asking the broker again, settles either
 // way; a release of names the broker already released answers the same again. The commit is the
 // release's last step, so a release that committed is whole.
-//
-// A claim that never switched sessions and needs a new one is given one by forget-session, and
-// this then frees the forgotten session's names once the broker's carry of it ends: no second
-// switch is needed.
 func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -314,8 +310,12 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	// (withheld).
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(ctx)
-		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)
+		var over bool
+		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
+		if err == nil {
+			m.claim.Over = over
+		}
 	}
 	// The names leave the cache whatever the write answered (the doc above).
 	for _, h := range free {
@@ -331,9 +331,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	// own transaction records (putStops), so the mark stays for the repair to make.
 	m.rowState = c.State
 	m.claim.Abandoned.Released = c.Abandoned.Released
-	if len(m.owedStops()) == 0 {
-		m.settleOwedWrite(ctx, "ReleaseHolds")
-	}
+	m.settleOwedWrite(ctx, "ReleaseHolds")
 	m.recorded(ctx, nil)
 	m.log.Info("supervise: released the names of a claim's other sessions",
 		"freed", len(released.Freed), "checked", released.Checked, "abandoned", released.Abandoned)
@@ -602,8 +600,7 @@ func checkSessionNames(session, sessionFile string, paneData []string) error {
 // UnholdableNames is every name of a claim's record of session and sessionFile that no hold can
 // cover (invalidSessionNames), which checkSessionNames refuses at registration, so only a daemon
 // from before the hold recorded one. Each is treated as held for no claim: holdRecorded refuses the
-// claim that records it, and the daemon's boot names it and suspends that claim
-// (store.SessionConflicts).
+// claim that records it, and the daemon's boot names it (store.SessionConflicts).
 func UnholdableNames(session, sessionFile string) []Hold {
 	invalid := invalidSessionNames(session, sessionFile)
 	names := make([]Hold, len(invalid))
@@ -822,7 +819,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 		// A holder that is suspended, retired or failed runs no process under the session, so
 		// its suspend changes nothing: the process under it may be this claim's own, which only
 		// the wait ends (review round 16 of #4220, #61).
-		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims suspend --claim %s`, or the `suspend` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, retired or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
+		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims stop --claim %s`, or the `stop` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is queued or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
 	}
 	return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
 		"%s records session %s, which it does not hold (%v), and the Envoy listener names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once GET /v1/roles/%s answers 404 with no holder (reason unclaimed) or names another session, at most %s after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails",
@@ -842,8 +839,8 @@ const roleFreedBound = "max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZO
 // while the Envoy listener names that session as the claim's role holder, or could not be asked
 // who does. It is a wait (it matches wait.ErrWaiting too), which ends when the process under that
 // session stops and the listener frees the role: in the case it exists for, another claim's live
-// process runs under the session, and only an operator's suspend of that claim stops it, so a
-// caller that retries on a backoff of its own logs it where an operator sees it (the controller
+// process runs under the session, so a caller that retries on a backoff of its own logs it where
+// an operator sees it (the controller
 // keeper at Warn; settle raises a waiting row to Warn from waitWarnAttempts). A lookup the listener
 // refuses for good is no wait but a fault (notify.RoleLookupRefused).
 var ErrForgetWaitsForRole = errors.New("the clear of the session waits for the Envoy listener to free the claim's role")
@@ -873,10 +870,7 @@ func (m *Machine) Admits(session, sessionFile string) bool {
 
 // HoldsItsSession is nil when every name of the session the claim records is held to it, or it
 // records none, and otherwise the hold's refusal (a claim.Refusal) or the store's error. The
-// daemon's outbox asks it before it publishes to the claim's Envoy role topic: a claim the boot
-// could not suspend keeps its process, and that process keeps the role its session claimed, so a
-// message to the role would reach a process working under another claim's session, or one no
-// claim holds (review round 13 of #4220).
+// daemon's outbox asks it before it publishes to the claim's Envoy role topic.
 //
 // It never takes the machine's lock, which a decision holds through its runtime call, a relaunch
 // for minutes: the outbox reads claims through View for that reason (LEGION-650), and a publish
@@ -886,7 +880,7 @@ func (m *Machine) Admits(session, sessionFile string) bool {
 // costs no store call; otherwise it asks the store itself, as holdRecorded would, and logs
 // nothing: the publisher that asked says what it did not publish.
 //
-// Read with no lock, the view can predate a forget-session and a release that ran since, so the
+// Read with no lock, the view can predate a release that ran since, so the
 // store call can hold again for this claim names that release just freed (review of #4355). That
 // is the safe direction: only this claim holds them, no other claim can take them, no grant
 // follows them, and the next release frees them again.

@@ -148,8 +148,7 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // Phase is the issue phase the task was queued for, which is what says whether the task is still
 // the work to do: it is carried here, persisted, because the task text is the workflow's to write.
 // A delivery of no phase — an operator's own, an architect's — is never dropped for the phase its
-// issue reaches, and a suspension does not take it either: it waits the suspension out and goes on
-// the resume (settle).
+// issue reaches.
 type Delivery struct {
 	ID     string
 	Task   string
@@ -489,9 +488,8 @@ func (d Delivery) StillWorked(generation uint64, p phase.Phase, state ClaimState
 // architect's hands by the root architect's rule: d is a task of an earlier run, or of the same run
 // at a lower entry, and d carries a run and an entry of its own. A task of no run (generation 0),
 // an operator's own and the daemon's delivery of a relaunch's record among them, is superseded by
-// nothing here, and so is a task of no entry: a wake's task (workflow's wakeRow), which is the
-// sentence that says why the pod came back and is no entry's work, and every task a daemon
-// delivered before it numbered entries. A newer task is refused behind such a task while it is
+// nothing here, and so is a task of no entry: a wake's task (workflow's wakeRow), and every task a
+// daemon delivered before it numbered entries. A newer task is refused behind such a task while it is
 // untaken, as behind any untaken task, and it is sent first (queue). Four tasks are the
 // exceptions, each replaced by another rule than this one. The two a newer task replaces whatever
 // they carry (replaceable): the task a provider error took back while the ladder's wait stands for
@@ -1292,18 +1290,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
-	// A claim holding a suspension is handed nothing (holdSuspension), and neither is one whose
-	// paced launch is about to replace the process a send would reach (launchWaits), nor one
-	// whose process the runtime last reported gone (Machine.processGone), nor one whose process an
-	// update round's replacement is ending (podReplacementHolds): a gone or dying process takes
-	// no task, so the task waits for the relaunch, whose ready sends it once (finishReady). Every
-	// send of the claim comes through here, so this one hold covers each path that can reach a
-	// claim over its gone process before the relaunch lets that process go: a compaction's end
-	// (compactEnded, afterTurn), the late outcome of a send in flight at the report
-	// (fenceOutcome, refused), a turn's end or a prompt's result the stream delivers late, the
-	// provider-error ladder's wait (promptRetryDue), a pause's end, a hello, and a request that
-	// queues or releases a task (deliverNow, refuseBehindPending, releaseHeld).
-	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
 	// Nor is any claim while the daemon's project release holds every start (the doc above).
@@ -1507,7 +1494,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// rule's news over the restored record of the shim's copy (turnAnswers, acknowledgedNews,
 	// creditNews): the news every prompt of the id carried to that process, or none where two of
 	// them differed, never the news the send above rendered again.
-	askAgent := m.askFirst && !m.askFirstNeverTakes(ctx, *p)
+	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
@@ -1705,20 +1692,8 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // claim's role on its issue (roleCommits); where the store does not answer, the question takes no
 // turn for the task, which goes again: a resend loses nothing, and the shim answers one its prompt
 // already reached from its record.
-func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
-	if m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) {
-		return true
-	}
-	if d.Phase == "" || !d.DeliveredAt.IsZero() {
-		return false
-	}
-	reviews, err := m.reviewsRecordedHead(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the question a restart left takes no turn for its phase task, which goes again",
-			"delivery", d.ID, "error", err)
-		return true
-	}
-	return reviews
+func (m *Machine) askFirstNeverTakes(d Delivery) bool {
+	return m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -2026,7 +2001,7 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 // The task goes whether or not a turn has taken it. Unsent, every send already drops it while
 // the issue waits (sendPending asks StepStands first), but the return puts the issue back in that
 // same phase at the same run, where the step stands again, and a task held back the whole
-// wait — behind a suspension, an answered update round, a paced launch, a stale plugin or a turn
+// wait — behind an answered update round, a paced launch, a stale plugin or a turn
 // that outlives the wait — would then reach the worker before the return's own start is given
 // its slot. Taken, the turn that took it runs on, and a death that takes it back marked
 // interrupted would send it again the same way. So it goes here, as a newer task retires one a
@@ -2086,7 +2061,7 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 }
 
 // RetireLookTask retires the pending task of look when the look fence rejects it, and answers
-// whether it retired one. It runs in every state of a claim (suspended, failed, idle included).
+// whether it retired one. It runs in every state of a claim (failed, idle included).
 // It answers ErrTaskSending while a send of that task is in flight, leaves a confirmed task to
 // settle at its turn's end, and otherwise retires the task, disarms TimerTurn, clears
 // answeredBusy, answers the restart's question and gives a claim left holding nothing its
@@ -2360,11 +2335,6 @@ func (m *Machine) retirePending(ctx context.Context) error {
 }
 
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
-	if len(m.owedStops()) > 0 {
-		if err := m.putClaimAndPending(ctx); err != nil {
-			return m.claimWriteFailed("PauseStopped", err)
-		}
-	}
 	p := m.claim.Pending
 	// The ladder's wait is this task's, so it ends with it (providererror.go).
 	m.disarm(TimerPromptRetry)
@@ -2400,7 +2370,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.Budgets.Deaths = 0
 	// So does the mark of a task sent again (EndedWork.SentAgain): the task it names is gone.
 	retired.EndedWork.SentAgain = ""
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})
 	// The row holds a delivery this machine is not retiring, so what it lacks is exactly the
@@ -2425,6 +2395,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	retired.Over = m.claim.Over
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
 		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
@@ -2927,7 +2898,7 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	if p != nil && m.unansweredPrompt.delivery == p.ID {
 		return news, turnByUnansweredPrompt
 	}
-	if m.askFirst && (p == nil || !m.askFirstNeverTakes(ctx, *p)) {
+	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
 		return news, turnByQuestion
 	}
 	return news, turnNone
@@ -3038,10 +3009,10 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
-	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
-	if !turnOver && !suspended {
+	ended := m.endRetires != "" && p.ID == m.endRetires
+	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
-			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {
+			(m.claim.State != StateQueued && m.claim.State != StateFailed) {
 			return nil
 		}
 		holds, err := m.lookHolds(ctx, *p)
@@ -3052,9 +3023,15 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	completed := turnOver && !suspended && p.Ran && m.completedTask == p.ID &&
-		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
-	return m.retirePendingWithCompletion(ctx, completed)
+	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
+		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
+	if err := m.retirePendingWithCompletion(ctx, completed); err != nil {
+		return err
+	}
+	if ended {
+		m.endRetires = ""
+	}
+	return nil
 }
 
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which
@@ -3683,10 +3660,10 @@ func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal
 	if row.act == nil {
 		return
 	}
-	from, held := m.claim.State, m.held != nil
+	from := m.claim.State
 	*err = errors.Join(*err, row.act(m, ctx, *early))
 	if m.refusal == nil {
-		*err = errors.Join(*err, m.outsideRow(row, from, held))
+		*err = errors.Join(*err, m.outsideRow(row, from))
 	}
 }
 

@@ -210,19 +210,21 @@ func answeredWithin(answered []time.Time, turn Span) (time.Time, bool) {
 func inATurnSpans(view *issueView) []Span {
 	var spans []Span
 	for field, marks := range view.issue.Observed {
-		if !strings.HasPrefix(field, legion.ClaimFieldPrefix) {
-			continue
+		if reads := turnReading(field); reads != nil {
+			spans = append(spans, markSpans(marks, view.end, reads)...)
 		}
-		spans = append(spans, markSpans(marks, view.end, claimWorking)...)
 	}
 	return spans
 }
 
-// claimWorking is whether a `claim.<role>` observation reads `working`: the role is in a turn.
-// It is the one reading of that field, which the in-a-turn segment and the idle hours by role
-// (idleByRole) both take.
-func claimWorking(value string) bool {
-	return legion.JSONString([]byte(value)) == "working"
+func turnReading(field string) func(value string) bool {
+	switch {
+	case strings.HasPrefix(field, legion.InTurnFieldPrefix):
+		return func(value string) bool { return legion.InTurnObserved([]byte(value)) }
+	case strings.HasPrefix(field, legion.ClaimFieldPrefix):
+		return func(value string) bool { return legion.WorkingObserved([]byte(value)) }
+	}
+	return nil
 }
 
 // waitingOnChildrenSpans is segment 4: "the issue is a root with a child in a phase from planning

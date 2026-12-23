@@ -57,8 +57,6 @@ type Call struct {
 	PodUID string
 	// Token is WorkspaceWork's claim.
 	Token claim.Token
-	// AllHeads is the scope requested of the pod's launcher.
-	AllHeads bool
 	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
 	// the read leaves out with their ancestors: what the daemon read from the issue's record.
 	MergedHeads []string
@@ -151,8 +149,8 @@ type Runtime struct {
 	holdIssue    func()
 	// stopped is every process a Suspend or a Release of this fake stopped, which a Resume over it
 	// waits out at once (RefuseRunningPrevious).
-	stopped     map[stoppedProcess]bool
-	holdSuspend func(runtime.Locator)
+	stopped  map[stoppedProcess]bool
+	holdStop func(runtime.Locator)
 	// suspendedOver is every pod whose Sandbox a replacement's suspension landed on, as the
 	// Sandbox runtime leaves it whether or not the pod is still there to see: a ReplacePod or a
 	// ReplaceIssuePod of such a pod replaces nothing and answers nil, as that runtime answers a
@@ -282,8 +280,7 @@ func (r *Runtime) Emit(observations ...runtime.Observation) {
 	r.pending.Broadcast()
 }
 
-// FailSuspend makes every later Suspend return err.
-func (r *Runtime) FailSuspend(err error) { r.fail("Suspend", err) }
+func (r *Runtime) FailStop(err error) { r.fail("Stop", err) }
 
 // FailRelease makes every later Release return err.
 func (r *Runtime) FailRelease(err error) { r.fail("Release", err) }
@@ -461,11 +458,11 @@ func (r *Runtime) reading() {
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -580,15 +577,10 @@ func (r *Runtime) HoldProbe(hold func(runtime.Locator)) {
 	r.holdProbe = hold
 }
 
-// HoldSuspend makes every later Suspend run hold before it answers, with the locator it stops: the
-// claim's machine asks Suspend inside a decision, so a test holds there to act on what another
-// part of the daemon has answered by the time the machine stops a process, and then lets the call
-// go on. nil clears it; the hook runs with none of the fake's own locks held, so it may drive the
-// fake again.
-func (r *Runtime) HoldSuspend(hold func(runtime.Locator)) {
+func (r *Runtime) HoldStop(hold func(runtime.Locator)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.holdSuspend = hold
+	r.holdStop = hold
 }
 
 // stoppedProcess names one process a Suspend or a Release stopped: its claim's token and its
@@ -798,19 +790,17 @@ func (r *Runtime) buildIn(replaced string) string {
 	return pod
 }
 
-// Suspend runs the hook HoldSuspend set, if any, then records its call and answers what
-// FailSuspend set; a Suspend that answers nil has stopped loc's process (RefuseRunningPrevious).
-func (r *Runtime) Suspend(_ context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(_ context.Context, loc runtime.Locator) error {
 	r.mu.Lock()
-	hold := r.holdSuspend
+	hold := r.holdStop
 	r.mu.Unlock()
 	if hold != nil {
 		hold(loc)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "Suspend", Locator: loc})
-	if err := r.failures["Suspend"]; err != nil {
+	r.calls = append(r.calls, Call{Method: "Stop", Locator: loc})
+	if err := r.failures["Stop"]; err != nil {
 		return err
 	}
 	r.stopped[stoppedOf(loc)] = true

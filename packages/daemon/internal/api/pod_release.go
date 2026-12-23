@@ -142,13 +142,6 @@ func noReaderNoticeViewOf(d store.NoReaderDelivery) NoReaderNoticeView {
 		NextAt: record.KnownTime(d.NextAt), Outcome: d.Outcome, DeliveredAt: record.KnownTime(d.DeliveredAt)}
 }
 
-// PodReleaseWarningHeader carries the complete warning for a successful confirmation that a
-// recorded pause stop covers while the workflow or a retro keeps the pod live. The success body
-// is unchanged so clients that do not read the header can still parse it.
-const PodReleaseWarningHeader = "Legion-Pod-Release-Warning"
-
-const podPauseStopped = "POD_PAUSE_STOPPED"
-
 const (
 	podNotNoReader        = "POD_NOT_NO_READER"
 	podUIDMismatch        = "POD_UID_MISMATCH"
@@ -176,7 +169,7 @@ func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.confirmPodRelease(w, r, AnswerPodReleaseRecords, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason, OutOfWorkflow: record.OutOfWorkflow})
+		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
 }
 
 func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *http.Request) {
@@ -188,8 +181,7 @@ func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *h
 		return
 	}
 	s.confirmPodRelease(w, r, answerUnparsed, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason,
-		OutOfWorkflow: record.OutOfWorkflow})
+		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
 }
 
 func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue, pod string, fields ...field) bool {
@@ -278,20 +270,8 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		s.writeFailure(w, r, http.StatusInternalServerError, podReleaseFailed, fmt.Sprintf(
 			"The daemon did not record the confirmation of %s's pod %s: %v.", request.Issue, request.PodUID, err)+podReleaseNothing)
 	default:
-		confirmed := result.Confirmation
-		if result.PauseStopped {
-			warning := fmt.Sprintf(
-				"A recorded pause stop covers the pod %s of %s while the workflow or a retro keeps it live. "+
-					"Idle release, an update round and a launch cannot use this confirmation. "+
-					"Only a later left-pod close may use it once %s has left the workflow and no retro holds the pod. "+
-					"To preserve work on the disk, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, \"Carrying unpushed work out of an issue's pod\".",
-				confirmed.PodUID, confirmed.Issue, confirmed.Issue)
-			w.Header().Set(PodReleaseWarningHeader, warning)
-			s.log.Warn("api: would refuse a confirmation of the release of an issue pod",
-				"code", podPauseStopped, "issue", confirmed.Issue, "pod", confirmed.PodUID,
-				"confirmation", confirmed.ID, "recorded", result.Recorded, "warning", warning)
-		}
 		line := "api: recorded a person's confirmation that the workspace of an issue pod may go"
+		confirmed := result.Confirmation
 		if !result.Recorded {
 			line = "api: answered a confirmation of the release of an issue pod with the record on file; nothing new is recorded"
 		}

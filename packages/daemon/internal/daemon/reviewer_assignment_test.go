@@ -169,7 +169,7 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	}
 
 	rig.assign(42, assignedHead)
-	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.SuspendedByController})
+	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.AskedByController})
 	spawns := rig.rt.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedHead || spawns[0].Spec.ReviewBase != assignedBase {
 		t.Fatalf("the retried reviewer's launches = %+v, want exactly one, reviewing %s..%s", spawns, assignedBase, assignedHead)
@@ -283,7 +283,7 @@ func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.
 	}
 
 	rig.assign(42, assignedMovedHead)
-	if err := rig.machine.ForgetLaunchFailures(context.Background(), "legion-CAPTURE-1-architect"); err != nil {
+	if _, err := rig.machine.PrepareAskedRetry(context.Background(), "legion-CAPTURE-1-architect", false); err != nil {
 		t.Fatalf("forget the reviewer's failed launches: %v", err)
 	}
 	rig.handle(supervise.RequestRetry{Claim: rig.token})

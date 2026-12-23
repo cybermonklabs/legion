@@ -118,7 +118,7 @@ func init() {
 // not at this one; TestProjectReleaseWordsGolden holds the rosters themselves to the plugin's
 // enums.
 var (
-	projectReleaseSuspender = valuesFrom(projectReleaseContract, supervise.SuspendedByProjectRelease)
+	projectReleaseSuspender = valuesFrom(projectReleaseContract, "project_release")
 
 	releaseEnders = valuesFrom(projectReleaseContract, store.ProjectReleaseEndedByBoot)
 
@@ -131,14 +131,12 @@ var (
 		runtime.ProjectSandboxProbe, runtime.ProjectSandboxUnknown)
 
 	releaseClaimEnds = valuesFrom(projectReleaseContract,
-		ReleasedClaimEnd(supervise.StateQueued), ReleasedClaimEnd(supervise.StateLaunchUncertain),
+		ReleasedClaimEnd(supervise.StateQueued), "launch_uncertain",
 		ReleasedClaimEnd(supervise.StateLaunching), ReleasedClaimEnd(supervise.StateShimConnected),
 		ReleasedClaimEnd(supervise.StateRegistered), ReleasedClaimEnd(supervise.StateReady),
 		ReleasedClaimEnd(supervise.StateWorking), ReleasedClaimEnd(supervise.StateIdle),
-		ReleasedClaimEnd(supervise.StateFailed), ReleasedClaimEnd(supervise.StateRetired),
-		ReleasedClaimEnd(supervise.SuspendedByUnknown), ReleasedClaimEnd(supervise.SuspendedByOperator),
-		ReleasedClaimEnd(supervise.SuspendedByController), ReleasedClaimEnd(supervise.SuspendedByDaemon),
-		ReleasedClaimEnd(supervise.SuspendedByExit), ReleasedClaimEnd(supervise.SuspendedByReleased),
-		ReleasedClaimEnd(supervise.SuspendedByProjectRelease),
+		ReleasedClaimEnd(supervise.StateFailed), "retired",
+		"unknown", "operator", "controller", "daemon", "exit", "released",
+		ReleasedClaimStopped,
 		ReleasedClaimUnrecorded)
 )

@@ -340,6 +340,10 @@ func (r renamePodRuntime) IssuePod(issue string) (string, bool) {
 	return "", true
 }
 
+func (r *idleRig) podBuiltFrom(repo string) {
+	r.rt.ScriptPodRepository(r.token, repo)
+}
+
 // An issue whose pod is live at boot is left on the old name — a role launched into that pod keeps
 // the workspace the pod made — and the line says why; the end of its pod, here its idle release,
 // writes the new name and drops the repository kept for it. At the end of the pod the pass reads
@@ -349,7 +353,7 @@ func (r renamePodRuntime) IssuePod(issue string) (string, bool) {
 // (releaseIssue's endPods), the issue stays on the old name after its pod is gone.
 func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
+	rig, _ := noRoleRig(t, false)
 	ctx := context.Background()
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", rig.issue.Key, renameFrom); err != nil {
 		t.Fatal(err)
@@ -371,7 +375,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 		t.Fatalf("kept lines = %+v, want one naming %s and its Sandbox %s", kept, rig.issue.Key, rig.rt.sandboxName)
 	}
 
-	rig.w.releaseIdlePods(ctx)
+	rig.w.releaseUnownedPods(ctx)
 	rig.drain(t)
 	if _, suspended := rig.rt.reads(); suspended != 1 {
 		t.Fatalf("Sandbox teardowns = %d, want the release's one", suspended)
@@ -399,7 +403,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 // spec names the `from`.
 func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
+	rig, _ := noRoleRig(t, false)
 	ctx := context.Background()
 	key := rig.issue.Key
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
@@ -417,10 +421,10 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 		atTeardown.err = rig.pool.QueryRow(ctx, "select repo from issues where key = $1", key).Scan(&atTeardown.repo)
 	}
 
-	rig.w.releaseIdlePods(ctx)
+	rig.w.releaseUnownedPods(ctx)
 	rig.drain(t)
-	if read, suspended := rig.rt.reads(); suspended != 1 || len(read) != 1 {
-		t.Fatalf("Sandbox teardowns = %d after %d workspace reads, want the release's one after its one read", suspended, len(read))
+	if _, suspended := rig.rt.reads(); suspended != 1 || launcherReads(rig) != 1 {
+		t.Fatalf("Sandbox teardowns = %d after %d workspace reads, want the release's one after its one read", suspended, launcherReads(rig))
 	}
 	if atTeardown.err != nil || atTeardown.repo != renameFrom {
 		t.Fatalf("at the release's teardown %s's record names %q (%v), want %s", key, atTeardown.repo, atTeardown.err, renameFrom)
@@ -437,8 +441,8 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.w.refreshCacheRepositories(ctx, tx) }); err != nil {
 		t.Fatalf("read the live records again: %v", err)
 	}
-	if cached := repositoryNames(rig.w.cacheRepositories()); !slices.Equal(cached, []string{renameTo}) {
-		t.Errorf("the cache set after the read of the live records = %v, want [%s]", cached, renameTo)
+	if cached := repositoryNames(rig.w.cacheRepositories()); !slices.Contains(cached, renameTo) || slices.Contains(cached, renameFrom) {
+		t.Errorf("the cache set after the read of the live records = %v, want %s in it and %s out of it", cached, renameTo, renameFrom)
 	}
 
 	composer, err := prompts.New(t.TempDir())
@@ -483,7 +487,7 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 		{name: "a release that keeps no volume", kept: false, want: renameTo, issues: renameTableTally{written: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newIdleRig(t)
+			rig, _ := noRoleRig(t, false)
 			ctx := context.Background()
 			key := rig.issue.Key
 			if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
@@ -498,7 +502,7 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 				rig.rt.ScriptKeptVolume(key, time.Now().Add(-time.Hour))
 			}
 
-			rig.w.releaseIdlePods(ctx)
+			rig.w.releaseUnownedPods(ctx)
 			rig.drain(t)
 			if _, suspended := rig.rt.reads(); suspended != 1 {
 				t.Fatalf("Sandbox teardowns = %d, want the release's one", suspended)
@@ -535,8 +539,6 @@ type presenceRuntime struct {
 	pods   map[string]string
 	unread map[string]bool
 }
-
-func (r presenceRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r presenceRuntime) IssueSandbox(string) (string, bool) { return "", false }
 
@@ -673,8 +675,6 @@ func (r *closingRuntime) SuspendIssue(ctx context.Context, _, _ string, authoriz
 	return err
 }
 
-func (r *closingRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
-
 func (r *closingRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-of-" + issue, true
 }
@@ -688,11 +688,6 @@ type closeAuthority struct {
 
 func (c closeAuthority) IssueSuspension(context.Context, string, store.IssueClose, func(string) bool) (bool, error) {
 	return c.authorized, nil
-}
-
-// EndPausePodHold: the stand-in holds no pause, so the end of a pod's hold finds none.
-func (c closeAuthority) EndPausePodHold(context.Context, string, string, store.PausePodHoldEnd, time.Time) (bool, error) {
-	return false, nil
 }
 
 // An issue close the store authorizes ends the issue's pod, and its end writes the new name and

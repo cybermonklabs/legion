@@ -14,12 +14,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
@@ -90,11 +87,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			if open {
 				r.cfg.ProductionCheckBound = 5 * 24 * time.Hour
 			}
-			r.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
 			recordOutboxWrites(t, r.st.Pool())
 		},
 		tune: func(o *overrides) {
-			pods := closeWaitPods{&releaseRuntime{Runtime: rig.rt, image: runtime.PodImageConfigured}}
+			pods := closeWaitPods{&releaseRuntime{Runtime: rig.rt}}
 			for _, issue := range rig.issues {
 				pods.ScriptIssuePod(issue.key, "pod-"+issue.key)
 			}
@@ -112,15 +108,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Fatalf("bring %s's %v writes due on the outbox's wall clock: %v", issue, kinds, err)
 		}
 	}
-	reportListener := func() {
-		at := clock.Now()
-		id := fmt.Sprintf("close-wait-listener-%d", at.UnixMilli())
-		result, err := r.apply(ctx, "envoy", id, intake.ListenerWake{Kind: intake.ListenerWakeReady, At: at, Report: id})
-		if err != nil || result.Refusal != nil {
-			t.Fatalf("the listener readiness report was not applied: %+v, %v", result, err)
-		}
-	}
-	reportListener()
 	m, n := r.issues[0].key, r.issues[1].key
 	var dispatchMessages, launchMark int
 	var wake time.Time
@@ -162,9 +149,9 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Fatalf("the exit of %s's owner = %d %s, want 204", issue, status, body)
 		}
 		owner.disconnect()
-		testwait.Eventually(t, "the owner of "+issue+" to stop by its own exit", func() bool {
+		testwait.Eventually(t, "the owner of "+issue+" to stop by its own exit, queued with its session kept", func() bool {
 			stopped := r.d.claim(owner.token)
-			return stopped.State == string(supervise.StateSuspended) && stopped.SuspendedBy == string(supervise.SuspendedByExit) && stopped.Locator == nil
+			return claimHeldIn(stopped, supervise.StateQueued, nil) && stopped.Session == owner.session && stopped.Locator == nil
 		})
 	}
 	if production != "" {
@@ -189,7 +176,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			r.reportLook(checker, opened, 1, lookID, "pending", &check.BoundAt)
 			checker.endTurn()
 			clock.pass(check.BoundAt.Sub(clock.Now()))
-			reportListener()
 			bringDue(m, string(record.OutboxKindCheckBound))
 			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
 				bringDue(m, string(record.OutboxKindSupervise))
@@ -258,7 +244,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	testwait.Eventually(t, "the pod of "+m+" to have the expected claims after the owner's exit", func() bool {
 		var live int
 		if err := pool.QueryRow(ctx, `select count(*) from claims where issue = $1 and
-			(state not in ('failed', 'retired', 'suspended') or locator is not null)`, m).Scan(&live); err != nil {
+			state not in ('queued', 'failed')`, m).Scan(&live); err != nil {
 			t.Fatal(err)
 		}
 		return (live == 0) == unowned
@@ -359,7 +345,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	for day := 1; day <= 3; day++ {
 		at := mAt.Add(time.Duration(day) * 24 * time.Hour)
 		clock.pass(at.Sub(clock.Now()))
-		reportListener()
 		before := controllerTicks(t, pool)
 		publishMark := len(r.notices.acceptedOn(controllerTopic))
 		select {
@@ -421,7 +406,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			return
 		}
 		var hold *api.PodHoldView
-		if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+		if unowned && !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
 			hold = r.d.state().Issues[m].PodHold
 			return outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 ||
 				hold != nil && hold.Reason == workflow.IdleHoldVerifying.String() && !hold.At.Before(at)

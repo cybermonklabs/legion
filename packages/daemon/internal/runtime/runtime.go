@@ -35,10 +35,10 @@ import (
 // about all of them, and `CleanupTree`, which is about a whole tree.
 //
 // A locator that no longer names the claim's current process — nothing is there, or something
-// else is — is a process already stopped as far as `Suspend` and `Release` are concerned: neither
-// acts on it, and neither returns an error for it. `Suspend` leaves a newer incarnation the runtime
+// else is — is a process already stopped as far as `Stop` and `Release` are concerned: neither
+// acts on it, and neither returns an error for it. `Stop` leaves a newer incarnation the runtime
 // recorded for the claim alone. What a claim's process shares with the other processes of its
-// issue or tree — a sandbox's issue pod, its volume and Secrets — outlives every claim's `Suspend`
+// issue or tree — a sandbox's issue pod, its volume and Secrets — outlives every claim's `Stop`
 // and `Release`, and only `CleanupTree` deletes it. A state the runtime cannot verify is an error,
 // never "stopped".
 type Runtime interface {
@@ -65,14 +65,7 @@ type Runtime interface {
 	// the sandbox runtime answers it, and the caller starts a fresh agent instead. On an error the
 	// caller owns stopping prev (Suspend), and Resume has stopped any process it started itself.
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
-	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
-	// relaunches that replace a live process — prompt retirement, the registration deadline, and
-	// the replacement of a process found on a stale plugin, at a stale address, at a reviewer's
-	// moved head, stalled past its backstop or in a controller turn past its bound — retire it with
-	// Suspend first; a relaunch after a death calls none, since the process is gone and Spawn and
-	// Resume never start a second process on the claim.
-	Suspend(ctx context.Context, loc Locator) error
+	Stop(ctx context.Context, loc Locator) error
 	// Release ends the claim, whether or not a process runs for it. The process k.Locator records,
 	// while it is still the claim's, is sent a shutdown frame over the claim's connection and given
 	// the runtime's stop grace to end itself; then it is gone, and the runtime forgets the claim.
@@ -243,7 +236,7 @@ var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update roun
 // The claim records no process while it waits, so the pod is what the daemon's update round has
 // of it: the claim's machine keeps Pod (supervise's Claim.AwaitsPod) until a later try is
 // not refused for want of the round, or the claim's process is let go (supervise's letGo: a
-// suspension, a retirement or a failure of the claim), and the round opens over that pod and
+// suspension or a failure of the claim), and the round opens over that pod and
 // replaces it through this locator where no claim records a process in it (internal/daemon's
 // groupPod, podProcess). Without it, a pod whose only claim is the one refused would never have a
 // round, and the claim would be refused at every try.
@@ -374,11 +367,13 @@ type TakenPod struct {
 	PodUID    string
 	// Repository is the repository the pod cloned, or empty if it was not known.
 	Repository string
-	Why        string
-	Act        RecordedAct
-	WithPod    bool
-	Work       WorkspaceWork
-	Err        error
+	// Why is why the launch keeps the pod with no read, in words that follow "the daemon keeps the
+	// pod: " (PauseStopKeepNow), and "" for the other outcomes.
+	Why     string
+	Act     RecordedAct
+	WithPod bool
+	Work    WorkspaceWork
+	Err     error
 }
 
 // Tells is whether the replacement may have taken work that origin does not hold: the read found
@@ -389,18 +384,8 @@ func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 // runtime hands it before the replacement takes anything (internal/daemon's recordLaunchTakes):
 // the daemon keeps what the replacement is about to take, durably, so that the architect's notice
 // of it goes out even where the launch or the daemon stops once the disk is taken (Sol's points 1
-// and 2 on #5285). An error is the launch's, which then takes nothing. An error that is
-// ErrPauseStopCovers is the record's refusal of the act: the launch keeps the pod and waits for
-// its update round, charging nothing, as it does where its own reading of the stops finds one.
+// and 2 on #5285). An error is the launch's, which then takes nothing.
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-// ErrPauseStopCovers is the daemon's refusal of a replacement of an issue pod at the replacement's
-// record (internal/store's RecordPodReplacement): an update round's replacement, or a launch's own
-// (LaunchTakes). A stop of a project's pause whose record committed after the last reading of the
-// stops before the act (for a launch's own, its PauseStopCovers) and before the record covers the
-// pod the act takes, and the act was not decided over the clean read of every head of that pod's
-// disk. The daemon wrote no record, and the act takes nothing.
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 // LaunchTook is the daemon's word of a launch's own replacement of an issue pod, which the runtime
 // hands it once the act is made and confirmed (internal/daemon's tellLaunchTook): the pod gone,
@@ -500,8 +485,7 @@ var ErrPodGone = errors.New("the pod the locator records is not there")
 // IssuePodReader reads which pod an issue's Sandbox holds now, asked by the issue alone: the uid
 // of that pod, "" where the runtime holds no Sandbox of the issue or the Sandbox holds no pod, and
 // read false where the runtime cannot say at all. It exists beside PodDrift because it needs no
-// locator: an update round whose claims record no pod — every claim suspended, since a suspension
-// lets the process go and its locator with it (supervise's letGo) — has no claim left to ask
+// locator: an update round whose claims record no pod has no claim left to ask
 // PodDrift through, and only the issue to ask by (internal/daemon's podlessRound). A pod other
 // than the round's own, or none, is that round's pod gone, and the round ends. The round's own pod
 // is replaced by the issue where nothing holds it (IssuePodReplacer), and otherwise, or with no
@@ -705,7 +689,7 @@ type IssuePodDriftReader interface {
 
 // IssuePodReplacer ends the pod of an update round that has no role process in it, asked by the
 // issue alone, and returns when the runtime no longer has that pod. It is ReplacePod for a round
-// with no claim left to name the pod through: every role of the pod is suspended or between
+// with no claim left to name the pod through: every role of the pod is between
 // launches, so no claim records a locator in it, and ReplacePod has no process to act through
 // (internal/daemon's podlessRound and roundWithNoProcessInItsPod).
 // Without it such a round holds the pod, and the issue's next launch goes into a pod that the
@@ -815,7 +799,7 @@ type IssueSuspender interface {
 }
 
 // IssueReleaser stops an issue's pod for a release, which leaves the issue in the workflow: the
-// idle release, and the release of a pod no claim of the issue can use. It is named apart from
+// release of a pod no claim of the issue can use. It is named apart from
 // Runtime.Release, which ends one claim's process. It stops the pod once authorize, called under
 // the runtime's issue launch lock, says the release still stands (false finishes the release
 // without acting). Then it keeps what the issue's next pod can use: a Sandbox that owns the
@@ -1053,8 +1037,7 @@ func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
 // nothing, unless the round is over a drift that breaks the pod (a kept volume is no exception).
-// The idle release and
-// the close of a left pod with a live claim make it before they take the pod, and take it only
+// The close of a left pod with a live claim makes it before it takes the pod, and takes it only
 // when the read finds no work. The caller names the live claim by its token, not its role:
 // multiple claims of one role can run in the same issue pod.
 // Its shim reads the workspace with the jj it already works with. This includes a current reviewer,
@@ -1084,10 +1067,8 @@ type WorkspaceWorkReader interface {
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
-// process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
-// allHeads asks instead for the read of a disk a project's pause holds unused
-// (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
-// an error. Either read leaves out mergedHeads and their ancestors, as WorkspaceWorkReader's does.
+// process does, to read the issue workspace: WorkspaceWorkReader's read, leaving out mergedHeads
+// and their ancestors as that read does.
 // The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
@@ -1101,7 +1082,7 @@ type WorkspaceWorkReader interface {
 // and a launcher that refuses are each an ordinary error. None of them is an answer of no work.
 // A runtime whose processes run in no pod implements nothing here.
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 // ErrShimCannotReadWorkspace is a role's shim that cannot read the issue workspace. The shim was
@@ -1352,75 +1333,6 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // fails the launch as any of its steps does.
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
 
-// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
-// issue (internal/daemon's pauseStopCovers) for podUID, a pod of issue's Sandbox that the launch of
-// token's claim would end for a reason of its own (a live pod, or one that is not live and not
-// already being deleted). A stop covers the pod where it names that pod, or names no pod yet. The
-// stops are the store's stopped rows, of any pause, ended or open, and the stops the machines of
-// the issue's claims owe the store, from the moment a machine makes one. The runtime asks it under
-// the pod's launch turn, and the answer is one of three (PauseStopAnswer): no stop covers the pod;
-// a stop covers it, so a launcher of the pod reads every head of its disk first and the launch keeps
-// the pod where that read finds work or cannot be made, as it cannot for a pod that is not live,
-// which runs no launcher; or the launch keeps the pod now, with no read, for the reason the answer
-// gives. A launch that makes a read of its own before its act (a replacement's ordinary read of a
-// live pod) asks again after that read where its first answer was that no stop covers the pod, and
-// a stop that covers it then keeps the pod, since the stop came during a read that was not of every
-// head. An error fails the launch as any of its steps does.
-type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
-
-// PauseStopAnswer is the daemon's answer to a launch's question of PauseStopCovers: its outcome,
-// and for PauseStopKeepNow why the launch keeps the pod. The zero answer is PauseStopNone.
-type PauseStopAnswer struct {
-	Outcome PauseStopOutcome
-	// Why is why the launch keeps the pod with no read, in words that follow "the daemon keeps the
-	// pod: " (PauseStopKeepNow), and "" for the other outcomes.
-	Why string
-}
-
-// PauseStopOutcome is which of three things the daemon's answer to PauseStopCovers says of a pod.
-type PauseStopOutcome int
-
-const (
-	// PauseStopNone is a pod no stop of a project's pause covers: the launch's act goes on as it
-	// would with no stop.
-	PauseStopNone PauseStopOutcome = iota
-	// PauseStopReadEveryHead is a pod a stop covers whose disk a launcher of the pod reads every
-	// head of before the act, which goes on only where that read finds nothing that origin lacks.
-	PauseStopReadEveryHead
-	// PauseStopKeepNow is a pod the launch keeps now, with no read, for PauseStopAnswer.Why: a
-	// stop covers it and the issue's decline of the pod stands, after a read that found work that
-	// origin lacks or could not be made, so a read now would find the same; or a pause of the
-	// project is in force and a sibling claim's machine is in a decision, which can be the
-	// pause's stop of that claim, not yet published as owed or recorded.
-	PauseStopKeepNow
-)
-
-// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
-// covers, over the launcher's read of every head of its disk that found work that origin lacks or
-// could not be made (internal/daemon's recordPauseStopKept): the issue's decline of the pod, which
-// tells nobody, as an update round's keep over that read records it. While that decline stands, the
-// daemon answers the next launch that asks of the pod PauseStopKeepNow, so a launch that waits for
-// the pod's update round, and is tried again every minute, reads the disk again only once something
-// that can change what the read finds has happened: a live claim of the issue starts a turn, a
-// claim's process is started again, the issue has another pod, or, for a read that could not be
-// made, the retry time passes. The runtime calls it under the pod's launch turn, once for each such
-// read. It returns nothing: the launch keeps the pod whatever becomes of the record, and the daemon
-// logs a record the store does not take.
-type PauseStopKept func(ctx context.Context, kept KeptPod)
-
-// KeptPod is a launch's keep of a pod a stop of a project's pause covers (PauseStopKept): the claim
-// whose launch kept it, its issue, the pod's uid, the moment the launcher's read of every head of
-// the pod's disk began, and what that read found (Work) or the error it failed with (Err), a pod
-// that is not live among them.
-type KeptPod struct {
-	Claim  claim.Token
-	Issue  string
-	PodUID string
-	At     time.Time
-	Work   WorkspaceWork
-	Err    error
-}
-
 // RegistrationDeadline is the registration deadline's base Boot×RegistrationIntervals bound plus
 // grace: the supervisor's armRegistration calls it with ProvisionBound before a claim's hello and
 // with zero after, so the one computation is the deadline's.
@@ -1457,7 +1369,7 @@ func (k Known) Validate() error {
 
 // SpawnSpec is everything a runtime needs to start one agent: which claim it is, what it is
 // working on, and the environment, secrets, and prompt it starts with. The claim token travels
-// with the process because the runtime addresses the agent's connection by it — `Suspend` and
+// with the process because the runtime addresses the agent's connection by it — `Stop` and
 // `Release` send a shutdown frame over `Conns.Conn(loc.Claim)` — and because a locator without it
 // could not be matched to the claim it belongs to.
 //

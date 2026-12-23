@@ -22,8 +22,8 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	d.ready(workerClaim)
 
 	stopped := d.succeed(append(append([]string{"stop"}, d.reach()...), "--claim", string(workerClaim))...)
-	if !strings.Contains(stopped, " retired ") {
-		t.Fatalf("stop stdout = %q, want the worker retired", stopped)
+	if !strings.Contains(stopped, " queued ") {
+		t.Fatalf("stop stdout = %q, want the worker queued, its session ended", stopped)
 	}
 	m, ok := d.claimSupervisor.Machine(workerClaim)
 	if !ok {
@@ -41,8 +41,8 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	if want := `{"freshSession":true}`; string(seen.body) != want {
 		t.Fatalf("retry --fresh-session sent %q, want %q", seen.body, want)
 	}
-	if !strings.Contains(out, " launching ") {
-		t.Fatalf("retry --fresh-session stdout = %q, want the claim launching again", out)
+	if !strings.Contains(out, " starting ") {
+		t.Fatalf("retry --fresh-session stdout = %q, want the claim starting again", out)
 	}
 	started := runtimeCallsOf(t, d.runtime, "Spawn", spawns+1)
 	if got := len(d.runtime.CallsOf("Resume")); got != resumes {

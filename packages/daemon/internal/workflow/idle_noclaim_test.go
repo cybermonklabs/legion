@@ -22,13 +22,12 @@ func unownedIssue() pods.IdleView {
 				UpdatedAt: idleNow.Add(-90 * time.Minute),
 			},
 			{
-				Role: claim.RolePlanner, State: supervise.StateRetired,
+				Role: claim.RolePlanner, State: supervise.StateQueued,
 				UpdatedAt: idleNow.Add(-60 * time.Minute),
 			},
 			{
-				Role: claim.RoleImplementer, State: supervise.StateSuspended,
-				SuspendedBy: supervise.SuspendedByDaemon,
-				UpdatedAt:   idleNow.Add(-40 * time.Minute),
+				Role: claim.RoleImplementer, State: supervise.StateQueued,
+				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
 	}
@@ -60,19 +59,10 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			name: "a claim of the issue is live",
 			view: func() pods.IdleView {
 				v := unownedIssue()
-				v.Claims[2].State, v.Claims[2].SuspendedBy = supervise.StateIdle, ""
+				v.Claims[2].State = supervise.StateIdle
 				return v
 			}(),
 			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name: "a claim is suspended by an operator",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByOperator
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedSuspensionHolds,
 		},
 		{
 			name: "the issue's Sandbox is gone", view: unownedIssue(), sandbox: false,
@@ -103,62 +93,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, want: IdleHoldUnownedTreeNotLive,
 		},
 		{
-			name:    "the resume left an unused pod held",
-			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; v.PauseUnused = true; return v }(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "a pause still holds the pod",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Paused = true, true
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			name:    "a held row or an owed launch keeps the post-pause pod",
-			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; return v }(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			name: "an update round owns the unused post-pause pod",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.PauseUnused, v.Claims[0].UpdateRound = true, true, "pod:round"
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			name: "a post-pause claim still records its process",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].HasProcess = true, true
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimProcess,
-		},
-		{
-			name: "a post-pause role waits for a slot",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].State = true, supervise.StateQueued
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name: "a post-pause role is launching",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].State = true, supervise.StateLaunching
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name:    "the project is paused and no pause holds the pod",
+			name:    "the project is paused",
 			view:    func() pods.IdleView { v := unownedIssue(); v.Paused = true; return v }(),
 			sandbox: true, want: IdleHoldPaused,
 		},
@@ -348,24 +283,6 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.PodUID = "pod-a"
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
 					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a"}}
-				return v
-			}(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "a claim an earlier release suspended",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByReleased
-				return v
-			}(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "a claim suspended before the source was recorded",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByUnknown
 				return v
 			}(),
 			sandbox: true, want: IdleHoldNone,

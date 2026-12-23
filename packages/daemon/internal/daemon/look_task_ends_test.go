@@ -406,34 +406,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		assertOldTaskGone(t, "the ready after fresh_session", machine, lookEndsOldTask, conn2.Prompts())
 	})
 
-	t.Run("the resume after an operator's suspension", func(t *testing.T) {
-		t.Parallel()
-		r := newLookEndsRig(t, base)
-		opened := base.Add(-time.Hour)
-		token, machine, _, _ := r.seedChildCheck(opened)
-		r.deliverUnconfirmedLook(machine, token, opened)
-
-		if err := machine.Handle(r.ctx, supervise.RequestSuspend{
-			Claim: token, By: supervise.SuspendedByOperator, Reason: "operator inspection",
-		}); err != nil {
-			t.Fatalf("operator suspend: %v", err)
-		}
-
-		r.clock.set(opened.Add(workflow.CheckLookBound))
-		r.apply("look-bound", intake.CheckLookEnded{
-			Issue: lookEndsChild, Look: 1, OpenedAt: opened, Cause: "look bound",
-		})
-		r.drain()
-
-		if err := machine.Handle(r.ctx, supervise.RequestResume{
-			Claim: token, By: supervise.SuspendedByOperator,
-		}); err != nil {
-			t.Fatalf("operator resume: %v", err)
-		}
-		conn2 := r.reconnectAndReady(machine, token, "ses-tester-1")
-		assertOldTaskGone(t, "the resume after an operator's suspension", machine, lookEndsOldTask, conn2.Prompts())
-	})
-
 	t.Run("the live checker after a look ended by its bound", func(t *testing.T) {
 		t.Parallel()
 		r := newLookEndsRig(t, base)

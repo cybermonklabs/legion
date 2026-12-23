@@ -385,6 +385,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	var once sync.Once
 	closeInput := func() { once.Do(func() { _ = input.Close() }) }
 	defer closeInput()
+	var toldToStop atomic.Int64
 	// The context's end — the op's bound, or the caller's own end where that comes first —
 	// closes the input, which is how a helper of another user is told to stop, and bounds this
 	// call's read of its output by what an orderly stop takes: a helper told to stop ends the
@@ -396,6 +397,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// holding its output open holds this call. The bound is set before the input closes, so
 	// it is in place before anything the helper does once told to stop.
 	stopWatching := context.AfterFunc(ctx, func() {
+		toldToStop.Store(time.Now().UnixNano())
 		_ = answers.SetReadDeadline(time.Now().Add(grace + delay))
 		closeInput()
 	})
@@ -466,7 +468,11 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		case <-ctx.Done():
 		}
 	}
-	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
+	wait := delay
+	if at := toldToStop.Load(); at != 0 {
+		wait = min(delay, max(0, time.Until(time.Unix(0, at).Add(grace+delay))))
+	}
+	ended := s.finish(op, cmd, exited, reap, said, grace, delay, wait)
 	var cause error
 	switch {
 	case ended == nil && answerErr == nil:
@@ -569,8 +575,8 @@ func Unanswered(err error) bool {
 // the end's own helper, as it may since that helper is the pane user's too, leaves no process of
 // the daemon's stopped for good and no wait of the daemon's on one. What the pane user started
 // under that child, and the end did not reach, may outlive the act.
-func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
-	if within(exited, delay) {
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay, wait time.Duration) error {
+	if within(exited, wait) {
 		err := reap()
 		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 			// ErrWaitDelay: the helper exited and something it started held its standard error

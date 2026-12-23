@@ -306,9 +306,9 @@ func TestPodUpdateBackgroundReportOlderThanTheLastTurnHoldsTheRound(t *testing.T
 	rig.awaitReplacement(1, "once the tester reported after its turn that nothing runs")
 }
 
-// R1 weighs only a claim that can still run work in the round's pod, and a failed or a suspended
+// R1 weighs only a claim that can still run work in the round's pod, and a failed or a queued
 // claim runs none there, whatever its report says (R1, R5 case 6). The planner failed with a
-// process still recorded in the pod, and the daemon suspended the tester after the tester
+// process still recorded in the pod, and the daemon ended the tester's session after the tester
 // answered; the report of each names work that runs. The round ends on the answers at the next
 // sweep, and no line of the hold names either claim.
 func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) {
@@ -325,7 +325,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
-	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleTester)
 	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
@@ -385,6 +385,9 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	}
 	if reason := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(reason, string(claim.RoleImplementer)) || !strings.Contains(reason, "async-job") {
 		t.Errorf("the refusal's reason is %q, want it to name the implementer and the async job its report names", reason)
+	}
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 0 {
+		t.Errorf("the replacement was logged %+v with its refusal, want none: the refusal was the replacement's one outcome", replaced)
 	}
 
 	rig.clock.advance(time.Minute)
@@ -460,7 +463,7 @@ func TestPodUpdateBackgroundNoReportAtAllHoldsTheRound(t *testing.T) {
 
 // A claim whose machine's view is of a later launch than the store's row the sweep read is read
 // as a claim with no report (R1, R5 case 10). The sweep's read is minutes old: the implementer's
-// row in it says that nothing runs, and since that read the daemon suspended the implementer and
+// row in it says that nothing runs, and since that read the daemon ended the implementer's session and
 // resumed it in the round's pod, a launch that cleared the report. The walk over the older read
 // takes the report from the row only at the view's own generation, so it holds the round with the
 // implementer unreported, rather than end the round on the report of the process that went. The
@@ -475,7 +478,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
-	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleImplementer)
 	rig.resumeInPod(claim.RoleImplementer)
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.Generation <= read || c.UpdateSignalledAt == nil {

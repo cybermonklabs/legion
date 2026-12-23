@@ -63,12 +63,6 @@ type Inputs struct {
 	// project's live claims (internal/daemon's source.Record), and judges liveness by the rule the
 	// quiet measure reads.
 	ClaimsOf func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	// Stranded are the claims the daemon judges nothing will wake (workflow.Stranded), handed
-	// in because that judgement reads the gated steps and the released wakes over the store and
-	// this package may not read internal/workflow: it is what says an issue's work has stopped
-	// on its worker rather than on its place in a queue (whyStates), and the caller reads it in
-	// the same transaction, so the state is still one snapshot. Nil is nothing stranded.
-	Stranded []supervise.Claim
 	// Reports is each claim's latest capability report, by claim (LEGION-663): a claim with one
 	// shows it whatever its incarnation — the view carries the reporting process's, for a reader
 	// to compare with the locator's — and a claim with none shows no capabilities. Nil is no
@@ -735,7 +729,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// when it entered it.
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {
@@ -783,7 +777,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// give the live trees of the block (record.LiveRoots). Live is wider than running, and a
 	// parked root's tree is neither.
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, rows, facts)
 	// Every root of this project's own records carries whether its tree runs (`treeRuns`), read
 	// from the same running roots, so the state serves the daemon's own rule (record.TreeRuns)
 	// rather than leaving a reader to rebuild it from the fields beside it, which decide it in no

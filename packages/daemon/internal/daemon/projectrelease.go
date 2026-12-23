@@ -112,7 +112,6 @@ type projectReleaser struct {
 	pods               runtime.ProjectPods
 	noWorkflow         bool
 	enqueue            func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	armBackstops       func(ctx context.Context, issue string) error
 	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
 	defaultBound       time.Duration
 	stopTimeout        time.Duration
@@ -152,15 +151,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		r.pods = pods
 	}
 	if w != nil && w.outbox != nil {
-		runner := w.outbox
-		r.bootLeaves = runner.bootLeaves
-		r.armBackstops = func(ctx context.Context, key string) error {
-			issue, err := runner.issue(ctx, key)
-			if err != nil {
-				return err
-			}
-			return runner.armBackstops(ctx, issue)
-		}
+		r.bootLeaves = w.outbox.bootLeaves
 	}
 	return r
 }
@@ -213,7 +204,6 @@ type podClass int
 const (
 	releaseReads podClass = iota
 	releaseByLauncher
-	releaseLeaves
 )
 
 type releasePod struct {
@@ -221,7 +211,6 @@ type releasePod struct {
 	sandbox runtime.ProjectSandbox
 	stop    []store.ProjectReleaseClaim
 	class   podClass
-	why     string
 	nudge   chan struct{}
 }
 
@@ -284,27 +273,9 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	r.log.Info("project release: recorded; the daemon starts nothing of the project until its next boot",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
 		"claims", len(stop), "takenOver", len(takenOver))
-	go r.release(run, takenOver)
+	go r.release(run)
 	view, err := api.ProjectReleaseResponseOf(release)
 	return view, true, err
-}
-
-func (r *projectReleaser) armTakenOver(ctx context.Context, run *releaseRun, takenOver []store.TakenOverIdleRelease) {
-	for _, idle := range takenOver {
-		if len(idle.Suspended) == 0 {
-			continue
-		}
-		if r.armBackstops == nil {
-			r.log.Info("project release: took over an idle release that had stopped claims; no workflow arms its backstop",
-				"release", run.id, "issue", idle.Issue, "roles", idle.Suspended)
-			continue
-		}
-		err := r.tryBounded(ctx, r.retry, "project release: arm the backstop of an idle release it took over; arming it again",
-			func() error { return r.armBackstops(ctx, idle.Issue) }, "release", run.id, "issue", idle.Issue)
-		if err != nil {
-			r.log.Error("project release: arm the backstop of an idle release it took over", "release", run.id, "issue", idle.Issue, "error", err)
-		}
-	}
 }
 
 func (r *projectReleaser) Read(ctx context.Context) (api.ProjectReleaseResponse, bool, error) {
@@ -418,9 +389,8 @@ func (run *releaseRun) askOfLocked(token claim.Token) (*api.ReleasedAsk, bool) {
 	return &line[entry], true
 }
 
-func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverIdleRelease) {
+func (r *projectReleaser) release(run *releaseRun) {
 	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
-	r.armTakenOver(ctx, run, takenOver)
 	sandboxes, err := r.list(ctx, run, r.pods.ProjectSandboxes, "project release: list the project's Sandboxes; trying the list once more")
 	pods, others := r.inventory(run, sandboxes)
 	if err != nil {
@@ -439,7 +409,7 @@ func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverId
 			if len(pending) == 0 {
 				return
 			}
-			r.log.Warn("project release: claims with no pod of the project were not stored suspended in time",
+			r.log.Warn("project release: claims with no pod of the project were not stored stopped in time",
 				"release", run.id, "timeout", r.stopTimeout.String(), "bound", run.bound.Format(time.RFC3339), "claims", pendingWords(pending))
 			run.mu.Lock()
 			if run.detail == nil {
@@ -592,15 +562,15 @@ func (r *projectReleaser) finish(ctx context.Context, run *releaseRun) {
 	held := slices.Clone(run.held)
 	run.mu.Unlock()
 	within := 2 * r.stopTimeout
-	pending := r.awaitSettled(ctx, held, true, r.settlementClock().Now().Add(within), run.heldRefused)
+	pending := r.awaitSettled(ctx, held, heldSettled, r.settlementClock().Now().Add(within), run.heldRefused)
 	if ctx.Err() != nil {
 		return
 	}
 	if len(pending) > 0 {
 		for token, why := range pending {
-			pending[token] = fmt.Sprintf("not stored suspended by %s within %s: %s", supervise.SuspendedByOperator, within, why)
+			pending[token] = fmt.Sprintf("not stored stopped by %s within %s: %s", supervise.AskedByDaemon, within, why)
 		}
-		r.log.Warn("project release: claims it held for an operator in a left pod were not stored suspended in time",
+		r.log.Warn("project release: claims it stopped in a left pod were not stored stopped in time",
 			"release", run.id, "claims", pendingWords(pending))
 	}
 	r.writeClaims(ctx, run, pending)

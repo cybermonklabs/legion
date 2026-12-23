@@ -48,7 +48,17 @@ var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, genera
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
-	return slices.Contains(notOnMainVersions, migration.Version)
+	return slices.Contains(notOnMainVersions, migration.Version) || migration.Version >= idleReleaseRemovedVersion
+}
+
+func notOnMainCount(all []migrations.Migration) int {
+	count := 0
+	for _, migration := range all {
+		if notOnMain(migration) {
+			count++
+		}
+	}
+	return count
 }
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.
@@ -475,9 +485,9 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
 			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 			if _, err := store.migrate(ctx, mains); err != nil {
-				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
+				t.Fatalf("migrate as main did, every migration but %v and the claim words': %v", notOnMainVersions, err)
 			}
-			return len(notOnMainVersions)
+			return notOnMainCount(all)
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {

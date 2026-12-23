@@ -393,26 +393,26 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 				return err
 			}
 		}
-		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-214", 1)); err != nil {
+		if _, err := store.putClaim(ctx, tx, implementer("LEGION-214", 1)); err != nil {
 			return err
 		}
-		released := implementer("LEGION-215", 0)
-		released.State, released.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-		if err := store.PutClaimAndDeliveryTx(ctx, tx, released, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
+		ended := implementer("LEGION-215", 0)
+		ended.State = supervise.StateQueued
+		if _, err := store.PutClaimAndDeliveryTx(ctx, tx, ended, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
 			Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}); err != nil {
 			return err
 		}
 		merger := tmuxClaim("legion-LEGION-212-merger")
 		merger.Tree, merger.Issue, merger.Role = "LEGION-212", "LEGION-212", claim.RoleMerger
-		if err := store.PutClaimAndDeliveryTx(ctx, tx, merger, supervise.Delivery{ID: "delivery-2", Task: "Merge LEGION-212.", Phase: phase.Merging,
+		if _, err := store.PutClaimAndDeliveryTx(ctx, tx, merger, supervise.Delivery{ID: "delivery-2", Task: "Merge LEGION-212.", Phase: phase.Merging,
 			Generation: 1, QueuedAt: given.Add(2 * time.Hour)}); err != nil {
 			return err
 		}
-		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-216", 1)); err != nil {
+		if _, err := store.putClaim(ctx, tx, implementer("LEGION-216", 1)); err != nil {
 			return err
 		}
-		return store.PutClaimAndDeliveryTx(ctx, tx, implementer("LEGION-217", 1), supervise.Delivery{ID: "delivery-3",
-			Task: "The retro after the close of LEGION-217's first run.", Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)})
+		return claimWritten(store.PutClaimAndDeliveryTx(ctx, tx, implementer("LEGION-217", 1), supervise.Delivery{ID: "delivery-3",
+			Task: "The retro after the close of LEGION-217's first run.", Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}))
 	}); err != nil {
 		t.Fatalf("seed the retros of no phase: %v", err)
 	}

@@ -31,7 +31,7 @@
 // turns, which this driver speaks as `legion worker-shim` does (shimwire frames). Every assertion
 // is a read of GET /legion/v1/state, of the operator's claim listing, of what the daemon published
 // to the Envoy listener stand-in, of what it sent — or did not send — to a role's own connection,
-// of what the fake runtime was asked to launch or suspend, or of the lines the daemon logged for
+// of what the fake runtime was asked to launch, or of the lines the daemon logged for
 // its decisions (recordingLog). The store is read only for what no route shows: the outbox rows of
 // the second read and of the merge forward, and the pull request's record of its conflict and its
 // merge forward.
@@ -133,8 +133,8 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	prompt := r.test.takeTask("Phase: testing")
 	r.note("read back: the tester was launched, registered and prompted its testing task (%s)", firstLine(prompt.Message))
 	working := r.d.claim(r.test.token)
-	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
-		t.Fatalf("the tester is %s holding %+v, want working on a confirmed delivery of its testing task", working.State, working.Pending)
+	if !claimHeldIn(working, supervise.StateWorking, nil) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
+		t.Fatalf("the tester is %s (inTurn %t) holding %+v, want working on a confirmed delivery of its testing task", working.State, working.InTurn, working.Pending)
 	}
 	r.delivery = working.Pending.ID
 	r.note("read back: the tester's claim is %s on delivery %s, phase %s, confirmed at %s",
@@ -143,11 +143,11 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 
 func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	t := r.t
-	if before := r.d.claim(r.test.token); before.State != string(supervise.StateWorking) {
-		t.Fatalf("the tester is %s before the conflict, want working: the proof turns on a turn that is running", before.State)
+	if before := r.d.claim(r.test.token); !claimHeldIn(before, supervise.StateWorking, nil) {
+		t.Fatalf("the tester is %s (inTurn %t) before the conflict, want working: the proof turns on a turn that is running", before.State, before.InTurn)
 	}
 	r.published(r.key)
-	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Suspend"))
+	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Stop"))
 	r.github.conflicts(true)
 	r.publishBasePush()
 	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s conflicting with %s, which requires a current head",
@@ -282,10 +282,10 @@ func (r *conflictNoTakeoverLive) heldOn(what string) {
 	t := r.t
 	t.Helper()
 	held := r.d.claim(r.test.token)
-	if held.State != string(supervise.StateWorking) || held.Pending == nil || held.Pending.ID != r.delivery {
-		t.Fatalf("the tester is %s holding %+v after %s, want it still working its delivery %s", held.State, held.Pending, what, r.delivery)
+	if !claimHeldIn(held, supervise.StateWorking, nil) || held.Pending == nil || held.Pending.ID != r.delivery {
+		t.Fatalf("the tester is %s (inTurn %t) holding %+v after %s, want it still working its delivery %s", held.State, held.InTurn, held.Pending, what, r.delivery)
 	}
-	if suspends := len(r.rt.CallsOf("Suspend")); suspends != r.suspends {
+	if suspends := len(r.rt.CallsOf("Stop")); suspends != r.suspends {
 		t.Fatalf("the fake runtime was asked for %d suspensions after %s, want none: no role is stopped by a conflict", suspends-r.suspends, what)
 	}
 	r.note("read back: after %s the tester's claim is still %s on delivery %s, and the fake runtime was asked to suspend nothing", what, held.State, held.Pending.ID)

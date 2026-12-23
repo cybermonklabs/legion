@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const (
@@ -37,11 +39,13 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
+		if withheldWithTheFence(migration.Version) {
+			continue
+		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
-			blockerMergeReadsMigration, workerEventsFenceMigration:
+			ownerPlanSelectionMigration, attestationBlockIdentityStamp:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -101,6 +105,24 @@ func (r *stepRecordsRig) seedAsMain(at phase.Phase, status, rank string, seq int
 	}
 }
 
+func (r *stepRecordsRig) seedArchitectAsMain() {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
+	life, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
+	}
+	architect := r.token(claim.RoleArchitect)
+	if _, err := r.st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, tree_epoch, starting_since)
+		values ($1, $2, $3, $3, 'architect', 1, '', '', 'launching', 0, 0, 0, 0, $4, $5, now())`,
+		string(architect), r.project, r.key, supervise.HashBootToken("interrupted-"+randomSuffix(t)), life.Epoch); err != nil {
+		t.Fatalf("record the architect's unfinished launch on %s as main's daemon did: %v", r.key, err)
+	}
+	writePrompt(t, r.cfg, architect)
+}
+
 func (r *stepRecordsRig) implementerRow() string {
 	r.t.Helper()
 	var row string
@@ -148,7 +170,7 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 			stand := stands[len(before)]
 			linked := r.linkInDispatch(r.linkedNumber(), nil)
 			r.seedAsMain(stand.at, stand.status, created.Rank, linked.LastSeq, spec)
-			r.seedArchitect()
+			r.seedArchitectAsMain()
 			before[r.key] = r.implementerRow()
 			return true
 		})

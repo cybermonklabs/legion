@@ -182,10 +182,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		t.Errorf("supervise.Claim.DeathCharged stands in %q for %q, want %q with a reason of its own: it is the supervisor's accounting of one dead process",
 			entry.Column, entry.Reason, api.ColumnWithheld)
 	}
-	// The memory-only cases: the store writes none of the four, so the state route — which reads
-	// its claims from the store — would serve a constant for them while the operator route reads
-	// the live machine.
-	for _, field := range []string{"ProcessGone", "SuspensionHeld", "SuspensionHeldBy", "Compacting"} {
+	for _, field := range []string{"ProcessGone", "Compacting"} {
 		if entry := claimTable[field]; entry.Column != api.ColumnOperator {
 			t.Errorf("supervise.Claim.%s stands in %q, want %q: the store never writes it, so the state route would serve a constant for it",
 				field, entry.Column, api.ColumnOperator)
@@ -292,8 +289,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
-		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
-		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
+		Compacting:      true, ProcessGone: true, DeathCharged: true, EndKeptTask: true,
 		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
 		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
 		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3, LaunchProfile: "rebuilt",
@@ -384,15 +380,25 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			t.Fatalf("%s carries no implementer: the claim was projected onto no view", root)
 		}
 		document := wire(t, worker.Claim)
+		booting := current
+		booting.State, booting.Failure, booting.FailureCause, booting.FailedAt = supervise.StateRegistered, "", "", time.Time{}
+		watched := api.ClaimViewOf(booting).WithRegistration(&booting, supervise.RegistrationWatch{
+			Claim: booting.Token, Incarnation: booting.Locator.Incarnation,
+			Deadline: projectedAt.Add(time.Minute), LaunchFailureLimit: 5,
+		})
+		if watched.LaunchFailures == nil || *watched.LaunchFailures != current.Budgets.LaunchFailures {
+			t.Fatalf("the watched variant carries launchFailures %v, want the stored count %d", watched.LaunchFailures, current.Budgets.LaunchFailures)
+		}
 		// `capabilities` is no field of the claim record — it is what the claim's session last
 		// reported — so the claim built here carries none and the view's keys are the record's.
 		// `updateState` is no one field's either: it is a reading over several of the update
 		// columns (api.UpdateStateOf), so no entry of the table names it and it is named here.
-		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]))
+		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]), wire(t, watched))
 
 		want := wire(t, map[string]any{
 			"session":           current.Session,
-			"state":             string(current.State),
+			"state":             string(api.ClaimWordOf(current.State)),
+			"inTurn":            api.InTurn(current.State),
 			"locator":           current.Locator,
 			"servingGeneration": current.ServingGeneration,
 			"pluginContract":    current.PluginContract,

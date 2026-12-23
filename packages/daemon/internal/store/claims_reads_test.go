@@ -63,7 +63,8 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 		}
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == claimsWithoutDeduplicationVersion {
+		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion ||
+			migration.Version == claimsWithoutDeduplicationVersion || migration.Version >= claimsOverVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -84,10 +85,8 @@ func migrateClaimsAtHead(t *testing.T, st *Store) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version == claimsWithoutDeduplicationVersion {
-			if _, err := st.apply(context.Background(), migration); err != nil {
-				t.Fatalf("apply %s: %v", migration.Name, err)
-			}
+		if _, err := st.apply(context.Background(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
 	if err := st.BuildClaimIndexes(context.Background()); err != nil {
@@ -200,7 +199,6 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 }
 
 // Pages of shown claims preserve byte order and report whether more follow.
-// Every root in this fixture is open, so its retired claims are shown too.
 func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -362,71 +360,107 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	}
 }
 
-func TestLegacySandboxCensusIgnoresRetiredClaims(t *testing.T) {
+func TestLegacySandboxCensusIgnoresOverClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dsn := migratedStoreTemplate.Clone(t, "legion_store_retired_legacy")
-	seedDatabase(t, dsn, legacySeed)
-	st := meteredStore(t, dsn, pgplan.New(t, "claims"))
-	legacy, err := st.HasLegacySandboxClaims(ctx, "legion")
-	if err != nil || !legacy {
-		t.Fatalf("live legacy locator: found=%t err=%v, want true", legacy, err)
-	}
-	seedDatabase(t, dsn, `update claims set state = 'retired'
-		where token = 'legion-legion-legion-7-implementer'`)
-	legacy, err = st.HasLegacySandboxClaims(ctx, "legion")
-	if err != nil || legacy {
-		t.Fatalf("retired legacy locator: found=%t err=%v, want false", legacy, err)
+	for _, tc := range []struct {
+		status string
+		over   bool
+	}{{"done", true}, {"triage", true}, {"icebox", true}, {"backlog", false}} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+			dsn := migratedStoreTemplate.Clone(t, "legion_store_over_legacy_"+tc.status)
+			seedDatabase(t, dsn, legacySeed)
+			st := meteredStore(t, dsn, pgplan.New(t, "claims"))
+			legacy, err := st.HasLegacySandboxClaims(ctx, "legion")
+			if err != nil || !legacy {
+				t.Fatalf("live legacy locator: found=%t err=%v, want true", legacy, err)
+			}
+			seedDatabase(t, dsn, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+				values ('LEGION-7', 'LEGION-7', 'LEGION', 'issue 7', 'done', 1, '`+tc.status+`', 'r7', 1);
+				update claims set state = 'queued' where token = 'legion-legion-legion-7-implementer'`)
+			legacy, err = st.HasLegacySandboxClaims(ctx, "legion")
+			if err != nil || legacy == tc.over {
+				t.Fatalf("queued legacy locator of an issue in %s: found=%t err=%v, want %t", tc.status, legacy, err, !tc.over)
+			}
+		})
 	}
 }
 
-// retiredDisagreements is how many claims hold a retired that is not state = 'retired'.
-func retiredDisagreements(t *testing.T, st *Store) int {
+func overDisagreements(t *testing.T, st *Store) int {
 	t.Helper()
 	var wrong int
-	if err := st.pool.QueryRow(context.Background(), "select count(*) from claims where retired is distinct from (state = 'retired')").Scan(&wrong); err != nil {
+	if err := st.pool.QueryRow(context.Background(), `select count(*) from claims c where c.over is distinct from
+		(c.state = 'queued' and exists (select 1 from issues i where i.key = c.issue and i.status in ('done', 'triage', 'icebox')))`).Scan(&wrong); err != nil {
 		t.Fatal(err)
 	}
 	return wrong
 }
 
-// claims.retired is state = 'retired' on every row: after the migration's backfill of a populated
-// table, after a retirement and after a retry.
-func TestRetiredIsTheStateRetired(t *testing.T) {
+func TestOverIsAQueuedClaimOfAnIssueThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, st := beforeClaimsReadIndexes(t)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'issue ' || n, 'done', 1,
+			(array['done', 'in_progress', 'triage', 'backlog', 'icebox'])[n % 5 + 1], 'r' || n, 1 from generate_series(1, 100) as n`)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-			(array['idle', 'working', 'suspended', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
+			(array['idle', 'working', 'queued', 'failed', 'retired'])[(n / 5) % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
 	migrateClaimsAtHead(t, st)
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after the backfill %d claims hold a retired that is not their state's", wrong)
+	if wrong := overDisagreements(t, st); wrong != 0 {
+		t.Fatalf("after the backfill %d claims hold an over that is not their state's and issue's", wrong)
 	}
+	over := func(token claim.Token) bool {
+		t.Helper()
+		var o bool
+		if err := st.pool.QueryRow(ctx, "select over from claims where token = $1", string(token)).Scan(&o); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	live := func(token claim.Token) bool {
+		t.Helper()
+		claims, err := st.LiveClaims(ctx, "legion")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
+	}
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-500', 'LEGION-500', 'LEGION', 'a root', 'implementing', 1, 'in_progress', 'z', 1)`)
 	c := tmuxClaim("legion-legion-legion-500-implementer")
-	if err := st.PutClaim(ctx, c); err != nil {
+	c.Issue, c.Tree = "LEGION-500", "LEGION-500"
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.State = supervise.StateRetired
-	if err := st.PutClaim(ctx, c); err != nil {
+	execAll(t, st, `update issues set status = 'done', phase = 'done' where key = 'LEGION-500'`)
+	if over(c.Token) || !live(c.Token) {
+		t.Fatal("a running claim of a done issue is over, want it live until its session ends")
+	}
+	c.State, c.Locator = supervise.StateQueued, nil
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after a retirement %d claims hold a retired that is not their state's", wrong)
+	if !over(c.Token) || live(c.Token) {
+		t.Fatal("after the end of its session the claim of a done issue is live, want it over and out of the live read")
 	}
-	c.State = supervise.StateIdle
-	if err := st.PutClaim(ctx, c); err != nil {
+	execAll(t, st, `update issues set status = 'todo', phase = 'admitted', generation = 2 where key = 'LEGION-500'`)
+	if over(c.Token) || !live(c.Token) {
+		t.Fatal("after the re-admission of its issue the queued claim is over, want it live")
+	}
+	c.State, c.Generation = supervise.StateLaunching, 2
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	var retired bool
-	if err := st.pool.QueryRow(ctx, "select retired from claims where token = $1", string(c.Token)).Scan(&retired); err != nil || retired {
-		t.Fatalf("after a retry the claim's retired = %t (%v), want false", retired, err)
+	if over(c.Token) {
+		t.Fatal("after its next start the claim is over, want it live")
 	}
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after a retry %d claims hold a retired that is not their state's", wrong)
+	if wrong := overDisagreements(t, st); wrong != 0 {
+		t.Fatalf("at the end %d claims hold an over that is not their state's and issue's", wrong)
 	}
 }
 
@@ -539,9 +573,9 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 }
 
 // The reads of the project's live claims plan with storetext.LiveReadPageCost and keep it inside
-// the read (storetext.LiveRead): LiveClaims and IdlePods, each in a read-only transaction of its
-// own, send the setting before their read and leave the next transaction on their pool's one
-// connection at the random_page_cost that connection had before them; in a transaction that set a
+// the read (storetext.LiveRead): LiveClaims, in a read-only transaction of its own, sends the
+// setting before its read and leaves the next transaction on its pool's one connection at the
+// random_page_cost that connection had before it; in a transaction that set a
 // random_page_cost of its own, LiveClaimsTx and RecordClaimsTx each send the setting before their
 // read, answer their claims, and leave that transaction at its own value and in no savepoint: a row
 // it writes after the read takes the transaction's own id, as its row written before any read did,
@@ -558,7 +592,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	seedDatabase(t, dsn, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 	('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'ses-1', '', 'working', 0, 0, 0, 0),
-	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0);
+	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'queued', 0, 0, 0, 0);
 	insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('LEGION-1', 'LEGION-1', 'legion', 'root', 'implementing', 1, 'in_progress', '1', 0),
 	('LEGION-2', 'LEGION-1', 'legion', 'child', 'done', 1, 'done', '2', 0)`)
@@ -639,19 +673,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	planted = slices.Insert(planted, slices.Index(planted, "savepoint claims_live_read")+1, "set local enable_seqscan = off")
 	if onlyThePageCost(planted) == nil {
 		t.Error("LiveClaims' statements with set local enable_seqscan = off added inside its savepoint pass the check, so it cannot see a live read that sets another planner setting")
-	}
-
-	mark = len(sent.statements())
-	issues, err := st.IdlePods(ctx, "legion")
-	if err != nil {
-		t.Fatalf("IdlePods: %v", err)
-	}
-	if want := []string{"LEGION-1"}; !slices.Equal(issues, want) {
-		t.Errorf("IdlePods answered %v, want %v", issues, want)
-	}
-	setFirst("IdlePods", mark)
-	if after := nextTransaction(); after != connection {
-		t.Errorf("after IdlePods the next transaction on its connection plans with random_page_cost %s, want the %s it had before", after, connection)
 	}
 
 	const own = "7"

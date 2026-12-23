@@ -22,7 +22,7 @@ func TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsO
 	r.seedTold()
 	first := r.newsTask("outbox:7")
 	first.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, first); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, first); err != nil {
 		t.Fatalf("confirm the task with its first copy: %v", err)
 	}
 	r.wantTold("after the first confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
@@ -43,7 +43,7 @@ func TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsO
 	}
 	second := first
 	second.News, second.Carried, second.ConfirmedAt = encoded, encoded, r.at.Add(2*time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, second); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, second); err != nil {
 		t.Fatalf("confirm the task again with its second copy: %v", err)
 	}
 	r.wantTold("after a second confirmation over the first", toldChild, record.AudienceHolder,
@@ -51,7 +51,7 @@ func TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsO
 	r.wantTold("after a second confirmation over the first", toldRoot, record.AudienceArchitect,
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, second); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, second); err != nil {
 		t.Fatalf("write the second confirmation again: %v", err)
 	}
 	r.wantTold("after the second confirmation was written again", toldChild, record.AudienceHolder,

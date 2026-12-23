@@ -45,8 +45,8 @@ func (o StartObligation) Valid() bool {
 }
 
 // StartWork is the work a workflow start brings its claim back for: the phase, run and optional
-// task its outbox row was queued for (record.SuperviseRequest), which the spawn, the
-// rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
+// task its outbox row was queued for (record.SuperviseRequest), which the spawn and the retry it
+// asks for carry (RequestSpawn, RequestRetry).
 // The start's runner judges it on its own read of the record, which the workflow's move of the
 // issue does not wait on: a move that commits after that read and before the claim is brought back
 // would leave a process started for work the issue has left, which nothing then stops, since no
@@ -173,10 +173,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	c := m.stored()
 	c.Start = start.kept()
-	// The decision that brings the claim back clears the step-suspension mark: this start readies it
-	// for its step's own agent, which holds the session from here or begins a new one, so no start
-	// that names no agent is to leave it suspended for a step again (Claim.StepSuspended).
-	c.StepSuspended = false
+	c.ProjectReleaseStopped = false
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -207,16 +204,14 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return m.writeFailed("AdmitClaim", err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowState = bound.State
-	if len(m.owedStops()) == 0 {
-		m.settleOwedWrite(ctx, "AdmitClaim")
-	}
+	m.rowState, m.claim.Over = bound.State, bound.Over
+	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
 	if m.claim.Tree != bound.Tree {
 		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
 	}
 	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
-	m.claim.Start, m.claim.StepSuspended = start.kept(), false
+	m.claim.Start, m.claim.ProjectReleaseStopped = start.kept(), false
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
@@ -398,8 +393,8 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return err
 	}
 	if errors.Is(err, treelifecycle.ErrCleanupReserved) {
-		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; suspending the claim for the tree's close", "error", err)
-		return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
+		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close", "error", err)
+		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	if !wait.OnlyRoutine(err) {
 		m.launchCheckWaiting = false
@@ -580,17 +575,14 @@ func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil
-	if m.held != nil {
-		return m.suspendedFor(ctx, *m.held, true, stopOwed)
-	}
 	return relaunch.retry(ctx)
 }
 
 // RunsNothing is whether the claim is in a state with no process of its own (RunsNothingStates):
 // only such a claim may move to another tree.
-func (c Claim) RunsNothing() bool { return slices.Contains(runsNothing, c.State) }
+func (c Claim) RunsNothing() bool { return RunsNothingState(c.State) }
 
-// Gone is whether the claim is suspended, failed or retired (GoneStates): its process has been
+// Gone is whether the claim is failed (GoneStates): its process has been
 // let go, so a project's pause has nothing of it to stop.
 func (c Claim) Gone() bool { return IsGone(c.State) }
 
@@ -601,9 +593,7 @@ func (c Claim) Gone() bool { return IsGone(c.State) }
 // tmux, and under a sandbox in the runtime's session database (runtime.kubernetes.session_store
 // postgres), which every tree's pods read, so it resumes in the new tree while the old tree
 // lingers, whatever the old tree's cleanup takes. Only a claim that runs nothing is re-pointed; one
-// whose process still runs in the old tree is a wait (wait.ErrWaiting): the new tree's start
-// suspends it first, keeping its session, and waits for that suspension to land (the daemon's
-// outbox, stopElsewhere).
+// whose process still runs in the old tree is a wait (wait.ErrWaiting).
 func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -642,9 +632,7 @@ type standing struct {
 // before acting and returns ErrStepLeft if it no longer holds. It normally checks under its lock.
 //
 // The first act that passes commits the request. Later acts of that request do not check again,
-// so a move after that act cannot leave the request half done. For a suspension that cancels a
-// start in flight, the check at the cancel commits the request before it takes the lock (Handle,
-// startCancelled). If the suspension cancels no start, it checks again under the lock.
+// so a move after that act cannot leave the request half done.
 func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
 	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
 }

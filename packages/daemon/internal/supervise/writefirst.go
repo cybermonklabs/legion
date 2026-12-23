@@ -215,7 +215,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if s.release {
 		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
 	} else {
-		err = m.deps.Runtime.Suspend(ctx, *s.loc)
+		err = m.deps.Runtime.Stop(ctx, *s.loc)
 	}
 	if err != nil {
 		return err

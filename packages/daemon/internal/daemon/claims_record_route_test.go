@@ -100,8 +100,8 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 
 // The record route's production reader (source.Record) builds each issue's entry from the live
 // claims, its issue's claims and its live tree's members' claims, and no read of every claim of
-// the project: over the observed rig's issues in every phase, done children with retired claims
-// and a role with two claims among them, beside the fixture's history of 10,000 retired claims of
+// the project: over the observed rig's issues in every phase, done children with claims
+// and a role with two claims among them, beside the fixture's history of 10,000 claims of
 // other issues and trees, each issue's record equals its entry in the whole state the same source
 // answers (source.State), its slot state and stall arms included; every claims read the trace sees
 // is of a kind in recordRouteKinds, and no claims statement names an issue of the history.
@@ -321,10 +321,14 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values
-		('carried-retired','legion','LEGION-99012','LEGION-99011','tester',1,'','','retired','carried failure','died',0,0,0,0),
-		('ended-retired','legion','LEGION-99013','LEGION-99013','tester',1,'','','retired','ended failure','died',0,0,0,0),
-		('operator-retired','legion','LEGION-99015','LEGION-99014','tester',1,'','','retired','operator failure','died',0,0,0,0)`); err != nil {
+		('carried-over','legion','LEGION-99012','LEGION-99011','tester',1,'','','queued','carried failure','died',0,0,0,0),
+		('ended-over','legion','LEGION-99013','LEGION-99013','tester',1,'','','queued','ended failure','died',0,0,0,0),
+		('operator-over','legion','LEGION-99015','LEGION-99014','tester',1,'','','queued','operator failure','died',0,0,0,0)`); err != nil {
 		t.Fatal(err)
+	}
+	var over int
+	if err := r.pool.QueryRow(ctx, `select count(*) from claims where token like '%-over' and over`).Scan(&over); err != nil || over != 3 {
+		t.Fatalf("%d of the three claims are over (%v), want each: the fixture stands for over claims", over, err)
 	}
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		whole, _, err := r.src.State(ctx, tx)
@@ -355,7 +359,7 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 			t.Errorf("open operator tree's failure = %+v", operator)
 		}
 		if _, ok := whole.Issues["LEGION-99013"].Workers["tester"]; ok {
-			t.Error("ended tree still shows its retired tester")
+			t.Error("ended tree still shows its over tester")
 		}
 		return nil
 	})

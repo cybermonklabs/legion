@@ -43,7 +43,7 @@ import (
 // A production check after one merge: under `production_check: tester`, an issue whose plan is
 // `implementer tester` waits in verifying at its merge, and the check of its merge gives its first
 // look to the tester's own session, the one that tested the task: the claim takes it where its pane
-// still runs, and a resume of that session where an idle release has stopped it. An issue whose
+// still runs. An issue whose
 // plan is `implementer reviewer` runs no tester, and the check's first look opens on a fresh tester
 // session, a spawn that resumes none. Each issue waits in verifying while its check is open, and
 // each check ends with the tester's report. The control is `production_check: off`, under which the
@@ -463,7 +463,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 			tester.closeConn()
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the checking claim to fail", func() bool {
-				return r.d.claim(tester.token).State == string(supervise.StateFailed)
+				return claimHeldIn(r.d.claim(tester.token), supervise.StateFailed, nil)
 			})
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "claim-failure look attribution", func() bool {
 				check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
@@ -748,7 +748,7 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 		}
 		return attempted || len(r.launchesOfRole(claim.RoleTester)) > launches
 	})
-	if c := r.d.claim(tester.token); c.State != string(supervise.StateFailed) || c.Pending == nil ||
+	if c := r.d.claim(tester.token); !claimHeldIn(c, supervise.StateFailed, nil) || c.Pending == nil ||
 		c.Pending.Phase != phase.Testing || c.Pending.ID != phaseWork.ID || !reflect.DeepEqual(c.Pending, phaseWork) {
 		t.Fatalf("an assessment wake retried the failed phase worker: claim %+v, pending %+v, want %+v", c, c.Pending, phaseWork)
 	}

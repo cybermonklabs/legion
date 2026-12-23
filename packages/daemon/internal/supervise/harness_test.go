@@ -276,6 +276,7 @@ type memStore struct {
 	// holds is the claim each name of a session is held for, as the store's claim_sessions table
 	// keeps it (HoldSessions); every claim of a harness is of one project.
 	holds map[Hold]claim.Token
+	left  map[string]bool
 	// stopIn names one store call the daemon's own stop cuts short (harness.stopIn): the first
 	// such call runs stop, the harness's shutdown, as it begins, and answers its context's error,
 	// as a query of Postgres does whose context the stop cancelled while it ran. Empty cuts none.
@@ -309,6 +310,7 @@ func newMemStore() *memStore {
 		confirmed:  map[claim.Token]Delivery{},
 		failures:   map[string]error{},
 		holds:      map[Hold]claim.Token{},
+		left:       map[string]bool{},
 	}
 }
 
@@ -379,9 +381,10 @@ func (s *memStore) ClaimHolds(_ context.Context, _ string, token claim.Token) ([
 // ReleaseHolds is the store's one transaction: it writes c and deletes every one of holds held
 // for c's claim, and answers the names it deleted, in kind and then name order. A claim write the
 // store refuses (fail("PutClaim")) frees nothing, as the store's rollback does.
-func (s *memStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
-	if err := s.PutClaim(ctx, c); err != nil {
-		return nil, err
+func (s *memStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
+		return nil, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -393,7 +396,7 @@ func (s *memStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]H
 		}
 	}
 	slices.SortFunc(freed, CompareHolds)
-	return freed, nil
+	return freed, over, nil
 }
 
 // fillHolds holds n session ids of earlier sessions for token, to bring it toward the cap.
@@ -435,14 +438,14 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 // sessionID is the hold of a session id.
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 
-func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
+func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
-		return err
+		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["PutClaim"]; err != nil {
-		return err
+		return false, err
 	}
 	if s.onPut != nil {
 		s.onPut(c)
@@ -470,7 +473,7 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
 			if err == ErrWorkAdvanceTooLarge {
 				rule = RuleBigintFit
 			}
-			return &RowRefusedError{Rule: rule, Err: err}
+			return false, &RowRefusedError{Rule: rule, Err: err}
 		}
 		if changed {
 			c.WorkRevision, c.WorkRevisionOp = next, operation
@@ -493,12 +496,15 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
 	// So is the message mark the store's own (markMessage), which a write never sets and a move
 	// into retired clears, as the store's putClaim keeps it.
 	c.MessageMarkAt = time.Time{}
-	if stored && c.State != StateRetired {
+	if stored && (c.State != StateQueued || held.State == StateQueued) {
 		c.MessageMarkAt = held.MessageMarkAt
+	}
+	if left, moved := s.left[c.Issue]; moved {
+		c.Over = c.State == StateQueued && left
 	}
 	s.claims[c.Token] = c
 	s.puts = append(s.puts, c)
-	return nil
+	return c.Over, nil
 }
 
 // markMessage is the store's mark of token's claim for a message that has waited since at, by the
@@ -509,7 +515,7 @@ func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.claims[token]
-	if !ok || c.State == StateRetired {
+	if !ok {
 		return time.Time{}
 	}
 	if c.MessageMarked() && !(at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart)) {
@@ -532,7 +538,28 @@ func (h *harness) markMessage(m *Machine, at time.Time) {
 }
 
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
+		return c, err
+	}
+	c.Over = over
+	return c, nil
+}
+
+func (s *memStore) leaveWorkflow(issue string) { s.moveIssue(issue, true) }
+
+func (s *memStore) returnToWorkflow(issue string) { s.moveIssue(issue, false) }
+
+func (s *memStore) moveIssue(issue string, left bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.left[issue] = left
+	for token, c := range s.claims {
+		if c.Issue == issue {
+			c.Over = c.State == StateQueued && left
+			s.claims[token] = c
+		}
+	}
 }
 
 func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
@@ -587,29 +614,33 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 
 // PutClaimAndDelivery is the store's one transaction: a failure injected on either write leaves
 // both unwritten, which is what the machine relies on.
-func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
 	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
-		return err
+		return false, err
 	}
 	s.mu.Lock()
 	for _, method := range []string{"PutClaim", "PutDelivery"} {
 		if err := s.failures[method]; err != nil {
 			s.mu.Unlock()
-			return err
+			return false, err
 		}
 	}
 	s.mu.Unlock()
-	if err := s.PutClaim(ctx, c); err != nil {
-		return err
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
-	return s.PutDelivery(ctx, c.Token, d)
+	if err := s.PutDelivery(ctx, c.Token, d); err != nil {
+		return false, err
+	}
+	return over, nil
 }
 
-func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) error {
+func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error) {
 	s.mu.Lock()
 	if err := s.failures["RetireDelivery"]; err != nil {
 		s.mu.Unlock()
-		return err
+		return false, err
 	}
 	held, ok := s.deliveries[c.Token]
 	switch {
@@ -619,10 +650,10 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	// committed after its answer was lost.
 	case !ok:
 		s.mu.Unlock()
-		return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, ErrNoSuchDelivery)
+		return false, fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, ErrNoSuchDelivery)
 	case held.ID != deliveryID:
 		s.mu.Unlock()
-		return fmt.Errorf("retire delivery %s on %s: the row holds delivery %s: %w",
+		return false, fmt.Errorf("retire delivery %s on %s: the row holds delivery %s: %w",
 			deliveryID, c.Token, held.ID, ErrOtherDelivery)
 	}
 	storedClaim := s.claims[c.Token]
@@ -642,8 +673,9 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	s.mu.Unlock()
 	// The store writes the claim and the delete together; a failure injected on either leaves
 	// both unwritten, as one transaction does.
-	if err := s.PutClaim(ctx, c); err != nil {
-		return err
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -654,7 +686,7 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	}
 	delete(s.deliveries, c.Token)
 	s.writes = append(s.writes, "retire "+deliveryID)
-	return nil
+	return over, nil
 }
 
 // MarkDeliveryRan is the store's fenced mark of a prompt's clean result (Store.MarkDeliveryRan):
@@ -1150,7 +1182,7 @@ func newHarnessOf(t *testing.T, c Claim) *harness {
 	t.Helper()
 	h := newBareHarness(t)
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -1551,12 +1583,6 @@ func (h *harness) relaunched() {
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
-	if state == StateSuspended {
-		h.reach(StateIdle)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
-		return
-	}
 	from, target := slices.Index(steps, h.state()), slices.Index(steps, state)
 	if from < 0 || target < from {
 		h.t.Fatalf("reach: no walk from %s to %s", h.state(), state)
@@ -1579,6 +1605,13 @@ func (h *harness) reach(state ClaimState) {
 		}
 		h.wantState(step)
 	}
+}
+
+func (h *harness) ended() {
+	h.t.Helper()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
 }
 
 // gatedConn holds every prompt at the door until the test lets it through, so a test can land a
@@ -1622,10 +1655,10 @@ type gatedRuntime struct {
 	release chan struct{}
 }
 
-func (g *gatedRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (g *gatedRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	g.entered <- struct{}{}
 	<-g.release
-	return g.Runtime.Suspend(ctx, loc)
+	return g.Runtime.Stop(ctx, loc)
 }
 
 // gatedResume holds Resume until the test lets it through, as a Sandbox relaunch waits on the
@@ -1681,6 +1714,16 @@ var errBoom = errors.New("boom")
 // connection really returns.
 func promptRefusal(reason string) error {
 	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
+}
+
+const providerRefusal = "the model provider refused the request: the organization's rate limit was " +
+	"exceeded after 31m of retries"
+
+func readyPhaseHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.reach(StateReady)
+	return h
 }
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,

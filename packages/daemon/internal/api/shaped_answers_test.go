@@ -262,39 +262,6 @@ func valueStripCases() map[string]valueStripCase {
 	waitingOnIssue := strconv.Quote(waitingOnIssueKind)
 	answeredAt := time.Date(2026, 9, 22, 8, 45, 0, 0, time.UTC)
 	return map[string]valueStripCase{
-		droppedStrandedState: {
-			state: populatedState, low: treeContract, high: fixAttemptsContract,
-			carries: func(t *testing.T, body []byte) bool {
-				stranded, _ := strandedServed(t, body)
-				return slices.ContainsFunc(stranded, func(entry map[string]string) bool {
-					return entry["state"] == string(supervise.StateRetired)
-				})
-			},
-			stays: func(t *testing.T, whole, mixed []byte) {
-				every, _ := strandedServed(t, whole)
-				var kept []map[string]string
-				for _, entry := range every {
-					if entry["state"] != string(supervise.StateRetired) && claim.IsBuiltin(claim.Role(entry["role"])) {
-						kept = append(kept, entry)
-					}
-				}
-				if len(kept) == 0 {
-					t.Fatalf("the fixture's state names %v, want a retired claim nothing will wake beside claims in other states; this proves nothing", every)
-				}
-				stranded, carried := strandedServed(t, mixed)
-				if !carried {
-					t.Fatalf("the {%d, %d} pod is served no strandedClaims: the key is never absent and never null; %s",
-						treeContract, fixAttemptsContract, mixed)
-				}
-				if !reflect.DeepEqual(stranded, kept) {
-					t.Errorf("the {%d, %d} pod is served the claims nothing will wake %v, want %v: the pod's %d process refuses the whole body for a retired entry",
-						treeContract, fixAttemptsContract, stranded, kept, treeContract)
-				}
-			},
-			undeclaredState: State{StrandedClaims: []StrandedClaim{
-				{Issue: "LEGION-212", Role: claim.RoleTester, State: undeclaredValue},
-			}},
-		},
 		droppedWaitAnswer: {
 			state: stateCarryingTheRestOfTheShape, low: 64, high: whyAndLineFieldsContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -568,6 +535,31 @@ func valueStripCases() map[string]valueStripCase {
 				{ID: 7, Consumer: "legion-go-SHAPES-github", Reason: record.IntakeGiveUpReason(undeclaredValue)},
 			}}},
 		},
+		droppedClaimWord: {
+			state: func(*testing.T) State { return claimWordsEveryState() }, low: shapedAnswersContract - 1, high: entryNumber(claimWordsContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.ContainsFunc(slices.Collect(maps.Values(claimStatesServed(t, body))), func(state string) bool {
+					return state == string(ClaimStarting) || state == string(ClaimRunning) || state == string(ClaimFailedToStart)
+				})
+			},
+			stays: func(t *testing.T, whole, mixed []byte) {
+				stored := map[string]string{}
+				for key, issue := range claimWordsEveryState().Issues {
+					stored[key+" architect"] = string(issue.Architect.stored)
+					for role, worker := range issue.Workers {
+						stored[key+" "+string(role)] = string(worker.Claim.stored)
+					}
+				}
+				served := claimStatesServed(t, mixed)
+				for at := range claimStatesServed(t, whole) {
+					if served[at] != stored[at] {
+						t.Errorf("the {%d, %d} pod is served %s as %q, want %q, the state it is stored in: the pod's %d process refuses the whole body for a claim word",
+							shapedAnswersContract-1, entryNumber(claimWordsContract), at, served[at], stored[at], shapedAnswersContract-1)
+					}
+				}
+			},
+			undeclaredIssue: Issue{Key: "SHAPES-6", Architect: &ClaimView{Session: "ses_architect_shapes_6", State: undeclaredValue}},
+		},
 	}
 }
 
@@ -608,6 +600,34 @@ func failureCausesServed(t *testing.T, body []byte) map[string]string {
 		}
 	}
 	return causes
+}
+
+func claimStatesServed(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	type view struct {
+		State string `json:"state"`
+	}
+	var state struct {
+		Issues map[string]struct {
+			Architect *view `json:"architect"`
+			Workers   map[string]struct {
+				Claim view `json:"claim"`
+			} `json:"workers"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	served := map[string]string{}
+	for key, issue := range state.Issues {
+		if issue.Architect != nil {
+			served[key+" architect"] = issue.Architect.State
+		}
+		for role, worker := range issue.Workers {
+			served[key+" "+role] = worker.Claim.State
+		}
+	}
+	return served
 }
 
 func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
@@ -897,10 +917,9 @@ var keysAddedAfterTheFloor = []string{
 
 var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"wake"`}
 
-// A claim that holds no process is in no pod's reckoning: suspending, failing or retiring a claim
+// A claim that holds no process is in no pod's reckoning: failing a claim
 // ends what the machine had with its process, and the claim gives up its locator with it
-// (supervise's letGo), so no such claim records a pod. That is why no fixture here holds a
-// retired claim of a pod: there is no such claim to hold.
+// (supervise's letGo), so no such claim records a pod.
 //
 // The pod's live claims record claimsToRefreshContract rather than this daemon's own, because a
 // claim at shapedAnswersContract or above is in no pod's reckoning either: it states its own
@@ -908,9 +927,9 @@ var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"w
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 	t.Parallel()
 	stopped := []supervise.Claim{
-		{Token: "legion-legion-legion-207-tester", State: supervise.StateRetired, PluginContract: 30},
+		{Token: "legion-legion-legion-207-tester", State: supervise.StateQueued, PluginContract: 30},
 		{Token: "legion-legion-legion-207-reviewer", State: supervise.StateFailed, PluginContract: 31},
-		{Token: "legion-legion-legion-207-merger", State: supervise.StateSuspended, PluginContract: 32},
+		{Token: "legion-legion-legion-207-merger", State: supervise.StateQueued, PluginContract: 32},
 	}
 	for _, c := range stopped {
 		if c.Locator != nil {
@@ -971,14 +990,8 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 				t.Errorf("a pod at %d was served %s, which carries %s: it loses no key it loses today", recorded, body, key)
 			}
 		}
-		stranded, carried := strandedServed(t, body)
-		if !carried {
-			t.Fatalf("the state %s carries no `strandedClaims`, which is never absent", body)
-		}
-		for _, entry := range stranded {
-			if entry["state"] == string(supervise.StateRetired) {
-				t.Errorf("a pod at %d was served the retired stranded entry %v", recorded, entry)
-			}
+		if stranded, carried := strandedServed(t, body); !carried || len(stranded) != 0 {
+			t.Errorf("a pod at %d was served strandedClaims %v (carried %t), want the stand-in `[]` its reader requires", recorded, stranded, carried)
 		}
 		logged := logs.String()
 		if !strings.Contains(logged, `"pluginContract":42`) || !strings.Contains(logged, `"claim":"legion-legion-legion-208-planner"`) {
@@ -1100,10 +1113,26 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	})
 }
 
+func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, carried bool) {
+	t.Helper()
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	raw, carried := state["strandedClaims"]
+	if !carried {
+		return nil, false
+	}
+	if err := json.Unmarshal(raw, &stranded); err != nil {
+		t.Fatalf("decode strandedClaims %s: %v", raw, err)
+	}
+	return stranded, stranded != nil
+}
+
 func processlessClaims(contract int) []supervise.Claim {
 	return []supervise.Claim{
-		{Token: "legion-legion-legion-208-planner", State: supervise.StateSuspended, PluginContract: contract},
-		{Token: "legion-legion-legion-208-implementer", State: supervise.StateRetired, PluginContract: contract},
+		{Token: "legion-legion-legion-208-planner", State: supervise.StateQueued, PluginContract: contract},
+		{Token: "legion-legion-legion-208-implementer", State: supervise.StateQueued, PluginContract: contract},
 	}
 }
 
@@ -1111,14 +1140,17 @@ func processlessClaims(contract int) []supervise.Claim {
 // its own is an answer this names and that does not, which is a programming error rather than a
 // body served unshaped.
 //
-// Each row is handed a body its own route could write, because the eight rows that shape a body
-// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
+// Each row is handed a body its own route could write, because the seven rows that shape a body
+// of their own shape a State, an Issue, a refusal, the two registrations,
 // the agent actions' answer and the owed answer, and panic on anything else: a row handed the
 // wrong type would fail here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)
 	for _, answer := range Answers() {
+		if answerRetired(answer) {
+			continue
+		}
 		t.Run(string(answer.ID), func(t *testing.T) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
@@ -1147,26 +1179,12 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped.MemoryGroup != "" {
 					t.Error("the record served at the floor carries its tree's memory group, which the reader before memoryContract refuses")
 				}
-			case AnswerReleaseRecords:
-				records := ReleaseRecordsResponse{Releases: []ReleaseRecord{}, Holds: []HoldRecord{},
-					Resumes: []ResumeRecord{{ID: 203, Issue: "LEGION-210", Kind: "pause", Pause: 7}}}
-				body, _ := shapeAnswer(AnswerReleaseRecords, records, ServingFloor, ServingFloor)
-				shaped, isRecords := body.(ReleaseRecordsResponse)
-				if !isRecords {
-					t.Fatalf("the release records were shaped to %T, want a ReleaseRecordsResponse", body)
-				}
-				if len(shaped.Resumes) != 1 || shaped.Resumes[0].Pause != 0 {
-					t.Errorf("the release records served at the floor carry a resume's `pause`, which pauseContract added: %+v", shaped.Resumes)
-				}
-				if records.Resumes[0].Pause != 7 {
-					t.Error("the shaping wrote the resume of the body the route built: the resumes are copied before one is written")
-				}
 			case AnswerRefusal:
 				failure := Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"}
 				if shaped, _ := shapeAnswer(AnswerRefusal, failure, ServingFloor, ServingFloor); shaped != any(failure) {
 					t.Errorf("a plain refusal was shaped to %v, want the body it was given", shaped)
 				}
-				refused := PauseFailure{Failure: Failure{Code: projectPaused, Error: "the project is paused"}, Setting: "runtime: tmux"}
+				refused := PauseFailure{Failure: Failure{Code: projectPaused, Error: "the project is paused"}, Pause: &PauseView{ID: 7}}
 				if shaped, _ := shapeAnswer(AnswerRefusal, refused, ServingFloor, ServingFloor); shaped != any(refused.Failure) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
@@ -1342,7 +1360,7 @@ func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise
 	t.Helper()
 	c := h.stored(token)
 	with(&c)
-	if err := h.store.PutClaim(t.Context(), c); err != nil {
+	if _, err := h.store.PutClaim(t.Context(), c); err != nil {
 		t.Fatalf("seed the stale window of %s: %v", token, err)
 	}
 	h.supervisor.restart(t, token)

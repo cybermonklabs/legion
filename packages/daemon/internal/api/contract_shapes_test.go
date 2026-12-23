@@ -260,7 +260,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
-	whyWords := []WhyState{WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted}
+	whyWords := []WhyState{"claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted}
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
@@ -364,7 +364,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		held = append(held, HeldIssue{Issue: keys[i%len(keys)], Reason: reason})
 	}
 	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
-	settings.DispatchTokenBroker = true
+	settings.DispatchTokenBroker, settings.StartPaused = true, true
 	settings.BlockerMergeEndsWait = true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
@@ -445,7 +445,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	}
 	older, _ := withoutRepositoriesLive(states[0])
 	bodies = append(bodies, older)
-	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	standing, ended := pauseViewOf(controllerPause(false)), pauseViewOf(controllerPause(true))
 	fixtures := map[AnswerID]answerFixture{
 		AnswerState:       {roots: typesOf(State{}), bodies: bodies},
@@ -471,29 +470,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			RepositorySkills: goldenRepositorySkills,
 		}}},
 		AnswerNoContent: {},
-		AnswerReleaseRecords: {roots: typesOf(ReleaseRecordsResponse{}), bodies: []any{releaseRecordsBody(store.PodReleaseRecords{
-			Releases: []store.PodRelease{
-				{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-					At: released, BundleBytes: 4096},
-				{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
-			},
-			Resumes: []store.PodResume{
-				{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
-					At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
-					FirstTurnAt: released.Add(32 * time.Minute)},
-				{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",
-					At: released.Add(45 * time.Minute), PodReadyAt: released.Add(46 * time.Minute), Stuck: true},
-				{ID: 203, Issue: "LEGION-210", Role: "implementer", Kind: "pause",
-					At: released.Add(50 * time.Minute), PodReadyAt: released.Add(80 * time.Minute),
-					FirstTurnAt: released.Add(81 * time.Minute), Pause: 7},
-			},
-			Holds: []store.PodHold{
-				{ID: 301, Issue: "LEGION-210", Reason: "background_work", Detail: "subagent,async-job",
-					FirstAt: released.Add(time.Hour), At: released.Add(70 * time.Minute), Passes: 11},
-				{ID: 302, Issue: "LEGION-211", Reason: "overtaken",
-					FirstAt: released.Add(65 * time.Minute), At: released.Add(65 * time.Minute), Passes: 1},
-			},
-		})}},
 		AnswerGrant: {roots: typesOf(GrantResponse{}), bodies: []any{GrantResponse{
 			GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 		}}},
@@ -522,11 +498,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			bodies: []any{
 				claim.SameAgentRefusal,
 				Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"},
-				PauseFailure{
-					Failure: Failure{Code: pause.CodeUnavailable,
-						Error: "this daemon cannot pause its project under runtime: tmux: a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes; nothing was paused"},
-					Setting: string(pause.SettingTmux),
-				},
 				PauseFailure{
 					Failure: Failure{Code: pause.CodeAlreadyPaused,
 						Error: "the project is already paused (" + describePause(controllerPause(false)) + "); this pause changed nothing"},
@@ -569,6 +540,36 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}
 	}
 	return fixtures
+}
+
+func answerRetired(answer Answer) bool {
+	removed := RemovedRoutes()
+	return len(answer.Routes) > 0 && !slices.ContainsFunc(answer.Routes, func(route string) bool {
+		_, gone := removed[route]
+		return !gone
+	})
+}
+
+func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
+	const removed, live = "POST /legion/v1/claims/release-records", "POST /legion/v1/grants"
+	for _, tc := range []struct {
+		name    string
+		answer  Answer
+		retired bool
+	}{
+		{"every route removed", Answer{ID: "every-route-removed", Routes: []string{removed, "POST /legion/v1/children/park"}}, true},
+		{"a route left", Answer{ID: "a-route-left", Routes: []string{removed, live}}, false},
+		{"no route of its own", Answer{ID: AnswerRefusal, Routes: []string{}}, false},
+	} {
+		if got := answerRetired(tc.answer); got != tc.retired {
+			t.Errorf("%s: answerRetired = %t, want %t", tc.name, got, tc.retired)
+		}
+	}
+	for _, answer := range Answers() {
+		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords; got != want {
+			t.Errorf("the %s answer (routes %v) is retired: %t, want %t", answer.ID, answer.Routes, got, want)
+		}
+	}
 }
 
 func controllerPause(ended bool) store.Pause {
@@ -875,7 +876,7 @@ func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 			return restore, strip
 		}
 		for _, answer := range Answers() {
-			if answer.Since > contract {
+			if answer.Since > contract || answerRetired(answer) {
 				continue
 			}
 			fixture, held := fixtures[answer.ID]
@@ -1060,7 +1061,7 @@ func shapeGate(t *testing.T) {
 					continue
 				}
 				for _, answer := range Answers() {
-					if answer.Since > contract {
+					if answer.Since > contract || answerRetired(answer) {
 						continue
 					}
 					key := shapeKey{contract: contract, answer: answer.ID}
@@ -1102,7 +1103,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		carried[path] = true
 	}
 	shaped := key.answer == AnswerState || key.answer == AnswerIssueRecord
-	ownRow := key.answer == AnswerReleaseRecords || key.answer == AnswerRefusal
+	ownRow := key.answer == AnswerRefusal
 	for _, path := range served.paths {
 		if !described[path] {
 			advice := "Write a band that leaves the key out below the contract that adds it (shaping.go's stateNarrowings)."
@@ -1118,7 +1119,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if !carried[path] {
+		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional && !underEmptyArrayStandIn(path, carried) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1141,6 +1142,68 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	return problems
+}
+
+var emptyArrayStandIns = []string{"strandedClaims"}
+
+func underEmptyArrayStandIn(path string, carried map[string]bool) bool {
+	for _, key := range emptyArrayStandIns {
+		if carried[key] && strings.HasPrefix(path, key+".*") {
+			return true
+		}
+	}
+	return false
+}
+
+type answerKeyPath struct {
+	answer AnswerID
+	path   string
+}
+
+var optionalKeysNoLongerWritten = map[answerKeyPath]string{
+	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261222232932): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
+		"a setting, every other refusal of every contract since pauseContract left the key out, and no daemon refuses a pause for a configuration now",
+	{answer: AnswerAgentAction, path: "suspendedBy"}: "claim-suspension-removed (20261222232935): no claim is suspended; every reader since " +
+		"agentActionsContract takes the key as optional (legionSuspendedBy.optional() in pi-legion v25.5.0's contracts)",
+	{answer: AnswerAgentAction, path: "suspensionHeld"}: "claim-suspension-removed (20261222232935): no suspension is held; every reader since " +
+		"agentActionsContract takes the key as optional (z.literal(true).optional())",
+	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261222232935): no suspension is held; every reader since " +
+		"agentActionsContract takes the key as optional",
+	{answer: AnswerRefusal, path: "heldPods"}:            heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*"}:          heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.issue"}:    heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.pause"}:    heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
+}
+
+const heldPodsNoLongerWritten = "idle-release-removed (20261222232932): no pause holds a pod after the project's resume, so no " +
+	"refusal names a held pod; only a project release's PROJECT_PAUSED refusal while a pod was held ever carried the key " +
+	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
+	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
+	"reads a refusal's code and sentence alone)"
+
+func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
+	records := shapeRecordsOfBuild(t)
+	served := servedShapes(t, callerKinds[0])
+	for exempt := range optionalKeysNoLongerWritten {
+		described := false
+		for _, record := range records {
+			if record.Answer == exempt.answer && slices.Contains(record.KeyPaths, exempt.path) {
+				described = true
+				break
+			}
+		}
+		if !described {
+			t.Errorf("optionalKeysNoLongerWritten names `%s` of the %s answer, which no record describes", exempt.path, exempt.answer)
+		}
+		for key, shape := range served {
+			if key.answer == exempt.answer && slices.Contains(shape.paths, exempt.path) {
+				t.Errorf("optionalKeysNoLongerWritten names `%s` of the %s answer, which a body served at contract %d carries", exempt.path, exempt.answer, key.contract)
+			}
+		}
+	}
 }
 
 func unshapedServingDown(kind string, id AnswerID) string {
@@ -1272,6 +1335,12 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 
 	asked := 0
 	for _, field := range EnumeratedFields() {
+		if _, gone := keyPathsNoLongerWritten[field.KeyPath]; gone {
+			if carriedPaths[field.Answer][field.KeyPath] {
+				t.Errorf("the %s answer: a fixture body carries `%s`, which keyPathsNoLongerWritten says no body carries: the exemption is dead", field.Answer, field.KeyPath)
+			}
+			continue
+		}
 		if !carriedPaths[field.Answer][field.KeyPath] {
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)
@@ -1291,6 +1360,22 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	if asked == 0 {
 		t.Fatal("answers.go's EnumeratedFields declares no value above the floor; this proves nothing")
 	}
+	declared := map[string]bool{}
+	for _, field := range EnumeratedFields() {
+		declared[field.KeyPath] = true
+	}
+	for path := range keyPathsNoLongerWritten {
+		if !declared[path] {
+			t.Errorf("keyPathsNoLongerWritten names `%s`, which answers.go's EnumeratedFields does not declare: the exemption goes with the row", path)
+		}
+	}
+}
+
+var keyPathsNoLongerWritten = map[string]string{
+	"strandedClaims.*.role":  "claim-suspension-removed (20261222232935)",
+	"strandedClaims.*.state": "claim-suspension-removed (20261222232935)",
+	"suspendedBy":            "claim-suspension-removed (20261222232935)",
+	"suspensionHeldBy":       "claim-suspension-removed (20261222232935)",
 }
 
 func sortedAnswerFields[V any](fields map[answerField]V) []answerField {

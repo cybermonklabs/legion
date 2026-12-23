@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -94,9 +93,7 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	st := testpg.CloneStore(t, "legion_cmd_pause")
 	clock := &pauseCommandClock{at: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
-	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quiet, Now: clock.now})
+	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Log: quiet, Now: clock.now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
 	}
@@ -153,7 +150,7 @@ func stateLines(out, prefix string) []string {
 func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
-		if err := d.store.PutClaim(context.Background(), supervise.Claim{Token: "legion-legion-legion-208-implementer",
+		if _, err := d.store.PutClaim(context.Background(), supervise.Claim{Token: "legion-legion-legion-208-implementer",
 			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleImplementer, Generation: 1,
 			State: supervise.StateIdle}); err != nil {
 			t.Fatalf("seed the implementer's claim: %v", err)
@@ -264,17 +261,15 @@ func TestPauseCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("config check names the setting that turns the pause off", func(t *testing.T) {
+	t.Run("config check names no pause gap", func(t *testing.T) {
 		legionState(t)
 		tmux, _ := workflowConfig(t, 13370, "")
 		for _, tc := range []struct {
-			name, config, want string
+			name, config string
 		}{
-			{"runtime: tmux", tmux, tmuxPauseUnavailable},
-			{"idle_minutes: 0", kubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
-				"pause unavailable: runtime.kubernetes.idle_release.idle_minutes: 0\n"},
-			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), "pause unavailable: worker_wakes_per_minute: 0\n"},
-			{"a file that can hold a pause", kubernetesCheckConfig(t, ""), ""},
+			{"runtime: tmux", tmux},
+			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n")},
+			{"a kubernetes file", kubernetesCheckConfig(t, "")},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var out, errb bytes.Buffer
@@ -282,10 +277,8 @@ func TestPauseCommands(t *testing.T) {
 				if code != 0 || errb.Len() != 0 {
 					t.Fatalf("legion config check = %d, stderr %q; want 0", code, errb.String())
 				}
-				if named := strings.Count(out.String(), "pause unavailable: "); tc.want == "" && named != 0 {
-					t.Fatalf("stdout %q names a pause gap for a file that can hold a pause", out.String())
-				} else if tc.want != "" && (named != 1 || !strings.Contains(out.String(), tc.want)) {
-					t.Fatalf("stdout %q names the pause gap %d times, want the one line %q", out.String(), named, tc.want)
+				if strings.Contains(out.String(), "pause unavailable") {
+					t.Fatalf("stdout %q names a pause gap, want none", out.String())
 				}
 			})
 		}
@@ -496,16 +489,16 @@ func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
 func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
 	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
-		Reason: "an operator suspended its implementer"}
+		Reason: "the ask to its running roles could not be written"}
 	held := api.ReleasedClaim{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: legionclaim.RoleImplementer,
-		Session: "ses_held", Ended: "operator"}
+		Session: "ses_held", Ended: "queued"}
 	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{left, releasedCleanPod}, []api.ReleasedClaim{held, releasedArchitect}))
 	code, out, errb := d.projectRelease(d.reach()...)
 	if code != 1 {
 		t.Fatalf("legion project release with a left pod = %d, want 1; stdout %q", code, out)
 	}
-	if !strings.Contains(out, "sandbox legion-legion-legion-209 issue LEGION-209 left: left because an operator suspended its implementer") ||
-		!strings.Contains(out, "claim legion-legion-legion-209-implementer LEGION-209 implementer ses_held operator (the next boot does not start it)") {
+	if !strings.Contains(out, "sandbox legion-legion-legion-209 issue LEGION-209 left: left because the ask to its running roles could not be written") ||
+		!strings.Contains(out, "claim legion-legion-legion-209-implementer LEGION-209 implementer ses_held queued (the next boot does not start it)") {
 		t.Fatalf("legion project release printed %q, want the left pod's line and its held claim's", out)
 	}
 	if !strings.Contains(errb, "left 1 Sandbox(es) of the project: legion-legion-legion-209") {
@@ -607,7 +600,7 @@ func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 		Bound: "30m0s", FinishedAt: &finished, Result: api.ProjectReleaseResult{
 			Sandboxes: []api.ReleasedSandbox{{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedLost,
 				Commits: &commits, WorkingCopyChanged: &unchanged, OtherImage: true, Asked: []api.ReleasedAsk{{Role: legionclaim.RoleImplementer}}},
-				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: api.ReleaseLeft, Reason: "an operator suspended its tester"}},
+				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: api.ReleaseLeft, Reason: "the ask to its running roles could not be written"}},
 			Claims: []api.ReleasedClaim{{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: legionclaim.RoleImplementer,
 				Session: "ses_implementer", Ended: "project_release", BootStarts: true}},
 		}}}
@@ -624,7 +617,7 @@ func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 	}
 	for _, want := range []string{
 		"sandbox legion-legion-legion-209 issue LEGION-209 deleted_lost: the workspace of LEGION-209 held 1 unpushed commit(s) and its working copy no change at the last read; its pod runs an image other than the daemon's own; a release would ask implementer",
-		"sandbox legion-legion-legion-210 issue LEGION-210 left: left because an operator suspended its tester",
+		"sandbox legion-legion-legion-210 issue LEGION-210 left: left because the ask to its running roles could not be written",
 		"claim legion-legion-legion-209-implementer LEGION-209 implementer ses_implementer project_release (the next boot would start it)",
 	} {
 		if !strings.Contains(out, want+"\n") {
@@ -651,18 +644,17 @@ func TestProjectReleaseExitsOneWhenTheDaemonRefuses(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseExitsOneWhenAPauseHoldsTheProject(t *testing.T) {
+func TestProjectReleaseExitsOneWhenTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
-	refused := &store.ProjectPausedError{Project: "legion", Held: []store.HeldPausePod{{Issue: "LEGION-208", Pause: 7,
-		HeldAt: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC), Claims: []legionclaim.Token{"legion-legion-legion-208-implementer"}}}}
+	refused := &store.ProjectPausedError{Project: "legion", Pause: store.Pause{ID: 7, Project: "LEGION",
+		Since: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC), By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}}
 	release := &scriptedRelease{paused: refused}
 	d := newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
 	for _, flags := range [][]string{{"--dry-run"}, nil} {
 		code, out, errb := d.projectRelease(append(d.reach(), flags...)...)
-		if code != 1 || out != "" || !strings.Contains(errb, "409") || !strings.Contains(errb, "project release refused: a pause still holds 1 pod(s)") ||
-			!strings.Contains(errb, "LEGION-208 (resume one of legion-legion-legion-208-implementer)") || !strings.Contains(errb, "legion claims resume --claim <token>") ||
-			!strings.Contains(errb, "the daemon's release of a pod no claim owns deletes the pod or an update round replaces it") {
-			t.Fatalf("legion project release %v while a pause holds a pod = %d, stdout %q, stderr %q; want 1 with the daemon's 409 naming the held pod", flags, code, out, errb)
+		if code != 1 || out != "" || !strings.Contains(errb, "409") || !strings.Contains(errb, "project release refused: the project is paused (pause 7") ||
+			!strings.Contains(errb, "Resume the project first (legion project resume)") || !strings.Contains(errb, "nothing was recorded, stopped or deleted") {
+			t.Fatalf("legion project release %v while the project is paused = %d, stdout %q, stderr %q; want 1 with the daemon's 409 naming the pause", flags, code, out, errb)
 		}
 	}
 	release.mu.Lock()
@@ -675,7 +667,7 @@ func TestProjectReleaseExitsOneWhenAPauseHoldsTheProject(t *testing.T) {
 func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) {
 	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
-		Reason: "an operator suspended its implementer"}
+		Reason: "the ask to its running roles could not be written"}
 	release := finishingRelease([]api.ReleasedSandbox{left, releasedCleanPod}, []api.ReleasedClaim{releasedArchitect})
 	release.ran = true
 	d := releaseDaemon(t, release)
@@ -723,7 +715,6 @@ func TestProjectReleaseRefusesTheOperatorsStartsThroughTheCommands(t *testing.T)
 	for name, args := range map[string][]string{
 		"spawn":   append(d.spawnArgs()[1:], "--wait", "5s"),
 		"retry":   append(d.reach(), claim),
-		"resume":  append(d.reach(), claim),
 		"deliver": append(d.reach(), claim, "--task", "Carry on."),
 	} {
 		t.Run(name, func(t *testing.T) {

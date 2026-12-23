@@ -231,16 +231,15 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string {
 	r.t.Helper()
 	old := r.worker(role)
-	var published string
+	var served api.OperatorClaim
 	var stored supervise.ClaimState
-	outOfTurn := func(state supervise.ClaimState) bool {
-		return state == supervise.StateReady || state == supervise.StateIdle
-	}
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		published, stored = r.d.claim(old.token).State, storedClaimState(r.t, r.st.Pool(), old.token)
-		return outOfTurn(supervise.ClaimState(published)) && outOfTurn(stored)
+		served, stored = r.d.claim(old.token), storedClaimState(r.t, r.st.Pool(), old.token)
+		read := func() supervise.ClaimState { return stored }
+		return claimHeldIn(served, supervise.StateReady, read) || claimHeldIn(served, supervise.StateIdle, read)
 	}) {
-		r.t.Fatalf("%s is %s, and %s in the store, want ready or idle in both before its fresh session", old.token, published, stored)
+		r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want ready or idle in both before its fresh session",
+			old.token, served.State, served.InTurn, stored)
 	}
 	before := len(launchesSince(r.rt, old.token, 0))
 	if switchMoment != nil {
@@ -626,7 +625,7 @@ func testRigRetroAfterClose(t *testing.T) {
 	if status, body := r.complete(implementer, report); status != http.StatusOK {
 		t.Fatalf("handoff_complete of the retro after close = %d %s, want 200", status, body)
 	}
-	implementer.waitState(supervise.StateRetired)
+	implementer.waitState(supervise.StateQueued)
 	implementer.closeConn()
 	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED, handoff_complete answered 200, and the retro's end closed its agent's claim", r.key)
 }

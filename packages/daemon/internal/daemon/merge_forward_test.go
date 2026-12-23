@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -23,7 +22,7 @@ import (
 const (
 	mergeForwardDelivered = "outbox merge-forward message delivered"
 	mergeForwardLeftLine  = "outbox merge-forward message finished undelivered: the workflow no longer delivers it"
-	mergeForwardEnded     = "outbox merge-forward message finished undelivered: the role's claim has failed or retired"
+	mergeForwardEnded     = "outbox merge-forward message finished undelivered: the role's claim has failed"
 )
 
 func mergeForwardRunner(t *testing.T, publisher outboxNotices, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
@@ -96,34 +95,23 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
 
-	t.Run("a released implementer is woken, waited for, and told once its session holds the role", func(t *testing.T) {
+	t.Run("an implementer is waited for, and told once its session holds the role", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
 		publisher.setAbsent(topic)
-		machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
+		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
 		id := noticeRowID(t, pool)
 		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's first attempt")
-		if attempts, _ := publisher.snapshot(); attempts != 0 || outboxRows(t, pool) != 1 {
-			t.Fatalf("the first attempt published %d times and left %d rows, want nothing published and the row waiting for the woken pod",
-				attempts, outboxRows(t, pool))
-		}
-		if held := machine.Claim(); held.Released() {
-			t.Fatalf("the implementer is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
-		}
-
-		sup.deps.Conns.(*fake.Conns).Register(mustClaimToken(t, "LEGION-208", claim.RoleImplementer), fake.NewConn())
-		comesUp(t, machine, false)
-		drainAt(t, runner, 2*time.Minute, "the row's second attempt")
 		if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 || outboxRows(t, pool) != 1 {
-			t.Fatalf("the second attempt made %d publishes, delivered %v and left %d rows; want one refused publish and the row waiting",
+			t.Fatalf("the first attempt made %d publishes, delivered %v and left %d rows; want one refused publish and the row waiting",
 				attempts, delivered, outboxRows(t, pool))
 		}
 
 		publisher.setAbsent()
-		publisher.holdBy(func() string { return machine.View().Claim.Session })
+		publisher.holdBy(func() string { return "ses-" + string(claim.RoleImplementer) })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
@@ -239,20 +227,20 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	t.Run("a retired implementer is not told", func(t *testing.T) {
+	t.Run("a failed implementer is not told", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
-			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateRetired}, ""); err != nil {
-			t.Fatalf("create the retired implementer: %v", err)
+			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateFailed}, ""); err != nil {
+			t.Fatalf("create the failed implementer: %v", err)
 		}
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
 		drainAt(t, runner, 0, "the row's attempt")
 		if attempts, _ := publisher.snapshot(); attempts != 0 || outboxRows(t, pool) != 0 {
 			t.Fatalf("the row made %d publishes and %d rows are left, want the row finished with nothing published", attempts, outboxRows(t, pool))
 		}
-		if lines := loggedLines(t, logs.String(), mergeForwardEnded); len(lines) != 1 || lines[0]["state"] != string(supervise.StateRetired) {
-			t.Fatalf("the row logged %v, want one line naming the retired claim", lines)
+		if lines := loggedLines(t, logs.String(), mergeForwardEnded); len(lines) != 1 || lines[0]["state"] != string(supervise.StateFailed) {
+			t.Fatalf("the row logged %v, want one line naming the failed claim", lines)
 		}
 	})
 }

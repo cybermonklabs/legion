@@ -42,7 +42,7 @@ func TestTheAgentResumeGenerationsWayBackLeavesTheStoreAsBeforeTheMigration(t *t
 	const token = "legion-LEGION-209-implementer"
 	marked := tmuxClaim(token)
 	marked.Generation, marked.SessionFile, marked.AgentResumeGeneration = 7, "", 7
-	if err := store.PutClaim(ctx, marked); err != nil {
+	if _, err := store.PutClaim(ctx, marked); err != nil {
 		t.Fatalf("put the marked claim: %v", err)
 	}
 	const mark = `select agent_resume_generation::text from claims order by token`

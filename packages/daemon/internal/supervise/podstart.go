@@ -152,10 +152,7 @@ const (
 	// relaunched at a new generation, or its claim failed; and a start granted that a failure of
 	// its claim took out of the gate before it ran (endPodPark).
 	podProcessEnded podHoldEnd = "process end"
-	// podSuspension is the holder's claim suspended, its start or its load with it.
-	podSuspension podHoldEnd = "suspension"
-	// podRetirement is the holder's claim retired, its start or its load with it.
-	podRetirement podHoldEnd = "retirement"
+	podEnded        podHoldEnd = "end"
 	// podBound is podLoadBound passing over a load whose agent had not registered.
 	podBound podHoldEnd = "bound"
 )
@@ -722,10 +719,8 @@ func (m *Machine) endPodPark() {
 // of its process for a load.
 func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 	switch state {
-	case StateSuspended:
-		return podSuspension
-	case StateRetired:
-		return podRetirement
+	case StateQueued:
+		return podEnded
 	case StateFailed:
 		return podProcessEnded
 	}
@@ -820,7 +815,7 @@ func (m *Machine) podStartFailed(hold *podHold) {
 	}
 	why := podFailedLaunch
 	if m.startCutShort() {
-		why = podSuspension
+		why = podEnded
 	}
 	m.deps.PodStarts.end(hold, why)
 }

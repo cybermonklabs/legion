@@ -40,7 +40,7 @@ func newFaultedRig(t *testing.T) *faultedRig {
 	}
 	t.Cleanup(faulted.Close)
 	seedClaims(t, direct)
-	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}, capable()), direct: direct, fault: fault}
+	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}), direct: direct, fault: fault}
 }
 
 // openPause is the open pause the store holds, read directly, 0 for none.
@@ -169,7 +169,7 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		}
 		wantCounts(t, r.pauseWork(t), each(1), "after two Refreshes")
 		if calls := r.effects.pausedCalls(); len(calls) == 1 &&
-			(!slices.Equal(tokens(calls[0].asked), []claim.Token{implementer, tester}) || calls[0].flag != r.openPause(t)) {
+			(!slices.Equal(tokens(calls[0].asked), []claim.Token{claim.ControllerToken("legion"), implementer, tester}) || calls[0].flag != r.openPause(t)) {
 			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want the claims the pause's transaction asked and the flag set",
 				tokens(calls[0].asked), calls[0].flag)
 		}

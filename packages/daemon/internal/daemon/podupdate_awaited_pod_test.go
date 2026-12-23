@@ -12,11 +12,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -65,7 +63,7 @@ func (r *podUpdateRig) refusedFirstLaunch(role claim.Role) {
 	if !ok {
 		r.t.Fatalf("the %s is not supervised", role)
 	}
-	if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 		r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 	}
 	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -177,221 +175,6 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	}
 	if notices := rig.notices(); len(notices) > 0 {
 		t.Errorf("the controller was told %+v, want nothing: the round ended before its bound", notices)
-	}
-}
-
-// A launch refused for want of its pod's round leaves its claim launching with no process, which
-// the store reads as a claim that may still run in the pod (claimMayRun). After a project's pause,
-// a hold that stands only for such a claim, whose launch waits on the round over this very pod,
-// kept that round from opening, and the launch was refused every minute for ever: the hold waited
-// for the role to be ready, and the role for the round. The round reads such a hold as it reads one
-// over an unused pod (podHolds.awaited): it opens over the held pod, reads every head of the disk
-// through the pod's launcher, and replaces the pod through the waiting claim. The replacement ends
-// the pause's hold as `deleted`, and the claim's next try comes up in the pod that replaced it.
-func TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	token := rig.tokens[claim.RoleImplementer]
-	rig.drifts(podUpdateExchangeDrift)
-	rig.refuseUntilReplaced(claim.RoleImplementer)
-	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
-	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
-	rig.diesRefused(claim.RoleImplementer)
-
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	replaced := rig.awaitReplacement(1, "through the claim whose launch waits on it, over the pause's hold")
-	if got := replaced[0].Pod; got.Claim != token || got.Locator == nil || podOf(got.Locator) != podUpdatePod {
-		t.Fatalf("ReplacePod was asked %+v, want the waiting claim's own locator in pod %s", got, podUpdatePod)
-	}
-	if calls := rig.rt.CallsOf("PodWorkspaceWork"); len(calls) != 1 || !calls[0].AllHeads {
-		t.Fatalf("the held pod's disk was read %+v, want one read of every head through the pod's launcher", calls)
-	}
-	rig.awaitClaim(claim.RoleImplementer, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != string(store.PausePodHoldDeleted) {
-		t.Fatalf("the pause's hold of the replaced pod ended %q, want %q", end, store.PausePodHoldDeleted)
-	}
-
-	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
-	rig.workers[claim.RoleImplementer] = fake.NewConn()
-	rig.conns.Register(token, rig.workers[claim.RoleImplementer])
-	rig.retryLaunch()
-	if c := rig.claimOf(claim.RoleImplementer); podOf(c.Locator) != podUpdateReplacementPod || c.AwaitsPod != nil {
-		t.Fatalf("the try after the round is at %+v waiting on %+v, want it in the pod %s and waiting on none",
-			c.Locator, c.AwaitsPod, podUpdateReplacementPod)
-	}
-}
-
-func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
-	t.Parallel()
-	const role = claim.RoleImplementer
-	rig := newPodUpdateRig(t, readyWorker(role))
-	rig.driftsBy(runtime.DriftReason{
-		Kind: runtime.DriftSessionStore,
-		Text: "the session store cloudsql-iam, now postgres",
-	})
-	at := podUpdateStart.Add(-time.Hour)
-	pause := openLegionPause(t, rig.pool, at)
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, at)
-	recordPodWake(t, rig.st, store.PodResume{Project: podUpdateProject, Issue: podUpdateIssue,
-		Role: string(role), Claim: string(rig.tokens[role]), Kind: pods.WakePause, At: at, Pause: pause})
-	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
-
-	rig.tick()
-	if c := rig.claimOf(role); c.UpdateRound != "" {
-		t.Fatalf("round = %q while the old pod's role has not yielded, want no round", c.UpdateRound)
-	}
-	if len(loggedLines(t, rig.logs.String(), "a project's pause holds this drifted issue's pod")) == 0 {
-		t.Fatal("the old launch did not keep the pod's pause hold")
-	}
-
-	rig.rt.OnResume = func(context.Context) error {
-		launches := rig.rt.CallsOf("Resume")
-		spec := launches[len(launches)-1].Spec
-		return &runtime.AwaitingPodRound{
-			Pod:    awaitedLocator(spec.Claim, podUpdatePod, spec.Generation),
-			Reason: "the old pod uses a different session store",
-		}
-	}
-	rig.diesRefused(role)
-	rig.tick()
-	rig.awaitRound(role, podUpdateRound)
-	if calls := rig.rt.CallsOf("ReplacePod"); len(calls) != 0 {
-		t.Fatalf("replaced the held pod before the round's bound: %+v", calls)
-	}
-
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	rig.awaitReplacement(1, "after the owed launch and workspace check")
-	if calls := rig.rt.CallsOf("PodWorkspaceWork"); len(calls) != 1 || !calls[0].AllHeads {
-		t.Fatalf("the held disk was read %+v, want one read of every head", calls)
-	}
-	if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != string(store.PausePodHoldDeleted) {
-		t.Fatalf("the replaced pod's hold ended %q, want deleted", end)
-	}
-}
-
-// The round over a held pod that only its own waiting launch keeps reads every head of the disk
-// first, as TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps shows, and a read that
-// finds work origin lacks, or fails, keeps the pod and its disk and ends the round. The launch still
-// waits for a round to replace the pod, and no role can run in the kept pod, so nothing ends the
-// keep by itself: the round tells the controller, by an update-stalled notice that names the pod,
-// the waiting role and what the read found (recordPodKept), and the sweep opens no other round over
-// the pod while that read stands and the controller was told of it (podHolds.keptForWaitingLaunch),
-// so the project's round limits and the launcher are not spent on a read that finds the same.
-//
-// Each row holds one transition. A silent keep of the pod that told nobody, recorded before the
-// launch waited, holds no round back: the round opens, and its keep tells the controller. The
-// architect's notice of the same pod keeps no controller notice back. A read that fails is tried
-// again once pods.DeclineUnreadRetry has passed, and its keep tells nothing new where the read
-// fails again, and tells again where it now finds work. Sweeps that find nothing new tell nothing.
-func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testing.T) {
-	t.Parallel()
-	work := roundUnpushed.Commits[0]
-	unread := errRoundRead.Error()
-	findsWork := func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }
-	fails := func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead) }
-	nowFindsWork := func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, nil); findsWork(rig) }
-	for _, tc := range []struct {
-		name        string
-		before      func(rig *podUpdateRig)
-		read, retry func(rig *podUpdateRig)
-		found       string
-		retried     []string
-	}{
-		{name: "the_read_finds_work", read: findsWork, found: work},
-		{name: "the_read_fails_and_fails_again", read: fails, found: unread, retry: fails, retried: []string{unread}},
-		{name: "the_read_fails_then_finds_work", read: fails, found: unread, retry: nowFindsWork, retried: []string{unread, work}},
-		{name: "a_silent_keep_of_the_pod_stands_first", before: func(rig *podUpdateRig) {
-			rig.declines(silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil))
-		}, read: findsWork, found: work},
-		{name: "the_architect_was_told_of_the_pod_first", before: func(rig *podUpdateRig) {
-			decline := silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil)
-			told, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{Role: string(rig.tokens[claim.RoleImplementer]),
-				Body: "the architect's workspace-kept notice of this pod"}, rig.clock.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			decline.Message = &store.IdleReleaseRow{Kind: string(told.Kind), Payload: told.Payload}
-			rig.declines(decline)
-		}, read: findsWork, found: work},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-			tc.read(rig)
-			rig.drifts(podUpdateExchangeDrift)
-			rig.refuseUntilReplaced(claim.RoleImplementer)
-			pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
-			holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
-			endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
-			if tc.before != nil {
-				tc.before(rig)
-			}
-			rig.diesRefused(claim.RoleImplementer)
-			reads := func() int { return len(rig.rt.CallsOf("PodWorkspaceWork")) }
-
-			rig.tick()
-			rig.awaitSwept(claim.RoleImplementer, "the round to read the held pod's disk and keep it",
-				func(c supervise.Claim) bool { return reads() == 1 && c.UpdateRound == "" })
-			told := func(when string, found ...string) {
-				t.Helper()
-				notices := rig.notices()
-				if len(notices) != len(found) {
-					t.Fatalf("%s: the controller was told %d times, want %d: %+v", when, len(notices), len(found), notices)
-				}
-				for i, notice := range notices {
-					if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
-						notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
-						notice.Update.Waiting[0].Role != claim.RoleImplementer ||
-						!strings.Contains(notice.Reason, found[i]) {
-						t.Fatalf("%s: the controller's notice %d = %+v, want an update-stalled notice of pod %s naming the waiting implementer and %q",
-							when, i, notice, podUpdatePod, found[i])
-					}
-				}
-				if got := len(rig.replacements()) + len(rig.rt.CallsOf("ReplaceIssuePod")); got != 0 {
-					t.Fatalf("%s: the pod was replaced %d times, want it kept", when, got)
-				}
-				if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != "" {
-					t.Fatalf("%s: the pause's hold of the kept pod ended %q, want it standing", when, end)
-				}
-			}
-			told("after the round's keep", tc.found)
-
-			rig.tick()
-			rig.tick()
-			if got := reads(); got != 1 {
-				t.Fatalf("the disk was read %d times after two more sweeps, want once: the sweep opened a round over the kept pod again", got)
-			}
-			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-				t.Fatalf("a later sweep opened round %q over the kept pod, want none", c.UpdateRound)
-			}
-			if lines := loggedLines(t, rig.logs.String(), keptForWaitingLaunchLine); len(lines) == 0 || lines[0]["pod"] != podUpdatePod {
-				t.Fatalf("the sweep logged the hold-back %+v, want it naming pod %s", lines, podUpdatePod)
-			}
-			told("after two more sweeps", tc.found)
-			if tc.retry == nil {
-				return
-			}
-
-			tc.retry(rig)
-			rig.clock.advance(pods.DeclineUnreadRetry)
-			rig.awaitSwept(claim.RoleImplementer, "the retry's round to read the disk again and keep it",
-				func(c supervise.Claim) bool { return reads() == 2 && c.UpdateRound == "" })
-			told("after the retry's keep", tc.retried...)
-			rig.tick()
-			if got := reads(); got != 2 {
-				t.Fatalf("the disk was read %d times after a sweep past the retry, want twice", got)
-			}
-			told("after a sweep past the retry", tc.retried...)
-		})
-	}
-}
-
-func (r *podUpdateRig) declines(decline store.IdleReleaseDecline) {
-	r.t.Helper()
-	if _, err := r.st.DeclinePodReplacement(r.ctx, r.s.plan.project, podUpdateIssue, decline); err != nil {
-		r.t.Fatalf("record the decline %+v: %v", decline, err)
 	}
 }
 
@@ -655,7 +438,7 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 	wantField(t, lines[0], "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 }
 
-// The round passed over a claim the daemon suspended, and no claim records a process in the pod,
+// No claim records a process in the pod,
 // so the pod is replaced through the claim whose launch waits on it (podProcess). No role process
 // runs in the pod to read the issue's workspace through: the waiting claim runs none there, and
 // the Sandbox runtime refuses a read through a claim that records no process (its
@@ -666,7 +449,7 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 // through ReplacePod does. The one workspace-taken notice to the issue's architect names what the
 // replacement by issue and at a launch name (lostClaims): each member that did not answer the
 // round, the waiting implementer, whose worker died in the pod with what it did not push, and the
-// suspended planner, in the group's order.
+// queued planner, in the group's order.
 //
 // The negative controls are #4392 before its fix, where the round read the workspace through the
 // waiting implementer, and the read failed.
@@ -674,7 +457,7 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon),
+		queuedRole(claim.RolePlanner),
 	)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
@@ -703,7 +486,7 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	wantField(t, line, "notWaitedFor", claim.RolePlanner)
 	wantField(t, line, "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 
-	wantToldTaken(t, rig, holdName(t, claim.RoleImplementer)+" (launching)", holdName(t, claim.RolePlanner)+" (suspended)")
+	wantToldTaken(t, rig, holdName(t, claim.RoleImplementer)+" (launching)", holdName(t, claim.RolePlanner)+" (queued)")
 }
 
 const toldTakenRoles = "These roles had not answered the round, and no process of these roles ran in the pod: "
@@ -737,7 +520,7 @@ func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 	t.Parallel()
 	planner := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RolePlanner), Issue: podUpdateIssue, Role: claim.RolePlanner,
-		State: supervise.StateSuspended, Session: "ses_planner", UpdateRound: podUpdateRound}
+		State: supervise.StateQueued, Session: "ses_planner", UpdateRound: podUpdateRound}
 	for name, tc := range map[string]struct {
 		work   runtime.WorkspaceWork
 		failed error
@@ -748,7 +531,7 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner},
 				recordedRead{work: tc.work, err: tc.failed}, false, repositoryMove{})
-			if want := toldTakenRoles + "planner " + string(planner.Token) + " (suspended)."; !strings.Contains(notice, want) {
+			if want := toldTakenRoles + "planner " + string(planner.Token) + " (queued)."; !strings.Contains(notice, want) {
 				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
 			}
 		})
@@ -799,7 +582,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 			group: []supervise.Claim{waitingOn(t, claim.RoleImplementer, podUpdateReplacementPod, "", true), runningIn(t, claim.RoleTester, podUpdatePod, "")}, split: true},
 		"no claim records a process or a pod": {
 			group: []supervise.Claim{{Token: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Issue: podUpdateIssue, Role: claim.RoleTester,
-				State: supervise.StateSuspended, Session: "ses_tester"}}},
+				State: supervise.StateQueued, Session: "ses_tester"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if pod, split := groupPod(tc.group); pod != tc.pod || split != tc.split {
@@ -845,9 +628,8 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 // An end names every member that had not answered whose set is unknown, as a restart leaves it
 // (supervise.RegisteredPods.Unknown), with a session or with none, and whether or not its launch
 // waits on the round's pod. A claim with a session that waits on another pod, and every claim
-// with no process that waits on none, is weighed as any claim is. A claim the daemon suspended is
-// passed over and waited for by nobody (roundAsks, dispatch://INFRA-4109 R1), and named where an
-// agent of it registered in the round's pod. Where an earlier pod mounted the same kept volume,
+// with no process that waits on none, is weighed as any claim is.
+// Where an earlier pod mounted the same kept volume,
 // the store marks the round's pod as holding earlier work. Every claim with a session or a pod
 // in its set is then named, wherever its agents registered, since the kept volume holds the
 // shared workspace. A claim with neither is not named. A claim with no session that waits on
@@ -864,7 +646,7 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	answeredIt.UpdateSignalledAt = &signalled
 	released := func(set supervise.RegisteredPods) supervise.Claim {
 		return registeredIn(supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RoleImplementer), Issue: podUpdateIssue,
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 			Session: "ses_implementer", UpdateRound: round}, set)
 	}
 	queued := func(set supervise.RegisteredPods) supervise.Claim {
@@ -1039,7 +821,7 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 	if !ok {
 		t.Fatal("the implementer is not supervised")
 	}
-	if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
 	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -1126,7 +908,7 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 		if !ok {
 			t.Fatalf("the %s is not supervised", role)
 		}
-		if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+		if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 			t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 		if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -1222,7 +1004,7 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	if !ok {
 		t.Fatal("the implementer is not supervised")
 	}
-	if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
 	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: implementer}); !errors.Is(err, runtime.ErrAwaitingPodRound) {

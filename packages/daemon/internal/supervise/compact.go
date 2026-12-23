@@ -29,8 +29,7 @@ var ErrCompactInstructions = errors.New("a compaction carries custom instruction
 // claim's session is not held to it (holdRecorded), so the daemon had nothing to ask through,
 // nothing worth asking or nothing it may ask (compactStart). The claim is where the request found
 // it and no task was sent, where every other outcome gives the claim back and sends the task it
-// owes (compactEnded). A claim a suspension is held over is not one of these: it is refused in
-// its state, as every other action refuses such a claim (RefusedError, compactStart).
+// owes (compactEnded).
 var ErrCompactNotTaken = errors.New("the claim was not taken for a compaction, so nothing was asked of its session")
 
 // ErrCompactNotEnded is a compaction whose end did not finish: Oh My Pi answered and a step of
@@ -53,7 +52,7 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 
 // ErrCompactProcessGone is a compaction whose end found it was no longer the claim's own
 // (ownsCompaction): the process it ran on was found gone while Oh My Pi wrote the summary
-// (judge's gone verdict, compactionLostProcess), it was let go for a suspension or a failure
+// (judge's gone verdict, compactionLostProcess), it was let go for a failure
 // (letGo), or a relaunch has moved the claim past the generation the compaction was taken at.
 // So compactEnded never ran: the claim was not given back and the task it owes was not sent.
 //
@@ -68,34 +67,8 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 // a turn gives the claim back itself. A claim whose death the daemon relaunches is sent the owed
 // task when its agent is ready again (sendPending). An agent whose death failed its claim runs
 // again only on a retry, the workflow's or one the operator or the controller asks (retry,
-// askedRetry), and an agent a held suspension stopped runs again only on a resume that may lift
-// it: the operator's lifts every one, and the controller's every one but the operator's own
-// (Claim.HeldAgainst). The task waits for that.
+// askedRetry). The task waits for that.
 var ErrCompactProcessGone = errors.New("the claim lost its process while its session was being compacted, so it was not given back and the task it owes was not sent")
-
-// ErrCompactSuspended is a compaction whose end found a suspension held over the claim: one
-// that arrived while Oh My Pi wrote the summary, which the machine holds as it holds a
-// suspension that arrives in a turn (holdSuspension). The compaction ran and its end was the
-// claim's own, so this is neither ErrCompactProcessGone nor a store that would not write
-// (ErrCompactNotEnded); what it is is a claim the end did not give back. The hold runs there
-// and the claim is suspended, or the claim is working for a turn Oh My Pi started under the
-// compaction and the hold runs at that turn's end instead (compactEnded). Either way the task
-// the claim owes was not sent.
-//
-// What becomes of that task is the hold's own, and settle is what decides it. A suspension by
-// a source whose resume restarts this same agent in the same phase — one that holds, and a
-// release — keeps the task through the suspension, and it goes when the agent runs
-// again (SuspendSource.RetiresPhaseTask, settle). The daemon's own suspension ends the
-// claim's phase, so settle retires the task queued for that phase with it and nothing sends
-// it; the claim's next phase brings a task of its own. A hold of the daemon's that a start
-// drops before it runs is neither: the claim runs on, and the turn this answer left it
-// working for ends as any other turn does and sends the task (StartedBy, dropHeld,
-// turnEnded).
-//
-// It is the end's answer rather than a failure of it, as ErrSuspendHeld is the answer of a
-// suspension the machine holds: nothing of the claim is left half written, and the caller is
-// told what the claim is rather than that the compaction worked (api's compact).
-var ErrCompactSuspended = errors.New("a suspension held over the claim ended its compaction, so the claim was not given back and the task it owes was not sent")
 
 // compacting is the compaction a claim is in: the connection it runs over and the generation it
 // was taken at. Those two, and the claim recording a compaction at all, are what the end of a
@@ -125,7 +98,7 @@ type compacting struct {
 }
 
 // Compact compacts the claim's Oh My Pi session and sends the task it owes again. It is no event
-// of its own, as ReleaseUncertainLaunch and PodUpdateTold are none: the compaction is a model
+// of its own, as ReleaseUnfinishedLaunch and PodUpdateTold are none: the compaction is a model
 // call over the whole transcript, up to runtime.CompactTimeout, and a decision that waited it out
 // would hold the machine's lock for ten minutes — every other request on the claim, a
 // fresh_session's read of its state among them, would wait rather than be answered. So it is
@@ -134,7 +107,7 @@ type compacting struct {
 //
 // While it runs the claim is working, which is the daemon's one record of a busy agent: the
 // ladder's re-send waits, a newer task waits, a second compaction and a fresh session are
-// refused, and the idle release does not take the pod — each because the site that decides it
+// refused — each because the site that decides it
 // already asks whether the claim is working, and none of them has learned a second word for busy
 // (compactStart).
 //
@@ -152,8 +125,7 @@ type compacting struct {
 // tells them apart: ErrCompactNotEnded is the end the store would not write,
 // ErrCompactProcessGone the end the machine judged no longer the claim's own — the process it
 // ran over found gone under it, or the claim moved past the generation it was taken at
-// (ownsCompaction) — and ErrCompactSuspended the end that found a suspension held over the
-// claim and gave it back to that hold rather than to its agent. That judgement is made under
+// (ownsCompaction). That judgement is made under
 // the machine's lock, where the claim cannot move under it, and it is the whole of what is
 // read here: nothing of the claim is read from this side of the lock, where a relaunch the end
 // itself raises would be taken for the process the compaction lost (afterTurn's
@@ -197,11 +169,6 @@ func (m *Machine) Compact(ctx context.Context, customInstructions string) error 
 	if err != nil {
 		m.log.Warn("supervise: the compaction whose claim the end did not give back was itself refused or unanswered",
 			"generation", run.generation, "error", err)
-	}
-	if errors.Is(endErr, ErrCompactSuspended) {
-		// The end ran and a suspension held over the claim took it: the claim is suspended, or
-		// working for a turn whose end suspends it, and nothing was sent (compactEnded).
-		return ErrCompactSuspended
 	}
 	if errors.Is(endErr, ErrCompactProcessGone) {
 		// The machine answered, under its lock, that the compaction is no longer the claim's own
@@ -355,7 +322,6 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 		return nil
 	}
 	if outsideHandle {
-		m.dropEndedPauseHold()
 		if err := m.settle(ctx); err != nil {
 			return err
 		}
@@ -365,9 +331,6 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 	}
 	m.lostCompaction = nil
 	err := m.compactionOver(ctx, *lost, *lost.ended)
-	if errors.Is(err, ErrCompactSuspended) {
-		err = nil
-	}
 	if outsideHandle && m.refusal == nil {
 		err = errors.Join(err, m.settle(ctx))
 	}
@@ -439,12 +402,6 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 		// No refusal of the claim's state either: a launch the pacing holds is about to let this
 		// process go, so there is nothing of its session worth asking.
 		return errors.New("a launch waits its turn to replace the claim's process, so nothing is asked of its session")
-	}
-	if m.held != nil {
-		// The state takes a compaction, and what stops this one is the suspension waiting over
-		// the claim, so the refusal carries that state for the door to answer the hold from.
-		return &RefusedError{State: m.claim.State, Request: "compact",
-			Reason: "a suspension is held over the claim, so nothing is asked of a session that hold may stop"}
 	}
 	// Nothing is asked of a session the claim does not hold (holdRecorded, plan E's t-e-54): a
 	// compaction runs Oh My Pi's summarizer over the session and can start a turn, which would put
@@ -568,27 +525,7 @@ func (m *Machine) compactionOver(ctx context.Context, run compacting, ended Comp
 	m.log.Info("supervise: the compaction of the claim's session is over", "compacted", ended.Compacted,
 		"providerErrorRun", m.claim.ProviderErrorRun, "inTurn", run.inTurn)
 	if run.inTurn {
-		// The claim stays working and keeps whatever is held for a turn's end, the suspension
-		// among it: this is not that end.
-		if err := m.persist(ctx); err != nil {
-			return err
-		}
-		if m.held != nil {
-			return ErrCompactSuspended
-		}
-		return nil
-	}
-	if m.held != nil {
-		// A suspension that arrived while the compaction ran was held for it, as one that
-		// arrives in a turn is (holdSuspension); it runs now, exactly as the turn's end runs it.
-		if err := m.suspendHeldAtEnd(ctx, run.back); err != nil {
-			if m.held == nil {
-				return err
-			}
-			m.claim.State = run.back
-			return errors.Join(err, m.persist(ctx))
-		}
-		return ErrCompactSuspended
+		return m.persist(ctx)
 	}
 	// The wait for the prompt's turn is not armed over a process the runtime last reported gone,
 	// which starts no turn (Machine.processGone, watchAgain): a compaction taken over such a

@@ -270,7 +270,7 @@ func callerAttempt(t *testing.T, r *builderRig, issue string) (record.OutboxRow,
 // row is one an earlier release queued: this release writes no StartAt for a change whose run
 // merged nothing in the issue's own repository (workflow's nextChangeStartAt). The start waits: its
 // run answers a routine wait that names what it waits for, the fake runtime is asked for no
-// resume and no spawn, the claim stays suspended holding no task and its agent
+// resume and no spawn, the claim stays holding no task and its agent
 // is sent nothing, the row stays in the outbox one attempt on with the wait as its last error,
 // and the owning architect is told in one next-change-workspace notice, which a second attempt
 // does not repeat. Then the merge the change starts from is recorded on the issue with its final
@@ -301,7 +301,7 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 					attempt, len(calls), method)
 			}
 		}
-		if held := r.claimOf(key, claim.RoleImplementer); held.State != supervise.StateSuspended {
+		if held := r.claimOf(key, claim.RoleImplementer); held.State != supervise.StateQueued {
 			t.Fatalf("after attempt %d the implementer's claim is %s, want it still suspended: no role starts while the start waits", attempt, held.State)
 		}
 		r.wantNothingSent(key, claim.RoleImplementer)

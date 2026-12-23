@@ -45,13 +45,14 @@ type supervisor struct {
 	streamPassed    func() <-chan struct{}
 	pumping         atomic.Bool
 
-	mu                  sync.RWMutex
-	stopped             bool
-	keepRetiredMachines bool
-	feeding             sync.WaitGroup
-	members             sync.Map
-	all                 atomic.Pointer[[]*supervise.Machine]
-	loading             map[claim.Token]chan struct{}
+	mu               sync.RWMutex
+	stopped          bool
+	keepOverMachines bool
+	feeding          sync.WaitGroup
+	members          sync.Map
+	all              atomic.Pointer[[]*supervise.Machine]
+	loading          map[claim.Token]chan struct{}
+	overMoves        uint64
 }
 
 type member struct {
@@ -153,6 +154,7 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 		}
 		ready := make(chan struct{})
 		s.loading[token] = ready
+		moves := s.overMoves
 		s.mu.Unlock()
 
 		var c supervise.Claim
@@ -190,6 +192,9 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			s.add(token, machine)
 			held, _ := s.supervisedMember(token)
 			release = s.pinLocked(token, held)
+			if s.overMoves != moves {
+				held.inbox.put(supervise.OverMoved{Claim: token})
+			}
 		}
 		close(ready)
 		s.mu.Unlock()
@@ -224,7 +229,7 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if s.keepRetiredMachines || held.pins != 0 || !held.machine.Evict() {
+	if s.keepOverMachines || held.pins != 0 || !held.machine.Evict() {
 		return
 	}
 	s.members.Delete(token)
@@ -240,12 +245,66 @@ func (s *supervisor) evictLocked(token claim.Token, held *member) {
 	held.inbox.close()
 }
 
+func (s *supervisor) overMoved(issue string, left bool) {
+	go func() {
+		select {
+		case <-s.restored:
+		case <-s.ctx.Done():
+			return
+		}
+		s.takeOverMove(pg.Worker(s.ctx, pg.ClassSupervise), issue, left)
+	}()
+}
+
+func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) {
+	s.mu.Lock()
+	s.overMoves++
+	s.mu.Unlock()
+	if !left {
+		s.superviseLiveClaimsOf(ctx, issue)
+		return
+	}
+	s.everyMember(func(token claim.Token, held *member) bool {
+		if held.machine.Published().Issue == issue {
+			s.post(token, supervise.OverMoved{Claim: token})
+		}
+		return true
+	})
+}
+
+func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
+	claims, err := s.store.IssueClaims(ctx, s.project, issue)
+	if err != nil {
+		s.log.Warn("supervise: the claims of an issue that came back into the workflow could not be read; each is supervised on demand",
+			"issue", issue, "error", err)
+		return
+	}
+	for _, c := range claims {
+		if c.Over {
+			continue
+		}
+		machine, release, found, err := s.MachineOf(ctx, c.Token)
+		if err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not be supervised; it is supervised on demand",
+				"claim", c.Token, "issue", issue, "error", err)
+			continue
+		}
+		if !found {
+			continue
+		}
+		if err := machine.Handle(ctx, supervise.OverMoved{Claim: c.Token}); err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; its machine stays, its claim taken as not over",
+				"claim", c.Token, "issue", issue, "error", err)
+		}
+		release()
+	}
+}
+
 // ShownClaims is the set shown by the operator's unfiltered list.
 func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
 }
 
-// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
 func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.LiveClaims(ctx, s.project)
 }
@@ -256,8 +315,6 @@ func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise
 	return s.store.IssueClaims(ctx, s.project, issue)
 }
 
-// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
-// (store.TreeLiveClaims).
 func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
 	return s.store.TreeLiveClaims(ctx, s.project, tree)
 }
@@ -299,27 +356,29 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			return nil, err
 		}
 		dropped := supervise.DropStaleStartFailure(&c)
-		repaired := c.UnfinishedLaunch()
+		unfinishedLaunch := c.UnfinishedLaunch()
+		repaired := unfinishedLaunch && c.State != supervise.StateLaunching
 		if repaired {
-			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launch_uncertain; no process is recorded for it",
+			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launching; no process is recorded for it",
 				"claim", c.Token, "stored", c.State, "generation", c.Generation)
-			c.State = supervise.StateLaunchUncertain
+			c.State = supervise.StateLaunching
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
-			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			over, err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
 			if err != nil {
 				return nil, err
 			}
+			c.Over = over
 			claims[i] = c
 		}
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if c.State == supervise.StateLaunchUncertain {
+		if unfinishedLaunch {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -714,10 +773,10 @@ func claimOf(ev supervise.Event) claim.Token {
 	return ""
 }
 
-func knownClaims(claims []supervise.Claim) []runtime.Known {
-	var known []runtime.Known
+func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtime.Known {
+	known := make([]runtime.Known, 0, max(0, len(claims)-len(unread)))
 	for _, c := range claims {
-		if c.State != supervise.StateRetired {
+		if !unread[c.Token] {
 			known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
 		}
 	}

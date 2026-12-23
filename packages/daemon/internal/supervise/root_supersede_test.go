@@ -64,8 +64,8 @@ var holdings = []holding{
 			h.t.Fatalf("the task after its send = %+v with prompts %v awaiting a result, want it sent and acknowledged",
 				p, h.outstanding())
 		}
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token, Reason: "the tree of LEGION-208 lingers"})
+		h.wantState(StateQueued)
 	}},
 }
 
@@ -73,8 +73,8 @@ var holdings = []holding{
 // is resumed by rule first, as the start of the tree's next run resumes it.
 func bringUp(h *harness) {
 	h.t.Helper()
-	if h.state() == StateSuspended {
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the tree runs again"})
+	if h.state() == StateQueued {
+		h.must(RequestSpawn{Claim: h.token})
 	}
 	h.relaunched()
 }
@@ -187,8 +187,7 @@ func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *test
 // is the one to pin: the daemon's TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask starts
 // with no entry, so it never reaches the role test. So is a root architect's request of no entry,
 // which hands the architect no newer entry's work, and a root architect's request of a newer entry
-// behind a wake's task, which carries no entry (the workflow's wakeRow): it is the sentence that
-// says why the pod came back, which no entry's task says, so no entry's task takes its place
+// behind a wake's task, which carries no entry (the workflow's wakeRow): no entry's task takes its place
 // (Delivery.SupersededBy). In each the older task is the one the agent is sent once it comes up.
 func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T) {
 	t.Parallel()
@@ -240,7 +239,7 @@ func unheardRootTask(t *testing.T, task RequestDeliver) *harness {
 	h.token = rootToken
 	hears := false
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return hears, nil }
-	if err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(rootClaim())

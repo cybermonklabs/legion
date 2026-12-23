@@ -30,9 +30,8 @@ import (
 const CheckLookBound = 2 * time.Hour
 
 // CheckWakeFloor is the soonest a look may follow the report that named it: a wake named less
-// than this far ahead is moved out to it (clampWake). A look costs an agent turn, and a pod launch
-// where the idle release has taken the checker's pod since the report; a checker still live
-// between looks takes the look in its running session. So a report naming its own moment would
+// than this far ahead is moved out to it (clampWake). A look costs an agent turn; a checker still
+// live between looks takes the look in its running session. So a report naming its own moment would
 // spend them faster than a look takes to start.
 const CheckWakeFloor = time.Minute
 
@@ -416,8 +415,8 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
 			"A time less than a minute ahead is moved out to a minute. " +
 			"A time at or after the check's own bound starts no look of its own. " +
-			"The session stays reachable between looks until ordinary idle release stops its process and frees its pod. " +
-			"A message resumes the same saved session after release, without starting a look. " +
+			"The session remains reachable between looks while its process is running. " +
+			"A message does not start a look. " +
 			"Your next look gives it a task naming the summary you gave as what woke it.")
 	}
 	text.WriteString(" Wait for nothing in this session: end the turn with the report.")

@@ -284,7 +284,9 @@ func (s *keptForgetStore) tellingFailed(row int64) bool {
 type keptClaimStore struct{ *store.Store }
 
 func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	over, err := s.PutClaim(ctx, c)
+	c.Over = over
+	return c, err
 }
 
 func (keptClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -357,6 +359,10 @@ type keptGate struct {
 const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
 var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
+
+func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
+	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
+}
 
 const keptSendBound = 5 * time.Second
 
@@ -608,8 +614,8 @@ type keptRun struct {
 // LEGION_KEPT_PROPERTY_STEPS how many operations each drives.
 //
 // The operations a step chooses among are a person's decision on the root, on its child, on the
-// grandchild or on the queued root, the root's park (to backlog, or lingering after its close)
-// with the architect's suspend, its hand back to todo with no slot, its re-admission with the
+// grandchild or on the queued root, the root's park (to backlog, or lingering after its close),
+// its hand back to todo with no slot, its re-admission with the
 // start admission writes, the hand-over of its child with its run or without it, the hand-over of
 // the grandchild, a person's todo that orphans the parked child of a tree nobody runs, a person's
 // re-parenting of the queued root under a live tree, which admission adopts, the expiry of the
@@ -635,7 +641,7 @@ type keptRun struct {
 // the run then applies as Dispatch's labelled todos. It is the one writer of a hand-over row here,
 // as in production (workflow's lingerExpired, through handOver). Its log is read as far as the
 // invariant needs: a close must name every decision of its tree still owed, in a line of its own
-// (closeTheTree). What its tree_close rows then do — retiring each claim and running the tree's
+// (closeTheTree). What its tree_close rows then do — running the tree's
 // cleanup through its lifecycle — is left to the tests of that machinery, so those rows are taken
 // off with the ones this run does not drive.
 //
@@ -825,7 +831,7 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
+	sup := newSupervisor(r.ctx, r.claims.Store, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		RootHears:      answers.rootHears,
@@ -1190,7 +1196,7 @@ func (r *keptRun) park() {
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
-	r.enqueue(keptRoot, record.SuperviseRequest{Op: "suspend", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
+	r.enqueue(keptRoot, record.SuperviseRequest{Op: "end_session", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
 	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
 		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())
@@ -2218,21 +2224,44 @@ func (r *keptRun) turn(tree *keptTree) {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
 	if machine.Claim().State != supervise.StateWorking {
-		r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
+		if !r.turnEvent(tree, machine, supervise.StreamTurnStart{Claim: tree.token}) {
+			return
+		}
 		r.waitMachines()
 	}
 	tree.conn.SetStreaming(false)
-	r.endTurn(tree, machine)
+	if !r.endTurn(tree, machine) {
+		return
+	}
 	r.waitMachines()
 	r.tracef("turn tree=%s state=%s pending=%t", tree.key, machine.Claim().State, machine.Claim().Pending != nil)
 }
 
-func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
+func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) bool {
 	pending := machine.Claim().Pending
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	if pending != nil && !pending.ConfirmedAt.IsZero() {
-		r.handle(machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	if !r.turnEvent(tree, machine, supervise.StreamTurnEnd{Claim: tree.token}) {
+		return false
 	}
+	if pending != nil && !pending.ConfirmedAt.IsZero() {
+		return r.turnEvent(tree, machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	}
+	return true
+}
+
+func (r *keptRun) turnEvent(tree *keptTree, machine *supervise.Machine, ev supervise.Event) bool {
+	r.t.Helper()
+	err := machine.Handle(r.ctx, ev)
+	if !errors.Is(err, supervise.ErrEvicted) {
+		if err != nil {
+			r.fatalf("handle %T: %v", ev, err)
+		}
+		return true
+	}
+	if held := machine.Published(); !supervise.ClaimOver(&held) {
+		r.fatalf("handle %T: %v, and the claim %s is not over (state %s)", ev, err, tree.token, held.State)
+	}
+	r.tracef("turn tree=%s: the claim is over, and its machine left the supervisor; the %T reached nothing", tree.key, ev)
+	return false
 }
 
 func (r *keptRun) awaitingConfirmation(tree *keptTree) bool {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -139,7 +138,7 @@ type runtimeCallEnded struct {
 	err                       error
 }
 
-type heldSuspend struct {
+type heldStop struct {
 	*fake.Runtime
 	clock   *clocktest.Fake
 	hold    time.Duration
@@ -147,7 +146,7 @@ type heldSuspend struct {
 	ended   chan runtimeCallEnded
 }
 
-func (r *heldSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *heldStop) Stop(ctx context.Context, loc runtime.Locator) error {
 	began := r.clock.Now()
 	timer := r.clock.NewTimer(r.hold)
 	defer timer.Stop()
@@ -157,7 +156,7 @@ func (r *heldSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
 	case <-timer.C():
 		err = ctx.Err()
 		if err == nil {
-			err = r.Runtime.Suspend(ctx, loc)
+			err = r.Runtime.Stop(ctx, loc)
 		}
 	case <-ctx.Done():
 		err = ctx.Err()
@@ -169,7 +168,7 @@ func (r *heldSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
 	return err
 }
 
-func lineTime(t *testing.T, line string) time.Time {
+func logLineTime(t *testing.T, line string) time.Time {
 	t.Helper()
 	var entry struct {
 		Time time.Time `json:"time"`
@@ -350,7 +349,7 @@ func TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce(t *testing
 // A stop of the daemon during a call of the boot's claim steps ends the boot at once: each call's
 // bound is a child of starting, which the stop cancels. Each subtest keeps the production bound,
 // bootCallBound, so the call's deadline is more than 20 s off when the test stops the daemon, while
-// the call waits: a suspension that waits on its context in the runtime (stallingRuntime's
+// the call waits: a failure's stop that waits on its context in the runtime (stallingRuntime's
 // stallsSuspend), and a write of a claim the restore repairs, which waits on the row lock the test
 // holds. run must return nil within 5 s, having stopped its boot short, never started, and needed
 // none of its stop's budget; the call's report must give it bootCallBound; and the write must no
@@ -361,7 +360,7 @@ func TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce(t *testing
 //
 //nolint:paralleltest // each subtest holds run to return within 5 s of the stop, a window of real time that the load of the package's parallel tests could push it past.
 func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
-	t.Run("suspension", func(t *testing.T) {
+	t.Run("failure", func(t *testing.T) {
 		cfg := testConfig(t)
 		taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 		rt := newStallingRuntime(t, fake.NewRuntime(), false)
@@ -370,10 +369,10 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 		calls := recordBootCalls(&o)
 		cancel, done, logs := runLogging(t, cfg, o)
 
-		if entered := receiveBeforeReturn(t, "the boot's suspension of "+string(taker)+" to wait in the runtime", rt.entered, done, logs); entered != taker {
-			t.Fatalf("the suspension of %s waits in the runtime, want the boot's suspension of %s", entered, taker)
+		if entered := receiveBeforeReturn(t, "the stop of the failed "+string(taker)+" to wait in the runtime", rt.entered, done, logs); entered != taker {
+			t.Fatalf("the stop of %s waits in the runtime, want the stop of the boot's failed %s", entered, taker)
 		}
-		stopDuringBootCall(t, calls, suspendCall(taker), bootCallBound(context.Background()), cancel, done, logs)
+		stopDuringBootCall(t, calls, failConflictCall(taker), bootCallBound(context.Background()), cancel, done, logs)
 	})
 	t.Run("restore write", func(t *testing.T) {
 		cfg := testConfig(t)
@@ -400,10 +399,6 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 // one; the daemon must start, the two calls must have run one after the other, each waiting its
 // whole hold, and each call's report must give it its bound.
 //
-//   - two suspensions, at the production scale: the session-conflict loop suspends two claims,
-//     each of which waits 18 s (three fifths of bootTimeout) in the runtime on its context
-//     (heldSuspend), so the two pass 30 s together, each inside its own bootCallBound; the second
-//     must end more than bootTimeout after the first began, as heldSuspend times them.
 //   - two restore writes, at the production scale: the restore's loop writes two claims it
 //     repairs, one after the other (supervisor.restore's PutClaim), each held on a row lock of the
 //     test's for 18 s, well inside its own bootCallBound (28 s), so the two together outlast one
@@ -432,12 +427,12 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 	run := func(name string, body func(*testing.T)) {
 		rows.Go(func() { t.Run(name, body) })
 	}
-	run("two suspensions", func(t *testing.T) {
+	run("two failures", func(t *testing.T) {
 		hold := bootTimeout * 3 / 5
 		cfg := testConfig(t)
 		takers := seedSessionTakers(t, cfg, "LEGION-901", "LEGION-902")
 		clock := clocktest.New(time.Now())
-		rt := &heldSuspend{Runtime: fake.NewRuntime(), clock: clock, hold: hold, waiting: make(chan struct{}, len(takers)), ended: make(chan runtimeCallEnded, 8)}
+		rt := &heldStop{Runtime: fake.NewRuntime(), clock: clock, hold: hold, waiting: make(chan struct{}, len(takers)), ended: make(chan runtimeCallEnded, 8)}
 		o := fakeRuntime(rt, &built{})
 		o.bootClaimClock = clock
 		calls := recordBootCalls(&o)
@@ -447,9 +442,9 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 			select {
 			case <-rt.waiting:
 			case err := <-done:
-				t.Fatalf("run returned %v before both suspensions reached the runtime; log:\n%s", err, logs)
+				t.Fatalf("run returned %v before both failures' stops reached the runtime; log:\n%s", err, logs)
 			case <-testwait.Context(t).Done():
-				t.Fatalf("not all suspensions reached the runtime; log:\n%s", logs)
+				t.Fatalf("not all failures' stops reached the runtime; log:\n%s", logs)
 			}
 			now := clock.Now()
 			requireBootTimers(t, clock, now.Add(hold), now.Add(bootCallBound(context.Background())))
@@ -463,25 +458,25 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 			case e := <-rt.ended:
 				ended = append(ended, e)
 			default:
-				t.Fatalf("%d of the %d suspensions reached the runtime before the daemon said it started; log:\n%s", len(ended), len(takers), logs)
+				t.Fatalf("%d of the %d failures' stops reached the runtime before the daemon said it started; log:\n%s", len(ended), len(takers), logs)
 			}
 		}
 		slices.SortFunc(ended, func(a, b runtimeCallEnded) int { return a.began.Compare(b.began) })
 		for _, e := range ended {
 			if e.err != nil {
-				t.Errorf("the suspension of %s ended with %v after %s, want it to end inside its own bound",
+				t.Errorf("the stop of the failed %s ended with %v after %s, want it to end inside its own bound",
 					e.claim, e.err, e.returned.Sub(e.began))
 			}
 		}
 		if took := ended[1].returned.Sub(ended[0].began); took <= bootTimeout {
-			t.Errorf("the second suspension (of %s) ended %s after the first (of %s) began, want more than bootTimeout (%s)",
+			t.Errorf("the second failure's stop (of %s) ended %s after the first's (of %s) began, want more than bootTimeout (%s)",
 				ended[1].claim, took, ended[0].claim, bootTimeout)
 		}
 		if ended[1].began.Before(ended[0].returned) {
-			t.Errorf("the suspension of %s began before the suspension of %s returned", ended[1].claim, ended[0].claim)
+			t.Errorf("the stop of the failed %s began before the stop of the failed %s returned", ended[1].claim, ended[0].claim)
 		}
 		for _, taker := range takers {
-			calls.requireBound(t, suspendCall(taker), bootCallBound(context.Background()))
+			calls.requireBound(t, failConflictCall(taker), bootCallBound(context.Background()))
 		}
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
@@ -564,6 +559,7 @@ const bootEndGuard = 5 * time.Second
 const (
 	activityUnreadLine  = "supervise: the activity report of the process being let go could not be read; its end records no report"
 	deliveryUnsavedLine = "supervise: the pending delivery is still not written"
+	stopRefusedLine     = "supervise: the runtime refused the suspend or the release of a process whose claim's record is written; the record stands"
 )
 
 const activityRead = "%select activity_at, activity_background, activity_background_since, activity_kinds from claims%"
@@ -623,13 +619,13 @@ func (r *rowRuntime) Release(ctx context.Context, known runtime.Known) error {
 	return r.Runtime.Release(ctx, known)
 }
 
-func (r *rowRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
-	if r.rowCall("Suspend", loc.Claim) {
-		if err := r.heldCall(ctx, "suspend", loc.Claim); err != nil {
+func (r *rowRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	if r.rowCall("Stop", loc.Claim) {
+		if err := r.heldCall(ctx, "stop", loc.Claim); err != nil {
 			return err
 		}
 	}
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 func (r *rowRuntime) rowCall(method string, token claim.Token) bool {
@@ -665,6 +661,20 @@ func bootRow(t *testing.T, cfg config.Config, o overrides, call string, bound ti
 	t.Helper()
 	o.bootCall = bound
 	calls := recordBootCalls(&o)
+	cancel, done, logs := runLogging(t, cfg, o)
+	return rowBoot{cancel: cancel, done: done, logs: logs, calls: calls, call: call, bound: bound}
+}
+
+func bootRowLockingAt(t *testing.T, cfg config.Config, o overrides, call string, bound time.Duration, lock *lockOnCall) rowBoot {
+	t.Helper()
+	o.bootCall = bound
+	calls := recordBootCalls(&o)
+	o.bootCallBegan = func(name string, began, deadline time.Time) {
+		calls.began(name, began, deadline)
+		if name == call {
+			lock.take()
+		}
+	}
 	cancel, done, logs := runLogging(t, cfg, o)
 	return rowBoot{cancel: cancel, done: done, logs: logs, calls: calls, call: call, bound: bound}
 }
@@ -765,7 +775,7 @@ func awaitLogged(t *testing.T, logs *syncBuffer, msg, instead string, until time
 	for {
 		log := logs.String()
 		if line := logLine(log, msg); line != "" {
-			return lineTime(t, line)
+			return logLineTime(t, line)
 		}
 		if instead != "" {
 			if line := logLine(log, instead); line != "" {
@@ -829,27 +839,8 @@ func stoppedController(token claim.Token) string {
 	return "stop " + string(token) + ", the controller an earlier boot under controller: daemon launched"
 }
 
-func retiredSwitchedBackController(t *testing.T, cfg *config.Config) claim.Token {
-	t.Helper()
-	cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	rt := fake.NewRuntime()
-	var record built
-	o := fakeRuntime(rt, &record)
-	o.orphanSweep = 50 * time.Millisecond
-	d := startDaemon(t, *cfg, o)
-	token := claim.ControllerToken(claimProjectOf(t, *cfg))
-	registeredLaunch(t, d, &record, controllerLaunched(t, rt, token), "ses_pod")
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status != http.StatusOK {
-		t.Fatalf("stop the controller's claim = %d; body %s", status, body)
-	}
-	d.stop()
-	rebindHeldPorts(t, cfg)
-	cfg.ControllerLaunch = config.ControllerLaunchOperator
-	return token
-}
-
-func suspendedTaker(token claim.Token) string {
-	return "suspend " + string(token) + ", which records the "
+func failedTaker(token claim.Token) string {
+	return "fail " + string(token) + ", which records the "
 }
 
 func pendTask(t *testing.T, st *store.Store, token claim.Token, d supervise.Delivery) {
@@ -875,43 +866,42 @@ func acknowledgedNewsTask() supervise.Delivery {
 
 const pendingTaskLock = "select 1 from pending_task_deliveries where claim_token = $1 for update"
 
-func requireStored(t *testing.T, st *store.Store, token claim.Token, state supervise.ClaimState, by supervise.SuspendSource) {
+func requireStored(t *testing.T, st *store.Store, token claim.Token, state supervise.ClaimState) {
 	t.Helper()
-	var stored, source string
-	if err := st.Pool().QueryRow(testwait.Context(t), `select state, coalesce(suspended_by, '') from claims where token = $1`,
-		string(token)).Scan(&stored, &source); err != nil {
+	var stored string
+	if err := st.Pool().QueryRow(testwait.Context(t), `select state from claims where token = $1`, string(token)).Scan(&stored); err != nil {
 		t.Fatalf("read the stored claim %s: %v", token, err)
 	}
-	if supervise.ClaimState(stored) != state || supervise.SuspendSource(source) != by {
-		t.Errorf("the store holds %s %s, suspended by %q, want %s, suspended by %q", token, stored, source, state, by)
+	if supervise.ClaimState(stored) != state {
+		t.Errorf("the store holds %s %s, want %s", token, stored, state)
 	}
 }
 
 // Each dependency call of the boot's claim steps has a bound of its own, and a call that does not
 // answer ends at that bound and fails the boot with its own error. This is the inventory of those
-// calls, one subtest (a row) for each: 1-7, 7a-7e, 8, 9, 10, 11a-11e and 12, each of which boots
+// calls, one subtest (a row) for each: 1-6, 6a-6e, 7, 8, 9, 10a-10e and 11, each of which boots
 // its own daemon, lets every call before its row's answer, and makes that one call not answer, a
 // Postgres statement waiting on a lock the test holds (lockwaittest.Waiting and pg_blocking_pids
 // naming the test's own transaction) or a runtime call waiting on its context. Each reads the
-// call's deadline from bootCallBegan — rows 7b-7e and 11b-11e, the store calls inside a Handle,
-// read the Handle's own, row 7a's or 11a's — requires it to be the row's bootCall after the moment
+// call's deadline from bootCallBegan — rows 6b-6e and 10a-10e, the calls inside a Handle, read the
+// Handle's own, row 6a's or the failure's — requires it to be the row's bootCall after the moment
 // its context was made, and measures the blocked operation's own end against it, apart from the
 // daemon's stop:
 //
-//   - rows 1-7, 7a-7d, 8-10 and 11a-11d keep their lock until the boot has failed: the operation
+//   - rows 1-6, 6a-6d, 7-9 and 10b-10d keep their lock until the boot has failed: the operation
 //     ends within half a second before and a second and a half after its deadline, the boot fails
 //     no later than two and a half seconds after it with the row's error, a deadline, and the
-//     daemon never says it started; rows 7c and 11c also read that the let-go logged its activity
+//     daemon never says it started; rows 6c and 10c also read that the let-go logged its activity
 //     read's failure before the boot failed on the claim write that met the passed deadline;
-//   - rows 7e and 11e, whose write only logs its failure: the write ends at the Handle's deadline
+//   - rows 6e and 10e, whose write only logs its failure: the write ends at the Handle's deadline
 //     and the warning that the delivery is still not written comes no later than a second and a
 //     half after it, with the lock still held; once the test lets the lock go, the daemon starts;
-//   - row 12: the boot's suspension of a claim recording a name it does not hold asks the store no
-//     hold (supervise.SuspendSessionNotHeld), so with claim_sessions locked in share mode, which
-//     that ask's insert waits on and no read does, the daemon starts within twice bootCall of the
-//     suspension's start, with the claim stored suspended by the operator.
+//   - row 11: the boot's failure of a claim recording a name it does not hold sends no clean stop
+//     of its session and so asks the store no hold (supervise's fail), so with claim_sessions
+//     locked in share mode, which that ask's insert waits on and no read does, the daemon starts
+//     within twice bootCall of the failure's start, with the claim stored failed.
 //
-// Rows 1-7, 7a, 8-10, 11a and 12 set bootCall to 5 s; rows 7b-7e and 11b-11e to 2 s, less than
+// Rows 1-6, 6a, 7-9, 10a and 11 set bootCall to 5 s; rows 6b-6e and 10b-10e to 2 s, less than
 // half the store's own claim-write bound (5 s), so an end inside those windows is the Handle's
 // bound, never the store's or its retry. Every wait is guarded: a statement or runtime call still
 // waiting bootCall and 2 s after it began fails its row there.
@@ -921,10 +911,10 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 // touches what it locks.
 //
 // The control: a boot whose claim steps share one budget of bootTimeout (bootBudget), with no call
-// bootCallBegan is told of, and whose suspensions ask the hold. Every row fails: its call has no
-// report, and its operation still waits at its guard (a statement or runtime call on the shared
-// budget, or a store call inside a Handle on the store's own 5 s bound); row 12's ask waits on the
-// lock through Machine.write's own two bounds, past twice bootCall.
+// bootCallBegan is told of, and whose failures send their sessions a clean stop. Every row fails:
+// its call has no report, and its operation still waits at its guard (a statement or runtime call
+// on the shared budget, or a store call inside a Handle on the store's own 5 s bound); row 11's
+// ask waits on the lock through Machine.write's own two bounds, past twice bootCall.
 //
 //nolint:paralleltest // each row holds its blocked call to end within half a second before and a second and a half after its bound, and the boot's failure to within two and a half seconds of it, windows of real time that the load of the package's parallel tests could push it past. Its rows run beside each other while it holds those tests back: each boots a daemon of its own, on a database, a port and a state directory of its own, and spends most of its time waiting out its bound on the test's lock or a runtime call.
 func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
@@ -940,14 +930,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the boot's read of the project's pause", "%from project_pauses%", lock)
 			b.requireFailedAtBound(t, ended, lock, "read whether the project is paused: ")
 		}},
-		{"2", "start stopped resume clocks", func(t *testing.T) {
-			cfg := workflowConfig(t, workflowNATS(t))
-			st := openTestStore(t, cfg)
-			b, lock := workflowRowBoot(t, cfg, st, startStoppedResumeClocksCall, bound, "the table pod_resumes", "lock table pod_resumes in access exclusive mode")
-			ended := b.statementEnd(t, st.Pool(), "the boot's start of the stopped resume clocks", "%update pod_resumes set clock_at%", lock)
-			b.requireFailedAtBound(t, ended, lock, "start the stopped stuck clocks of ")
-		}},
-		{"3", "hold recorded sessions", func(t *testing.T) {
+		{"2", "hold recorded sessions", func(t *testing.T) {
 			cfg := testConfig(t)
 			st := openTestStore(t, cfg)
 			lock := holdUnheldName(t, cfg, st)
@@ -955,7 +938,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "holdRecordedSessions' insert", "%insert into claim_sessions%", lock)
 			b.requireFailedAtBound(t, ended, lock, "hold the session names claims of ")
 		}},
-		{"4", "restore write", func(t *testing.T) {
+		{"3", "restore write", func(t *testing.T) {
 			cfg := testConfig(t)
 			token := seedUnfinishedLaunches(t, cfg, "LEGION-2")[0]
 			st := openTestStore(t, cfg)
@@ -964,7 +947,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the restore's write of "+string(token), "%", lock)
 			b.requireFailedAtBound(t, ended, lock, "put claim "+string(token)+": ")
 		}},
-		{"5", "ask live pause stops", func(t *testing.T) {
+		{"4", "ask live pause stops", func(t *testing.T) {
 			cfg := workflowConfig(t, workflowNATS(t))
 			project, issue := claimProjectOf(t, cfg), cfg.Project+"-901"
 			putClaim(t, cfg, earlierBootClaim(project, projectTokens(t, project)(issue, claim.RoleImplementer), issue, "ses_live", supervise.StateIdle, 1))
@@ -974,7 +957,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the boot's ask of the live claims' stops", "%from project_pause_stops where pause_id = $1 and claim = $2%", lock)
 			b.requireFailedAtBound(t, ended, lock, fmt.Sprintf("ask the stops of pause %d: ", pause))
 		}},
-		{"6", "expedite pause stops", func(t *testing.T) {
+		{"5", "expedite pause stops", func(t *testing.T) {
 			cfg := workflowConfig(t, workflowNATS(t))
 			st := openTestStore(t, cfg)
 			pause := openPause(t, st, cfg)
@@ -982,9 +965,10 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the boot's expedite of the pause's stops", "%update outbox set next_at = $2%", lock)
 			b.requireFailedAtBound(t, ended, lock, fmt.Sprintf("ask the stops of pause %d: make the stops of pause %d due: ", pause, pause))
 		}},
-		{"7", "read controller claim", func(t *testing.T) {
+		{"6", "read controller claim", func(t *testing.T) {
 			cfg := testConfig(t)
-			token := retiredSwitchedBackController(t, &cfg)
+			cfg.ControllerLaunch = config.ControllerLaunchOperator
+			token := claim.ControllerToken(claimProjectOf(t, cfg))
 			st := openTestStore(t, cfg)
 			taking := newLockOnCall(t)
 			o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -995,11 +979,11 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			}
 			b := bootRow(t, cfg, o, readControllerClaimCall, bound)
 			lock := taking.hold(t, st.Pool().Config(), b.done, b.logs, "the table pending_task_deliveries", "lock table pending_task_deliveries in access exclusive mode")
-			ended := b.statementEnd(t, st.Pool(), "the boot's read of the retired "+string(token),
+			ended := b.statementEnd(t, st.Pool(), "the boot's read of the controller claim "+string(token),
 				"%select c.token, c.project, c.tree, c.issue, c.role, %", lock)
 			b.requireFailedAtBound(t, ended, lock, "read "+string(token)+", the controller an earlier boot under controller: daemon may have launched: ")
 		}},
-		{"7a", "stop controller", func(t *testing.T) {
+		{"6a", "stop controller", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			rt := newRowRuntime(t, base, "Release", token, nil)
@@ -1011,17 +995,17 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 					token, ended.deadline.UTC().Format(time.RFC3339Nano), report.deadline.UTC().Format(time.RFC3339Nano))
 			}
 		}},
-		{"7b", "stop controller claim write", func(t *testing.T) {
+		{"6b", "stop controller claim write", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
 			rt := newRowRuntime(t, base, "Release", token, newLockOnCall(t))
 			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), stopControllerCall(token), inside)
 			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the row of "+string(token), "select 1 from claims where token = $1 for update", string(token))
-			ended := b.statementEnd(t, st.Pool(), "the write of the retired "+string(token), "%", lock)
+			ended := b.statementEnd(t, st.Pool(), "the write of the stopped "+string(token), "%", lock)
 			b.requireFailedAtBound(t, ended, lock, stoppedController(token))
 		}},
-		{"7c", "stop controller activity read", func(t *testing.T) {
+		{"6c", "stop controller activity read", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
@@ -1032,7 +1016,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			b.requireFailedAtBound(t, ended, lock, stoppedController(token), "put claim "+string(token))
 			requireLoggedBefore(t, b.logs.String(), activityUnreadLine, "legion daemon stopping")
 		}},
-		{"7d", "stop controller task retirement", func(t *testing.T) {
+		{"6d", "stop controller task retirement", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
@@ -1042,7 +1026,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(token), "%delete from pending_task_deliveries%", lock)
 			b.requireFailedAtBound(t, ended, lock, stoppedController(token))
 		}},
-		{"7e", "stop controller pending delivery write", func(t *testing.T) {
+		{"6e", "stop controller pending delivery write", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
@@ -1051,10 +1035,10 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), stopControllerCall(token), inside)
 			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(token), pendingTaskLock, string(token))
 			b.requireWarnedAtBound(t, st.Pool(), lock)
-			requireStored(t, st, token, supervise.StateRetired, "")
+			requireStored(t, st, token, supervise.StateQueued)
 			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
 		}},
-		{"8", "read controller record", func(t *testing.T) {
+		{"7", "read controller record", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
@@ -1064,7 +1048,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the boot's read of the controller record", "%from controllers where project = $1%", lock)
 			b.requireFailedAtBound(t, ended, lock, "read the controller record to end the registration of "+string(token))
 		}},
-		{"9", "mint controller", func(t *testing.T) {
+		{"8", "mint controller", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
@@ -1074,7 +1058,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the boot's mint of the controller record", "%insert into controllers%", lock)
 			b.requireFailedAtBound(t, ended, lock, "end the registration of "+string(token)+", the controller")
 		}},
-		{"10", "read session conflicts", func(t *testing.T) {
+		{"9", "read session conflicts", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
 			st := openTestStore(t, cfg)
@@ -1084,69 +1068,82 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the boot's read of the session conflicts", "%cross join lateral (select claim from claim_sessions h%", lock)
 			b.requireFailedAtBound(t, ended, lock, "read the session names claims of "+claimProjectOf(t, cfg)+" record without holding them: ")
 		}},
-		{"11a", "suspend", func(t *testing.T) {
+		{"10a", "failure's stop", func(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, nil)
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), suspendCall(taker), bound)
-			ended := b.runtimeCallEnd(t, rt, "the suspension of "+string(taker))
-			report := b.requireFailedAtBound(t, ended.returned, nil, suspendedTaker(taker), "suspend "+string(taker)+": ")
-			if !ended.deadline.Equal(report.deadline) {
-				t.Errorf("the suspension of %s was given until %s, want the deadline bootCallBegan reported, %s",
-					taker, ended.deadline.UTC().Format(time.RFC3339Nano), report.deadline.UTC().Format(time.RFC3339Nano))
+			st := openTestStore(t, cfg)
+			rt := newRowRuntime(t, fake.NewRuntime(), "Stop", taker, nil)
+			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), failConflictCall(taker), bound)
+			ended := b.runtimeCallEnd(t, rt, "the stop of the failed "+string(taker))
+			report, told := b.calls.requireBound(t, b.call, b.bound)
+			if !told {
+				t.FailNow()
 			}
+			b.requireEndedAt(t, ended.returned, report.deadline)
+			if !ended.deadline.Equal(report.deadline) || !errors.Is(ended.err, context.DeadlineExceeded) {
+				t.Errorf("the stop of the failed %s was given until %s and ended with %v, want the deadline bootCallBegan reported, %s, and its end",
+					taker, ended.deadline.UTC().Format(time.RFC3339Nano), ended.err, report.deadline.UTC().Format(time.RFC3339Nano))
+			}
+			awaitLogged(t, b.logs, stopRefusedLine, "legion daemon stopping", ended.returned.Add(bootEndGuard))
+			awaitStarted(t, b.done, b.logs)
+			requireStored(t, st, taker, supervise.StateFailed)
+			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
 		}},
-		{"11b", "suspension claim write", func(t *testing.T) {
+		{"10b", "failure claim write", func(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), suspendCall(taker), inside)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the row of "+string(taker), "select 1 from claims where token = $1 for update", string(taker))
-			ended := b.statementEnd(t, st.Pool(), "the write of the suspended "+string(taker), "%", lock)
-			b.requireFailedAtBound(t, ended, lock, suspendedTaker(taker))
+			taking := newLockOnCall(t)
+			b := bootRowLockingAt(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), failConflictCall(taker), inside, taking)
+			lock := taking.hold(t, st.Pool().Config(), b.done, b.logs, "the row of "+string(taker), "select 1 from claims where token = $1 for update", string(taker))
+			ended := b.statementEnd(t, st.Pool(), "the write of the failed "+string(taker), "%", lock)
+			b.requireFailedAtBound(t, ended, lock, failedTaker(taker))
 		}},
-		{"11c", "suspension activity read", func(t *testing.T) {
+		{"10c", "failure activity read", func(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), suspendCall(taker), inside)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the table claims", "lock table claims in access exclusive mode")
-			ended := b.statementEnd(t, st.Pool(), "the suspension's read of the activity of "+string(taker), activityRead, lock)
-			b.requireFailedAtBound(t, ended, lock, suspendedTaker(taker), "put claim "+string(taker))
+			taking := newLockOnCall(t)
+			b := bootRowLockingAt(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), failConflictCall(taker), inside, taking)
+			lock := taking.hold(t, st.Pool().Config(), b.done, b.logs, "the table claims", "lock table claims in access exclusive mode")
+			ended := b.statementEnd(t, st.Pool(), "the failure's read of the activity of "+string(taker), activityRead, lock)
+			b.requireFailedAtBound(t, ended, lock, failedTaker(taker), "put claim "+string(taker))
 			requireLoggedBefore(t, b.logs.String(), activityUnreadLine, "legion daemon stopping")
 		}},
-		{"11d", "suspension task retirement", func(t *testing.T) {
+		{"10d", "failure task retirement", func(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
 			pendTask(t, st, taker, confirmedTask())
 			lock := holdLock(t, st.Pool().Config(), "the pending task of "+string(taker), pendingTaskLock, string(taker))
-			b := bootRow(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), suspendCall(taker), inside)
+			b := bootRow(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), failConflictCall(taker), inside)
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(taker), "%delete from pending_task_deliveries%", lock)
-			b.requireFailedAtBound(t, ended, lock, suspendedTaker(taker))
+			b.requireFailedAtBound(t, ended, lock, failedTaker(taker))
 		}},
-		{"11e", "suspension pending delivery write", func(t *testing.T) {
+		{"10e", "failure pending delivery write", func(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
 			pendTask(t, st, taker, acknowledgedNewsTask())
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), suspendCall(taker), inside)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(taker), pendingTaskLock, string(taker))
+			taking := newLockOnCall(t)
+			b := bootRowLockingAt(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), failConflictCall(taker), inside, taking)
+			lock := taking.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(taker), pendingTaskLock, string(taker))
 			b.requireWarnedAtBound(t, st.Pool(), lock)
-			requireStored(t, st, taker, supervise.StateSuspended, supervise.SuspendedByOperator)
+			requireStored(t, st, taker, supervise.StateFailed)
 			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
 		}},
-		{"12", "suspension clean stop ask", func(t *testing.T) {
+		{"11", "failure asks no hold", func(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), suspendCall(taker), bound)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the table claim_sessions", "lock table claim_sessions in share mode")
-			began := receiveBeforeReturn(t, "the boot's suspension of "+string(taker)+" to begin", rt.began, b.done, b.logs)
+			taking := newLockOnCall(t)
+			b := bootRowLockingAt(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), failConflictCall(taker), bound, taking)
+			lock := taking.hold(t, st.Pool().Config(), b.done, b.logs, "the table claim_sessions", "lock table claim_sessions in share mode")
+			report, told := b.calls.report(b.call)
+			if !told {
+				t.Fatalf("bootCallBegan was told of no call %q by the time it asked for the lock (it was told of %q)", b.call, b.calls.told())
+			}
+			began := report.began
 			until := began.Add(2 * bound)
 			ctx := testwait.Context(t)
 			var asked lockWaiter
@@ -1157,14 +1154,14 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 				if !asks {
 					w, ok, err := waiterOn(ctx, st.Pool(), "%insert into claim_sessions%", lock)
 					if err != nil {
-						t.Fatalf("read whether the clean stop's ask of the hold waits on the claim_sessions lock: %v", err)
+						t.Fatalf("read whether a clean stop's ask of the hold waits on the claim_sessions lock: %v", err)
 					}
 					if asked, asks = w, ok; asks {
-						t.Logf("the clean stop's ask of the hold waits on the claim_sessions lock from %s: %s", w.began.UTC().Format(time.RFC3339Nano), w.query)
+						t.Logf("a clean stop's ask of the hold waits on the claim_sessions lock from %s: %s", w.began.UTC().Format(time.RFC3339Nano), w.query)
 					}
 				}
 				if time.Now().After(until) {
-					t.Fatalf("the daemon had not said it started %s after the boot's suspension of %s began at %s; the clean stop's ask of the hold (HoldSessions) waited on the claim_sessions lock: %t (from %s); log:\n%s",
+					t.Fatalf("the daemon had not said it started %s after the boot's failure of %s began at %s; a clean stop's ask of the hold (HoldSessions) waited on the claim_sessions lock: %t (from %s); log:\n%s",
 						2*bound, taker, began.UTC().Format(time.RFC3339Nano), asks, asked.began.UTC().Format(time.RFC3339Nano), b.logs)
 				}
 				select {
@@ -1173,15 +1170,15 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 				case <-tick.C:
 				}
 			}
-			if started := lineTime(t, logLine(b.logs.String(), "legion daemon started")); started.After(until) {
-				t.Errorf("the daemon said it started at %s, more than %s after the boot's suspension of %s began at %s",
+			if started := logLineTime(t, logLine(b.logs.String(), "legion daemon started")); started.After(until) {
+				t.Errorf("the daemon said it started at %s, more than %s after the boot's failure of %s began at %s",
 					started.UTC().Format(time.RFC3339Nano), 2*bound, taker, began.UTC().Format(time.RFC3339Nano))
 			}
 			if asks {
-				t.Errorf("the boot's suspension of %s, which records a name it does not hold, asked the store a hold: %s waited on the claim_sessions lock from %s",
+				t.Errorf("the boot's failure of %s, which records a name it does not hold, asked the store a hold: %s waited on the claim_sessions lock from %s",
 					taker, asked.query, asked.began.UTC().Format(time.RFC3339Nano))
 			}
-			requireStored(t, st, taker, supervise.StateSuspended, supervise.SuspendedByOperator)
+			requireStored(t, st, taker, supervise.StateFailed)
 			b.calls.requireBound(t, b.call, b.bound)
 			lock.rollback(t)
 			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))

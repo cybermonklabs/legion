@@ -42,10 +42,18 @@ func seedReleaseStoppedToken(t *testing.T, pool *pgxpool.Pool, issue, tree strin
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, given_entry)
-		values ($1, $2, $3, $4, $5, 1, $6, '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'project_release', $7)`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, release_stopped, given_entry)
+		values ($1, $2, $3, $4, $5, 1, $6, '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0, true, $7)`,
 		string(token), project, tree, issue, string(role), "ses-"+string(token), given); err != nil {
 		t.Fatalf("seed the %s %s the project release stopped: %v", issue, role, err)
+	}
+}
+
+func seedReleaseStoppedRun(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, session string) {
+	t.Helper()
+	seedRunClaim(t, pool, issue, role, generation, "queued", session)
+	if _, err := pool.Exec(t.Context(), `update claims set release_stopped = true where token = $1`, treeRoleToken(t, issue, role)); err != nil {
+		t.Fatalf("mark the %s claim of %s stopped by the project release: %v", role, issue, err)
 	}
 }
 
@@ -157,8 +165,8 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	resuming := func(t *testing.T, start record.SuperviseRequest, issue record.Issue, entry int64) {
 		t.Helper()
 		if want := phaseResumeTask(t, pool, testEngine(config.DesignGateRootIssues, nil), issue.Key); start.Task != want || !start.ResumeTask ||
-			start.Entry != entry || !start.ResendEntry || start.Phase != issue.Phase || !start.RuleResume || start.NeedsSlot || start.CheckLook != 0 {
-			t.Fatalf("the boot's start = %+v, want one of phase %q carrying the resume task %q, marked ResumeTask and ruleResume, a level resume of entry %d and no slot",
+			start.Entry != entry || !start.ResendEntry || start.Phase != issue.Phase || !start.RuleResume || start.CheckLook != 0 {
+			t.Fatalf("the boot's start = %+v, want one of phase %q carrying the resume task %q, marked ResumeTask and ruleResume, and a level resume of entry %d",
 				start, issue.Phase, want, entry)
 		}
 	}
@@ -329,7 +337,7 @@ func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *tes
 					t.Fatalf("the report of the retro was refused: %+v", result.Refusal)
 				}
 			}
-			seedRunClaim(t, r.pool, "LEGION-209", tc.stopped, 3, "suspended", "project_release", "ses-"+string(tc.stopped))
+			seedReleaseStoppedRun(t, r.pool, "LEGION-209", tc.stopped, 3, "ses-"+string(tc.stopped))
 
 			mark := r.mark(t)
 			r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
@@ -398,7 +406,7 @@ func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedT
 		productionCheck(t, r.pool, "LEGION-209"), held.Role, look, held.LookID) {
 		t.Fatalf("the held start of the look %+v does not hold against the closed issue's check, want one the outbox's fence lets run", held)
 	}
-	seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "suspended", "project_release", "ses-implementer")
+	seedReleaseStoppedRun(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "ses-implementer")
 
 	mark := r.mark(t)
 	r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
@@ -462,7 +470,7 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 				}
 				r.at(tc.ended)
 			}
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "project_release", "session-architect")
+			seedReleaseStoppedRun(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "session-architect")
 
 			mark := r.mark(t)
 			r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
@@ -527,7 +535,7 @@ func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t
 				r.person(t, "LEGION-208", "done")
 				lingering(t, r.pool, "LEGION-208")
 			}
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "project_release", "session-architect")
+			seedReleaseStoppedRun(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "session-architect")
 
 			mark := r.mark(t)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
@@ -621,7 +629,7 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 // A claim of a role the issue's plan defines, which the project release stopped while its step
 // ran, is started by the next boot as the owner of its issue's phase. Every such role runs as the
 // phase step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner
-// from suspendedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry
+// from queuedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry
 // its step's run names starts with the phase's resume task, and the claim behind that entry is
 // sent the entry's work, as a phase owner of Legion's own role is.
 func TestTheBootStartsAPlanRolesClaimTheProjectReleaseStopped(t *testing.T) {
@@ -659,8 +667,8 @@ func TestTheBootStartsAPlanRolesClaimTheProjectReleaseStopped(t *testing.T) {
 				t.Fatalf("the boot's start of the checker = %+v, want a start of its phase, step, marked ruleResume", start)
 			}
 			if tc.level {
-				if resume := phaseResumeTask(t, pool, engine, key); start.Task != resume || !start.ResumeTask || start.Entry != seededEntry || !start.ResendEntry || start.NeedsSlot {
-					t.Fatalf("the boot's start of the checker level with its entry = %+v, want the phase's resume task %q, marked ResumeTask, a level resume of entry %d and no slot",
+				if resume := phaseResumeTask(t, pool, engine, key); start.Task != resume || !start.ResumeTask || start.Entry != seededEntry || !start.ResendEntry {
+					t.Fatalf("the boot's start of the checker level with its entry = %+v, want the phase's resume task %q, marked ResumeTask, and a level resume of entry %d",
 						start, resume, seededEntry)
 				}
 				return
@@ -707,8 +715,8 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 	seedStopped := func(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, given int64) {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, given_entry, role_entries)
-			values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'project_release', $5,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, release_stopped, given_entry, role_entries)
+			values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0, true, $5,
 			jsonb_build_object('tester', jsonb_build_object('given', $5::bigint, 'served', 0)))`,
 			string(token), key, string(role), "ses-"+string(token), given); err != nil {
 			t.Fatalf("seed stopped claim %s: %v", token, err)
@@ -760,8 +768,8 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		if len(starts) != 1 {
 			t.Fatalf("the boot left the tester step the starts %+v, want one resume start on the step it works", starts)
 		}
-		if start := starts[0]; start.Claim != worker || start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask || start.NeedsSlot {
-			t.Fatalf("the boot's start = %+v, want claim %s in testing with resumeTask, ruleResume, a level resume of entry %d and no slot", start, worker, seededEntry)
+		if start := starts[0]; start.Claim != worker || start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask {
+			t.Fatalf("the boot's start = %+v, want claim %s in testing with resumeTask, ruleResume and a level resume of entry %d", start, worker, seededEntry)
 		}
 	})
 
@@ -804,8 +812,8 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		if len(ofWorker) != 1 {
 			t.Fatalf("the keyed agent %s has the tester starts %+v, want one: the start of the tester's own token does not cover it", worker, ofWorker)
 		}
-		if start := ofWorker[0]; start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask || start.NeedsSlot {
-			t.Fatalf("the boot's start of %s = %+v, want one in testing with resumeTask, ruleResume, a level resume of entry %d and no slot", worker, start, seededEntry)
+		if start := ofWorker[0]; start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask {
+			t.Fatalf("the boot's start of %s = %+v, want one in testing with resumeTask, ruleResume and a level resume of entry %d", worker, start, seededEntry)
 		}
 	})
 

@@ -36,16 +36,14 @@ import (
 )
 
 const (
-	pauseRigIdleMinutes     = 10
-	pauseRigBackstopMinutes = 120
-	pauseRigTick            = 100 * time.Millisecond
-	pauseRigPodUpdateGrace  = 15 * time.Minute
-	pauseRigOutboxSweep     = time.Second
+	pauseRigTick           = 100 * time.Millisecond
+	pauseRigPodUpdateGrace = 15 * time.Minute
+	pauseRigOutboxSweep    = time.Second
 )
 
 const (
 	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = supervise.PauseRoleStoppedMessage
+	pauseStoppedLine  = "outbox pause stop ended its stop row"
 	pauseReleasedLine = pause.HeldRowReleasedMessage
 )
 
@@ -58,13 +56,47 @@ type pauseRuntime struct {
 	runs      []waveLaunch
 	sandboxes map[string]bool
 	deleted   []string
+	stopGates map[claim.Token]*stopGate
+}
+
+type stopGate struct {
+	entered, release chan struct{}
+	once             sync.Once
 }
 
 func newPauseRuntime(clock *waveClock) *pauseRuntime {
-	rt := &pauseRuntime{Runtime: fake.NewRuntime(), clock: clock, sandboxes: map[string]bool{}}
+	rt := &pauseRuntime{Runtime: fake.NewRuntime(), clock: clock, sandboxes: map[string]bool{},
+		stopGates: map[claim.Token]*stopGate{}}
 	rt.InPod = true
 	rt.Now = clock.Now
 	return rt
+}
+
+func (r *pauseRuntime) gateStop(t *testing.T, token claim.Token) (entered <-chan struct{}, release func()) {
+	t.Helper()
+	gate := &stopGate{entered: make(chan struct{}), release: make(chan struct{})}
+	r.mu.Lock()
+	r.stopGates[token] = gate
+	r.mu.Unlock()
+	release = func() { gate.once.Do(func() { close(gate.release) }) }
+	t.Cleanup(release)
+	return gate.entered, release
+}
+
+func (r *pauseRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	r.mu.Lock()
+	gate := r.stopGates[loc.Claim]
+	delete(r.stopGates, loc.Claim)
+	r.mu.Unlock()
+	if gate != nil {
+		close(gate.entered)
+		select {
+		case <-gate.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // Spawn and Resume record the launch once the embedded fake has answered, so the fake's own
@@ -113,8 +145,6 @@ func (r *pauseRuntime) holdPod(issue string) {
 	defer r.mu.Unlock()
 	r.sandboxes[issue] = true
 }
-
-func (r *pauseRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	r.mu.Lock()
@@ -165,7 +195,7 @@ func (r *pauseRuntime) podReads() (deleted, read []string) {
 
 func (r *pauseRuntime) suspendedOf(token claim.Token) int {
 	count := 0
-	for _, call := range r.CallsOf("Suspend") {
+	for _, call := range r.CallsOf("Stop") {
 		if call.Locator.Claim == token {
 			count++
 		}
@@ -290,7 +320,6 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -376,10 +405,10 @@ func (r *pauseDaemonRig) running(issue string, role claim.Role, state supervise.
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
-func (r *pauseDaemonRig) released(issue string, role claim.Role) supervise.Claim {
+func (r *pauseDaemonRig) stopped(issue string, role claim.Role) supervise.Claim {
 	token := r.token(issue, role)
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		ServingGeneration: 1, State: supervise.StateQueued,
 		Session: "ses-" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
 }
 
@@ -412,20 +441,11 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.rt.holdPod(root.Key)
 }
 
-func (r *pauseDaemonRig) reportListener() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, r.project, r.clock.Now().UTC()); err != nil {
-		r.t.Fatalf("stamp the listener's report: %v", err)
-	}
-}
-
 func (r *pauseDaemonRig) boot() {
 	r.t.Helper()
 	r.mu.Lock()
 	r.sup, r.apply = nil, nil
 	r.mu.Unlock()
-	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
 	r.eventually("run to hand the rig its supervisor", func() bool {
@@ -445,7 +465,7 @@ func (r *pauseDaemonRig) restart() {
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"idle release:`) || strings.Contains(line, `"msg":"unowned release:`) {
+		if strings.Contains(line, `"msg":"unowned release:`) || strings.Contains(line, `"msg":"left pod close:`) {
 			continue
 		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
@@ -552,17 +572,22 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 func (r *pauseDaemonRig) advance(d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
-	r.reportListener()
 	r.awaitPasses()
 }
 
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
 	since := r.mark()
-	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
+	r.eventually("two passes of the pod pass at the clock's new moment", func() bool {
+		unowned, err := r.st.UnownedPods(r.ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
+		if err != nil {
+			r.t.Fatalf("list the pods no claim owns: %v", err)
+		}
+		if len(unowned) == 0 {
+			return true
+		}
 		seen := map[string]int{}
-		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
-			"unowned release: decided every pod of the project no claim owns"} {
+		for _, msg := range []string{"unowned release: the pod is kept", "unowned release: decided every pod of the project no claim owns"} {
 			for _, line := range r.linesAfter(since, msg) {
 				key := msg + " " + fmt.Sprint(line["issue"])
 				seen[key]++
@@ -715,15 +740,6 @@ func (r *pauseDaemonRig) state() api.State {
 	return r.d.state()
 }
 
-func (r *pauseDaemonRig) strandedClaims() []api.StrandedClaim {
-	r.t.Helper()
-	stranded, err := readStranded(r.ctx, r.st, ProjectRecords(r.cfg.Project), r.cfg.Project, r.project, r.cfg.Gates.Steps(), r.clock.Now)
-	if err != nil {
-		r.t.Fatalf("read the claims nothing will wake: %v", err)
-	}
-	return api.StrandedClaimsOf(stranded)
-}
-
 func (r *pauseDaemonRig) count(sql string, args ...any) int {
 	r.t.Helper()
 	var n int
@@ -807,26 +823,12 @@ func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	return int(moved.RowsAffected())
 }
 
-func (r *pauseDaemonRig) heldByPause(id int64) int64 {
-	r.t.Helper()
-	var pause int64
-	if err := r.pool.QueryRow(r.ctx, `select coalesce((select coalesce(held_by_pause, 0) from outbox where id = $1), -1)`, id).Scan(&pause); err != nil {
-		r.t.Fatalf("read the pause outbox row %d is marked with: %v", id, err)
-	}
-	return pause
-}
-
 func (r *pauseDaemonRig) later() time.Time {
 	now, wall := r.clock.Now().UTC(), time.Now().UTC()
 	if wall.After(now) {
 		return wall
 	}
 	return now
-}
-
-func (r *pauseDaemonRig) openPodHold(issue string) bool {
-	r.t.Helper()
-	return r.count(`select count(*) from project_pause_pod_holds where issue = $1 and ended_at is null`, issue) > 0
 }
 
 func (r *pauseDaemonRig) startRows(issue string, role claim.Role) []string {
@@ -859,12 +861,4 @@ func heldIn(held []api.PauseHeldView, kind string, issue string) []api.PauseHeld
 		}
 	}
 	return of
-}
-
-func strandedRoles(state api.State) []string {
-	roles := make([]string, 0, len(state.StrandedClaims))
-	for _, c := range state.StrandedClaims {
-		roles = append(roles, c.Issue+" "+string(c.Role))
-	}
-	return roles
 }

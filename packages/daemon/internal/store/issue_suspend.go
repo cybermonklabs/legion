@@ -30,8 +30,8 @@ type IssueClose struct {
 // the run it closed is over (the root no longer lingers at its generation, and the issue is no
 // child that left the workflow done), a start that will start the issue was written, or the tree's
 // cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
-// role stops (a suspend, an issue close, or a role stop of an idle release) is unfinished or a
-// stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
+// role stops is unfinished or a stored claim of the issue may still hold a process. The close
+// deletes the issue's Sandbox once
 // its pod is gone, which costs a claim of the issue nothing it still holds: the role Secrets go
 // with it and the issue's next launch writes its own, and no session lives there — an issue pod's
 // disk goes with the pod. The caller holds the runtime's launch turn of the issue's pod through
@@ -55,9 +55,9 @@ type IssueClose struct {
 // A left pod's close that fences on a turn start (IssueClose.TurnStart) finishes without acting
 // too where a claim of the issue started a turn after it (claims.last_turn_start, compared on the
 // database's own precision): the stop of that claim's role held for the same turn, and that turn
-// may have made work the close's read did not see. The claim may stop later by another route, an
-// operator's suspension or its relaunches running out, and a suspension still waiting would then
-// delete the disk with no read; finished now, nothing of the close outlives the hold, and the next
+// may have made work the close's read did not see. The claim may stop later by another route, its
+// relaunches running out, and a suspension still waiting would then delete the disk with no read;
+// finished now, nothing of the close outlives the hold, and the next
 // idle pass decides the close again (workflow.LeftPodClose).
 func (s *Store) IssueSuspension(ctx context.Context, project string, close IssueClose, outOfWorkflow func(status string) bool) (bool, error) {
 	if close.Issue == "" || close.Tree == "" || close.IssueGeneration == 0 || close.TreeGeneration == 0 || close.Row <= 0 {
@@ -140,7 +140,7 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	var stopping bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox where issue = $1 and id < $2 and kind = 'supervise'
-		and payload->>'op' in ('suspend', 'step_stop', 'issue_close', 'release') and (payload->>'generation')::bigint = $3)`,
+		and payload->>'op' in ('end_session', 'step_stop', 'issue_close') and (payload->>'generation')::bigint = $3)`,
 		issue, row, generation).Scan(&stopping); err != nil {
 		return false, err
 	}

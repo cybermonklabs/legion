@@ -101,11 +101,6 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 		return err
 	}
-	if waits && e.cfg.Pods != nil {
-		if err := e.cfg.Pods.CancelPodBackstops(ctx, tx, issue.Key); err != nil {
-			return err
-		}
-	}
 	owned := s.pullRequestTask()
 	cleared, err := e.clearMergeForwardWhere(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned })
 	if err != nil {
@@ -322,7 +317,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 //     same run keeps (entryWork) — after the architect's retry or the operator's restart, the
 //     retry's own, and otherwise the work the entry was raised with — whether or not the turn
 //     that took that task has ended, and that worker is told on its own topic that its phase
-//     ended (childrenHold.Ended, record.PhaseEnded), which wakes a pod the idle rule released.
+//     ended (childrenHold.Ended, record.PhaseEnded).
 //
 // Each of those tasks is held as it was composed, before the daemon decorated its send with the
 // base-merge sentence of a testing task of a parent and the reviewer's round sentences: the run of

@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+const NoTurnBound = 10 * time.Minute
+
 func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue, entry record.PhaseEntry,
 	run record.RoleRun,
 ) (bool, error) {
@@ -47,7 +49,7 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 
 func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (string, bool) {
 	if run.Claim == nil {
-		if queuedStart(run) {
+		if run.StartQueued() {
 			return "has a start still queued", true
 		}
 		return "", false
@@ -83,7 +85,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 			relaunch = RelaunchFailing
 			continue
 		}
-		if min(queued.Age, now.Sub(floor)) <= StrandedReleaseWake {
+		if min(queued.Age, now.Sub(floor)) <= NoTurnBound {
 			return RelaunchNext
 		}
 	}

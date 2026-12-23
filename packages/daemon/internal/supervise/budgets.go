@@ -620,35 +620,43 @@ func (m *Machine) endLaunchFailureHold() {
 	m.arm(TimerRelaunch, 0, "")
 }
 
-// ForgetLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes)
-// for a retry asked outside the workflow that reaches the machine as the workflow's own: the API's
-// retry of a failed or retired phase worker by a person or the controller starts the issue's phase
-// again (internal/api's retryStart), and an architect's assignment of a review retries its failed
-// reviewer (internal/api's reviewAssign); each reaches the claim as a RequestRetry, which leaves
-// the window, so without this the retry asked would wait out the hour of the claim's failed
-// launches. The caller runs it before the retry, so the start finds the window empty whenever it
-// comes. by is who asked, the source of a person's or the controller's retry or the architect's
-// claim, which the line names.
-//
-// A claim that counts no failed launch is left as it stands and written nowhere. Where the
-// workflow's retry has held the claim's launch for the window since the caller read the claim
-// failed (waitOutLaunchFailures), the hold ends with the window (endLaunchFailureHold). It is a
-// locked section of its own and ends in unlock, as Retree is.
-func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
+func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "ForgetLaunchFailures"
+	m.section = "PrepareAskedRetry"
 	if err := m.rereadWait(); err != nil {
-		return err
+		return "", err
 	}
-	if len(m.claim.LaunchFailureTimes) == 0 {
-		return nil
+	if fresh && (!RunsNothingState(m.claim.State) || m.claim.Locator != nil) {
+		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
-	m.log.Info("supervise: a retry asked outside the workflow starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
-		"by", by, "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
-	m.clearLaunchFailures()
-	m.endLaunchFailureHold()
-	return m.persist(ctx)
+	changed := false
+	if len(m.claim.LaunchFailureTimes) > 0 {
+		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+		m.clearLaunchFailures()
+		m.endLaunchFailureHold()
+		changed = true
+	}
+	if fresh && m.claim.Session != "" {
+		why, err := forgottenBy(by)
+		if err != nil {
+			return "", err
+		}
+		forgot = m.claim.Session
+		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
+			"by", string(by), "session", forgot, "state", m.claim.State)
+		m.forgetSession(why)
+		changed = true
+	}
+	if !changed {
+		return "", nil
+	}
+	if err := m.persist(ctx); err != nil {
+		return "", err
+	}
+	return forgot, nil
 }
 
 func (m *Machine) launchBudgetSpent() bool {
@@ -771,9 +779,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
 	if last {
@@ -782,7 +787,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}
-		if err := m.suspendProcess(ctx, endRetired); err != nil {
+		if err := m.stopProcess(ctx, endRetired); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
 		}
 	}

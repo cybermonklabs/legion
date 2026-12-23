@@ -581,10 +581,10 @@ const (
 	// EndRelaunchParked is the turn's task taken back (interrupted) and the launch that replaces
 	// the process parked by the wake pacing until its turn (reserveWake, waitOnMachine). The claim
 	// still records the process and still runs it until that turn, which is where the launch
-	// stops it and brings the session back (wakeNow, launchNow) — unless a suspension held
-	// meanwhile ends the claim there instead (endHeld), the lifecycle recheck that turn makes
-	// first refuses the launch and leaves the process as it is (runWake, relaunchRefused), or the
-	// tree's close has dropped the wake with the process (letGo). It is an end of its own because
+	// stops it and brings the session back (wakeNow, launchNow) — unless the lifecycle recheck
+	// that turn makes first refuses the launch and leaves the process as it is (runWake,
+	// relaunchRefused), or the tree's close has dropped the wake with the process (letGo). It is an
+	// end of its own because
 	// something has happened to this worker — the task it was serving is owed to it
 	// again — while nothing has been relaunched yet, and the two sentences are not the same news.
 	EndRelaunchParked ProcessEnd = "relaunch parked"
@@ -596,8 +596,7 @@ const (
 	// start of the role working the issue's current phase and, unless this launch is that role's,
 	// one of a role before its own in claim.Roles. It may wait out more than one load. The claim
 	// is written launching and records no process, and the gate's grant of its start starts the
-	// replacement (podStartDue) — unless a suspension or a retirement of the claim takes the
-	// launch out of the gate first (endPodPark), the start the grant makes is refused until the
+	// replacement (podStartDue) — unless the start the grant makes is refused until the
 	// claim's launch budget runs out (launchTries, fail), a project pause holds it at the grant
 	// (pauseGate), or the daemon's stop leaves the launch
 	// to its next boot. It is an end of its own because the claim alone reads as the relaunch
@@ -609,9 +608,6 @@ const (
 	// (relaunchLater), or the daemon's stop cut it short and the next boot makes it. The claim
 	// records no process either way.
 	EndRelaunchPending ProcessEnd = "relaunch pending"
-	// EndSuspended is a suspension held for the turn ending the process rather than replacing it
-	// (endHeld): nothing runs for the claim until it is resumed.
-	EndSuspended ProcessEnd = "suspended"
 	// EndFailed is every try at the replacement failing until the claim's launch budget is gone
 	// (launchTries, fail): nothing runs for the claim and nothing relaunches it.
 	EndFailed ProcessEnd = "failed"
@@ -622,7 +618,7 @@ const (
 // list (the daemon's TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned
 // so that no caller can edit the one the next reads.
 func ProcessEnds() []ProcessEnd {
-	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndSuspended, EndFailed}
+	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndFailed}
 }
 
 // TellsOwner is whether this end is news for the claim's owner, which is the one thing the
@@ -689,9 +685,6 @@ func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemo
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
 	}
-	if m.held != nil {
-		return m.endHeld(ctx, false, stopOwed)
-	}
 	return m.launch(ctx, ending)
 }
 
@@ -723,10 +716,7 @@ func (m *Machine) endReached(found string, parked *wake) ProcessEnd {
 		}
 		return EndRelaunched
 	}
-	switch m.claim.State {
-	case StateSuspended:
-		return EndSuspended
-	case StateFailed:
+	if m.claim.State == StateFailed {
 		return EndFailed
 	}
 	return EndRelaunchPending

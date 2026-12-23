@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -132,13 +131,9 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	fixture = architectWakeRoot(unsent)
-	fixture.registered, fixture.state, fixture.confirmed = true, supervise.StateSuspended, false
+	fixture.registered, fixture.state, fixture.confirmed = true, supervise.StateQueued, false
 	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = before, before, before
 	seedArchitectWakeRoot(t, pool, fixture)
-	if _, err := pool.Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
-		string(architectToken(t, unsent)), string(supervise.SuspendedByReleased)); err != nil {
-		t.Fatalf("record the architect of %s as stopped by the pause: %v", unsent, err)
-	}
 
 	fixture = architectWakeRoot(unclaimed)
 	fixture.registered, fixture.claimed, fixture.task = true, false, false
@@ -293,11 +288,10 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 	began, ended := fixedNow.Add(-2*time.Hour), fixedNow
 	ready := ended.Add(11*time.Minute + 30*time.Second)
 	for _, tc := range []struct {
-		name              string
-		change            func(*architectWakeFixture)
-		queued, confirmed time.Time
-		letOut, from      time.Time
-		why               string
+		name                    string
+		change                  func(*architectWakeFixture)
+		queued, confirmed, from time.Time
+		why                     string
 	}{
 		{
 			name: "a root the resume's pass admitted",
@@ -315,8 +309,8 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 				f.state, f.lastReady, f.task = supervise.StateWorking, ready, false
 			},
 			queued: began.Add(-time.Hour), confirmed: began.Add(-time.Hour + time.Minute),
-			letOut: ended.Add(11 * time.Minute), from: ended.Add(11 * time.Minute),
-			why: "the architect the pause stopped could take no turn before the pacing let out the launch the pause owed it",
+			from: ready,
+			why:  "the architect the pause stopped could take no turn before its agent was up again after the pause",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -325,24 +319,12 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			admission := quiet(t, 1)
 			now := ended.Add(91 * time.Minute)
 			admission.now = func() time.Time { return now }
-			pause := pauseTestProject(t, pool, began)
-			endTestPause(t, pool, pause, ended)
+			endTestPause(t, pool, pauseTestProject(t, pool, began), ended)
 			const root = "LEGION-881"
 			fixture := architectWakeRoot(root)
 			tc.change(&fixture)
 			seedArchitectWakeRoot(t, pool, fixture)
 			putArchitectHandshake(t, pool, architectToken(t, root), seededEntry, architectWakeGeneration, tc.queued, tc.confirmed)
-			if !tc.letOut.IsZero() {
-				project, err := claim.ProjectToken(testProject)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
-					values (0, $1, $2, $3, $8, $4, $5, $6, $7)`, project, root, string(claim.RoleArchitect), pods.WakePause,
-					began.Add(time.Minute), tc.letOut, pause, string(architectToken(t, root))); err != nil {
-					t.Fatalf("record the architect's resume pause %d held: %v", pause, err)
-				}
-			}
 
 			if arms := architectStallArmsOf(t, pool, admission, root); len(arms) != 0 {
 				t.Fatalf("the state's reading of %s 91 minutes after the pause's end names the arms %v, want none: %s", root, arms, tc.why)
