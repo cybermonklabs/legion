@@ -1081,7 +1081,7 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
@@ -1306,7 +1306,7 @@ go_binary(
     name = "dispatch_test_basebuild_head",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = _BASEBUILD_GOTAGS,
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
