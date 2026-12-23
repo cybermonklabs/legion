@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -217,6 +218,8 @@ func proveObsoleteHoldsForm(t *testing.T, pins obsoleteHoldsPins, before obsolet
 			assertObsoleteHoldsStart(t, pool, before, durable)
 		}
 	}
+	// writerProcess is the process the writer's daemon left in a turn on the busy agent's claim.
+	var writerProcess string
 	if before.Form == "agent-wait" {
 		if control == "drop-holds-wait" {
 			tag, err := pool.Exec(ctx, `update plan_tasks set step_wait = '', agent_wait_effect = 0
@@ -226,6 +229,7 @@ func proveObsoleteHoldsForm(t *testing.T, pins obsoleteHoldsPins, before obsolet
 			}
 		}
 		assertObsoleteHoldsWait(t, pool, before)
+		writerProcess = obsoleteHoldsIncarnation(t, pool, before.Blocker.Claim)
 	}
 	var migrationRecorded bool
 	if err := pool.QueryRow(ctx, `select exists(select 1 from schema_version where version = $1)`, pins.Migration).Scan(&migrationRecorded); err != nil || !migrationRecorded {
@@ -278,6 +282,7 @@ func proveObsoleteHoldsForm(t *testing.T, pins obsoleteHoldsPins, before obsolet
 	switch before.Form {
 	case "agent-wait":
 		assertObsoleteHoldsWait(t, pool, before)
+		endObsoleteHoldsWriterTurn(t, r, before.Blocker.Claim, writerProcess)
 		worker := r.workerForObsoleteHoldsClaim(before.Blocker)
 		worker.take()
 		// The preceding implementer reports through the same route as a normal worker; the
@@ -439,8 +444,8 @@ func startObsoleteHoldsDaemon(t *testing.T, proof liveProof, board *scratchDispa
 		logTo: evidenceFile(t, filepath.Join(composedEvidence(t), f.Form+"-current.log"))}
 	r.walkIssue = walkIssue{key: f.Issue, number: number}
 	r.tune = func(o *overrides) {
-		if f.Document != "" || f.Form == "agent-wait" {
-			tokens := []claim.Token{f.Entry.Claim, f.Architect.Claim, f.Blocker.Claim}
+		if f.Document != "" {
+			tokens := []claim.Token{f.Entry.Claim, f.Architect.Claim}
 			for _, token := range tokens {
 				if token != "" {
 					r.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Gone})
@@ -659,6 +664,38 @@ func (r *stepRecordsRig) workerForObsoleteHoldsClaim(e obsoleteHoldsEntry) *step
 	c.ready(launch.Generation)
 	r.claims[e.Claim] = c
 	return c
+}
+
+// obsoleteHoldsIncarnation is the process the store records for token's claim: the incarnation
+// of its locator, which the writer's daemon wrote when it launched that process.
+func obsoleteHoldsIncarnation(t *testing.T, pool *store.Pool, token claim.Token) string {
+	t.Helper()
+	var incarnation string
+	if err := pool.QueryRow(t.Context(), `select coalesce(locator->>'incarnation', '') from claims where token = $1`,
+		token).Scan(&incarnation); err != nil || incarnation == "" {
+		t.Fatalf("obsolete-holds busy agent %s records no process of the writer's: %v", token, err)
+	}
+	return incarnation
+}
+
+// endObsoleteHoldsWriterTurn reports through the runtime's sweep that the process the writer's
+// daemon left in a turn on token's claim ended with that daemon. The candidate holds the
+// stale-plugin relaunch of a claim in a turn until the turn ends (supervise's refreshPlugin). It
+// probes a claim's process only when the claim's connection closes or a launch's boot or
+// registration deadline passes, and a claim stored working with no connection to this daemon
+// meets none of them, so a probe answer scripted for it is never asked for. It learns of that
+// process's end from the runtime's sweep alone, as the v87 boot's claims do (bootV87Candidate),
+// and the fake runtime's sweep reports only what the test emits (fake.Runtime.Emit). The claim
+// must still be working on the writer's process: anything else is a boot this proof does not
+// expect.
+func endObsoleteHoldsWriterTurn(t *testing.T, r *stepRecordsRig, token claim.Token, incarnation string) {
+	t.Helper()
+	c := r.d.claim(token)
+	if c.State != string(supervise.StateWorking) || c.Locator == nil || c.Locator.Incarnation != incarnation {
+		t.Fatalf("obsolete-holds busy agent %s after boot: state %s, process %+v; want it working on the writer's process %s",
+			token, c.State, c.Locator, incarnation)
+	}
+	r.rt.Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()})
 }
 
 func observeObsoleteHoldsLaunch(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixture, replay *finishFailure, episode int64) int {
