@@ -22,8 +22,8 @@ import (
 // merge adds whose grant reads another durable fails here, before a hold deletes that durable.
 func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
+	kinds := config.NATSServiceKinds()
+	phases := operatorPhases
 	grants := map[string][]natsgrant.Permissions{}
 	for _, kind := range kinds {
 		admitted := admittedServiceGrants(kind, phases)
