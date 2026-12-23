@@ -207,7 +207,6 @@ CORPUS_MEASUREMENTS = [
     "TestStatementTimings",
     "TestTheLegionReadMatchesACapturedDaemonState",
     "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
-    "TestWriteTheListCorpusForABrowser",
 ]
 
 # The append-cost measurement (priority_members_append_cost_test.go, //go:build !race), which skips
@@ -644,7 +643,6 @@ go_test_part(
         "DISPATCH_BENCH_DATABASE_URL",
         "DISPATCH_BENCH_TIMING",
         "DISPATCH_EXPERT_PRESS_DATABASE_URL",
-        "DISPATCH_LIST_CORPUS_URL",
         "DISPATCH_NEARCOPY_CORPUS",
         "DISPATCH_RECALL_CORPUS",
         "DISPATCH_RECALL_LATENCY_ISSUE",
