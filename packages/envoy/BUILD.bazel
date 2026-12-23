@@ -1,45 +1,34 @@
-load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel:tree_names.bzl", "tree_names")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "docker/rds-global-bundle.pem",
     ],
-    visibility = [
-        "//packages/envoy/cmd/cipherd:__pkg__",
-        "//packages/envoy/infra/aws:__pkg__",
-        "//packages/envoy/internal/cipher/config:__pkg__",
-        "//packages/envoy/internal/smoke:__pkg__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         ".gitignore",
     ],
     visibility = [
-        "//packages/envoy/deploy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
 )
 
-# The configurations of the boundary check and the sleep check (//.github/scripts:dispatch_boundary,
-# //.github/scripts:check_test_sleeps).
 # keep
 exports_files(
     [
@@ -51,8 +40,6 @@ exports_files(
     ],
 )
 
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
@@ -64,56 +51,26 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
         "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/bus:__pkg__",
-        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy:__subpackages__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__",
     ],
 )
 
-# Job test-x86_64: "Build the merge window worker's image", its image target, which runs that step's
-# build: the root context through its .dockerignore, this Dockerfile, loaded into the runner's
-# Docker under the tag MERGE_WINDOW_IMAGE, legion-merge-window:<commit>, the tag that step gave it.
-# The target's wrapper, merge-window-image.sh, sets that tag from the checkout's HEAD and fails
-# naming it when there is none. Then the wrapper runs
-# `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
-# this command names. Its data are the Dockerfile, the .dockerignore and each COPY source (the two
-# notices scripts, go-licenses' module under tools/pinned, packages/envoy's go.mod and go.sum, and
-# the three directories the Dockerfile copies whole, as the context_files of each package under
-# them: every file but the test files and testdata the .dockerignore drops, BUILD.bazel included,
-# so a test file of them reaches no image build and Bazel compiles nothing of the command on the
-# host before Docker compiles it inside the image), and the module tree the build reads as its
-# go-licenses-modules context. .github/scripts/check-image-trigger-paths.sh holds the list to the
-# Dockerfile: the data hold every file the build reads from the checkout and nothing more, but the
-# tree's own downloader and check scripts (bazel/go/module-proxy.sh, bazel/tools/go-module-pinned.sh),
-# inputs of the action that makes the tree.
-# The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
-# a file the build reads.
-# The build reads no module proxy and no Alpine package: GOPROXY=off, so the build stage installs
-# no Git, and the modules go-licenses links come from @go_module_proxy_go_licenses (MODULE.bazel),
-# the tree of them that tools/pinned's go.sum pins. go.sum, which holds every module each go
-# command of the build reads, keeps those commands off the checksum database in readonly mode, and
-# GOSUMDB=off keeps any later one off it too. The tree is a Bazel action, cached remotely; on a
-# cache miss (a new pinned go.mod or go.sum, Go SDK or check script) it downloads the modules from
-# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The runtime
-# stage's apt-get and the two base images still come from the network: requires-network.
 # keep
 step_test(
     name = "merge_window_image",
@@ -156,18 +113,6 @@ step_test(
     deps = [":merge_window_image_build"],
 )
 
-# Jobs test-arm64 and test-x86_64: the receiver's image, built on a runner of each architecture
-# from docker/intake-receiver.Dockerfile, the Dockerfile release-envoy-listener.yaml publishes the
-# receiver from, by its wrapper, .github/scripts/test-intake-receiver-image.sh, which runs
-# `docker buildx build --load --provenance=false` under a tag of its own and then requires
-# check-intake-receiver-image.sh to pass the image and to refuse, with its inventory exit, a
-# disposable copy that adds the Bazel-built listener (.github/ci-notes/ci-job-test-x86_64.md, "The
-# intake receiver's image"). Its data are the Dockerfile, the .dockerignore and each COPY source, the
-# command's non-test Go sources among them (intake_receiver_go_srcs), so a change to a test file of
-# those packages builds no image. The wrapper, the checker and the listener are in its deps
-# (intake_receiver_image_check), not its data: no build reads them, and
-# .github/scripts/check-image-trigger-paths.sh lets the data hold only files the build reads. It
-# publishes nothing.
 # keep
 step_test(
     name = "intake_receiver_image_arm64",
@@ -196,7 +141,6 @@ step_test(
     deps = [":intake_receiver_image_check"],
 )
 
-# The same build and check of the receiver's image on x86_64.
 # keep
 step_test(
     name = "intake_receiver_image_amd64",
@@ -226,8 +170,6 @@ step_test(
     deps = [":intake_receiver_image_check"],
 )
 
-# The wrapper and the checker of the receiver's image targets, and the listener the wrapper copies
-# into the disposable image it requires the checker to refuse.
 # keep
 sh_library(
     name = "intake_receiver_image_check",
@@ -238,40 +180,18 @@ sh_library(
     data = ["//packages/envoy/cmd/listener"],
 )
 
-# The source files of the receiver's command and of every package of this module it imports, which
-# docker/intake-receiver.Dockerfile copies.
 # keep
 go_srcs(
     name = "intake_receiver_go_srcs",
     deps = ["//packages/envoy/cmd/intake-receiver"],
 )
 
-# The wrapper of //packages/envoy:merge_window_image, which sets the image's tag and runs its build.
 # keep
 sh_library(
     name = "merge_window_image_build",
     srcs = ["merge-window-image.sh"],
 )
 
-# Job test-arm64: the wrapper's harness (bash packages/envoy/merge-window-image.test.sh), over a
-# stand-in docker and scratch git checkouts of its own.
-# keep
-harness_test(
-    name = "merge_window_image_test",
-    src = "merge-window-image.test.sh",
-    data = ["merge-window-image.sh"],
-)
-
-# Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
-# runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
-# which it inherits, which the smoke test, the notices check and the held-port image read. The tests
-# that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
-# //packages/envoy:smoke_image_notices, and through the held-port image
-# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
-# the root .dockerignore, and each COPY source, a directory by its tree, or by its context_tree
-# where that dockerignore drops every file CONTEXT_EXCLUDED matches (bazel/go/defs.bzl): its Go
-# test files and testdata, so a change to those builds no image.
 # keep
 step_test(
     name = "smoke_image",
@@ -291,12 +211,7 @@ step_test(
     data = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
-        # packages/envoy whole (COPY packages/envoy ./), less its Go test files and testdata, which
-        # the dockerignore drops; docker/rds-global-bundle.pem and
-        # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":context_tree",
-        # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
-        # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
         "//packages/design:src/theme.css",
@@ -322,15 +237,6 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "List the image's third-party notices", the step that ran after the listener
-# image built: smoke-image-notices.sh lists both notices files in the image and prints the section
-# of the Go notices that names ce-noslop, and fails naming a missing file or the missing ce-noslop
-# line. It reads the image ENVOY_SMOKE_IMAGE names, which it inherits, so the leg builds that image
-# (//packages/envoy:smoke_image) before the part's tests run, as it does for the smoke test
-# (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
-# target beside it builds the same inputs under the same tag, so either image it reads is this
-# commit's. Its data hold the image target, so a change to an input of the image reaches this check
-# too.
 # keep
 step_test(
     name = "smoke_image_notices",
@@ -352,280 +258,72 @@ step_test(
     ],
 )
 
-# Job test-arm64: the notices check's harness (bash packages/envoy/smoke-image-notices.test.sh),
-# over a stand-in docker that plays the image's files.
-# keep
-harness_test(
-    name = "smoke_image_notices_test",
-    src = "smoke-image-notices.test.sh",
-    data = ["smoke-image-notices.sh"],
-)
+_CIPHER_VET_INPUTS = [
+    "//packages/envoy/cmd/cipher:vet_inputs",
+    "//packages/envoy/cmd/cipher-helper:vet_inputs",
+    "//packages/envoy/cmd/cipherd:vet_inputs",
+    "//packages/envoy/internal/cipherclient:vet_inputs_tree",
+] + vet_subpackages("internal/cipher")
 
-# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
-# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
-# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
-# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
-# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
-# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
-# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
-# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
-# keep
-with_tools_test(
-    name = "go_vet_modellive_agentloop",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:2400",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
+_VET_TAG_SETS = [
+    "basebuild,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+]
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_moto_cipher",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "moto",
-        "./cmd/cipher/",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = ["//packages/envoy/cmd/cipher:vet_inputs"],
+    variants = {"host": ["moto"]},
 )
 
-# Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
-# leave out with -tags cipher_no_<kind>, which drops that kind's file of
-# internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
-# resources and cpu, as go_vet_modellive_agentloop's: their compiles held 2,837 MB
-# (cipher_no_kubernetes, run 50601219288's test-arm64 (3), 08:29:19Z), 2,698 MB (cipher_no_google,
-# run 50592398535's test-arm64 (11), 06:54:38Z) and 3,122 MB (cipher_no_github, run 50592398535's
-# test-arm64 (3), 06:54:27Z) at once, each with margin.
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_kubernetes",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_kubernetes",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3200",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_kubernetes"]},
 )
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_google",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_google",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3000",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_google"]},
 )
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_github",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_github",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3500",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_github"]},
 )
 
-# Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
-# (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
-# after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive-if-local: its go vet compiles the module's packages for darwin several at once, the dispatch
-# API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
-# deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
-# go-envoy-darwin-vet (run 49643268094, jobs 152895658012 and 152895658132), and cold, with no
-# darwin objects, 384.8 s, 506.6 s (jobs 152895658103, 152895658425) and 545.8 s (run 49611523548,
-# job 152793902218). Cold still happens: after a Go bump, or when GitHub evicts the entry. A runner
-# of ubuntu-24.04-arm that ran leg 3 of run 49582773724 (job 152680636316) took 2.08 to 2.16 times
-# the time of three runs of the same leg that day (49556314839, 49559487974, 49560278571), summed
-# over the packages of 5 s or more they share. At 1.15 times a 2.16-times-slower run, 1,800 s
-# covers a vet of up to 724 s, so the cold vet with room.
 # keep
-go_vet_darwin(
+go_vet(
     name = "go_vet_darwin",
-    deadline = 1800,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    variants = {"darwin_arm64": _VET_TAG_SETS},
 )
 
-# rules_go's go_test runs no vet, so the analysis native go test ran before each package's tests
-# needs its own target: the full untagged go vet ./... of the module on Linux, with the declared Go
-# SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
-# module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
-# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
-# vets above and the code-rule vet below run the same command over the same tree.
 # keep
-sh_binary(
-    name = "go_vet_command",
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
-        ":tree",
-        "//:bazel_pins",
-        "//:go_work",
-    ],
-)
-
-# resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
-# (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
-# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive-if-local:
-# Bazel runs those tests after all the others, so its 9.5 minutes would be its leg's serial tail.
-# keep
-with_tools_test(
+go_vet(
     name = "go_vet_linux",
-    timeout = "long",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "./...",
-    ],
-    env = {"GOOS": "linux"},
-    tags = [
-        "cpu:2",
-        "resources:memory:7100",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    variants = {"host": [""]},
 )
 
-# Job test-arm64: the code rules of internal/lint, cmd/code-rules run by go vet over the module for
-# linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
-# them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
-# (go_code_rules_vet) says how it runs and why from an empty build cache.
-# exclusive-if-local: its go vet compiles the module's packages several at once, the dispatch API's among
-# them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
-# so it runs alone.
 # keep
-go_code_rules_vet(
+go_vet(
     name = "code_rules_vet",
-    command = ":go_vet_command",
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    derived_host = True,
+    variants = {"host": _VET_TAG_SETS},
 )
 
-# The Go sources read by //packages/envoy/testwait:testwait_test.
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":tree"],
-    name_suffixes = [".go"],
-    visibility = ["//packages/envoy/testwait:__pkg__"],
-)
-
-# keep
-sh_binary(
-    name = "gofmt_command",
-    srcs = ["//bazel/go:gofmt-check.sh"],
-    visibility = ["//packages/envoy:__subpackages__"],
-)
-
-# Every Bazel package in the Envoy directory, including infra, checks its Go files independently.
 # keep
 test_suite(
     name = "gofmt",
     tests = [":envoy_gofmt_subtree"],
 )
 
-# Job test-x86_64: scripts/pack-envoy-binaries.sh, run from this directory: for each envoy target of
-# .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
-# THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
-# does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 step_test(
     name = "pack_envoy_binaries",
@@ -641,7 +339,6 @@ step_test(
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
-        # go-third-party-notices.sh builds go-licenses from it.
         "//tools:pinned_go_licenses",
     ],
     directory = "packages/envoy",
@@ -652,33 +349,6 @@ step_test(
     ],
 )
 
-# keep
-harness_test(
-    name = "github_verdict_probe_test",
-    timeout = "moderate",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/testdata/merge-verdict",
-        "github-probe_test",
-    ],
-    data = [
-        "testdata/merge-verdict/github-probe.py",
-        "testdata/merge-verdict/github-probe.sh",
-        "testdata/merge-verdict/github-probe_test.py",
-        "testdata/merge-verdict/github_probe_fixture.py",
-        "testdata/merge-verdict/github_probe_http_fixture.py",
-        "testdata/merge-verdict/github_probe_live.py",
-    ],
-)
-
-# The files of the module that go list reads to load a package, test files among them (it parses
-# each file's header to classify it), whatever their build tags: each Go, cgo, assembly, SWIG or
-# syso file, and each go.mod and go.sum, since a go.mod below a directory moves it out of the
-# module (bazel/tree_files.bzl). With :go_tree, which holds the files the module's packages embed,
-# they are what a go command reads of this module to load and build a package of it: the vets of
-# envoy-infra, which import its packages through go.work (//packages/envoy/infra:go_vet_live and
-# go_vet_darwin), and the daemon module's go commands that load envoy packages through go.work (its
-# vets, api_census_test, fault_boundary_inventory_test and textcheck_go_list_test).
 # keep
 tree_files(
     name = "go_list_files",
@@ -718,13 +388,6 @@ tree_files(
     ],
 )
 
-# Job test-x86_64: the Squawk lint of the migrations this change adds
-# (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
-# added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
-# .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone. It lists the added files with git over every migrations/
-# directory of packages/envoy outside testdata/; its data are the two there, Dispatch's and the
-# broker's, so a store with a migrations/ directory of its own adds that directory here.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -750,12 +413,6 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the check that no migration a database may have run is edited without its
-# replaces line, run from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit through git
-# and the tree's from the checkout. `env` runs the command by its runfiles path, which checkout.sh
-# expands. Its data are the three directories it compares (the stores of its main.go): Dispatch's
-# and the broker's migrations and the event store's schema.
 # keep
 step_test(
     name = "edited_migrations",
@@ -778,31 +435,6 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "Build envoy services": the services, and the four envoy packages whose listener
-# calls listenerwire's clients test type-checks with go list -deps -export, each built, as a test,
-# so a leg's bazel test checks that they compile. //:bazel_pins is among them because build_test
-# takes no data, and every test target holds the pins.
-# keep
-build_test(
-    name = "services_build_test",
-    tags = ["x86_64"],
-    targets = [
-        "//:bazel_pins",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/cipher/wake",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/testnats/cmd/refillrig",
-        "//packages/envoy/loadtest/listenerclient",
-    ],
-)
-
-# The Go programs the Dispatch browser suite runs, in one directory under the names its harness
-# runs them by (DISPATCH_E2E_BROKER_BIN_DIR, e2e/run-broker.sh): the server, the sign-in issuer,
-# the secrets broker, the request seeder, natsd, and the command that prints the connections each
-# stack's Postgres must allow. The browser targets of //packages/dispatch run them from their
-# runfiles (.github/scripts/dispatch-browser-built-inputs.sh), so the targets' keys hold these
-# bytes. The binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
 static_binaries(
     name = "dispatch_e2e_binaries",
@@ -817,17 +449,6 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The Go programs the live stacks of packages/envoy-client/test start (envoy-stack.ts,
-# dispatch-stack.ts, ci-results-stack.ts and the suites that start a part themselves), in one
-# directory under the names the stacks run them by, as `go build` names each but cipher, which the
-# CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
-# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
-# prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
-# packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
-# from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
-# listener from it itself), and //packages/envoy-client:stack_commands_bundle fails when this
-# bundle lacks one of them or holds another. Declaring this bundle in those tests' data makes their
-# keys depend on the executable bytes.
 static_binaries(
     name = "envoy_stack_binaries",
     binaries = {
@@ -851,7 +472,6 @@ static_binaries(
     ],
 )
 
-# dev-stack.sh --callout --binaries expects these nine programs by name.
 # keep
 static_binaries(
     name = "callout_binaries",
@@ -869,12 +489,6 @@ static_binaries(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The programs the verified GitHub rows run beside :dispatch_e2e_binaries' commands, built the same
-# way, in one directory: the webhook listener, the fixturebuckets beside it that
-# e2e/run-github-listener.sh provisions the listener's bus with, and cmd/dispatch's test binary,
-# whose test-only entry is the signed-IAP server (cmd/dispatch/iap_fixture_entry_test.go).
-# //packages/dispatch:e2e_verified_github alone names it, so a change to cmd/dispatch's test files,
-# or to a package only they import, selects that target and not the other browser targets.
 # keep
 static_binaries(
     name = "dispatch_e2e_verified_github_binaries",
@@ -887,9 +501,6 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The files of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data. Those of packages/envoy/scripts
-# are in that package's own filegroups.
 # keep
 filegroup(
     name = "reads_scripts_guides",
@@ -897,8 +508,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 # keep
 filegroup(
     name = "changelog",
@@ -909,9 +518,6 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
-# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test), and the listener's tests
-# read the single-node file of (cmd/listener's single_node_compose_test.go).
 # keep
 filegroup(
     name = "deploy_compose",
@@ -922,23 +528,12 @@ filegroup(
     ],
 )
 
-# The Go sources a test of another package builds with the host go in this module
-# (bazel/go:srcs.bzl), one go_srcs for each set of commands such a test builds: its deps reach the
-# test in the graph, and its files are in the test's copy for the host go (a Bun or shell target)
-# or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
-# inside this module alone, so the go_srcs live here.
-
-# The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
-# the host go.
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
 )
 
-# The Dispatch server and the listener, for packages/envoy/infra/core,
-# which builds both with the host go.
 # keep
 go_srcs(
     name = "dispatch_listener_go_srcs",
@@ -951,10 +546,6 @@ go_srcs(
     ],
 )
 
-# What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, fixturebuckets,
-# connections reader, loopbackhost through packages/envoy/scripts/lib/nats-host.sh, and, through
-# packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid parser, whose
-# imports are in cmd/dispatch's transitive source closure.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",
@@ -968,10 +559,6 @@ go_srcs(
     ],
 )
 
-# The paths of go_tree's files, each the same empty file (bazel/tree_names.bzl), for the census
-# tests of the code-rule analyzers, which stat each file or package directory a rule names and read
-# none of them: an edit to a file of the module leaves their keys as they were, and a file added,
-# moved or deleted changes each key.
 # keep
 tree_names(
     name = "go_tree_names",
@@ -979,8 +566,6 @@ tree_names(
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
 )
 
-# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
-# architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],

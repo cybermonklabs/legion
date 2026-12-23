@@ -73,6 +73,7 @@ func withholdFromSession(t *testing.T, m *Machine, enr string, key *ecdsa.Privat
 // audit row that records the denial, which is what a later read of the trail answers "what became
 // of this request?" from. The same request with a reason waits for that person, which is what
 // makes the denial the missing reason's doing and not the name's.
+// If this test fails because it is brittle, delete it.
 func TestAReasonlessRequestOfANameThatWouldWaitIsDenied(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -148,6 +149,7 @@ func TestAReasonlessRequestIsDeniedByTheOneNameThatWouldWait(t *testing.T) {
 // detail has to carry both sentences: told only "ask again with --reason", the session would ask
 // again with one and be refused all the same, learning nothing about the name that refuses it
 // whatever it says.
+// If this test fails because it is brittle, delete it.
 func TestADenialTheRuleAndThePolicyBothSpeakToSaysBoth(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

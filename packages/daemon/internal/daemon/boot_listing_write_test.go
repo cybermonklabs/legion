@@ -265,8 +265,7 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 //   - the log moved past the listing: a person's backlog, or the promotion's in_progress, came after
 //     the listing's sequence, so the write is still the newest the listing shows, and it is matched;
 //     read past the listing, the later change named no write and the listed todo took main's path
-//     as a person's todo (TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite in
-//     internal/admit drives the prepared fact through admission and the person's move after it);
+//     as a person's todo;
 //   - with no identity or an identity already matched, the log is read, and the listing takes
 //     main's path: the guard's kept change with its status written back over the todo, as above,
 //     and an edit respectively;
