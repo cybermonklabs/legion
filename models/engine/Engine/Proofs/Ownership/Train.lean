@@ -1,4 +1,5 @@
 import Engine.Contracts
+import Engine.Proofs.Ownership.FiniteRows
 
 namespace Engine.V7.Contracts.Ownership
 
@@ -35,6 +36,9 @@ private theorem nativeFinalizationFrame {rules : Rules} {s t : RuleRunner.State}
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact Or.inl rfl
     exact Or.inr ⟨_, _, rfl, by assumption⟩
   case finalization => exact Or.inr ⟨_, _, rfl, by assumption⟩
+  case releaseEndInput =>
+    unfold RuleRunner.NativeState.recordReleaseEnd
+    split <;> exact Or.inl rfl
 
 private theorem finalizationFrame (r : Runner Original) (n : Nat) :
     (r.state (n+1)).native.finalization = (r.state n).native.finalization ∨
@@ -227,6 +231,318 @@ theorem finalizationHistory (r : Runner Original) (input : InputTrace) (boot : B
     · rw [resultRoundTrip]; exact taken
     · rw [resultRoundTrip]
       exact ⟨_, edge.recordEffects.1 ▸ edge⟩
+
+private theorem publishHasLabel {s t : RuleRunner.State} {rules : Rules} {p e}
+    (step : RuleRunner.Step rules s p e t) {key result}
+    (label : trainLabel e = some (.publish key result)) : e = .finalization (.publish key result) := by
+  cases step <;> simp [trainLabel] at label
+  case trainInput =>
+    subst_vars
+    cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> contradiction
+  case duties =>
+    cases ‹NativeDuties.Event› <;> simp [NativeDuties.Event.finalizationEvent] at label
+  case finalization => rw [label]
+
+private theorem publishedPreserved {s t : NativeFinalization.State} {f next p e}
+    (step : NativeFinalization.Step s f p e t next) (key : DeliveryKey) (result : NativeFinalization.Result)
+    (known : s.published key = some result) : t.published key = some result := by
+  cases step <;> try exact known
+  case publish other _ _ fresh =>
+    have unequal : key ≠ other := by
+      intro eq
+      subst other
+      rw [fresh] at known
+      cases known
+    simpa only [put, ite_eq_right unequal] using known
+
+private theorem publicationHistory (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (n : Nat) (key : DeliveryKey) (result : NativeFinalization.Result)
+    (known : (r.state n).native.finalization.published key = some result) :
+    ∃ p < n, (project r input).finalizedPublished p key.issue key.pr key.revision (TrainResult.ofNative result) ∧
+      ∃ m < p, (project r input).finalizedRecorded m key.issue key.pr key.revision (TrainResult.ofNative result) := by
+  have writes : ∀ k value, (r.state k).native.finalization.published key = some value →
+      (r.state (k+1)).native.finalization.published key = some value := by
+    intro k value had
+    rcases finalizationFrame r k with same | ⟨_, _, _, edge⟩
+    · rw [same]; exact had
+    · exact publishedPreserved edge key value had
+  have initial : (r.state 0).native.finalization.published key = none := by rw [boot.2.2.2.2.2]
+  obtain ⟨p, earlier, absent, present⟩ :=
+    firstStored (fun i => (r.state i).native.finalization.published key) initial writes n result known
+  change (r.state p).native.finalization.published key = none at absent
+  change (r.state (p+1)).native.finalization.published key = some result at present
+  rcases finalizationFrame r p with same | ⟨e, _, label, edge⟩
+  · rw [same, absent] at present
+    cases present
+  · have entered : PublishedAt (r.state p).native.finalization (r.state (p+1)).native.finalization key result :=
+      ⟨absent, present⟩
+    have correct := (edge.publishedAt_iff key result).mp entered
+    subst e
+    have step := r.nativeStepAt p _ rfl (by intro action eq; rw [eq] at label; cases label)
+    have event := publishHasLabel step label
+    have actual := (r.nativeStepAt p _ event (by intro action eq; cases eq)).finalizationEffect
+    have round : (TrainResult.ofNative result).native = result := by cases result <;> rfl
+    obtain ⟨m, before, recorded, _⟩ := finalizationHistory r input boot p key result actual.publishEffects.2.1
+    refine ⟨p, earlier, (projectedFinalizationPublication r input p key _).mpr ?_, m, before, recorded⟩
+    rw [round]
+    exact ⟨event, actual⟩
+
+private theorem observedOutcome (r : Runner Original) (input : InputTrace) (n : Nat) (key : DeliveryKey)
+    (result : TrainResult)
+    (observed : (project r input).trainOutcome n key.issue key.pr key.revision = some result) :
+    OutcomeAt (r.state n).native.finalization (r.state (n+1)).native.finalization key result.native := by
+  cases key with
+  | mk issue pr rev =>
+    cases label : r.event n <;> simp [project, label] at observed
+    case trainInput event =>
+      cases event <;> simp at observed
+      split at observed
+      · rename_i checked
+        obtain ⟨same, absent⟩ := checked
+        subst_vars
+        refine ⟨absent, ?_⟩
+        cases found : (r.state (n+1)).native.finalization.outcomes ⟨issue, pr, rev⟩ with
+        | none => simp [found] at observed
+        | some value =>
+          have exactValue : TrainResult.ofNative value = result := by simpa [found] using observed
+          cases result <;> cases value <;> cases exactValue <;> exact found
+      · cases observed
+
+private theorem forwardRow {α : Type} (read : Nat → Option α)
+    (stable : ∀ n v, read n = some v → read (n+1) = some v)
+    (from to : Nat) (order : from ≤ to) (v : α) (found : read from = some v) : read to = some v := by
+  induction to with
+  | zero =>
+    have eq : from = 0 := by omega
+    simpa [eq] using found
+  | succ k ih =>
+    by_cases earlier : from ≤ k
+    · exact stable k v (ih earlier)
+    · have eq : from = k+1 := by omega
+      simpa [eq] using found
+
+private theorem outcomeStable (r : Runner Original) (key : DeliveryKey) (n : Nat)
+    (result : NativeFinalization.Result) (known : (r.state n).native.finalization.outcomes key = some result) :
+    (r.state (n+1)).native.finalization.outcomes key = some result := by
+  rcases finalizationFrame r n with same | ⟨_, _, _, edge⟩
+  · rw [same]; exact known
+  · exact edge.outcomePreserved known
+
+private theorem recordStable (r : Runner Original) (key : DeliveryKey) (n : Nat)
+    (result : NativeFinalization.Result) (known : (r.state n).native.finalization.recorded key = some result) :
+    (r.state (n+1)).native.finalization.recorded key = some result := by
+  rcases finalizationFrame r n with same | ⟨_, _, _, edge⟩
+  · rw [same]; exact known
+  · exact edge.recordedPreserved known
+
+private theorem uniqueWrite {α : Type} (read : Nat → Option α)
+    (stable : ∀ n v, read n = some v → read (n+1) = some v) {i j x y}
+    (left : read i = none ∧ read (i+1) = some x) (right : read j = none ∧ read (j+1) = some y) :
+    i = j ∧ x = y := by
+  have equal : i = j := by
+    by_contra different
+    rcases Nat.lt_or_gt_of_ne different with first | second
+    · have remains := forwardRow read stable (i+1) j (by omega) x left.2
+      rw [right.1] at remains
+      cases remains
+    · have remains := forwardRow read stable (j+1) i (by omega) y right.2
+      rw [left.1] at remains
+      cases remains
+  subst j
+  exact ⟨rfl, Option.some.inj (left.2.symm.trans right.2)⟩
+
+private theorem recordObserved (r : Runner Original) (input : InputTrace) (n : Nat)
+    (key : DeliveryKey) (result : TrainResult)
+    (seen : (project r input).finalizedRecorded n key.issue key.pr key.revision result) :
+    RecordedAt (r.state n).native.finalization (r.state (n+1)).native.finalization key result.native := by
+  obtain ⟨_, _, _, effect⟩ := (projectedFinalizationRecord r input n key result).mp seen
+  exact (effect.recordedAt_iff _ _).mpr rfl
+
+private theorem recordAtMode (s : RuleRunner.State) (key : DeliveryKey) (x : Issue)
+    (result : NativeFinalization.Result) (found : NativeFinalization.issueAt s.fleet key.issue = some x)
+    (tracks : s.keepsMode s.fleet) :
+    s.keepsMode (NativeFinalization.recordFleet s.native.finalization s.fleet key x result) := by
+  unfold NativeFinalization.recordFleet
+  split <;> try exact tracks
+  intro i attached
+  obtain ⟨row, known, epoch, mode⟩ := tracks i attached
+  let replacement : Issue := { x with closeBasis := { x.closeBasis with
+    deliveryResults := put x.closeBasis.deliveryResults key.pr result.delivery } }
+  by_cases same : i = key.issue
+  · subst i
+    have equal := Option.some.inj (known.symm.trans found)
+    subst row
+    refine ⟨replacement, ?_, epoch, mode⟩
+    change put (world s).dispatch.issues key.issue (some replacement) key.issue = some replacement
+    simp [put]
+  · refine ⟨row, ?_, epoch, mode⟩
+    change put (world s).dispatch.issues key.issue (some replacement) i = some row
+    simpa only [put, ite_eq_right same] using known
+
+private theorem recordEnabled (s : RuleRunner.State) (key : DeliveryKey) (result : NativeFinalization.Result)
+    (fresh : ∃ id, NativeDuties.FreshOwed s.native.duties s.fleet id)
+    (row : ∃ x, NativeFinalization.issueAt s.fleet key.issue = some x)
+    (outcome : s.native.finalization.outcomes key = some result)
+    (unrecorded : s.native.finalization.recorded key = none) (tracks : s.keepsMode s.fleet) :
+    ∃ id next, RuleRunner.Step Original s .dispatch (.duties (.finalized key result id)) next := by
+  obtain ⟨id, unused⟩ := fresh
+  obtain ⟨x, found⟩ := row
+  exact ⟨id, _, .duties s trivial
+    (.finalized _ _ _ key result id x found (.record _ _ key result x found outcome unrecorded) unused)
+    (recordAtMode s key x result found tracks)⟩
+
+private theorem logicalModeSince (r : Runner Original) (from to : Nat) (order : from ≤ to)
+    (known : (r.state from).keepsMode (timed (r.state from))) :
+    (r.state to).keepsMode (timed (r.state to)) := by
+  induction to with
+  | zero =>
+    have eq : from = 0 := by omega
+    simpa [eq] using known
+  | succ k ih =>
+    by_cases earlier : from ≤ k
+    · cases tag : r.senderEvent k with
+      | some action => rw [((r.senderMoveAt k action).mp tag).2.1]; exact ih earlier
+      | none =>
+        have edge := r.valid k
+        rw [tag] at edge
+        have move : RuleRunner.Step (r.policy k) (r.state k) (r.owner k) (r.event k) (r.state (k+1)) := edge.1
+        exact move.preservesModeAttachment.2 (ih earlier)
+    · have eq : from = k+1 := by omega
+      simpa [eq] using known
+
+private def QuietAfter (r : Runner Original) (n : Nat) : Prop :=
+  ∀ k ≥ n, ∃ m ≥ k, (r.state m).native.pendingInput = none
+
+private theorem quietUrgent (r : Runner Original) (m : Nat) (e : RuleRunner.Event)
+    (free : (r.state m).native.pendingInput = none) :
+    RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e :=
+  Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, free]))
+
+private theorem trainResultRoundTrip (result : NativeFinalization.Result) :
+    (TrainResult.ofNative result).native = result := by cases result <;> rfl
+
+private theorem eventuallyRecord (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : DispatchService r) (n : Nat) (key : DeliveryKey) (result : TrainResult)
+    (outcome : OutcomeAt (r.state n).native.finalization (r.state (n+1)).native.finalization key result.native)
+    (quiet : QuietAfter r (n+1))
+    (issue : ∀ m ≥ n+1, ∃ x, NativeFinalization.issueAt (timed (r.state m)) key.issue = some x)
+    (tracks : ∀ m ≥ n+1, (r.state m).keepsMode (timed (r.state m))) :
+    ∃ m > n, (project r input).finalizedRecorded m key.issue key.pr key.revision result := by
+  classical
+  let cells := fun m => (r.state m).native.finalization.outcomes key
+  have stable := outcomeStable r key
+  have once : ∀ k other,
+      (project r input).trainOutcome k key.issue key.pr key.revision = some (TrainResult.ofNative other) →
+        n = k ∧ result.native = other := by
+    intro k other seen
+    have entry := observedOutcome r input k key (TrainResult.ofNative other) seen
+    rw [trainResultRoundTrip other] at entry
+    exact uniqueWrite cells stable outcome entry
+  have eventually : ∃ m ≥ n+1, (r.state m).native.finalization.recorded key = some result.native := by
+    apply Classical.byContradiction
+    intro never
+    have absent (m : Nat) (atLeast : n+1 ≤ m) : (r.state m).native.finalization.recorded key = none := by
+      cases wrote : (r.state m).native.finalization.recorded key with
+      | none => rfl
+      | some different =>
+        obtain ⟨_, _, _, k, _, seen⟩ := finalizationHistory r input boot m key different wrote
+        have equal := (once k different seen).2
+        exact (never ⟨m, atLeast, wrote.trans (congrArg some equal.symm)⟩).elim
+    obtain ⟨_, _, _, _, recordHandler, _, _⟩ := service
+    obtain ⟨m, bound, _, owed, taken⟩ := recordHandler key result.native (n+1) (by
+      intro k lower
+      obtain ⟨m, after, free⟩ := quiet k lower
+      have atLeast := Nat.le_trans lower after
+      have durable := forwardRow cells stable (n+1) m atLeast result.native outcome.2
+      obtain ⟨id, t, enabled⟩ := recordEnabled (r.state m) key result.native (freshOwedAt r boot m)
+        (issue m atLeast) durable (absent m atLeast) (tracks m atLeast)
+      have policy : r.policy m = Original := by simp [Runner.policy]
+      refine ⟨m, after, _, t, ⟨id, rfl⟩, ?_, quietUrgent r m _ free⟩
+      rw [policy]
+      exact enabled)
+    have actual := (r.nativeStepAt m _ taken (by intro a bad; cases bad)).dutyEffect
+    obtain ⟨_, _, _, _, move, _⟩ := actual.finalizationExactly
+    have written := (move.recordedAt_iff _ _).mpr rfl
+    exact never ⟨m+1, by omega, written.2⟩
+  obtain ⟨m, _, found⟩ := eventually
+  obtain ⟨committed, _, observed, k, first, seen⟩ := finalizationHistory r input boot m key result.native found
+  have kt := (once k result.native seen).1
+  have eq : TrainResult.ofNative result.native = result := by cases result <;> rfl
+  rw [eq] at observed
+  exact ⟨committed, by omega, observed⟩
+
+private theorem eventuallyPublish (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : DispatchService r) (n : Nat) (key : DeliveryKey) (result : TrainResult)
+    (recorded : (project r input).finalizedRecorded n key.issue key.pr key.revision result)
+    (quiet : QuietAfter r (n+1))
+    (tracks : ∀ m ≥ n+1, (r.state m).keepsMode (timed (r.state m))) :
+    ∃ m > n, (project r input).finalizedPublished m key.issue key.pr key.revision result := by
+  classical
+  let cells := fun m => (r.state m).native.finalization.recorded key
+  have stable := recordStable r key
+  have entry := recordObserved r input n key result recorded
+  have once : ∀ k other,
+      (project r input).finalizedRecorded k key.issue key.pr key.revision (TrainResult.ofNative other) →
+        n = k ∧ result.native = other := by
+    intro k other seen
+    have later := recordObserved r input k key (TrainResult.ofNative other) seen
+    rw [trainResultRoundTrip other] at later
+    exact uniqueWrite cells stable entry later
+  have eventually : ∃ m ≥ n+1, (r.state m).native.finalization.published key = some result.native := by
+    apply Classical.byContradiction
+    intro never
+    have absent (m : Nat) (atLeast : n+1 ≤ m) : (r.state m).native.finalization.published key = none := by
+      cases wrote : (r.state m).native.finalization.published key with
+      | none => rfl
+      | some different =>
+        obtain ⟨_, _, _, k, _, seen⟩ := publicationHistory r input boot m key different wrote
+        have equal := (once k different seen).2
+        exact (never ⟨m, atLeast, wrote.trans (congrArg some equal.symm)⟩).elim
+    obtain ⟨_, _, _, _, _, publishHandler, _⟩ := service
+    obtain ⟨m, bound, _, taken⟩ := publishHandler key result.native (n+1) (by
+      intro k lower
+      obtain ⟨m, after, free⟩ := quiet k lower
+      have atLeast := Nat.le_trans lower after
+      have durable := forwardRow cells stable (n+1) m atLeast result.native entry.2
+      obtain ⟨next, publish⟩ := NativeFinalization.Step.publishEnabled _ _ key result.native durable (absent m atLeast)
+      exact ⟨m, after, _, _, rfl, .finalization _ trivial publish (tracks m atLeast), quietUrgent r m _ free⟩)
+    have actual := (r.nativeStepAt m _ taken (by intro a bad; cases bad)).finalizationEffect
+    have wrote := (actual.publishedAt_iff _ _).mpr rfl
+    exact never ⟨m+1, by omega, wrote.2⟩
+  obtain ⟨m, _, found⟩ := eventually
+  obtain ⟨published, _, observed, k, first, seen⟩ :=
+    publicationHistory r input boot m key result.native found
+  have kt := (once k result.native seen).1
+  have eq : TrainResult.ofNative result.native = result := by cases result <;> rfl
+  rw [eq] at observed
+  exact ⟨published, by omega, observed⟩
+
+private theorem trainProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : DispatchService r) (quiet : ∀ k, QuietAfter r k)
+    (issuePersists : ∀ k i x, (world (r.state k)).dispatch.issues i = some x →
+      ∀ later ≥ k, ∃ row, (world (r.state later)).dispatch.issues i = some row)
+    (available : TrainAvailable (project r input)) (n issue pr rev : Nat)
+    (approved : (project r input).trainApproved n issue pr rev) :
+    ∃ m ≥ n, ∃ result, (project r input).finalizedRecorded m issue pr rev result ∧
+      (∃ k, n ≤ k ∧ k ≤ m ∧ (project r input).trainOutcome k issue pr rev = some result) ∧
+      ∃ published ≥ m, (project r input).finalizedPublished published issue pr rev result := by
+  let key : DeliveryKey := ⟨issue, pr, rev⟩
+  obtain ⟨check, approvedLabel, approval⟩ := (projectedTrainApproval r input n key).mp approved
+  obtain ⟨_, _, _, _, row, _, arrives, _, _⟩ := approval.approveEffects
+  have attached : (r.state (n+1)).keepsMode (timed (r.state (n+1))) := by
+    have after {s t : RuleRunner.State} {rules : Rules} {p event}
+        (edge : RuleRunner.Step rules s p (.finalization event) t) : t.keepsMode t.fleet := by
+      cases edge
+      assumption
+    exact after (r.nativeStepAt n _ approvedLabel (by intro a bad; cases bad))
+  obtain ⟨k, later, result, outcome⟩ := available n issue pr rev approved
+  obtain ⟨m, recordLater, recorded⟩ := eventuallyRecord r input boot service k key result
+    (observedOutcome r input k key result outcome) (quiet (k+1))
+    (fun l bound => issuePersists (n+1) issue row arrives l (by omega))
+    (fun l bound => logicalModeSince r (n+1) l (by omega) attached)
+  obtain ⟨p, publishLater, published⟩ := eventuallyPublish r input boot service m key result recorded
+    (quiet (m+1)) (fun l bound => logicalModeSince r (n+1) l (by omega) attached)
+  exact ⟨m, by omega, result, recorded, ⟨k, later, by omega, outcome⟩, p, by omega, published⟩
 
 #print axioms outcomeHistory
 #print axioms finalizationHistory
