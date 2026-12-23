@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// A fail recorded after an issue closed by its checks is the controller's to route, as any defect
-// is, and no architect's: the issue's tree has closed. So the controller notice table classes
-// closed-check-failed a wake. It is queued as a controller notice and refused as an architect's.
 func TestTheClosedCheckFailedNoticeIsTheControllersAlone(t *testing.T) {
 	if class, classed := ControllerNoticeClass(ClosedCheckFailedNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ClosedCheckFailedNotice, class, classed)

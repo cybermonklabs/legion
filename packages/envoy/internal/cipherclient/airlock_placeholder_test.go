@@ -115,18 +115,6 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 	}
 }
 
-// TestAirlockPlaceholderRefusesAPlaceholderOutsideTheResultGrantsForm: a placeholder that is not
-// the result grant's prefix and exactly cipheraddr.PlaceholderLength characters of
-// cipheraddr.PlaceholderAlphabet, as the broker mints one, is refused with no grant, as
-// ErrPlaceholderForm and nothing more, so the refusal, which `agent-secrets result-grant` prints,
-// quotes no part of the answered placeholder.
-// The answer holds the placeholder in each member the client holds to it, so each row reaches the
-// form's check. Each row but R7 breaks one clause of the form and keeps the others: R1 to R3 the
-// prefix, R4 and R5 the length, R6 the alphabet, and R8 and R9 the result grant's kind, with a
-// well-formed placeholder of another kind. R7 is the attack the check stops, a line break and a
-// workflow command after a well-formed placeholder.
-// TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder is the control: its placeholder
-// is of the form, and is answered.
 func TestAirlockPlaceholderRefusesAPlaceholderOutsideTheResultGrantsForm(t *testing.T) {
 	t.Parallel()
 	results := cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)

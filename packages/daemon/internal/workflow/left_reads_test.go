@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A leave drops the read of its issue's checks that waits to run where nothing will read it, and
-// keeps it where something will. No judge reads the close of an issue at done (checksJudged), so
-// with no open production check the read goes in the leave's own transaction. The next look of an
-// open production check reads the newest stored read whether or not the issue is in the workflow
-// (lookChecks), so with one open the read stays for that look.
 func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 	t.Parallel()
 	t.Run("no production check reads it", func(t *testing.T) {
@@ -62,10 +57,6 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A leave deletes, of an issue's rows that wait to run, only the rows its decisions drop: a root's
-// move to the backlog keeps each row of a kind leaveDecisions keeps, and each row of every other
-// kind is gone once the move commits. The decisions name every kind of every lane whose rows an
-// issue keys, so a kind a lane adds fails this test until it is decided.
 func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 	t.Parallel()
 	kinds := issueKeyedKinds()

@@ -113,10 +113,6 @@ func (r *tickRig) ticksSent(t *testing.T, from int) []int64 {
 	return seqs
 }
 
-// Three ticks in three periods each name the highest state sequence the outbox has published by
-// then, which never falls; a state row the listener refuses for good, which the outbox drops, is
-// never named, and the tick after it names the highest sequence published before or after it.
-// Naming the highest committed sequence instead would name one the bus never carries.
 func TestEachTickNamesTheHighestStateSequenceThePublishedLaneHolds(t *testing.T) {
 	t.Parallel()
 	r := newTickRig(t)
@@ -190,11 +186,6 @@ func (r *tickRig) ticksSentWhole(t *testing.T, from int) []sentTick {
 	return sent
 }
 
-// While the listener refuses every publish no tick goes out. The tick the lane tried keeps its
-// bytes; the ticks that come due after it queue one tick behind it and refresh that one, never a
-// second. Once the listener takes publishes again, the lane sends the tried tick as its first try
-// sent it, naming its own time and the sequence then, and then the one behind it, naming the
-// sequence of the last tick that came due.
 func TestATickWaitsOutAnOutageAndTheTickBehindItNamesTheCurrentSequence(t *testing.T) {
 	t.Parallel()
 	r := newTickRig(t)
@@ -333,10 +324,6 @@ func (r *tickRig) queueTickBeside(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// A tick queued before an outage is retried once the listener takes publishes again, with no
-// scheduled tick in between: it names the time and the sequence it was composed with, a pair true
-// as of then, not a sequence published after its time; the tick that comes due next names the
-// sequence current then.
 func TestATickRetriedAfterAnOutageNamesItsOwnTimeAndSequence(t *testing.T) {
 	t.Parallel()
 	r := newTickRig(t)
@@ -374,12 +361,6 @@ func TestATickRetriedAfterAnOutageNamesItsOwnTimeAndSequence(t *testing.T) {
 	}
 }
 
-// A run claims a tick and stalls at its publish; its lease lapses, the state lane publishes on, a
-// tick comes due, and a second run claims the tick and publishes it; then the stalled run's publish
-// goes out. Both publishes are the bytes the row held when it was first claimed, so the listener
-// stores the second as the first (the row's key and the same bytes), and no late attempt can store
-// an older tick beside a newer one. The due tick changes nothing of the claimed row; it queues a
-// tick of its own.
 func TestALateAttemptOfATickSendsTheBytesEveryAttemptOfItsRowSends(t *testing.T) {
 	t.Parallel()
 	r := newTickRig(t)
@@ -450,10 +431,6 @@ func (g *stallingPublisher) Publish(ctx context.Context, topic, message string, 
 	return g.outboxNotices.Publish(ctx, topic, message, payload, key)
 }
 
-// A tick comes due while the waiting tick is one a run has claimed: one whose try failed and waits
-// for its retry, and one whose run's lease lapsed. The due tick changes neither, so each attempt of
-// a row sends the bytes its first attempt sent, and queues a tick of its own, the one tick no run
-// has claimed.
 func TestADueTickNeverChangesATickARunHasClaimed(t *testing.T) {
 	t.Parallel()
 	t.Run("a tick waiting for its retry", func(t *testing.T) {
@@ -507,9 +484,6 @@ func TestADueTickNeverChangesATickARunHasClaimed(t *testing.T) {
 	})
 }
 
-// A tick comes due while a run claims the waiting tick: the claim commits first, so the due tick
-// finds no tick no run has claimed, leaves the claimed row as the claim left it, and queues one of
-// its own; the claimed run publishes the bytes the row held when it was claimed.
 func TestATickThatComesDueAsARunClaimsTheWaitingOneQueuesItsOwn(t *testing.T) {
 	t.Parallel()
 	r := newTickRig(t)
@@ -542,9 +516,6 @@ func TestATickThatComesDueAsARunClaimsTheWaitingOneQueuesItsOwn(t *testing.T) {
 	}
 }
 
-// A run finishes the waiting tick while the tick that comes due reads whether one waits: the due
-// tick does not count the finished row, and queues one of its own, so a tick still waits once
-// both commit.
 func TestATickThatComesDueAsARunFinishesTheWaitingOneStaysQueued(t *testing.T) {
 	t.Parallel()
 	r := newTickRig(t)

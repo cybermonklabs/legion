@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
-// TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet: Whole takes every placeholder
-// Mint draws and nothing else. Each refuses/ subtest but the last breaks one clause of the form -
-// the prefix, compared byte by byte; exactly Length characters after it; each of them in Alphabet -
-// and keeps the others, so a Whole that loses one clause fails that clause's subtest.
-// refuses/more-than-one-clause holds the texts that break two clauses at once.
 func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T) {
 	prefix := placeholder.MintedPrefix("result")
 	body := placeholder.Alphabet[:placeholder.Length]

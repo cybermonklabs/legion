@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// projectsPodBroker is a broker that takes the token login and the enrollment of `enroll --pod`
-// and records the enrollment's body whole, its projects included, which servePodBroker reads as
-// strings alone.
 func projectsPodBroker(t *testing.T) (*httptest.Server, func() []map[string]any) {
 	t.Helper()
 	var mu sync.Mutex
@@ -53,10 +50,6 @@ func projectsPodBroker(t *testing.T) (*httptest.Server, func() []map[string]any)
 	}
 }
 
-// TestEnrollPodNamesTheProjectsItsSessionNames: enroll --pod sends the projects
-// AGENT_SECRETS_PROJECTS lists, sorted; --projects names them over the variable; and with neither
-// the body carries no projects field at all, as before. A list that is no list is refused before
-// the broker is asked, naming the setting and never the value.
 func TestEnrollPodNamesTheProjectsItsSessionNames(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_projects_test.go:81).
 	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
@@ -124,12 +117,6 @@ func TestEnrollPodNamesTheProjectsItsSessionNames(t *testing.T) {
 	}
 }
 
-// TestEnrollPodNamesTheSettingARefusedListCameFrom: the broker refuses a list from any pod but a
-// person's 400 PROJECTS_NEED_A_PERSON, in words of its own that do not say where the command read
-// the list. So the line enroll --pod prints for that refusal names the setting: the variable when
-// no --projects was given, saying to unset it for a service's pod, and --projects over the
-// variable, saying to enrol without it. Each row names its own setting and not the other's, and
-// the line never prints the list.
 func TestEnrollPodNamesTheSettingARefusedListCameFrom(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_projects_test.go:166).
 	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
@@ -175,7 +162,6 @@ func TestEnrollPodNamesTheSettingARefusedListCameFrom(t *testing.T) {
 	}
 }
 
-// asList is v as a JSON array, failing t when it is none.
 func asList(t *testing.T, v any) []any {
 	t.Helper()
 	list, ok := v.([]any)

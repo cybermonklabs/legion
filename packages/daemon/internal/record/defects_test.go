@@ -14,11 +14,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A defect of the change is recorded, read back while it is open, withdrawn by the owner with a
-// reason, and carried by the change of a generation: the carry keeps it open until that change
-// merges, and the merge ends it. A withdrawal needs a reason, ends only a reported defect, and ends
-// it once. A check's reason cannot be withdrawn: only a new approved version of the Verification
-// document changes a check. Another issue's defects are never read.
 func TestADefectRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -94,8 +89,6 @@ func TestADefectRoundTrips(t *testing.T) {
 		t.Fatalf("the withdrawn defect holds %v and %q, want the withdrawal's time and reason", row.at, row.reason)
 	}
 
-	// The change of generation 4 carries the check's reason: it stays open until that change
-	// merges, and an end of another generation's change ends nothing of it.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, "", []int64{failedID}))
 		must(t, records.MergeDefects(ctx, tx, issue.Key, 5, at.Add(2*time.Hour)))
@@ -112,11 +105,6 @@ func TestADefectRoundTrips(t *testing.T) {
 	}
 }
 
-// ClearWaitShown, given a shown wait that holds only withdrawals, takes out of the stored wait
-// only the withdrawals a stored version already said, matched by id and time, and leaves the rest
-// of the wait whole. A wait holds three withdrawals: one shown by its id and its time goes, one
-// shown by its id at another time stays, and one named in no shown withdrawal stays; the wait's
-// entry and its checks are untouched.
 func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -164,12 +152,6 @@ func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
 	}
 }
 
-// A person's done closes the issue whatever holds it (D16, door 6), and each defect still open
-// then is ended as closed by that person, with the moment of the done: a reported defect and a
-// check's reason alike. A defect a withdrawal already ended keeps its own reason and time, one a
-// merged change carried stays merged and not withdrawn, and another issue's defects stay open.
-// The answer names the defects the done ended and the rows it left open, none here, so a second
-// done ends none.
 func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -260,12 +242,6 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	})
 }
 
-// A request of a person keeps who asked (Defect.Person), and a done ends it with no pull request
-// only where the done's person is that asker, or any person where the request names nobody. A
-// session's done the workflow takes as a person's move (person empty) ends neither, and another
-// person's done leaves the named one open. A request of the controller ends on any done, a
-// session's among them, as before. Only a request of a person may name a person. Each done
-// answers the requests it ended and the requests of a person it left open.
 func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -342,9 +318,6 @@ func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 	}
 }
 
-// A read of the checks' states is the issue's newest read: a later read replaces it, and a read
-// that began before the stored one, which finished after it, does not. A read holds Dispatch's
-// answer or says why it failed.
 func TestTheNewestCheckReadStands(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

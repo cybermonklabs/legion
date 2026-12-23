@@ -119,7 +119,7 @@ A pull request's ordinary run passes `--test_timeout_filters=short,moderate --te
 So no test on a pull request reads the module cache.
 The Go build-tag and test-name checks use the declared Go SDK in the sandbox. They do not require the job's module cache.
 
-test-x86_64's buildx builder (`docker/setup-buildx-action`) starts on the same rule, on `restores`' `buildx`: each image it builds is a test whose timeout is long or eternal (worker_image, smoke_image, heldport_image, merge_window_image, intake_receiver_image_amd64), which the same filters leave out, or prepare's build for a reader of the listener image, which targets.py's `pull_request` route leaves out of every part.
+The x86-64 leg sets up its Buildx builder only when a selected target needs to build an image or a selected target reads the listener image.
 Its step took 10 s at the median and 13 s at p90 of the 15 test-x86_64 pull request legs below.
 
 What a skipped restore changes is speed alone, never a key or a result.

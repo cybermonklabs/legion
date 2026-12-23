@@ -1,4 +1,3 @@
-// Package workflow applies the daemon-owned phase transition table inside intake's transaction.
 package workflow
 
 import (
@@ -18,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Hook is one hook of the deployment as the engine runs it: its words are the text, never a
-// path. The configuration holds the same hook with the path a deployment may have written
-// instead (config.Hook), and boot reads that file, so nothing here opens one.
 type Hook struct {
 	Name   string
 	On     string
@@ -30,15 +26,8 @@ type Hook struct {
 	Prompt string
 }
 
-// HookEventWorkBack is the one event a hook of this engine stands on: an issue's work went back
-// a phase, which the daemon counts by the move's own `<from>-<to>` pair (phase.MovePairs).
-// It is the word the configuration spells as well (config.HookEventWorkBack), written out again
-// here because this package imports no configuration: a hook reaches the engine with its event
-// as the operator wrote it, and recordPass fires the hooks that name this one.
 const HookEventWorkBack = "work_back"
 
-// Config supplies the project-scoped workflow limits and the clock used only to stamp durable
-// outbox deadlines. Zero limits take their shipped defaults.
 type Config struct {
 	Project              string
 	Pods                 Pods
@@ -76,8 +65,6 @@ type Config struct {
 	WorkspaceDir         WorkspaceDir
 }
 
-// Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)
-// and writes only records and outbox rows through the supplied Store.
 type Engine struct {
 	store                 record.Store
 	cfg                   Config
@@ -91,10 +78,6 @@ type Engine struct {
 
 var _ intake.Handler = (*Engine)(nil)
 
-// New constructs a workflow engine, taking the shipped production check bound, default steps,
-// deployment and clock for every one of them a caller omits, and the daemon's own slot rule
-// (record.MainRule) where it names none. The engine settles its issues through the workflow
-// core built by core (CoreDoor).
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
@@ -123,32 +106,14 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
-// Now is the engine's clock, which a runner built over the engine reads (corerun.Clock), so the
-// times the workflow core writes are the engine's.
 func (e *Engine) Now() time.Time { return e.now() }
 
-// SlotRule is the slot rule this engine runs (Config.SlotRule, the daemon's own where its caller
-// named none): the rule the admission pass that shares the engine judges by too, so the slot mark
-// of each start and the pass's judgement read one rule.
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
-// ExperimentSource is the random source every `random` experiment is drawn with
-// (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
-// tree and issue it records, which reads it here rather than holding a second one.
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
-// RepositoryRenames is the deployment's repository equivalence (Config.RepositoryRenames), which
-// admission hands the reads of the record it makes outside the engine (PhaseFinished,
-// PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
-// are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
 
-// Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
-// every externally visible consequence is an outbox row committed with the record change.
-//
-// After applying a fact, askMergeState schedules a read if the round needs one. A refused
-// fact asks for no read. The central switch keeps an early return from a handler from
-// silently stopping the ladder.
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := e.apply(ctx, tx, fact)
 	if err != nil || result.Refusal != nil {

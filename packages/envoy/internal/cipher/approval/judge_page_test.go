@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// judgeModel is the model deciding in this file; the name the page prints for it is
-// record.JudgeActor of it, which is also what requests.decided_by keeps and what
-// `agent-secrets status` prints under decided_by.
 const judgeModel = "claude-opus-4-6"
 
-// judgeable tags TEST_SECRET, ada's own human-tier secret, with a judge of 900 seconds and its
-// guidance, as its owner's retag writes them, and wires a judge, a hook that does nothing, so a
-// request for TEST_SECRET is held for the judge from the moment it is written. The chain verifier
-// reads the same live policy (requests.NewChainVerifier), so it holds the judge's approvals to
-// that tag.
 func judgeable(t *testing.T, r *rig) {
 	t.Helper()
 	local := r.machine.Secrets.(*memory.Store)
@@ -32,10 +24,6 @@ func judgeable(t *testing.T, r *rig) {
 	r.machine.Judge = func(requests.PendingRequest) {}
 }
 
-// TestThePageNamesTheModelJudgeAsTheDecider: the judge's approval carries no login at all — the
-// person who would otherwise have decided is named nowhere in it — so the page reads the
-// decision's actor and names the judge, and never the record's approver, who decided nothing.
-// While the judge held the record, its approver was offered no decision of it.
 // If this test fails because it is brittle, delete it.
 func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 	r := newRig(t)
@@ -71,11 +59,6 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 	}
 }
 
-// TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial: a judge's approval of a request
-// whose session the current policy has dropped from the secret's requesters tag is not refused
-// and not granted. applyDecisionAttempt records it as the request's own denial under
-// requests.PolicyDeniedActor, which overwrites the judge's actor on the event, and the judge's
-// event carries no login, so the page names the policy, which made that answer, and not nobody.
 // If this test fails because it is brittle, delete it.
 func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T) {
 	r := newRig(t)
@@ -106,11 +89,6 @@ func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T)
 	}
 }
 
-// TestThePageOffersNoDecisionWhileTheJudgeHolds: while the judge holds a record, its page —
-// opened by ada herself, who decides any other request for TEST_SECRET — prints it read-only,
-// saying the judge is deciding it, with no Approve and no Deny. A POST naming it, sent with the
-// form of a card ada does decide, decides nothing, and the machine refuses ada's decision of it
-// outright. Once the judge hands it over, the same page offers ada the ordinary card.
 func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
