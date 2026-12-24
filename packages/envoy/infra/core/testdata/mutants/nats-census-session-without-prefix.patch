@@ -3,12 +3,12 @@
 # must fail: TestTheCensusReadsTheDefaultRender
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -372,7 +372,7 @@
- 	if longest := deps.now().Add(sessionLife); expires.After(longest) {
+@@ -394,7 +394,7 @@
+ 	if longest := now.Add(sessionLife); expires.After(longest) {
  		expires = longest
  	}
--	return Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires}, nil
-+	return Decision{Name: caller.Session, Grant: grant, Expires: expires}, nil
- }
- 
- const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
+-	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
++	decision, err := outsideTheHold(ctx, deps, Decision{Name: caller.Session, Grant: grant, Expires: expires})
+ 	if err != nil {
+ 		return Decision{}, err
+ 	}
