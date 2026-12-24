@@ -384,8 +384,12 @@ func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, push
 			const nonDraftName = "${{ " + nonDraft + " && 'ci' || 'ci (not run)' }}"
 			condition := fields.values["if"]
 			draftGuard := yamlStringIs(condition, nonDraft)
-			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mergebot.CICheck) &&
-				!(draftGuard && yamlStringIs(name, nonDraftName)) {
+			name := fields.values["name"]
+			if draftGuard {
+				if !yamlStringIs(name, nonDraftName) {
+					out.fail("%s job %q must use the conditional name when it skips drafts", ciWorkflowPath, job)
+				}
+			} else if name != nil && !yamlStringIs(name, mergebot.CICheck) {
 				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mergebot.CICheck)
 			}
 			if hasPush && !draftGuard && !yamlStringIs(condition, pullRequest) {

@@ -332,6 +332,14 @@ func TestRequiredSetSeparatesPullRequestAndMainPushJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	beforeName, named, ok := strings.Cut(string(current), "\n    name: ")
+	if !ok {
+		t.Fatal("current workflow has no job name to replace")
+	}
+	_, afterName, ok := strings.Cut(named, "\n")
+	if !ok {
+		t.Fatal("current workflow has no lines after its job name")
+	}
 	const workflow = `
 on:
   pull_request:
@@ -355,6 +363,8 @@ jobs:
 		fault      string
 	}{
 		{"current workflow accepts ci as the required check", string(current), 0, ""},
+		{"draft guard without a job name", beforeName + "\n" + afterName, 1, `job "ci" must use the conditional name when it skips drafts`},
+		{"draft guard with a literal job name", beforeName + "\n    name: ci\n" + afterName, 1, `job "ci" must use the conditional name when it skips drafts`},
 		{"main cache job does not count on a pull request", workflow, 0, ""},
 		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 1, `unexpected job "extra"`},
 		{"main cache job routed to pull requests", strings.Replace(workflow, "github.event_name == 'push'", "github.event_name == 'pull_request'", 1), 1, `job "main-cache" must run only on main push`},
