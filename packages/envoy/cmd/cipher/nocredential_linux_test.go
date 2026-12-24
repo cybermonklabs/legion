@@ -63,8 +63,8 @@ func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
 		_ = cmd.Process.Kill()
 		select {
 		case <-waited:
-		case <-time.After(testwait.CleanupShare):
-			t.Errorf("register --wait %s had not ended %s after it was killed", wait, testwait.CleanupShare)
+		case <-time.After(testwait.CleanupShare()):
+			t.Errorf("register --wait %s had not ended %s after it was killed", wait, testwait.CleanupShare())
 		}
 	})
 	testwait.Receive(t, "register --wait "+wait+" with no credential to finish launching its command", waited)

@@ -98,20 +98,20 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // expires; B pulls, and after U's acknowledgement wait the server sends U to B, which the session
 // answers received. Before A's health probe goes on: U counts once as delivered at each listener,
 // and B counts no binding move. The docs list every window of the estimate. Every step waits at a
-// barrier or on an event; the acknowledgement and health intervals keep their production values.
+// barrier or on an event.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	const machine, sessionID = "move-windows", "ses_move_windows"
 	publisher := connectPublisher(t, uri)
-	a := startMoveListener(t, uri, machine, false)
+	a := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, false)
 	session := &windowSession{setup: "setup of " + sessionID, u: "U of " + sessionID}
 	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), sessionID, session.rule)
 	beat := startHeartbeat(t)
 	beat.register(t, a.Port, consumerRegistration(sessionID, "epoch-1"))
 	requireFrameOf(t, standIn, publisher, sessionID, "A relays "+sessionID)
 
-	b := startMoveListener(t, uri, machine, true)
+	b := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, true)
 	health := a.Control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	afterB := serverNow(t, publisher)
 
@@ -150,7 +150,6 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 		return floor, floor >= setupSeq
 	})
 
-	aPull := a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: sessionID})
 	aReceived := processSeries(t, a, outcomeSeries(outcomeReceived))
 	uSeq := storeFor(t, publisher, contracts.LegacyAgentSubject(sessionID), session.u)
 	if uSeq <= aHeld.Boundary.LastSeq || uSeq <= bHeld.Boundary.LastSeq {
@@ -158,7 +157,11 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	}
 	nextOf(t, standIn, session.u)
 	waitProcessSeries(t, a, outcomeSeries(outcomeReceived), aReceived+1)
+	aPull := a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: sessionID})
 	a.Control.AwaitReached(t, 0, aPull)
+	if wait := sessionConsumerInfo(t, publisher, sessionID).Config.AckWait; wait != pacedSessionAckWait {
+		t.Fatalf("UNKNOWN: the session's consumer waits %s for an ack, want the paced build's %s", wait, pacedSessionAckWait)
+	}
 
 	b.Control.Release(t, bStart.ID)
 	nextOf(t, standIn, session.u)
