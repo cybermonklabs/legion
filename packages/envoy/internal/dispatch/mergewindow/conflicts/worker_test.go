@@ -975,7 +975,7 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 	t.Cleanup(func() {
 		release()
 		server.Close()
-		conflicts.WaitForwardMerges(h)
+		conflicts.WaitDeadlineWork(h)
 	})
 	deadline := workerArrival.Add(deadlineAhead)
 	called := forwardWithDeadline(t, client, base, pairs, deadline)
@@ -1026,7 +1026,7 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	base := o.SHA("main")
 	fake := clocktest.New(workerArrival)
 	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), 1, fake, nil)
-	t.Cleanup(func() { conflicts.WaitForwardMerges(h) })
+	t.Cleanup(func() { conflicts.WaitDeadlineWork(h) })
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
@@ -1052,7 +1052,7 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	}
 	requireLateAnswer(t, got.res.Answers[0], pair, deadline)
 	release()
-	testwait.Returns(t, "the pair's work, let go of the fetch lock, to end", func() { conflicts.WaitForwardMerges(h) })
+	testwait.Returns(t, "the pair's work, let go of the fetch lock, to end", func() { conflicts.WaitDeadlineWork(h) })
 	if n := fetches() - fetched; n != 0 {
 		t.Fatalf("the pair's work ran %d fetches once the lock was let go, want none: its context had ended", n)
 	}
@@ -1084,7 +1084,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	server := httptest.NewServer(h)
 	t.Cleanup(func() {
 		server.Close()
-		conflicts.WaitForwardMerges(h)
+		conflicts.WaitDeadlineWork(h)
 		conflicts.WaitMaintenance(h)
 	})
 	client := conflicts.NewClient(server.URL, server.Client())
