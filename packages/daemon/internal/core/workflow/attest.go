@@ -399,12 +399,13 @@ func joinInputsForReport(tasks []Task, t Task, attests, fails bool) ([]Input, bo
 			}
 			continue
 		}
-		if need.PassedHead == "" || !(stepsPassed(need) || merges && readyToAttest(need) || reworkReady(t, need, fails)) {
+		passed := stepsPassed(need) || merges && readyToAttest(need)
+		if need.PassedHead == "" || !passed && !reworkReady(t, need, fails) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
 		if slices.Contains(t.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead &&
-			(stepsPassed(need) || headOf(t.JoinedInputs, "work:"+id) == need.JoinedHead) {
+			(passed || headOf(t.JoinedInputs, "work:"+id) == need.JoinedHead) {
 			inputs = putInput(inputs, Input{Key: "work:" + id, Head: need.JoinedHead})
 		}
 	}

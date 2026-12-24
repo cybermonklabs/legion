@@ -111,6 +111,22 @@ func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
 	return core.RequiresMergedNeed(true, p.Implements(need), attestsInputs)
 }
 
+func (p *StoredPlan) readyToAttest(need PlanTask) bool {
+	if need.State.StepsPassed() {
+		return true
+	}
+	if need.State != TaskRunning || !p.TaskMerges(need.Task) {
+		return false
+	}
+	switch need.Place.Kind {
+	case PlaceRetro, PlaceMerge:
+		return true
+	case PlaceStep:
+		return need.StepWait == StepWaitAttestation && need.Place.Position == len(p.Steps[need.Task])
+	}
+	return false
+}
+
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -125,7 +141,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 			}
 			continue
 		}
-		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
+		if !ok || !p.readyToAttest(need) || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs[id] = need.PassedHead
@@ -161,7 +177,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	}
 	for _, id := range p.AttestedInputs(task, position) {
 		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !input.State.StepsPassed() {
+		if input.PassedHead == "" || id != task && !p.readyToAttest(input) {
 			return nil, false
 		}
 		inputs[id] = input.PassedHead
