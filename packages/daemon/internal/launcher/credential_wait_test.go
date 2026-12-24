@@ -262,6 +262,7 @@ func TestAStopEndsTheWaitOfEachStartOfItsGenerationForItsCredential(t *testing.T
 
 func TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential(t *testing.T) {
 	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	start := waitingStart(g, 1, marker)

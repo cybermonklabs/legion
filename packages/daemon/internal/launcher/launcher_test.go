@@ -379,6 +379,7 @@ func zombie(pid int) bool {
 
 func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	files := map[string]string{"LEGION_BOOT_TOKEN": "boot-7", "ENVOY_TOKEN": "envoy-7"}
