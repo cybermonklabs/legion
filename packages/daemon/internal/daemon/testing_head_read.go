@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -25,23 +24,24 @@ import (
 // head move asks for of its own decides first as a rule.
 //
 // Each attempt first reads, in one read-only transaction, the issue, the row of the pull request
-// the payload names by its repository and number, a row of another issue read as none, and where
-// that pull request's own task stands (workflow.StandingOfPullRequest): in a plan of several tasks
-// the issue's own phase can be another task's. A task stands in a testing step in testing, or at a
-// plan step whose type is testing (planTestingStep). It finishes the row without reading GitHub, with
-// one line naming why, once that task no longer stands in a testing step, the pull request is not open, it
-// stands at the tested head, or a read of it was sent after the report (record.PullRequest.SentRead,
-// judged as the core judges it): the move has what it waits for, or waits for nothing this read
-// can give. Otherwise it reads the pull request once, bounded by issueRead
-// (boundedPullRequestRead): a merged answer records the merge and ends the read; an open newer head
-// is followed (followHead) before the answer is applied (applyMergeabilityAnswer), whose read the
-// workflow core decides the move again on. Each answer's event id names the row and the attempt,
-// and the event id of the read's end names the row, so a retry applies no answer twice. A read that
-// fails, or a head GitHub shows that the follow fails to record, is read again after
-// readAgainAfter, up to mergeStateLadderReads attempts in all. When the last attempt fails, the row
-// applies intake.TestingHeadUnread, on which the core tells the architect where the move still
-// waits for the head, and hands the pull request to the runtime's merge-state reader to follow
-// (queueMergeStateFollow), so a later read can still decide.
+// the payload names by its repository and number, a row of another issue read as none, and the
+// phase its own task stands in with whether that task stands at a testing step
+// (workflow.TestingStepOfPullRequest): in a plan of several tasks the issue's own phase can be
+// another task's, and the task is the one the workflow core moves the pull request's facts on,
+// which the row of the pull request names only while a task holds its branch. It finishes the row
+// without reading GitHub, with one line naming why, once that task no longer stands in a testing
+// step, the pull request is not open, it stands at the tested head, or a read of it was sent after
+// the report (record.PullRequest.SentRead, judged as the core judges it): the move has what it
+// waits for, or waits for nothing this read can give. Otherwise it reads the pull request once,
+// bounded by issueRead (boundedPullRequestRead): a merged answer records the merge and ends the
+// read; an open newer head is followed (followHead) before the answer is applied
+// (applyMergeabilityAnswer), whose read the workflow core decides the move again on. Each answer's
+// event id names the row and the attempt, and the event id of the read's end names the row, so a
+// retry applies no answer twice. A read that fails, or a head GitHub shows that the follow fails
+// to record, is read again after readAgainAfter, up to mergeStateLadderReads attempts in all. When
+// the last attempt fails, the row applies intake.TestingHeadUnread, on which the core tells the
+// architect where the move still waits for the head, and hands the pull request to the runtime's
+// merge-state reader to follow (queueMergeStateFollow), so a later read can still decide.
 //
 // The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
 // an outbox a test builds by hand has none of them, and the row fails with an error that names the
@@ -55,11 +55,7 @@ func (r *outbox) testingHeadRead(ctx context.Context, row record.OutboxRow, payl
 	issue, pr, err := r.issuePullRequestRow(ctx, row.Issue, func(string) string { return payload.Repo }, payload.Number,
 		func(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
 			var err error
-			if standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, r.records, tx, pr); err != nil || standing != phase.Step {
-				testingStep = standing == phase.Testing
-				return err
-			}
-			testingStep, err = r.planTestingStep(ctx, tx, pr)
+			standing, testingStep, err = workflow.TestingStepOfPullRequest(ctx, r.records, tx, pr)
 			return err
 		})
 	if err != nil {
@@ -142,26 +138,6 @@ func testingHeadReadLeft(issue *record.Issue, pr *record.PullRequest, standing p
 			pr.SentRead.At.UTC().Format(time.RFC3339Nano), payload.CompletedAt.UTC().Format(time.RFC3339Nano))
 	}
 	return ""
-}
-
-// planTestingStep says whether pr's own task stands at a step of its plan whose type is testing
-// (stepplan.TypeTesting), which a role the plan defines runs at phase step: the step of the task's
-// place (record.StepAt), as the plan of pr's issue at its generation holds it.
-func (r *outbox) planTestingStep(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
-	issue, err := r.records.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return false, err
-	}
-	stored, err := r.records.Plan(ctx, tx, pr.Issue, issue.Generation)
-	if err != nil || stored == nil {
-		return false, err
-	}
-	task, ok := stored.TaskOf(pr.Task)
-	if !ok {
-		return false, nil
-	}
-	step, ok := record.StepAt(stored.Steps[pr.Task], task.Place)
-	return ok && step.Type == stepplan.TypeTesting, nil
 }
 
 // testingWaitBound runs the bound of a testing move's wait (record.TestingWaitBound): its one act is

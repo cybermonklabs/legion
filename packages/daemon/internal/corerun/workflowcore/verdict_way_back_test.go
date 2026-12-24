@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -58,7 +59,7 @@ func TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain(t *testing.T) {
 	if got := r.rows(`select row(handoff_commit, states_serial, verdict)::text from phases where issue = $1 and role = 'tester'`, issueKey); !reflect.DeepEqual(got, []string{`(c4,3,"")`}) {
 		t.Fatalf("the seeded tester's row = %v, want it completed at c4 with serial 3 and no verdict, waiting on the states", got)
 	}
-	if r.owedEntry(claim.Token(tester.Claim)) {
+	if r.owedEntry(claim.Token(tester.Claim), claim.RoleTester) {
 		t.Fatal("the waiting tester, given its entry, is owed its start before the way back: the rule cannot tell the way back's work")
 	}
 
@@ -72,10 +73,10 @@ func TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain(t *testing.T) {
 	}
 
 	r.rollForward()
-	if !r.owedEntry(claim.Token(tester.Claim)) {
+	if !r.owedEntry(claim.Token(tester.Claim), claim.RoleTester) {
 		t.Fatal("after the ways back the reopened tester is owed no start: the release before would never send it its task again")
 	}
-	r.sendOwedEntry(claim.Token(tester.Claim))
+	r.sendOwedEntry(claim.Token(tester.Claim), claim.RoleTester)
 	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Entry != 2 {
 		t.Fatalf("the outbox holds the starts %+v after the admission's send, want the tester's start of entry 2", starts)
 	}
@@ -105,7 +106,7 @@ func TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict(t *tes
 	tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
 	token := claim.Token(tester.Claim)
 	r.seedTesterClaim(token, 1)
-	rule := r.releaseBeforeKeyRule(token)
+	rule := r.releaseBeforeKeyRule(token, claim.RoleTester)
 
 	serving, taken := r.servingAt(token, rule.generation)
 	first := testerPass(token, serving, taken, "rec-test", 1)
@@ -143,10 +144,10 @@ func TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict(t *tes
 	}
 
 	r.rollForward()
-	if !r.owedEntry(token) {
+	if !r.owedEntry(token, claim.RoleTester) {
 		t.Fatal("after the ways back the reopened tester is owed no start")
 	}
-	r.sendOwedEntry(token)
+	r.sendOwedEntry(token, claim.RoleTester)
 	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Entry != resent {
 		t.Fatalf("the outbox holds the starts %+v after the admission's send, want the tester's start of entry %d", starts, resent)
 	}
@@ -206,7 +207,7 @@ func TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased(t *t
 	tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
 	token := claim.Token(tester.Claim)
 	r.seedTesterClaim(token, 1)
-	rule := r.releaseBeforeKeyRule(token)
+	rule := r.releaseBeforeKeyRule(token, claim.RoleTester)
 
 	serving, taken := r.servingAt(token, rule.generation)
 	first := testerPass(token, serving, taken, "rec-test", 1)
@@ -288,6 +289,121 @@ func TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased(t *t
 	if got := r.rows(`select phase from issues where key = $1`, issueKey); !reflect.DeepEqual(got, []string{string(phase.Reviewing)}) {
 		t.Fatalf("the issue after the retest stands in %v, want reviewing", got)
 	}
+}
+
+// checker is a role the issue's plan defines whose step is of the type testing: it runs as the
+// phase step, and the check states decide its report as they decide the tester's.
+const checker claim.Role = "checker"
+
+// A step of a role the issue's plan defines whose type is testing waits on the check states as the
+// tester's does, and the release before decides that step only at a completion with a verdict. The
+// checker's first completion, on a test record of serial 3 while the daemon holds no state event, is
+// applied as the completion route applies it (complete) and leaves its row completed with the serial
+// and no verdict. Before the way back the checker is owed nothing, which is the control that the
+// admission's rule can answer no. The three ways back run newest first: the checker's row is
+// reopened and the entry of its open run is 2 while its claim was given 1. Rolled forward, the rule
+// answers owed, the send queues the checker's start of entry 2, and the checker's retest at the
+// same head, with a verdict and no record, under the key the release before's route gives it at
+// that entry, is taken and moves task a on to its reviewer. A way back that reopens only the
+// tester's row leaves the checker's completed and its run's entry at 1.
+func TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask(t *testing.T) {
+	t.Parallel()
+	r := checkerAtItsStep(t)
+	token := claim.Token(runOf(t, r.load(workflow.Event{}), string(checker)).Claim)
+	r.seedClaim(token, checker, 1)
+	rule := r.releaseBeforeKeyRule(token, checker)
+
+	serving, taken := r.servingIn(token, rule.generation, phase.Step, checker)
+	first := checkerPass(token, serving, taken)
+	first.HandoffRecord, first.HandoffVersion, first.StatesSerial = "rec-check", 1, new(int64(3))
+	if result := r.complete(rule.key(serving, taken, first.Commit, first.Verdict), first); result.Refusal != nil || result.Duplicate {
+		t.Fatalf("the checker's first completion was answered %+v (refusal %+v), want it taken", result, result.Refusal)
+	}
+	if got := r.rows(`select row(handoff_commit, handoff_record, states_serial, verdict)::text from phases where issue = $1 and role = $2`,
+		issueKey, string(checker)); !reflect.DeepEqual(got, []string{`(c4,rec-check,3,"")`}) {
+		t.Fatalf("the checker's row after its first completion = %v, want it completed at c4 on rec-check with serial 3 and no verdict, waiting on the states", got)
+	}
+	if r.owedEntry(token, checker) {
+		t.Fatal("the waiting checker, given its entry, is owed its start before the way back: the rule cannot tell the way back's work")
+	}
+
+	r.wayBack()
+	if got := r.rows(`select row(handoff_commit, handoff_record, completed_at = '0001-01-01 00:00:00+00')::text from phases where issue = $1 and role = $2`,
+		issueKey, string(checker)); !reflect.DeepEqual(got, []string{`("","",t)`}) {
+		t.Fatalf("the checker's row after the ways back = %v, want it reopened", got)
+	}
+	if got := r.rows(`select row(s.entry, c.given_entry)::text from step_starts s join claims c on c.token = s.claim
+		where s.issue = $1 and s.role = $2 and s.run = 'open'`, issueKey, string(checker)); !reflect.DeepEqual(got, []string{"(2,1)"}) {
+		t.Fatalf("the checker's open run's entry and its claim's given entry after the ways back = %v, want (2,1): the run raised above the entry given", got)
+	}
+
+	r.rollForward()
+	if !r.owedEntry(token, checker) {
+		t.Fatal("after the ways back the reopened checker is owed no start: the release before would never send it its task again")
+	}
+	r.sendOwedEntry(token, checker)
+	if starts := r.starts(); len(starts) != 1 || starts[0].Role != checker || starts[0].Entry != 2 {
+		t.Fatalf("the outbox holds the starts %+v after the admission's send, want the checker's start of entry 2", starts)
+	}
+	r.seedClaim(token, checker, 2)
+	if s, e := r.servingIn(token, rule.generation, phase.Step, checker); s != serving || e != 2 {
+		t.Fatalf("the claim given and serving the resent task serves run %d entry %d, want run %d entry 2", s, e, serving)
+	}
+	retest := checkerPass(token, serving, 2)
+	if result := r.complete(rule.key(serving, 2, retest.Commit, retest.Verdict), retest); result.Duplicate || result.Refusal != nil {
+		t.Fatalf("the checker's retest at the same head and verdict was answered %+v (duplicate %t, refusal %+v), want it taken",
+			result, result.Duplicate, result.Refusal)
+	}
+	if got := r.rows(`select row(handoff_commit, verdict, completed_at <> '0001-01-01 00:00:00+00')::text from phases where issue = $1 and role = $2`,
+		issueKey, string(checker)); !reflect.DeepEqual(got, []string{`(c4,pass,t)`}) {
+		t.Fatalf("the checker's row after the retest = %v, want its pass at c4", got)
+	}
+	if got := r.rows(`select phase from issues where key = $1`, issueKey); !reflect.DeepEqual(got, []string{string(phase.Reviewing)}) {
+		t.Fatalf("the issue after the checker's retest stands in %v, want reviewing", got)
+	}
+	if !slices.ContainsFunc(r.starts(), func(start record.SuperviseRequest) bool { return start.Role == claim.RoleReviewer }) {
+		t.Fatalf("the outbox holds the starts %+v after the checker's retest, want the reviewer's", r.starts())
+	}
+}
+
+// checkerAtItsStep is a rig whose plan holds the one task a, `implementer checker reviewer`, standing
+// at the checker's step 2 with the checker given entry 1, and a's own pull request open at c4.
+func checkerAtItsStep(t *testing.T) *rig {
+	t.Helper()
+	r := newRig(t, phase.Admitted, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
+		task := record.PlanTask{Issue: issueKey, Generation: 7, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: issueKey, Generation: 7, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation},
+			{Issue: issueKey, Generation: 7, Task: "a", Position: 2, Role: string(checker), Type: plan.TypeTesting},
+			{Issue: issueKey, Generation: 7, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: plan.TypeReview},
+		}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, issueKey)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", issueKey, err)
+		}
+		if _, err := recordtest.SeedAt(ctx, tx, records, *issue, phase.Step); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Task: "a", Generation: 7, Number: 42,
+			Branch: claim.IssueBranch(issueKey), State: record.PullRequestOpen, HeadSHA: "c4", Failing: []string{}})
+	})
+	r.seedEntry(checker, record.RunEntry{Entry: 1, Task: "check the work", Given: "check the work"})
+	return r
+}
+
+// checkerPass is the checker's pass of task a at c4 that the completion route of the release before
+// applies for token, whose claim serves run serving and entry entry: that release writes no test
+// record of a step of a role the plan defines, so its fact names none and carries no check states
+// serial, and a checker's completion carries no report.
+func checkerPass(token claim.Token, serving uint64, entry int64) intake.HandoffComplete {
+	return intake.HandoffComplete{Generation: 7, Serving: serving, OwnClaim: true, Issue: issueKey, Role: checker, Claim: token,
+		Task: "a", Summary: "every check ran", Verdict: "pass", Commit: "c4", Session: "ses-checker", Entry: entry, Received: epoch}
 }
 
 // engineFact applies fact under key through the workflow engine (engine), as the daemon applies a
@@ -426,7 +542,7 @@ func testerPass(token claim.Token, serving uint64, entry int64, rec string, vers
 }
 
 // releaseBeforeKeyRule is what the completion route of the release before reads, of a completion
-// of the tester's claim, into the key it spends, besides the run and the entry the claim serves and
+// of a step's worker's claim, into the key it spends, besides the run and the entry the claim serves and
 // the commit and the verdict sent (releaseBeforeKey): the issue, its tree's run (the root's
 // record.Issue.TreeRun), its generation, the grant's role and claim, the phase of the run the claim
 // runs (record.Run.Phase), that run's task and the task's pass.
@@ -441,10 +557,11 @@ type releaseBeforeKeyRule struct {
 	pass           int
 }
 
-// releaseBeforeKeyRule reads the rule of token's completions where the issue stands now.
-func (r *rig) releaseBeforeKeyRule(token claim.Token) releaseBeforeKeyRule {
+// releaseBeforeKeyRule reads the rule of the completions token sends as role where the issue stands
+// now.
+func (r *rig) releaseBeforeKeyRule(token claim.Token, role claim.Role) releaseBeforeKeyRule {
 	r.t.Helper()
-	rule := releaseBeforeKeyRule{issue: issueKey, role: claim.RoleTester, claim: token}
+	rule := releaseBeforeKeyRule{issue: issueKey, role: role, claim: token}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		issue, err := records.Issue(ctx, tx, issueKey)
@@ -506,6 +623,12 @@ func releaseBeforeKey(issue string, treeGeneration, generation, serving uint64, 
 // servingAt is the run and the tester's entry token's stored claim serves while the issue stands
 // at generation in testing (supervise.Claim.ServingAt), as the completion route reads them.
 func (r *rig) servingAt(token claim.Token, generation uint64) (uint64, int64) {
+	return r.servingIn(token, generation, phase.Testing, claim.RoleTester)
+}
+
+// servingIn is the run and role's entry token's stored claim serves while the issue stands at
+// generation in at (supervise.Claim.ServingAt), as the completion route reads them.
+func (r *rig) servingIn(token claim.Token, generation uint64, at phase.Phase, role claim.Role) (uint64, int64) {
 	r.t.Helper()
 	var c supervise.Claim
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -513,7 +636,7 @@ func (r *rig) servingAt(token claim.Token, generation uint64) (uint64, int64) {
 		c, err = store.ClaimTx(ctx, tx, token)
 		return err
 	})
-	return c.ServingAt(generation, phase.Testing, claim.RoleTester)
+	return c.ServingAt(generation, at, role)
 }
 
 // spentIn names where key is spent for the issue: processed_events under the source api, which the
@@ -547,10 +670,16 @@ func (r *rig) complete(key string, fact intake.HandoffComplete) intake.Result {
 	return result
 }
 
-// seedTesterClaim writes the tester's claim of the issue, idle, at its generation, given and
-// serving its role's entry entry (supervise.Claim.GivenEntry, ServedEntry), as the supervisor
-// leaves a claim whose delivery of that entry's task was confirmed.
+// seedTesterClaim writes the tester's claim of the issue (seedClaim).
 func (r *rig) seedTesterClaim(token claim.Token, entry int64) {
+	r.t.Helper()
+	r.seedClaim(token, claim.RoleTester, entry)
+}
+
+// seedClaim writes role's claim of the issue, idle, at its generation, given and serving its
+// role's entry entry (supervise.Claim.GivenEntry, ServedEntry), as the supervisor leaves a claim
+// whose delivery of that entry's task was confirmed.
+func (r *rig) seedClaim(token claim.Token, role claim.Role, entry int64) {
 	r.t.Helper()
 	st, err := store.Open(r.t.Context(), r.pool.Config().ConnString())
 	if err != nil {
@@ -558,7 +687,7 @@ func (r *rig) seedTesterClaim(token claim.Token, entry int64) {
 	}
 	defer st.Close()
 	if err := st.PutClaim(r.t.Context(), supervise.Claim{Token: token, Project: "LEGION", Tree: issueKey, Issue: issueKey,
-		Role: claim.RoleTester, TreeEpoch: 1, Generation: 7, ServingGeneration: 7, State: supervise.StateIdle, GivenEntry: entry,
+		Role: role, TreeEpoch: 1, Generation: 7, ServingGeneration: 7, State: supervise.StateIdle, GivenEntry: entry,
 		ServedEntry: entry}); err != nil {
 		r.t.Fatal(err)
 	}
@@ -593,15 +722,15 @@ func (r *rig) engine() *engine.Engine {
 		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr }}, slog.New(slog.DiscardHandler), workflowtest.Core)
 }
 
-// testerRun is the issue as the record holds it, the role run of the tester's claim token, and
-// the open run of the tester's step.
-func testerRun(ctx context.Context, tx pgx.Tx, token claim.Token) (record.Issue, record.RoleRun, record.Run, error) {
+// roleRun is the issue as the record holds it, the role run of role's claim token, and the open run
+// of role's step.
+func roleRun(ctx context.Context, tx pgx.Tx, token claim.Token, role claim.Role) (record.Issue, record.RoleRun, record.Run, error) {
 	records := record.NewStore()
 	issue, err := records.Issue(ctx, tx, issueKey)
 	if err != nil {
 		return record.Issue{}, record.RoleRun{}, record.Run{}, err
 	}
-	run, err := records.RoleRun(ctx, tx, token, *issue, claim.RoleTester)
+	run, err := records.RoleRun(ctx, tx, token, *issue, role)
 	if err != nil {
 		return record.Issue{}, record.RoleRun{}, record.Run{}, err
 	}
@@ -610,44 +739,44 @@ func testerRun(ctx context.Context, tx pgx.Tx, token claim.Token) (record.Issue,
 		return record.Issue{}, record.RoleRun{}, record.Run{}, err
 	}
 	for _, step := range open {
-		if step.Role == claim.RoleTester {
+		if step.Role == role {
 			return *issue, run, step, nil
 		}
 	}
 	return *issue, run, record.Run{}, nil
 }
 
-// owedEntry is the admission's rule over the tester (engine.OwedEntry): whether its claim, given
-// the entry it was last queued a task of, is behind the entry of the tester's open run.
-func (r *rig) owedEntry(token claim.Token) bool {
+// owedEntry is the admission's rule over role (engine.OwedEntry): whether its claim, given the
+// entry it was last queued a task of, is behind the entry of role's open run.
+func (r *rig) owedEntry(token claim.Token, role claim.Role) bool {
 	r.t.Helper()
 	var owed bool
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		issue, run, step, err := testerRun(ctx, tx, token)
+		issue, run, step, err := roleRun(ctx, tx, token, role)
 		if err != nil {
 			return err
 		}
-		owed = step.Entry.Entry > 0 && engine.OwedEntry(run, issue, claim.RoleTester, step.Entry.Entry)
+		owed = step.Entry.Entry > 0 && engine.OwedEntry(run, issue, role, step.Entry.Entry)
 		return nil
 	})
 	return owed
 }
 
-// sendOwedEntry sends the tester the work of its open run's entry, as the admission pass sends a
-// role behind its entry, on the scope of the tester's step's task.
-func (r *rig) sendOwedEntry(token claim.Token) {
+// sendOwedEntry sends role the work of its open run's entry, as the admission pass sends a role
+// behind its entry, on the scope of role's step's task.
+func (r *rig) sendOwedEntry(token claim.Token, role claim.Role) {
 	r.t.Helper()
 	e := r.engine()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		issue, _, step, err := testerRun(ctx, tx, token)
+		issue, _, step, err := roleRun(ctx, tx, token, role)
 		if err != nil {
 			return err
 		}
-		s, err := e.PromotedScope(ctx, tx, issue, claim.RoleTester)
+		s, err := e.PromotedScope(ctx, tx, issue, role)
 		if err != nil {
 			return err
 		}
-		return e.SendOwedEntry(ctx, tx, s, claim.RoleTester, step)
+		return e.SendOwedEntry(ctx, tx, s, role, step)
 	})
 }
 

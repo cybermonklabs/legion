@@ -413,8 +413,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// which the refusal above has read.
 	finished := stands == phase.Done
 	// The stored run's role chooses the report rules, since a keyed claim can run another role's
-	// step. A role of the issue's plan reports a commit and pass or fail and
-	// writes no handoff record; its type gives a built-in role's rules to no claim.
+	// step. A role of the issue's plan reports a commit and pass or fail and no report; only at a
+	// step of the type testing does the daemon write a record of it (completionRecordOf). Its type
+	// gives a built-in role's rules to no claim.
 	role := position.stepRole(grant.Role)
 	planRole := claim.IsPlanRoleName(role)
 	if (role == claim.RoleImplementer || role == claim.RoleMerger || planRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
@@ -497,28 +498,19 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// that completion unsent; a plugin before the completion-phase entry can still send one, which
 	// this route reads as of the phase its task stands in.
 	//
-	// The daemon writes the handoff record of a completion of a run its claim works that carries a
-	// report of a phase whose record its role writes, once the workflow core has judged that it
-	// takes the completion. Whether a completion must carry a report, or may, is the workflow
-	// core's to judge (HANDOFF_REPORT_REQUIRED, HANDOFF_REPORT_UNEXPECTED); a report the daemon
-	// writes is held here to the form Dispatch stores (reportInvalid), before anything is written.
+	// The daemon writes the handoff record of a completion of a run its claim works
+	// (completionRecordOf): the report it carries of a phase whose record its role writes, or the
+	// test record of a step of the type testing of a role the issue's plan defines, once the
+	// workflow core has judged that it takes the completion. Whether a completion must carry a
+	// report, or may, is the workflow core's to judge (HANDOFF_REPORT_REQUIRED,
+	// HANDOFF_REPORT_UNEXPECTED); a body the daemon writes is held here to the form Dispatch stores
+	// (reportInvalid), before anything is written.
 	if of == "" {
 		of = stands
 	}
-	word, writer, handoffPhase := phase.Handoff(of)
-	recordBacked := works && handoffPhase && writer == role && req.Report != ""
-	// A step of the type testing of a role the issue's plan defines is decided as the tester's
-	// step is, by the check states its test record's serial names, so the daemon writes that
-	// record too. The role sends no report (the core's HANDOFF_REPORT_UNEXPECTED), so the record's
-	// body is the completion itself (planTestingBody), and the fact carries no report.
-	planTesting := works && planRole && of == phase.Step && position.testingStep()
-	writes, body := recordBacked, req.Report
-	if planTesting {
-		word, _, _ = phase.Handoff(phase.Testing)
-		writes, body = true, planTestingBody(req)
-	}
-	if writes {
-		if refusal := reportInvalid(body); refusal != nil {
+	rec := completionRecordOf(req, position, role, of, works)
+	if rec.writes {
+		if refusal := reportInvalid(rec.body); refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
 		}
@@ -561,11 +553,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// second report of the same phase naming another verdict — the tester's corrected pass or fail —
 	// or another commit, since a refusal the workflow core spends is recorded as processed, and a
 	// corrected report must not be answered as that refusal's duplicate. The summary and the report
-	// are left out on purpose: a call that only rewords the summary is the same completion, and the
-	// first one is what the workflow core took; a call that sends another report under the same key
-	// is that completion sent again changed, which Dispatch refuses under the record's key
-	// (HANDOFF_RETRY_CHANGED) where the core took the completion, and which is answered as received
-	// under a key the core spent on its refusal, since no record holds that key (answerKeyApplied).
+	// are left out on purpose: the first completion is what the workflow core took, and a call that
+	// sends another record body under the same key (completionRecord.body) is that completion sent
+	// again changed, which Dispatch refuses under the record's key (HANDOFF_RETRY_CHANGED) where the
+	// core took the completion, and which is answered as received under a key the core spent on its
+	// refusal, since no record holds that key (answerKeyApplied). A call that only rewords the
+	// summary is the same completion where the completion writes no record or a record of the report
+	// it carried; of a step of the type testing of a role the issue's plan defines, the record holds
+	// the summary (planTestingBody), so a call that rewords it sends another body.
 	// The position is read before the fact's own transaction: should the issue move in between, the
 	// workflow core judges the completion on the issue as its apply reads it.
 	//
@@ -596,8 +591,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// key (HANDOFF_NOT_THE_STEPS_WORKER) never answers the other's completion as its duplicate. A
 	// role's own claim keeps the key it had.
 	received := "at commit " + req.Commit
-	if recordBacked {
-		received = fmt.Sprintf("with its %s report", word)
+	if rec.reported {
+		received = fmt.Sprintf("with its %s report", rec.word)
 		if req.Commit != "" {
 			received += " at commit " + req.Commit
 		}
@@ -623,15 +618,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 	}
-	// A tester's completion of a step its task has left, where its row there holds the completion
+	// A completion of a testing step its task has left, where its row there holds the completion
 	// that step took, may be that completion sent again after the move back it caused, and the move
 	// back raised the task's pass, which is part of the key, so it is also read under its key at each
 	// lower pass. Any other such completion is refused by the workflow core's judgment before a
 	// record is written, since its left-phase rule takes only a report the step never took, and the
 	// refusal spends the key, so that completion sent again is answered as already recorded
 	// (answerKeyApplied). A completion at the step the task stands at keeps its own pass's key alone,
-	// so a report the step takes again at the same commit is a fact of its own.
-	leftTaken := recordBacked && role == claim.RoleTester && of != stands && position.roleRow(role).Completed()
+	// so a report the step takes again at the same commit is a fact of its own. The step a task of a
+	// plan left is read by the task's place beside its phase: every step of a role the issue's plan
+	// defines runs as the phase step, so a task sent back from one such step to an earlier one stands
+	// in the phase the completion is of, at another place than the step the completion reports.
+	reportedStep := record.TaskPlace{Kind: record.PlaceStep, Position: position.runStep()}
+	stepLeft := of != stands || position.task != "" && reportedStep.Position != 0 && position.at != reportedStep
+	leftTaken := rec.testing && stepLeft && position.roleRow(role).Completed()
 	keys := []string{eventID}
 	if leftTaken {
 		for lower := pass - 1; lower >= 0; lower-- {
@@ -645,9 +645,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	applying := appliedCompletion{role: role, task: position.task, of: of, pass: pass, received: received,
-		issue: grant.Issue, word: word, reportedMerge: req.MergedPullRequest != nil}
+		issue: grant.Issue, word: rec.word, reportedMerge: req.MergedPullRequest != nil}
 	if applied[eventID] {
-		s.answerKeyApplied(w, r, applying, recordBacked, c.Session, req.Report, eventID)
+		s.answerKeyApplied(w, r, applying, rec, c.Session, eventID)
 		return
 	}
 	for i, key := range keys[1:] {
@@ -699,7 +699,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// A later input that rule 14c reads and the judgment cannot see, such as a test record's states
 	// serial, may change only what a taken report does, never whether it is taken or refused:
 	// otherwise the judgment refuses and writes nothing while the apply takes it.
-	judged := writes && s.completions != nil
+	judged := rec.writes && s.completions != nil
 	ctx := r.Context()
 	if judged {
 		ctx = s.readOnce(ctx, fact)
@@ -708,7 +708,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// duplicate, or the runner's repeat of its spent key, which is answered as the key read
 		// answers it (answerKeyApplied): a changed report is told so.
 		if err == nil && (judgment.Duplicate || judgment.Refusal != nil && judgment.Refusal.Code == workflowcore.AlreadyRecordedCode) {
-			s.answerKeyApplied(w, r, applying, recordBacked, c.Session, req.Report, eventID)
+			s.answerKeyApplied(w, r, applying, rec, c.Session, eventID)
 			return
 		}
 		if !errors.Is(err, workflowcore.ErrTakes) {
@@ -716,8 +716,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 	}
-	if writes {
-		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, body, eventID)
+	if rec.writes {
+		written, refusal := s.writeHandoffRecord(r, issue.Key, rec.word, c.Session, rec.body, eventID)
 		if refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
@@ -730,7 +730,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// judgment. It rides the fact beside the verdict as sent, which the core judges either way and
 	// then holds off the testing step's row where the serial lets the check states decide, and the
 	// answer to a completion the core takes says the verdict was not taken.
-	if (role == claim.RoleTester || planTesting) && wrote.CheckStatesSerial != nil {
+	if rec.testing && wrote.CheckStatesSerial != nil {
 		fact.StatesSerial = wrote.CheckStatesSerial
 		applying.notice = verdictNotTaken(issue.Key, wrote.ID, *wrote.CheckStatesSerial, req.Verdict)
 	}
@@ -811,21 +811,22 @@ func (s *server) answerApplied(w http.ResponseWriter, r *http.Request, c applied
 
 // answerKeyApplied answers a completion c whose key, eventID, an earlier apply spent: one the key
 // read finds applied, and one whose judgment found it applied by a copy that applied after that
-// read. A completion that carries a report, recordBacked, is written to Dispatch again under its
-// key where the workflow core took it: Dispatch replays the record of the same report, which
-// writes no second record, and refuses another report (HANDOFF_RETRY_CHANGED), so a changed copy
-// is told so rather than answered as received. Any other answer of that write leaves the answer as
-// received: the completion stands whatever Dispatch says now. A key the core spent on its refusal
-// is written nothing, since the core judged that completion before any record was written, and a
-// write now would be the first record of a completion it refused; so a copy with another report is
-// answered as received there too (contract entry 20261220094954).
+// read. A completion whose record the daemon writes (completionRecord.writes) is written to
+// Dispatch again under its key where the workflow core took it, with the body the first write
+// carried: Dispatch replays the record of the same body, which writes no second record, and
+// refuses another body (HANDOFF_RETRY_CHANGED), so a changed copy is told so rather than answered
+// as received. Any other answer of that write leaves the answer as received: the completion stands
+// whatever Dispatch says now. A key the core spent on its refusal is written nothing, since the
+// core judged that completion before any record was written, and a write now would be the first
+// record of a completion it refused; so a copy with another body is answered as received there too
+// (contract entry 20261220094954).
 // A verified merge report is answered with success instead of a handoff retry refusal.
-func (s *server) answerKeyApplied(w http.ResponseWriter, r *http.Request, c appliedCompletion, recordBacked bool, session, report, eventID string) {
+func (s *server) answerKeyApplied(w http.ResponseWriter, r *http.Request, c appliedCompletion, rec completionRecord, session, eventID string) {
 	if c.reportedMerge {
 		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 		return
 	}
-	if recordBacked {
+	if rec.writes {
 		refused, err := s.spentOnRefusal(r.Context(), c.issue, eventID)
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", c.issue)
@@ -833,7 +834,7 @@ func (s *server) answerKeyApplied(w http.ResponseWriter, r *http.Request, c appl
 			return
 		}
 		if !refused {
-			if _, refusal := s.writeHandoffRecord(r, c.issue, c.word, session, report, eventID); refusal != nil && refusal.Code == retryChangedCode {
+			if _, refusal := s.writeHandoffRecord(r, c.issue, rec.word, session, rec.body, eventID); refusal != nil && refusal.Code == retryChangedCode {
 				s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 				return
 			}
@@ -894,6 +895,39 @@ func planTestingBody(req HandoffCompleteRequest) string {
 		Summary string `json:"summary"`
 	}{Head: req.Commit, Verdict: req.Verdict, Summary: req.Summary})
 	return string(body)
+}
+
+// completionRecord is the handoff record a completion ends with, read once for every answer the
+// route gives it: writes says the daemon writes one, word is the phase its record is written as,
+// body is what that record holds, reported says that body is the report the completion carried,
+// and testing says the record is a test record, whose check states serial can decide the step
+// (verdictNotTaken). The write, the keys of a completion whose move sent its task back (leftTaken)
+// and the write a replay under a spent key makes (answerKeyApplied) read this one value, so a step
+// of the type testing of a role the issue's plan defines is answered as the tester's testing is.
+type completionRecord struct {
+	writes   bool
+	testing  bool
+	reported bool
+	word     string
+	body     string
+}
+
+// completionRecordOf is the record of req, the completion of role of the phase of, where the
+// completing task stands at position and works says its claim works the run it is of. The role
+// that writes the phase's handoff record (phase.Handoff) writes the report the completion carries.
+// A role the issue's plan defines at a step of the type testing writes a test record too, so that
+// the check states decide its step as they decide the tester's; that role sends no report (the
+// core's HANDOFF_REPORT_UNEXPECTED), so the record's body is the completion itself
+// (planTestingBody) and the fact carries no report. Every other completion writes no record.
+func completionRecordOf(req HandoffCompleteRequest, position completionPosition, role claim.Role, of phase.Phase, works bool) completionRecord {
+	word, writer, handoffPhase := phase.Handoff(of)
+	reported := works && handoffPhase && writer == role && req.Report != ""
+	rec := completionRecord{writes: reported, testing: reported && role == claim.RoleTester, reported: reported, word: word, body: req.Report}
+	if works && claim.IsPlanRoleName(role) && of == phase.Step && position.testingStep() {
+		rec.word, _, _ = phase.Handoff(phase.Testing)
+		rec.writes, rec.testing, rec.body = true, true, planTestingBody(req)
+	}
+	return rec
 }
 
 // ownClaim says token is role's own claim of issue (claim.NewToken), not a numbered agent's: the

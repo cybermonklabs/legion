@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -41,16 +42,43 @@ func seedPlanRoleStep(t *testing.T, h *harness, key string, role claim.Role, kin
 	}
 }
 
+// phaseFinishedOf is each phase-finished notice of role's step on issue queued in the outbox, in
+// the order queued, each payload decoded key by key as stored.
+func phaseFinishedOf(t *testing.T, h *harness, issue string, role claim.Role) []map[string]any {
+	t.Helper()
+	rows, err := h.store.Pool().Query(context.Background(), `select payload::text from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'phase-finished' and payload->>'role' = $2 order by id`,
+		issue, string(role))
+	if err != nil {
+		t.Fatalf("read the %s's phase-finished notices on %s: %v", role, issue, err)
+	}
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the %s's phase-finished notices on %s: %v", role, issue, err)
+	}
+	notices := make([]map[string]any, 0, len(payloads))
+	for _, payload := range payloads {
+		var notice map[string]any
+		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+			t.Fatalf("decode the %s's phase-finished notice %s: %v", role, payload, err)
+		}
+		notices = append(notices, notice)
+	}
+	return notices
+}
+
 // A step of the type testing of a role the issue's plan defines is a testing step, and a step of
 // the type review of such a role is decided as before. The plan is `implementer <role> reviewer`,
 // the role at step 2. The daemon reaches Dispatch through its own client over a transport of the
 // test's own (dispatchWire), which logs each request and answers the handoff write with the record
 // as Dispatch stores it, with check_states_serial or without it as the row sets. Each row completes
-// the step through the completion route.
+// the step through the completion route, and reads the role's phase-finished notices as the outbox
+// stores them: the notice of a testing step holds no key verdict, as the tester's holds none, and
+// the notice of any other step holds its verdict under that key.
 //   - The checker, of the type testing, passes on a record that carries a serial: the daemon writes
 //     the test record, the answer names VERDICT_NOT_TAKEN, and the fact carries the serial. The
 //     step waits for the check states, and a state that fails at the tested head sends the task
-//     back to the implementer's step.
+//     back to the implementer's step; the notice of that move, the last, tells no wait.
 //   - The checker fails on a record that carries no serial: the daemon writes the test record, the
 //     fact carries no serial, and the verdict sends the task back to the implementer's step.
 //   - The critic, of the type review, passes: the daemon writes no test record, and the verdict
@@ -105,6 +133,19 @@ func TestAPlanDefinedTestingStepIsATestingStep(t *testing.T) {
 				assertIssuePhase(t, h, phase.Implementing)
 			default:
 				assertIssuePhase(t, h, phase.Reviewing)
+			}
+			notices := phaseFinishedOf(t, h, key, tc.role)
+			if len(notices) == 0 {
+				t.Fatalf("the outbox holds no phase-finished notice of the %s's step, want the notice of its move", tc.role)
+			}
+			if _, waits := notices[len(notices)-1]["waits_for"]; waits {
+				t.Fatalf("the %s's phase-finished notices = %v, want the last to tell the move, with no wait", tc.role, notices)
+			}
+			for _, notice := range notices {
+				if verdict, told := notice["verdict"]; told == testingStep || told && verdict != tc.verdict {
+					t.Fatalf("the %s's phase-finished notices as stored = %v, want the key verdict, %q, only of a step of no testing type",
+						tc.role, notices, tc.verdict)
+				}
 			}
 		})
 	}

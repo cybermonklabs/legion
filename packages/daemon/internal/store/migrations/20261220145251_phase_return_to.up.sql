@@ -49,8 +49,9 @@
 -- migration's row are owed to the roll-forward: with the columns dropped and the row deleted,
 -- store.apply finds no row of this version and runs this file again, which adds the columns again
 -- at their defaults; an add of a column that stands would fail. What the drops cost is the step and
--- the failed inputs a tester's completion still waiting for its states named: after the
--- roll-forward its fail returns the task to the first implementation step before the tester, and
+-- the failed inputs that a completion of a testing step, the tester's or that of a role the issue's
+-- plan defines whose step is of the type testing, still waiting for its states named: after the
+-- roll-forward its fail returns the task to the first implementation step before that step, and
 -- fails every input of its attestation. It runs twice with no error.
 --
 -- begin;

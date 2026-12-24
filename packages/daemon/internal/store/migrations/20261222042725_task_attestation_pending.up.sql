@@ -1,7 +1,8 @@
--- A tester's report whose test record carries a check states serial holds no verdict: the check
--- states at the tested head decide its step. On an attesting step the workflow core keeps that
--- report's evidence pending, one task_attestations row of each input with the verdict '', and
--- once the states decide it writes the pass or fail onto those same rows (record.PutAttestation).
+-- A report whose test record carries a check states serial holds no verdict: the check states at
+-- the tested head decide its step, the tester's or that of a role the issue's plan defines whose
+-- step is of the type testing. On an attesting step the workflow core keeps that report's evidence
+-- pending, one task_attestations row of each input with the verdict '', and once the states decide
+-- it writes the pass or fail onto those same rows (record.PutAttestation).
 -- task_attestations_verdict_check held a verdict to pass, fail or read, so it refused that row and
 -- the whole completion with it; it now admits '' too. No reader counts a pending row as passed or
 -- failed: each one compares the verdict with pass, fail or read.
@@ -12,12 +13,13 @@
 --
 -- The way back is the one transaction that closes this header, its last paragraph
 -- (migrations.WayBack). It deletes every pending row, which only a standing report keeps: the
--- evidence of a tester's report the states have not decided yet, which the release before cannot
--- read. It then restores the validated check of pass, fail or read, as 20261206214137 created it,
--- and deletes the row schema_version records for this migration, so the roll forward applies it
--- again. It runs before the way back of 20261220145250_phase_verdict_gone, as every newer way back
--- does: that way back reopens exactly the reports whose pending rows this one deleted, so the
--- tester of each tests again under the release before and its completion attests anew with a
+-- evidence of a report of a testing step the states have not decided yet, which the release before
+-- cannot read. It then restores the validated check of pass, fail or read, as 20261206214137
+-- created it, and deletes the row schema_version records for this migration, so the roll forward
+-- applies it again. It runs before the way back of 20261220145250_phase_verdict_gone, as every
+-- newer way back does: that way back reopens exactly the reports whose pending rows this one
+-- deleted, the tester's and those of a role the plan defines at a step of the type testing, so the
+-- worker of each tests again under the release before and its completion attests anew with a
 -- verdict. It runs twice with no error.
 --
 -- begin;

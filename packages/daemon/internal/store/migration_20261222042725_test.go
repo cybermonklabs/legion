@@ -113,14 +113,15 @@ func TestThePendingAttestationWayBackDeletesPendingRowsAndRestoresTheCheck(t *te
 
 // The rollback runs the ways back newest first, this migration's before that of
 // 20261220145250_phase_verdict_gone. This one deletes the pending rows, which only a standing
-// report keeps; that one reopens each standing report, so its tester tests again under the release
-// before. They must name the same reports. The database holds four: (1) a serial report standing on
+// report keeps; that one reopens each standing report, so its worker tests again under the release
+// before. They must name the same reports. The database holds five: (1) a serial report standing on
 // a task running at its tester's step, which attests two inputs, both pending; (2) a report the
 // states passed, its task waiting at the attestation gate with its rows passed; (3) a report the
 // states failed, its task returned to its implementer with its row failed; (4) a serial report
-// standing on a task held at its tester's step, its row pending. Every deleted pending row is of a
-// reopened report, every reopened report lost its pending rows, and the decided rows of (2) and (3)
-// stay, with their tester rows still completed.
+// standing on a task held at its tester's step, its row pending; (5) a serial report standing on a
+// task running at the step of checker, a role the plan defines whose step is of the type testing,
+// its row pending. Every deleted pending row is of a reopened report, every reopened report lost its
+// pending rows, and the decided rows of (2) and (3) stay, with their tester rows still completed.
 func TestTheWaysBackDeleteThePendingRowsOfExactlyTheReportsTheyReopen(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -129,12 +130,14 @@ func TestTheWaysBackDeleteThePendingRowsOfExactlyTheReportsTheyReopen(t *testing
 	seedAttestingIssue(t, store, "ACME-2", "pass", "pass")
 	seedAttestingIssue(t, store, "ACME-3", "fail")
 	seedAttestingIssue(t, store, "ACME-4", "")
+	seedAttestingIssue(t, store, "ACME-5", "")
 	for _, statement := range []string{
 		`update plan_tasks set step_wait = 'attestation', step_wait_since = now() where issue = 'ACME-2' and task = 'a'`,
 		`update plan_tasks set position = 1 where issue = 'ACME-3' and task = 'a'`,
 		`update plan_tasks set state = 'held' where issue = 'ACME-4' and task = 'a'`,
+		`update plan_steps set role = 'checker' where issue = 'ACME-5' and task = 'a' and position = 2`,
 		`insert into phases (issue, role, claim, step_task, step_place, handoff_commit, handoff_record, handoff_version, verdict, summary, completed_at, states_serial)
-			select key, 'tester', 'tester-' || key, 'a', 2, 'tested', 'test-record', 1, '', 'tested', now(), 1 from issues`,
+			select key, case when key = 'ACME-5' then 'checker' else 'tester' end, 'worker-' || key, 'a', 2, 'tested', 'test-record', 1, '', 'tested', now(), 1 from issues`,
 	} {
 		if _, err := store.Pool().Exec(ctx, statement); err != nil {
 			t.Fatalf("run %q: %v", statement, err)
@@ -142,9 +145,9 @@ func TestTheWaysBackDeleteThePendingRowsOfExactlyTheReportsTheyReopen(t *testing
 	}
 	const pending = `select issue || ' ' || attester || ' ' || position from task_attestations where verdict = '' order by 1`
 	const completed = `select issue || ' ' || step_task || ' ' || step_place from phases
-		where role = 'tester' and handoff_record <> '' and completed_at > '0001-01-01 00:00:00+00' order by 1`
+		where handoff_record <> '' and completed_at > '0001-01-01 00:00:00+00' order by 1`
 	pendingReports := slices.Compact(rowsAsText(t, store, pending))
-	if want := []string{"ACME-1 a 2", "ACME-4 a 2"}; !reflect.DeepEqual(pendingReports, want) {
+	if want := []string{"ACME-1 a 2", "ACME-4 a 2", "ACME-5 a 2"}; !reflect.DeepEqual(pendingReports, want) {
 		t.Fatalf("control: the reports holding pending rows = %v, want %v", pendingReports, want)
 	}
 	before := rowsAsText(t, store, completed)

@@ -1,5 +1,5 @@
 kind: Fixed
-body: A tester's completion sent again after its move sent the task back is answered 409 HANDOFF_ALREADY_RECORDED by the key it was taken under, and a tester's completion of a step its task has left is refused before any test record is written, so neither leaves a second test record as the phase's newest.
+body: A testing step's completion, the tester's or that of a role the issue's plan defines whose step is of the type testing, sent again after its move sent the task back, also to an earlier step of a role the plan defines, is answered 409 HANDOFF_ALREADY_RECORDED by the key it was taken under, and a testing step's completion of a step its task has left is refused before any test record is written, so neither leaves a second test record as the phase's newest.
 time: 2026-12-20T18:57:50.440387978Z
 custom:
     Issue: pr11250

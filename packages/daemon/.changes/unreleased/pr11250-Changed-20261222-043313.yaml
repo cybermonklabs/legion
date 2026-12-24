@@ -1,5 +1,8 @@
 kind: Changed
-body: 'On a plan with task attestations, a tester''s evidence whose test record carries a check states serial is stored pending (verdict `''''`) until the check states decide the report, which then writes its pass or fail onto the same rows. No reader counts a pending row as passed or failed. Migration 20261222042725 lets `task_attestations` hold that verdict; its way back deletes the pending rows, and the way back of 20261220145250 reopens their reports, so under the release before each tester tests again and its completion attests anew.'
+body: >-
+  On a plan with task attestations, the evidence of a testing step's report whose test record carries a check states serial, the tester's or that of a role the issue's plan defines whose step is of the type testing, is stored pending (verdict `''`) until the check states decide the report, which then writes its pass or fail onto the same rows.
+  No reader counts a pending row as passed or failed.
+  Migration 20261222042725 lets `task_attestations` hold that verdict; its way back deletes the pending rows, and the way back of 20261220145250 reopens their reports, so under the release before the worker of each tests again and its completion attests anew.
 time: 2026-12-22T04:33:13.789904891Z
 custom:
     Issue: pr11250

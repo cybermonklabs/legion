@@ -513,8 +513,8 @@ func seedTwoTaskCapture(t *testing.T, pool *store.Pool, testRole string) {
 // implementing. The read reads GitHub once and applies the answer; it does not finish with the
 // issue's implementing as its reason. The testing step is the built-in tester's, which stands in
 // testing, or a role the plan defines with the type testing, which stands at phase step: the row
-// reads for both (planTestingStep). The case reads only the row's own judgement and read, so it seeds
-// no tester's report for the core to decide on.
+// reads for both (workflow.TestingStepOfPullRequest). The case reads only the row's own judgement
+// and read, so it seeds no tester's report for the core to decide on.
 func TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -554,6 +554,125 @@ func TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements(t *test
 			}
 			if skipped := rig.lines(t, headReadSkipped); len(skipped) != 0 {
 				t.Fatalf("the row finished without a read, why %q, want a read: task b stands at its testing step", fmt.Sprint(skipped[0]["why"]))
+			}
+			if got := rig.reads.Load(); got != 1 {
+				t.Fatalf("GitHub was read %d times, want once", got)
+			}
+			if answered := rig.lines(t, headReadAnswered); len(answered) != 1 || answered[0]["readHead"] != "code" {
+				t.Fatalf("the row logged answers %v, want one at head code", answered)
+			}
+		})
+	}
+}
+
+// mergingTestingCapture is a readRig's seed: CAPTURE-1 on a plan of two running tasks, a at its
+// implementer's step and b, which needs a and so is the task that merges, at its second step, of
+// type testing, whose role is checker; and pull request 86 open at head code on a branch no task
+// holds, so the record reads the pull request as no task's (record.PullRequest.Task ""). With
+// branched the tasks hold their branches and the pull request stands on another of the issue's,
+// as one of an earlier run does; without it no task row holds a branch and the pull request
+// stands on the issue's own, which both started tasks hold between them. A fact of such a pull
+// request moves the task that merges (workflow's pullRequestScopeIn), which is b.
+func mergingTestingCapture(branched bool) func(*testing.T, *store.Pool) {
+	return func(t *testing.T, pool *store.Pool) {
+		t.Helper()
+		seedMergingTestingCapture(t, pool, branched)
+	}
+}
+
+func seedMergingTestingCapture(t *testing.T, pool *store.Pool, branched bool) {
+	t.Helper()
+	records := record.NewStore()
+	issue := record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	tasks := []record.PlanTask{
+		{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", Needs: []string{"a"}, State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+	}
+	steps := []record.PlanStep{
+		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		{Issue: issue.Key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		{Issue: issue.Key, Generation: 1, Task: "b", Position: 2, Role: "checker", Type: "testing", Agent: claim.Agent("checker")},
+	}
+	branch := claim.IssueBranch(issue.Key)
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if branched {
+			for _, task := range tasks {
+				if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, task.Task)); err != nil {
+					return err
+				}
+			}
+			branch = claim.TaskBranch(issue.Key, "gone")
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
+			Number: 86, Branch: branch, Base: "main", HeadSHA: "code", HeadUpdatedAt: captureHeadUpdated, Failing: []string{}, Generation: 1}); err != nil {
+			return err
+		}
+		_, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatalf("seed CAPTURE-1 on a plan whose merging task stands at a testing step: %v", err)
+	}
+}
+
+// The testing head read judges its row on the task the workflow moves the pull request's facts on,
+// and that task is not always the one the record names for the pull request: where no task of the
+// plan holds the branch the pull request stands on, the record names none and the workflow reads
+// the fact on the task that merges. Here that task, b, stands at a step of type testing that a
+// role the plan defines runs, which the workflow core decides on the check states, so its move
+// waits for the read of the head: the row reads GitHub once and applies the answer rather than
+// finishing on a task the record does not name.
+func TestATestingHeadReadOfAPlanTestingStepReadsWhereNoTaskHoldsTheBranch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		branch   string
+		branched bool
+	}{
+		{branch: "a branch of an earlier run", branched: true},
+		{branch: "the issue's branch two started tasks hold", branched: false},
+	} {
+		t.Run(tc.branch, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newReadRig(t, mergingTestingCapture(tc.branched), func(int32) pullAnswer { return cleanPull })
+			var standing phase.Phase
+			var task string
+			if err := store.TransactWith(ctx, rig.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 86)
+				if err != nil || pr == nil {
+					return fmt.Errorf("read pull request 86: %v (recorded %t)", err, pr != nil)
+				}
+				task = pr.Task
+				standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, records, tx, *pr)
+				return err
+			}); err != nil {
+				t.Fatalf("read the task of pull request 86 and where it stands: %v", err)
+			}
+			if task != "" {
+				t.Fatalf("the record names pull request 86 as task %q's, want no task: the case's own premise", task)
+			}
+			if standing != phase.Step {
+				t.Fatalf("pull request 86's task stands in %s, want step from task b's checker step: the case's own premise", standing)
+			}
+
+			payload := record.TestingHeadRead{TestingWait: record.TestingWait{Task: "b", Entry: 1, CompletedAt: captureHeadUpdated.Add(time.Minute),
+				Record: "test-CAPTURE-1", Serial: 3, Tested: headReadTested, Repo: "acme/widgets", Number: 86}}
+			if err := rig.runner.testingHeadRead(ctx, record.OutboxRow{ID: 1, Issue: "CAPTURE-1"}, payload); err != nil {
+				t.Fatalf("run the testing head read of task b: %v", err)
+			}
+			if skipped := rig.lines(t, headReadSkipped); len(skipped) != 0 {
+				t.Fatalf("the row finished without a read, why %q, want a read: the workflow waits on task b's testing step", fmt.Sprint(skipped[0]["why"]))
 			}
 			if got := rig.reads.Load(); got != 1 {
 				t.Fatalf("GitHub was read %d times, want once", got)
