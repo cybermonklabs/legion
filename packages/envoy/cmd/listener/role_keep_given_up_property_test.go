@@ -299,6 +299,10 @@ func TestNoKeptCopyIsSkippedWithoutANotice(t *testing.T) {
 		{name: "r17: a copy the floor passed, then one a drain ends", ops: []givenUpOp{
 			{kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opExpired}, {kind: opDrain},
 		}},
+		{name: "a pass over a lane with copies on both sides of the floor", ops: []givenUpOp{
+			{kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opPass, listener: l0},
+			{kind: opPass, listener: l1}, {kind: opExpired}, {kind: opPass, listener: l0},
+		}},
 		{name: "r18: the floor moves past a waiting copy, drains on both listeners", ops: []givenUpOp{
 			{kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opDrain},
 			{kind: opFill, n: 20}, {kind: opKeep}, {kind: opDrain, listener: l0}, {kind: opDrain, listener: l1},
