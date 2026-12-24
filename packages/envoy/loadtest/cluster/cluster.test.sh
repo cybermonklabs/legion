@@ -81,6 +81,7 @@ readonly -a cluster_test_parts_run=(
   render
   ci-lane
   ci-lane-backfill-pod
+  ci-lane-incluster-check
   ci-lane-outside
 )
 cluster_test_groups=("${!cluster_test_parts_@}")

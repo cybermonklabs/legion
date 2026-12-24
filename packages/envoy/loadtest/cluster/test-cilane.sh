@@ -254,6 +254,63 @@ run_cluster down --namespace "$ns"
 pass "replay-mix --ci-lane serve refuses, before anything, a measured build whose ci-backfill reads no spacing hook unless --ci-backfill-commit names the head; with it, the step checks before load that the head changes no migration of the measured build and the backfill's files by the hook alone, stopping and naming the file otherwise, then runs the hooked ci-backfill from the head's image in a pod of its own made from the Dispatch pod's settings, and ci-lane activate and serve with the measured build's binary; ci-lane.json names both commits, the pod's image, the spacing and the check; run-job runs the same check in the checkout, carries its record into the Job, and prints no Job for a head the check refuses"
 }
 
+part_ci_lane_incluster_check() {
+
+local fimg lane_args head img pins files record bad case file digest lane
+fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+head=$(printf 'c%.0s' {1..40}) img=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf '9%.0s' {1..64})
+pod_up "$tmp/root-ci-lane-incluster" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
+export FAKE_FAST_SLEEP=$replay_fast_sleep
+files='{}' pins="CI_BACKFILL_HOOK=("
+for file in packages/envoy/cmd/dispatch/ci-backfill-job.jq packages/envoy/cmd/dispatch/ci_backfill.go \
+  packages/envoy/cmd/dispatch/ci_backfill_pace.go packages/envoy/cmd/dispatch/ci_backfill_spacing_test.go; do
+  digest=$(printf '%s' "$file" | sha256sum | cut -d' ' -f1)
+  pins+=" $file=$digest"
+  files=$(jq -c --arg f "$file" --arg d "$digest" '. + {($f): $d}' <<<"$files")
+done
+pins+=" )"
+record=$tmp/ci-backfill-check.json
+jq -n --arg m "$commit_ok" --arg h "$head" --argjson f "$files" \
+  '{main: $m, head: $h, checked_at: "2026-12-24T09:00:00Z", migrations: "packages/envoy/internal/dispatch/store/migrations/", files: $f}' >"$record"
+
+for case in "head|.head = \"$(printf 'e%.0s' {1..40})\"" "main|.main = \"$head\"" \
+  "digest|.files[\"packages/envoy/cmd/dispatch/ci_backfill.go\"] = \"$(printf '0%.0s' {1..64})\""; do
+  bad=$tmp/ci-backfill-check-${case%%|*}.json
+  jq "${case#*|}" "$record" >"$bad"
+  ci_lane_clear
+  base=$(wc -l <"$fake/kubectl.log")
+  FAKE_CI_LANE='f|2|suspend|f' LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster_override "$pins" replay-mix --namespace "$ns" "bad${case%%|*}" "${lane_args[@]}" \
+    --ci-lane serve --ci-backfill-commit "$head" --ci-backfill-image "$img" --ci-backfill-check "$bad"
+  { ((RC != 0)) && grep -qF "replay-mix: --ci-backfill-check '$bad' is not run-job's record of measured build $commit_ok against head $head under this cluster.sh's hook; nothing was started" "$tmp/out"; } ||
+    fail "in-cluster replay-mix took a check record of another ${case%%|*}: exit $RC: $(tail -n 3 "$tmp/out")"
+  { [ ! -s "$fake/ci-lane-calls" ] && [ ! -s "$fake/ci-backfill-pod.log" ] && [ ! -s "$fake/fixturebuckets-runs" ] && [ -z "$(rline 'set env deployment/listener')" ] &&
+    [ -z "$(rline ' apply ')" ] && [ ! -e "$run_dir/steps/bad${case%%|*}" ] && ! grep -q "^replay-mix-bad${case%%|*} " "$fake/runner-starts"; } ||
+    fail "in-cluster replay-mix made or started something before refusing a check record of another ${case%%|*}"
+done
+ci_lane_clear
+FAKE_CI_LANE='f|2|suspend|f' LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster_override "$pins" replay-mix --namespace "$ns" nocheck "${lane_args[@]}" \
+  --ci-lane serve --ci-backfill-commit "$head" --ci-backfill-image "$img"
+{ ((RC != 0)) && grep -qF "replay-mix (in-cluster): --ci-backfill-check FILE is required with --ci-backfill-commit" "$tmp/out" && [ ! -s "$fake/ci-lane-calls" ]; } ||
+  fail "in-cluster replay-mix ran the head's backfill with no check record: exit $RC: $(tail -n 3 "$tmp/out")"
+
+ci_lane_clear
+rm -f "$fake/gh.log"
+FAKE_CI_LANE='f|2|suspend|f' LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster_override "$pins" replay-mix --namespace "$ns" incl "${lane_args[@]}" \
+  --ci-lane serve --ci-backfill-commit "$head" --ci-backfill-image "$img" --ci-backfill-check "$record"
+((RC == 0)) || fail "in-cluster replay-mix with run-job's check record exited $RC: $(tail -n 5 "$tmp/out")"
+jq -e --arg i "$img" '.spec.containers[0].image == $i' "$fake/ci-backfill-pod.json" >/dev/null ||
+  fail "the in-cluster backfill pod does not run --ci-backfill-image $img: $(jq -c '.spec.containers[0].image' "$fake/ci-backfill-pod.json" 2>/dev/null)"
+[ ! -s "$fake/gh.log" ] || fail "in-cluster replay-mix walked gh for the head's image: $(cat "$fake/gh.log")"
+lane=$run_dir/steps/incl/ci-lane.json
+jq -e --arg h "$head" --arg m "$commit_ok" --arg i "$img" --slurpfile r "$record" \
+  '.switched == true and (.backfill | .commit == $h and .measured_commit == $m and .image == $i and .pod == "ci-backfill" and .check == $r[0])' "$lane" >/dev/null ||
+  fail "ci-lane.json of the in-cluster run does not carry run-job's check record and the head's image: $(cat "$lane" 2>/dev/null)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the in-cluster check record's runs exited $RC: $(cat "$tmp/out")"
+pass "in-cluster, replay-mix --ci-backfill-commit refuses before anything is made a --ci-backfill-check record that names another head, another measured build or another digest of a backfill file than this cluster.sh's hook, and refuses to go on with no record; with run-job's own record it runs the head's backfill from --ci-backfill-image in a pod of its own, walks no gh, and carries the record into ci-lane.json"
+}
+
 part_ci_lane_outside() {
 
 local lane_args guarded run_at lane
