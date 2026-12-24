@@ -660,3 +660,37 @@ test("refuses the wordings the final rechecks found", () => {
   for (const question of ["Merged pull request number 2025", "Investigate DEMO-2025."])
     expect(parseQuestion(question, projects, now).periods).toEqual([]);
 });
+
+// Fails if an all-time wording or a team, tracker or neighbouring-tree scope that the reviewer's
+// recheck at af5d1edf found still passes; each would be answered over the selection only.
+test("refuses all-time words and the team, tracker and neighbouring-tree scopes", () => {
+  for (const question of [
+    "How many sessions ever worked on DEMO-16?",
+    "How many sessions worked on DEMO-16 historically?",
+    "How many sessions worked on DEMO-16 to date?",
+    "How many sessions worked on DEMO-16 so far?",
+    "What is the all-time session count on DEMO-16?",
+    "How many sessions worked on DEMO-16 from the beginning?",
+    "Did any session work on DEMO-16 at any point?",
+    "What happened on DEMO-16 back then?",
+    "Show the history of DEMO-16.",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "How many issues are not in scope?",
+    "How many issues are open team-wide?",
+    "How many issues does the team have?",
+    "How many issues are open in Dispatch?",
+    "How many issues are open in the tracker?",
+    "How many issues are beyond these?",
+    "How many issues exist outside of these?",
+    "How many issues are in neighbouring trees?",
+    "How many issues are in the parent tree?",
+    "How many issues are there, counting unrelated trees?",
+    "How many issues are open across teams?",
+    "How many issues do all teams have?",
+    "How many issues are open fleetwide?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(check("Which Dispatch events were asks?")).not.toThrow();
+});

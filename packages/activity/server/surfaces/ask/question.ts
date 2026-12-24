@@ -148,7 +148,7 @@ const windowPhrase =
 // periods means the question may ask about a span other than the window, so it is refused. A bare
 // year counts too; an issue key's or a pull request's number is not a year.
 const timeWord = new RegExp(
-  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|(?:last|next|other)\\s+(?:one|window|period|time|span)|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
+  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
     .flat()
     .filter((name) => name !== "may")
     .join(
@@ -159,9 +159,10 @@ const timeWord = new RegExp(
 const capitalMay = /\bMay\b/;
 const pullNumber = /(?:pull\s+requests?|prs?)\s*(?:number\s*|#)\s*\d+/gi;
 // A closed set of words that widen a question beyond the selection ("overall", "the rest",
-// "each project"). A match inside an all-projects phrase is left to that phrase and its negation.
+// "each project", "the team", "in Dispatch"). A match inside an all-projects phrase is left to
+// that phrase and its negation. "Dispatch" alone names a data source, so only "in Dispatch" counts.
 const scopeWord =
-  /\b(?:overall|totals?|altogether|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project)\b/gi;
+  /\b(?:overall|totals?|altogether|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|[a-z]+-?wide|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
 // One-issue questions that Ask answers with the verified investigation, each only as the whole
 // question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
 // "Where is X?", "Investigate X.".
