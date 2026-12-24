@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A failed Dispatch read now names its error. register_plan, register_gate and the approval read
+  answer 502 DISPATCH_FAILED with "Dispatch read of <what> failed: <error>; retry <operation>", and
+  the daemon logs the failure at WARN with the read, the operation and the error, and for
+  register_plan the issue and the time the read took. Before, the answer gave no cause and the daemon
+  logged nothing, so a read that ran out of time could not be told from a refused connection. The
+  plan read's version request now waits a minute, where every other Dispatch request waits 10
+  seconds: the first read of a long plan after Dispatch stores task starts parses its whole history
+  once (8.3 s for 288 versions of 720 KB on 16 processors).
+time: 2026-12-24T13:32:06Z
+custom:
+  Issue: INFRA-9925
