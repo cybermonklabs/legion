@@ -261,10 +261,24 @@ private theorem plainTick (s : RuleRunner.State) (configured : s.native.limits =
   rw [frame] at edge
   exact ⟨edge, rfl, Or.inr (Or.inl allowed)⟩
 
+private theorem clockInputs (merge : OpaqueMerge.State) (n : Nat) :
+    let s := (view merge n).state
+    s.native.limits = some {} ∧ s.modeIssue = none ∧ s.gap = none ∧
+      s.native.pendingInput = none ∧ s.native.pendingRelease = none :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem clockSuccessor (merge : OpaqueMerge.State) (n : Nat) :
+    (view merge (n + 1)).state = { (view merge n).state with fleet := nextTick (view merge n).state } ∧
+      (view merge (n + 1)).sender = (view merge n).sender := ⟨rfl, rfl⟩
+
 private theorem tick (merge : OpaqueMerge.State) (n : Nat) :
     ComposedStep Original (view merge n).state (view merge n).sender
-      .daemon (.fleet .tick) none (view merge (n + 1)).state (view merge (n + 1)).sender :=
-  plainTick _ rfl rfl rfl rfl rfl (fun id _ running => by cases allEnded merge n id _ running)
+      .daemon (.fleet .tick) none (view merge (n + 1)).state (view merge (n + 1)).sender := by
+  obtain ⟨cfg, unattached, gap, input, release⟩ := clockInputs merge n
+  obtain ⟨nextState, nextSender⟩ := clockSuccessor merge n
+  rw [nextState, nextSender]
+  exact plainTick _ cfg unattached gap input release
+    (fun id _ running => by cases allEnded merge n id _ running)
 
 private theorem modeTail (merge : OpaqueMerge.State) : SettledCuts Original (view merge) := by
   refine ⟨tick merge, (fun n => Nat.lt_succ_self _), ?_, ?_, ?_, ?_, ?_⟩
@@ -404,6 +418,14 @@ private theorem prefixLabels (merge : OpaqueMerge.State) (n : Nat) (early : n < 
     p.event n = event n ∧ p.owner n = owner n ∧ p.senderEvent n = senderEvent n := by
   split_mode_sample n <;> first | omega | exact ⟨rfl, rfl, rfl⟩
 
+private theorem prefixBoot (merge : OpaqueMerge.State) (r : Runner Original)
+    (states : r.state 0 = (modeSettledPrefix merge).state 0)
+    (sender : r.sender 0 = {}) : Boots r := by
+  unfold Boots
+  rw [states]
+  exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), sender, rfl⟩
+
+set_option maxHeartbeats 1000000 in
 private theorem witness (merge : OpaqueMerge.State) : Nonempty (Witness merge) := by
   let p := modeSettledPrefix merge
   have frame := releaseCarry merge
@@ -421,10 +443,7 @@ private theorem witness (merge : OpaqueMerge.State) : Nonempty (Witness merge) :
       rw [quiet.1, quiet.2.1, quiet.2.2]
       have after := tail (n - 33)
       simpa only [← idx] using And.intro after.1 (And.intro after.2.2.1 after.2.2.2.2.1)
-  have boot : Boots r := by
-    unfold Boots; rw [(states 0 (by decide)).1]
-    exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h),
-      (states 0 (by decide)).2.2.1.trans rfl, rfl⟩
+  have boot := prefixBoot merge r (states 0 (by decide)).1 ((states 0 (by decide)).2.2.1.trans rfl)
   exact ⟨⟨r, boot, fitted r (fun n le => (states n le).1) (fun n => (labels n).1)
     (fun n => (labels n).2.1) (fun n => (labels n).2.2),
     fair, fun n le => (states n le).1, fun n => (labels n).1, fun n => (final n).1⟩⟩
