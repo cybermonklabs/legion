@@ -516,6 +516,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  Two routes refuse every member they do not declare, by name, rather than ignore it, because a person's Rewrite that dropped what the body said would be applied with nothing to say so (`api/ask_rewrite_request.go`):
+  `POST /asks/{id}/rewrites` takes no body, and refuses one that holds anything, naming `POST /asks/{id}/instructed-rewrites` where it holds `instructions`;
+  `POST /asks/{id}/instructed-rewrites` takes `instructions` alone, and refuses any other member, and instructions of `null`.
+  So a member either route takes later ships as a new route, whatever its loss would change.
   `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}` accept and ignore `include_parent` so a request from an older client still applies its other fields.
   That member does not change any ancestor's status; a reopen can still reopen closed ancestors in listed projects under the parent status rule.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.

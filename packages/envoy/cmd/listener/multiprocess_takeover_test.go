@@ -222,6 +222,9 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 	mpEventually(t, 10*time.Second, a.instance+" to relay "+behind.event+" to "+blocked+" too", func() bool {
 		return serving.failures(blocked) >= 2
 	})
+	// The test server's old consumer flusher must finish before the fault. A
+	// late write can race the successor's recreate under the same name.
+	awaitSessionConsumerStored(t, publisher.client.Conn, blocked)
 	firstAnswered, release := serving.splitFrames(blocked)
 	t.Cleanup(release)
 	if stall > 0 {
