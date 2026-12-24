@@ -7,6 +7,11 @@ export type ModelAidShowing = "running" | "draft" | "words" | "failure" | "idle"
 
 export interface ModelAidPress {
   readonly at: number;
+  readonly instructions?: boolean;
+}
+
+function pressFields(press: ModelAidPress): { instructions?: boolean } {
+  return press.instructions === undefined ? {} : { instructions: press.instructions };
 }
 
 const endedPresses = new WeakSet<ModelAidPress>();
@@ -30,8 +35,9 @@ export function useModelAidMark(
       open.current = undefined;
     };
     if (open.current !== undefined && open.current.press !== press) {
+      const left = open.current.press;
       end(open.current);
-      rumMark(TIMING_MARK.modelAid, { aid, outcome: "abandoned" });
+      rumMark(TIMING_MARK.modelAid, { aid, ...pressFields(left), outcome: "abandoned" });
     }
     if (open.current === undefined && press !== undefined && !endedPresses.has(press)) {
       open.current = { press, running: false };
@@ -49,13 +55,14 @@ export function useModelAidMark(
       const now = performance.now();
       rumMark(TIMING_MARK.modelAid, {
         aid,
+        ...pressFields(current.press),
         first_word_ms: Math.round((current.firstWordAt ?? now) - current.press.at),
         outcome: "shown",
         whole_ms: Math.round(now - current.press.at),
       });
     } else if (showing === "failure") {
       end(current);
-      rumMark(TIMING_MARK.modelAid, { aid, outcome: "failed" });
+      rumMark(TIMING_MARK.modelAid, { aid, ...pressFields(current.press), outcome: "failed" });
     }
   });
   useLayoutEffect(() => {
@@ -67,7 +74,7 @@ export function useModelAidMark(
         if (mounted.current || left === undefined) return;
         endedPresses.add(left.press);
         open.current = undefined;
-        rumMark(TIMING_MARK.modelAid, { aid, outcome: "abandoned" });
+        rumMark(TIMING_MARK.modelAid, { aid, ...pressFields(left.press), outcome: "abandoned" });
       });
     };
   }, [aid]);
