@@ -1423,7 +1423,12 @@ private theorem workTailNoFreshWorker {merge arm n} {k : EscalationKey} {req : V
       · simp [put, same] at committed
     · simp [atRoot] at committed
   · cases committed
-  · cases committed
+  · change (if k.issue = 0 then put (put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩
+      (some ⟨1, 9⟩)) ⟨0, 1⟩ none else fun _ => none) req = some payload at committed
+    by_cases atRoot : k.issue = 0
+    · rw [ite_eq_left atRoot] at committed
+      by_cases same : req = ⟨0, 1⟩ <;> simp [put, same] at committed
+    · simp [atRoot] at committed
 
 private def workDaemonTimed : TimedFleet.Event → Prop
   | .start .. => True
@@ -1720,7 +1725,7 @@ private theorem workTailDispatchTimedOffer {merge arm n e t event}
       | exact workTailDispatchFromTimed (by assumption) selected
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;>
          exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)))
-      | contradiction
+      | (cases arm <;> contradiction)
   case parent =>
     cases label
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
