@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// SearchIndexBuildRetry is how long the background build of the search indexes waits before it
-// tries again after a try that another session held off (store.ErrSearchIndexBuildHeld) or that
-// failed. A minute: the session that holds the key is another process building, or the backend
-// of a process that stopped or was killed in mid-build, which finishes that build, minutes at
-// production's volume, before it frees the key. A shorter wait buys nothing while the holder
-// builds, and one try a minute costs one statement.
 const SearchIndexBuildRetry = time.Minute
 
 // RunSearchIndexBuild builds the search indexes in the background (store.BuildSearchIndexes) until

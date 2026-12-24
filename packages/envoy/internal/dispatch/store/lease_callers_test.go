@@ -27,8 +27,8 @@ func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []strin
 // added without a caller) fail, so neither can be merged in silently.
 func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 	t.Parallel()
-	if LeasePoolSize != 41 || ConnectionsPerProcess != 134 {
-		t.Fatalf("lease pool and per-process ceiling = %d and %d, want 41 and 134", LeasePoolSize, ConnectionsPerProcess)
+	if LeasePoolSize != 45 || ConnectionsPerProcess != 138 {
+		t.Fatalf("lease pool and per-process ceiling = %d and %d, want 45 and 138", LeasePoolSize, ConnectionsPerProcess)
 	}
 	database := openTestStore(t)
 

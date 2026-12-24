@@ -25,6 +25,7 @@ go_test(
         "freeze_test.go",
         "population_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/hnswfreeze/hnswfreeze_test.tsv",
     embed = [":hnswfreeze"],
     services = ["postgres"],
     deps = [
