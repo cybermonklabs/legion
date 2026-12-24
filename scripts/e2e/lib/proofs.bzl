@@ -108,9 +108,10 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             **kwargs
         )
         return
+    args = ([part] if part else []) + kwargs.pop("args", [])
     tool_harness_test(
         name = name,
-        args = [part] if part else [],
+        args = args,
         src = "//scripts:e2e/" + script if part else "e2e/" + script,
         size = size,
         deadline = deadline,
