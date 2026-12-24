@@ -126,11 +126,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.AdmissionCap = v }),
 		},
 		{
-			Name: "admission_p0_bound", Default: "no bound", RequiredBy: "no",
-			Description: "How many P0 issues may hold a slot at once, a whole number from 1 to 2147483647; a P0 issue, one Dispatch resolves to P0 (its own priority, else the nearest issue's above it that has one), starts outside `admission_cap` and counts against this bound alone, and with no bound every P0 issue that waits only for a slot starts. A person sets another bound, or none, while the daemon runs, with `legion project set-p0-bound` or through the controller (`set_p0_bound`) on the person's cited word; it takes effect at the next admission pass with no restart and stands until it is cleared.",
-			Read:        reads(readInt, func(f *fileConfig, v *int) { f.AdmissionP0Bound = v }),
-		},
-		{
 			Name: "fact_scope", Default: "`tree`", RequiredBy: "no",
 			Description: "How the daemon serializes its writes within the project: `tree` lets a write the daemon scopes to its issue trees run beside the writes of other trees, under the project barrier held shared and each of its trees' keys; `serial` runs every write under the project barrier held exclusive, one write of the project at a time. Until the daemon scopes its writes to their trees, every write holds the barrier exclusive and `tree` behaves as `serial`; once it does, `serial` is the way back from `tree` with no rollback of the image.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.FactScope = v }),
@@ -403,14 +398,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",
 			Description: "How often the daemon wakes the project's controller, which is also the period of its status repair, so raising it to quiet the controller slows that repair with it.",
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
-		},
-		{
-			Name: "blocker_merge_ends_wait", Default: "`false`", RequiredBy: "no",
-			Description: "Enable only after the project records the removal of its deploy-only start holds. " +
-				"By default, a `blocked_by` link waits for `done`. " +
-				"With this setting on, the wait can also end when a controller read confirms the required merges into the default branch. " +
-				"A daemon of an earlier release refuses the key at load (`unknown key blocker_merge_ends_wait`), so remove it from `legion.yaml` before you pin such a release.",
-			Read: reads(readBool, func(f *fileConfig, v *bool) { f.BlockerMergeEndsWait = v }),
 		},
 		{
 			Name: "controller_turn_bound_minutes", Default: "`90`", RequiredBy: "no",

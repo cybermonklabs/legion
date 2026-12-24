@@ -205,7 +205,7 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	if unchanged != nil && !assignee {
+	if unchanged != nil && !assignee && write.Experiment == nil {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
 			if err != nil {
@@ -256,6 +256,12 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if write.Experiment != nil && written.Experiment != nil {
+		if err := saveIssueExperiment(r.Context(), tx, key, written.Experiment.Experiment, written.Experiment.Variant); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	steps, err := workflowstore.IssueSteps(r.Context(), tx, key)
 	if err != nil {

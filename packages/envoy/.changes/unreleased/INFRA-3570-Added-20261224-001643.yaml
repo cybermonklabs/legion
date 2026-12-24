@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch publishes when an issue becomes eligible and when the project order changes. Only the daemon can grant admission to a todo issue; a person can still set its status directly. An architect can stop their own work while deciding a current overdue-child obligation. To allow protected delivery to satisfy blockers before close, list the affected projects in DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS after removing their deploy-only start holds.
+time: 2026-12-24T00:16:43.502651567Z
+custom:
+    Issue: INFRA-3570

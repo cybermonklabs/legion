@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -17,19 +18,32 @@ type sessionFactHook func(*server, context.Context, pgx.Tx, engineIssue, enginee
 
 var sessionFactHooks = []sessionFactHook{(*server).resolveHeldWorkReport}
 
+const newestSessionReservation = `f.recorded_at desc, f.fact_id desc`
+
 func (s *server) postSessionFact(w http.ResponseWriter, r *http.Request) {
 	in := v2Body[engineevent.EngineSessionFactRequest](r)
+	var experiment *engineevent.EngineAdmissionExperiment
+	if len(in.Experiment) != 0 {
+		if err := json.Unmarshal(in.Experiment, &experiment); err != nil {
+			writeError(w, r, apicode.InvalidJSON, "Invalid experiment assignment.")
+			return
+		}
+	}
 	if !validWorkUUID(in.RequestID) || !validWorkUUID(in.SessionAttempt) ||
-		(in.RequestIDOfSession != nil && !validWorkUUID(*in.RequestIDOfSession)) || in.Role == "" || !validWorkSessionState(in.State) {
+		(in.RequestIDOfSession != nil && !validWorkUUID(*in.RequestIDOfSession)) ||
+		(in.State == "starting" && in.Cause == "keyed_session_lost" && in.RequestIDOfSession == nil) ||
+		in.Role == "" || !validWorkSessionState(in.State) || !validAdmissionExperiment(experiment) ||
+		experiment != nil && (in.Role != "architect" || in.State != "starting" && in.State != "running") {
 		writeError(w, r, apicode.InvalidJSON, "Name a request, an attempt, a role and a session state.")
 		return
 	}
 	req := engineRequest{ID: in.RequestID, Kind: "session_fact", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision, PublishEngineAnswer: true}
+	req.LocksWorkTree = experiment != nil
 	if !s.requireWorkFactDaemon(w, r, req) {
 		return
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), req, nil, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
-		return s.recordSessionFact(ctx, tx, issue, actor, in)
+		return s.recordSessionFact(ctx, tx, issue, actor, in, experiment)
 	})
 }
 
@@ -58,7 +72,20 @@ func validWorkSessionState(state string) bool {
 	}
 }
 
-func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, in engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, in engineevent.EngineSessionFactRequest, experiment *engineevent.EngineAdmissionExperiment) (engineevent.EngineHTTPAnswer, error) {
+	if experiment != nil {
+		var eligible bool
+		if err := tx.QueryRow(ctx, `select i.status in ('in_progress','testing','needs_review') and coalesce(e.eligible,false)
+			from issues i left join issue_eligibility e on e.issue_key=i.key where i.key=$1`, issue.Key).Scan(&eligible); err != nil {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
+		if !eligible {
+			return engineAnswerRefused("not_eligible"), nil
+		}
+		if err := saveAdmissionExperiment(ctx, tx, issue.Key, experiment); err != nil {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
+	}
 	var now time.Time
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
@@ -87,6 +114,18 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	recorded.Payload.Role = fact.Role
 	recorded.Payload.State = fact.State
 	recorded.Payload.Cause = fact.Cause
+	if in.RequestIDOfSession != nil {
+		var agentKey, taskID *string
+		err := tx.QueryRow(ctx, `select r.agent_key,r.task_id,r.task_issue_key
+			from work_session_requests r where r.issue_key=$1 and r.request_id=$2::text::uuid`,
+			issue.Key, *in.RequestIDOfSession).Scan(&agentKey, &taskID, &recorded.Payload.TaskIssueKey)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
+		if in.State == "starting" && in.Cause == "keyed_session_lost" {
+			recorded.Payload.AgentKey, recorded.Payload.TaskID = agentKey, taskID
+		}
+	}
 	projected := engineevent.SessionFactRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 	projected.Payload.RequestID, projected.Payload.State = fact.RequestID, fact.State
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, projected); err != nil {
@@ -115,7 +154,7 @@ func bindRunningWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, i
 		        and f.payload->>'request_id' = $2 and f.payload->>'session_attempt' = $3
 		        and f.payload->>'role' = $6 and f.payload->>'state' = 'starting'
 		        and nullif(f.payload->>'session_id', '') is not null
-		      order by f.recorded_at, f.fact_id
+		      order by `+newestSessionReservation+`
 		      limit 1
 		  ), $4) = $4
 		  and ((r.current_attempt = $3::text::uuid and r.session_id = $4) or

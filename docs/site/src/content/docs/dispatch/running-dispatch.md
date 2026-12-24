@@ -1330,17 +1330,17 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
    `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
-   outside the anchor artifact index, zero included. After the release passes, it builds the
+   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), blocker
+   policy reconciliation, the project owners pass, and the dashboard assets' publication and pruning.
+   It logs how many asks are outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
    publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
    serving process and announces no build.
 3. Start the new servers with `DISPATCH_MIGRATE_STEP=on` and use `/readyz` for traffic admission
-   ([Health check](#health-check)). A step-on server runs no migration and no release pass, and no
-   `text_trees` partition ensure at boot: where `migrate`'s ensure failed, the first store at its
+   ([Health check](#health-check)). A step-on server reconciles the blocker policy before serving.
+   It runs no migration, no database fill and no `text_trees` partition ensure at boot: where `migrate`'s ensure failed, the first store at its
    version makes a missing partition whenever that store comes, which for a row-writing background
    loop can be before the server is ready, and the display tree fill, which it starts once it is
    ready, repairs a pending one. Once its readiness gate opens it runs the parent status repair
@@ -1397,6 +1397,12 @@ What the release passes leave, and how each one fails:
   next run repairs again from what stands.
   Once it finishes it records a receipt in `release_pass_receipts` for this build. With no project
   listed the pass reads and writes nothing, and readiness does not ask for the receipt.
+- The blocker policy reconciliation applies `DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS` in up to
+  30 seconds on every migrate run and on each server start before it serves application requests.
+  It recomputes eligibility for blocked issues whose project was added to or removed from the list.
+  A change in eligibility produces one typed engine event in the same transaction
+  as the policy change. An unknown project key or a failed reconciliation stops the run without
+  changing the policy.
 - The project owners pass fails while any project has no owner, naming each project and both
   repairs: set `DISPATCH_PROJECT_OWNER_FALLBACK`
   ([Configuration](/legion/dispatch/reference/configuration/)) or give each project an owner,

@@ -24,7 +24,7 @@ func workList[T any](items []T) []T {
 func workTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
+	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -55,7 +55,7 @@ func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	person := human || actor.Credential.IsPerson()
+	_, person := personLogin(actor)
 	custodian := actor.Proven && credentialProvesSession(actor) && actor.ID == issue.Custodian &&
 		!actor.Credential.Holds(model.ScopeLegionStatus) && (actor.Credential == nil || !actor.Credential.Delegated)
 	if !person && !custodian && !workRuntimeActor(actor, issue.Project) {
@@ -73,14 +73,30 @@ func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
 
 func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineevent.EngineWorkRecord, error) {
 	key := issue.Key
+	architectKind := "root"
+	if issue.Parent != nil {
+		architectKind = "child"
+	}
 	record := engineevent.EngineWorkRecord{
 		IssueKey: key, RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch,
-		Tasks: []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
-		Decisions: []engineevent.EngineWorkDecision{}, SessionRequests: []engineevent.EngineWorkSessionRequest{},
+		ArchitectKind: &architectKind,
+		Tasks:         []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
+		AuthorityEpoch: issue.AuthorityEpoch,
+		Decisions:      []engineevent.EngineWorkDecision{}, SessionRequests: []engineevent.EngineWorkSessionRequest{},
 		Reports: []engineevent.EngineWorkReport{}, Answers: []engineevent.EngineWorkAskAnswer{}, Checks: []engineevent.EngineWorkCheck{},
 		Obligations: []engineevent.EngineWorkObligation{}, Finalized: []engineevent.EngineWorkFinalized{},
 		SessionFacts: []engineevent.EngineWorkSessionFact{}, Acceptances: []engineevent.EngineAcceptanceStanding{},
 		ReviewVerdicts: []engineevent.EngineReviewStanding{},
+	}
+	experiment, err := readIssueAdmissionExperiment(ctx, tx, key)
+	if err != nil {
+		return record, err
+	}
+	if experiment != nil {
+		record.Experiment, err = encodeJSON(experiment)
+		if err != nil {
+			return record, err
+		}
 	}
 	if issue.Custodian != "" {
 		record.Custodian = &issue.Custodian
@@ -97,7 +113,7 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		return record, err
 	}
 	var set engineevent.EngineWorkDeliverySet
-	err := tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests,
+	err = tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests,
 		invalidated_at_revision is not null from work_delivery_sets where issue_key = $1`, key).
 		Scan(&set.RecordRevision, &set.VerificationVersion, &set.Delivers, &set.PullRequests, &set.Obsolete)
 	if err == nil {
@@ -130,8 +146,47 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 	if err := readWorkTasks(ctx, tx, &record); err != nil {
 		return record, err
 	}
+	if err := readWorkPlan(ctx, tx, &record); err != nil {
+		return record, err
+	}
 	err = readWorkRequests(ctx, tx, &record)
 	return record, err
+}
+
+func readWorkPlan(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
+	var plan engineevent.EngineWorkPlan
+	var selected []engineevent.EnginePlanSelectionTask
+	var roles []engineevent.EnginePlanRole
+	err := tx.QueryRow(ctx, `select plan_revision, source, document_ref, tasks, roles from work_plans where issue_key = $1`, record.IssueKey).
+		Scan(&plan.PlanRevision, &plan.Source, &plan.DocumentRef, &selected, &roles)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		plan.SelectedTasks, plan.Roles = &selected, &roles
+		record.Plan = &plan
+		tasks := make(map[string]*engineevent.EngineWorkTask, len(record.Tasks))
+		for i := range record.Tasks {
+			tasks[record.Tasks[i].TaskID] = &record.Tasks[i]
+		}
+		for _, task := range selected {
+			if view := tasks[task.TaskID]; view != nil {
+				view.Merges = task.Merges
+				for _, need := range task.Needs {
+					view.Needs = append(view.Needs, engineevent.EngineWorkTaskNeed{IssueKey: need.IssueKey, TaskID: need.TaskID, NeededState: "done"})
+				}
+			}
+		}
+	}
+	rows, err := tx.Query(ctx, `select r.issue_key, r.task_id, r.request_id::text
+		from work_session_requests r join issues c on c.key = r.sub_owner_issue and c.parent_key = r.issue_key
+		join issues p on p.key = c.parent_key and r.run_epoch = p.run_epoch and r.mode_epoch = p.mode_epoch
+		where c.key = $1 and r.state = 'wanted' order by r.issue_key, r.task_id`, record.IssueKey)
+	if err != nil {
+		return err
+	}
+	record.SubOwnerOf, err = pgx.CollectRows(rows, pgx.RowToStructByPos[engineevent.EngineWorkSubOwnerOf])
+	return err
 }
 
 func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
@@ -140,8 +195,21 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 		sql    string
 		target any
 	}{
-		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports where issue_key = $1 and state <> 'awaiting_receipt'`, &record.Reports},
-		{`select coalesce(jsonb_agg(payload order by recorded_at, fact_id), '[]'::jsonb) from issue_session_facts where issue_key = $1`, &record.SessionFacts},
+		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports
+			where (issue_key = $1 or task_issue_key = $1) and state <> 'awaiting_receipt'`, &record.Reports},
+		{`select coalesce(jsonb_agg(f.payload order by f.recorded_at, f.fact_id), '[]'::jsonb)
+			from (select payload, recorded_at, fact_id from issue_session_facts where issue_key=$1
+			      union all
+			      select f.payload, f.recorded_at, f.fact_id from work_session_requests r
+			      join issue_session_facts f on f.issue_key=r.issue_key and f.payload->>'request_id'=r.request_id::text
+			      where r.owning_issue=$1 and r.issue_key<>$1) f`, &record.SessionFacts},
+		{`select coalesce(jsonb_agg(jsonb_build_object(
+			'ask_id', answer.ask_id, 'asker_session', answer.asker_session, 'obligation_id', answer.obligation_id,
+			'answered_at', answer.answered_at) order by answer.seq), '[]'::jsonb)
+			from (select distinct on (payload->>'ask_id') payload->>'ask_id' ask_id, payload->>'asker_session' asker_session,
+				payload->>'obligation_id' obligation_id, payload->'answer'->>'at' answered_at, seq
+				from events where issue_key = $1 and type = 'ask.answered' and payload ? 'obligation_id'
+				order by payload->>'ask_id', seq desc) answer`, &record.Answers},
 		{`select coalesce(jsonb_agg(to_jsonb(o) order by o.owed_since, o.obligation_id), '[]'::jsonb) from (
 			select obligation_id, addressed_issue, kind, source_kind, source_id, subject_issue,
 			to_char(owed_since at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as owed_since,
@@ -152,7 +220,7 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 			return err
 		}
 	}
-	rows, err := tx.Query(ctx, `select repo, number, task_id, outcome, merged_commit, base_ref, protected_base, obligation_id::text
+	rows, err := tx.Query(ctx, `select repo, number, task_id, outcome, merged_commit, base_ref, protected_base, obligation_id::text, unread_reason
 		from work_pr_finalized where issue_key = $1 order by repo, number`, key)
 	if err != nil {
 		return err
@@ -161,7 +229,7 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 	for rows.Next() {
 		var finalized engineevent.EngineWorkFinalized
 		if err := rows.Scan(&finalized.Repo, &finalized.Number, &finalized.TaskID, &finalized.Outcome,
-			&finalized.MergedCommit, &finalized.BaseRef, &finalized.ProtectedBase, &finalized.ObligationID); err != nil {
+			&finalized.MergedCommit, &finalized.BaseRef, &finalized.ProtectedBase, &finalized.ObligationID, &finalized.UnreadReason); err != nil {
 			return err
 		}
 		if record.DeliverySet != nil && !record.DeliverySet.Obsolete {
@@ -202,8 +270,11 @@ func readWorkTasks(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWor
 }
 
 func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
-	rows, err := tx.Query(ctx, `select request_id::text, task_id, role, state, current_attempt::text, session_id, runtime_handle, agent_key, run_epoch, mode_epoch
-		from work_session_requests where issue_key = $1 order by request_id`, record.IssueKey)
+	rows, err := tx.Query(ctx, `select r.request_id::text, r.task_id, r.role, r.state, r.current_attempt::text, r.session_id,
+		r.runtime_handle,r.agent_key,r.run_epoch,r.mode_epoch,r.sub_owner_issue,r.task_issue_key,
+		r.run_epoch=i.run_epoch and r.mode_epoch=i.mode_epoch
+		from work_session_requests r join issues i on i.key=r.issue_key
+		where r.issue_key=$1 or r.owning_issue=$1 order by r.request_id`, record.IssueKey)
 	if err != nil {
 		return err
 	}
@@ -229,14 +300,28 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 	}
 	for rows.Next() {
 		var item engineevent.EngineWorkSessionRequest
+		var child *string
+		var current bool
 		if err := rows.Scan(&item.RequestID, &item.TaskID, &item.Role, &item.State, &item.CurrentAttempt,
-			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch); err != nil {
+			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch, &child, &item.TaskIssueKey, &current); err != nil {
 			return err
 		}
-		item.State = workRequestState(item.State, item.RunEpoch == record.RunEpoch && item.ModeEpoch == record.ModeEpoch)
+		item.State = workRequestState(item.State, current)
 		record.SessionRequests = append(record.SessionRequests, item)
+		if item.TaskIssueKey != nil && *item.TaskIssueKey != record.IssueKey {
+			continue
+		}
 		task := tasks[item.TaskID]
 		if task == nil {
+			continue
+		}
+		if child != nil {
+			if item.State == "open" || item.State == "done" {
+				task.SubOwner = &engineevent.EngineWorkSubOwner{ChildIssue: *child, RequestID: item.RequestID}
+			}
+			if item.State == "open" {
+				task.OpenRequests = append(task.OpenRequests, engineevent.EngineWorkOpenRequest{RequestID: item.RequestID, Role: item.Role, State: item.State})
+			}
 			continue
 		}
 		step := engineevent.EngineWorkStep{Role: item.Role, AgentKey: item.AgentKey, RequestID: item.RequestID, RequestState: item.State, CurrentAttempt: item.CurrentAttempt}

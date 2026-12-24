@@ -66,6 +66,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A key or value a contract entry adds to the state is held back from a caller below that entry, so an older caller reads the shape it knows.
+  Both pending grants and committed reservations spend capacity; only committed reservations appear in the old holder view, with their original slot index and time.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
@@ -225,6 +226,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
+
+- For an A2 architect, the runtime reads the work record with its project-bound credential before launch.
+  Dispatch's canonical parent relationship determines the architect kind, not the daemon's compatibility tree.
+  The daemon's session engine sees launch identities, not the resolved work.
 
 - A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.

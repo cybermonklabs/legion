@@ -20,7 +20,7 @@ var timelineWrite = regexp.MustCompile(`(?is)^\s*(insert\s+into|update|delete\s+
 func timelineRows(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
-		select 'pr ' || (to_jsonb(pr) - 'attribution_checked_at')::text from delivery_pull_requests pr
+		select 'pr ' || to_jsonb(pr)::text from delivery_pull_requests pr
 		union all select 'run ' || to_jsonb(r)::text from delivery_runs r
 		union all select 'job ' || to_jsonb(j)::text from delivery_run_jobs j
 		order by 1`)
@@ -51,7 +51,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	merged := finished.Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	for number := 1; number <= prs; number++ {
 		pr := changeTestPR(number, merged.Add(time.Duration(number)*time.Minute), "feat: settled")
-		pr.Attribution = &AttributionInputs{}
+		pr.Attribution = ownHead(pr.Repo, AttributionInputs{})
 		if err := UpsertPullRequest(ctx, pool, pr); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
@@ -105,7 +105,6 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	return statements
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAReconcilePassWithNothingNewCostsTheSameStatementsWhateverIsStored(t *testing.T) {
 	t.Parallel()
 	one := quietReconcilePass(t, 1)

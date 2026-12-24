@@ -138,6 +138,7 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 			return engineevent.EngineHTTPAnswer{}, err
 		}
 	}
+	target.Descendants = descendantsBelow(origin.Descendants, origin.Key, target.Key)
 	if action.Result == "cancelled" && (target.Key == origin.Key || action.Reason == nil || strings.TrimSpace(*action.Reason) == "") {
 		return engineAnswerRefused("writer_not_permitted"), nil
 	}

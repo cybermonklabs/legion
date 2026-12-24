@@ -291,6 +291,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		response := architect.send(t, http.MethodPatch, "/api/v2/issues/"+child,
 			map[string]any{"status": "backlog", "parent": destination})
 		requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "backlog")
+		requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "reparent")
 		requireChildStatusUnchanged(t, rig, before, root, child, destination)
 	})
 
@@ -335,12 +336,12 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 				t.Errorf("%s status, role, rights = %q, %q, %q; want %q, %q, %q", key, gotStatus, gotRole, gotRights, status, role, rights)
 			}
 		}
-		for _, move := range []struct{ status, rights string }{
-			{"backlog", "true"}, {"todo", ""}, {"icebox", ""},
-		} {
-			requireTaken(t, "controller sets root to "+move.status, patch.write(t, rig, controller, target, move.status, false), http.StatusOK)
-			expectEvent(target, move.status, "controller", move.rights)
-		}
+		requireTaken(t, "controller parks root", patch.write(t, rig, controller, target, "backlog", false), http.StatusOK)
+		expectEvent(target, "backlog", "controller", "true")
+		requireChildStatusRefusal(t, patch.write(t, rig, controller, target, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "paused")
+		expectEvent(target, "backlog", "controller", "true")
+		requireTaken(t, "controller moves root to icebox", patch.write(t, rig, controller, target, "icebox", false), http.StatusOK)
+		expectEvent(target, "icebox", "controller", "")
 
 		child := rig.issue(t, nil, target, "triage")
 		requireTaken(t, "controller sets child to todo", childStatusRoutes[1].write(t, rig, controller, child, "todo", false), http.StatusOK)

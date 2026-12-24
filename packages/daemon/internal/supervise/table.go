@@ -375,6 +375,12 @@ type RequestExit struct {
 	Reason     string
 }
 
+type EngineWorkDone struct {
+	Claim      claim.Token
+	Generation uint64
+	Session    string
+}
+
 type RequestTurnOutcome struct {
 	Claim      claim.Token
 	Generation uint64
@@ -432,6 +438,7 @@ func (RequestAskedRetry) isEvent()     {}
 func (RequestForgetSession) isEvent()  {}
 func (RequestDeliver) isEvent()        {}
 func (RequestExit) isEvent()           {}
+func (EngineWorkDone) isEvent()        {}
 func (RequestTurnOutcome) isEvent()    {}
 func (RequestCompact) isEvent()        {}
 func (CompactEnded) isEvent()          {}
@@ -485,6 +492,7 @@ const (
 	onForgetSession eventKind = "request_forget_session"
 	onDeliver       eventKind = "request_deliver"
 	onExit          eventKind = "request_exit"
+	onEngineDone    eventKind = "engine_work_done"
 	onTurnOutcome   eventKind = "request_turn_outcome"
 	onCompact       eventKind = "request_compact"
 
@@ -588,6 +596,8 @@ func kindOf(ev Event) eventKind {
 		return onDeliver
 	case RequestExit:
 		return onExit
+	case EngineWorkDone:
+		return onEngineDone
 	case RequestTurnOutcome:
 		return onTurnOutcome
 	case RequestCompact:
@@ -710,14 +720,14 @@ func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle, StateRetired}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
 	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", enrolledOnly, nil, StateShimConnected, StateRegistered)
 	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
 	t.row(onHello, "the shim reconnected mid-turn: after a restart, ask whether the turn is still running",
-		reconnectedMidTurn, []ClaimState{StateIdle, StateWorking}, StateWorking)
+		reconnectedMidTurn, []ClaimState{StateIdle, StateWorking, StateRetired}, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onHello, noProcess, gone...)
@@ -731,12 +741,12 @@ func fillTable(t *builder) {
 	t.ignore(onAcked, noSend, gone...)
 
 	t.row(onRefused, "the prompt was refused (charged, unless the agent is in a turn of its own, which records the claim working) or lost (not charged): re-queue it", refused,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, StateReady, StateIdle, StateWorking)
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
 
 	t.row(onLateRefusal, "the agent refused an acknowledged prompt (in a turn of its own, which records the claim working)", lateRefused,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.row(onLateRefusal, "a prompt was refused while no process can be prompted: the mark it set goes",
 		refusedUnprompted, nil, slices.Concat(unready, gone)...)
 
@@ -745,9 +755,9 @@ func fillTable(t *builder) {
 	t.ignore(onTurnStart, "the agent is not ready, so no delivery is in flight", unready...)
 	t.ignore(onTurnStart, noProcess, gone...)
 
-	t.row(onTurnEnd, "the turn ended", turnEnded, []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
+	t.row(onTurnEnd, "the turn ended", turnEnded, []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateRetired}, StateWorking)
 	t.row(onTurnEnd, "a turn the daemon never saw begin ended: send the task it holds", blindTurnEnded,
-		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
+		[]ClaimState{StateReady, StateIdle, StateWorking, StateRetired}, prompted...)
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
 	t.ignore(onTurnEnd, noProcess, gone...)
 
@@ -764,7 +774,7 @@ func fillTable(t *builder) {
 	t.ignore(onAnswered, noProcess, processless...)
 
 	t.row(onPromptResult, "the prompt's work ended: that names the turn it ran, and ends its delivery (busy, it records the claim working)", promptResulted,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, StateReady, StateIdle, StateWorking)
 	t.ignore(onPromptResult, noSend, unready...)
 	t.ignore(onPromptResult, noSend, gone...)
 
@@ -823,7 +833,7 @@ func fillTable(t *builder) {
 		slices.Concat(live, processless)...)
 
 	t.row(onRestoredResultTimer, "no result came within the bound for a task whose confirmation is in doubt: ask the agent about a prompt still outstanding, or take the task back to go out again", restoredResultDue,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, prompted...)
 	t.ignore(onRestoredResultTimer, "the claim is in a turn or a compaction: a turn that starts counts the bound again from its own end (startTurn), and the end of a compaction arms it again, due at once where it has passed (armRestoredResult)",
 		StateWorking)
 	t.ignore(onRestoredResultTimer, "the bound is armed only over a ready or idle claim, and nothing takes such a claim to one of these states without letting its process go, which disarms every timer (letGo)",
@@ -937,6 +947,12 @@ func fillTable(t *builder) {
 	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
 	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
 
+	t.row(onEngineDone, "release a reported session after its turn", completeEngineSession,
+		[]ClaimState{StateRetired}, StateReady, StateIdle, StateWorking)
+	t.ignore(onEngineDone, "no ready worker holds the reported work",
+		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered,
+		StateSuspended, StateFailed, StateRetired)
+
 	t.row(onSpawnRetire, "release and retire the claim the operator's spawn stored but did not launch", spawnRetire, []ClaimState{StateRetired}, StateQueued)
 	t.ignore(onSpawnRetire, "only a queued claim without a locator can be retired by its spawn",
 		StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
@@ -995,7 +1011,7 @@ func fillTable(t *builder) {
 	t.ignore(onCompact, "no process of this claim is running, so it has no session to compact", gone...)
 
 	t.row(onCompactEnded, "the compaction is over: reset the run of provider errors it cleared, and send the owed task", compactEnded,
-		[]ClaimState{StateReady, StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
+		[]ClaimState{StateReady, StateIdle, StateWorking, StateLaunching, StateFailed, StateRetired}, StateWorking)
 	t.ignore(onCompactEnded, "the claim is not in a compaction: the process it ran on was let go first", prompted...)
 	t.ignore(onCompactEnded, "the agent is not ready, so the compaction's process is gone", unready...)
 	t.ignore(onCompactEnded, "no process of this claim is running, so the compaction's own is gone", gone...)
@@ -1586,6 +1602,9 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func (m *Machine) afterTurn(ctx context.Context) error {
+	if ended, err := m.finishEngineWork(ctx); ended || err != nil {
+		return err
+	}
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
 		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
@@ -1605,6 +1624,9 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 }
 
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+	if ended, err := m.finishEngineWork(ctx); ended || err != nil {
+		return err
+	}
 	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
@@ -2238,7 +2260,7 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	return m.retire(ctx, cause, releaseMade)
+	return m.retire(ctx, cause, releaseMade, ClaimEndStopped)
 }
 
 func rootStopRefusal(state ClaimState, closable bool) error {
@@ -2285,12 +2307,48 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 	return m.revive(ctx, "deliver", d.ID == "", true, nil, StartWork{}, "", nil)
 }
 
+func completeEngineSession(m *Machine, ctx context.Context, ev Event) error {
+	request := ev.(EngineWorkDone)
+	if request.Generation != m.claim.Generation || request.Session != m.claim.Session {
+		return nil
+	}
+	m.engineCompletion = request
+	_, err := m.finishEngineWork(ctx)
+	return err
+}
+
+func (m *Machine) finishEngineWork(ctx context.Context) (bool, error) {
+	request := m.engineCompletion
+	if request.Session == "" || (m.claim.State != StateReady && m.claim.State != StateIdle) || m.resultPending() {
+		return false, nil
+	}
+	if request.Generation != m.claim.Generation || request.Session != m.claim.Session {
+		m.engineCompletion = EngineWorkDone{}
+		return false, nil
+	}
+	conn, connected := m.deps.Conns.Conn(m.claim.Token)
+	if !connected {
+		return false, fmt.Errorf("cannot complete %s without its worker connection", m.claim.Token)
+	}
+	streaming, answered := m.streaming(ctx, conn)
+	if !answered {
+		return false, fmt.Errorf("cannot verify that %s finished its turn", m.claim.Token)
+	}
+	if streaming {
+		return false, nil
+	}
+	if err := m.release(ctx); err != nil {
+		return false, err
+	}
+	return true, m.retire(ctx, noEnd, releaseMade, ClaimEndExited)
+}
+
 func exit(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
 	if m.claim.treeRoot() {
 		return m.suspended(ctx, SuspendedByExit, nil, stopOwed)
 	}
-	return m.retire(ctx, noEnd, releaseOwed)
+	return m.retire(ctx, noEnd, releaseOwed, ClaimEndExited)
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {

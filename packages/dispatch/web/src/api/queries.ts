@@ -114,6 +114,12 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+export const issueWorkRecordQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "work-record"],
+    queryFn: () => api.getWorkRecord(key),
+  });
+
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],

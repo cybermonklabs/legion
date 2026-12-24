@@ -2,7 +2,6 @@ package api
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -14,8 +13,8 @@ func queueIssueEngineEvent(ledger *docs.Ledger, issue string, actor model.Actor,
 		values ($1, 0, $2, $3, '{}'::jsonb, false, $4)`, issue, kind, actor, engine)
 }
 
-func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller bool, before, after model.Issue, changed []string, writeID string, closeFact *issueCloseCoreFact) error {
-	if before.Status != after.Status {
+func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller, architect bool, before, after model.Issue, changed []string, writeID string, closeFact *issueCloseCoreFact, stoppedBy *string) error {
+	if before.Status != after.Status || stoppedBy != nil {
 		var event engineevent.IssueStatusChangedEngine
 		event.RunEpoch, event.Mode, event.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
 		event.Payload.OldStatus, event.Payload.NewStatus = before.Status, after.Status
@@ -28,19 +27,23 @@ func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller 
 			event.Payload.WriterKind = "daemon"
 		case writer.credential.IsPerson() || writer.actor.Kind == "user":
 			event.Payload.WriterKind = "person"
-		case closeFact != nil || (before.Claim != nil && issueClaimSession(before.Claim) == writer.actor.ID):
+		case architect || closeFact != nil || (before.Claim != nil && issueClaimSession(before.Claim) == writer.actor.ID):
 			event.Payload.WriterKind = "architect"
 		}
 		event.Payload.Reason = "direct"
 		switch {
 		case closeFact != nil:
 			event.Payload.Reason = closeFact.reason
+		case stoppedBy != nil:
+			event.Payload.Reason = "stop_by_parent"
 		case after.Status == "done":
 			event.Payload.Reason = "close"
 		case before.Status == "done":
 			event.Payload.Reason = "reopen"
 		case after.Status == "backlog" || after.Status == "icebox" || after.Status == "triage":
 			event.Payload.Reason = "stop"
+		case displayStatusTransition(before.Status, after.Status):
+			event.Payload.Reason = "display"
 		}
 		if closeFact != nil {
 			event.Payload.RequestID = &closeFact.requestID
@@ -54,7 +57,7 @@ func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller 
 	if slices.Contains(changed, "labels") {
 		var event engineevent.IssueLabelsChangedEngine
 		event.RunEpoch, event.Mode, event.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
-		event.Payload.Legion = slices.ContainsFunc(after.Labels, func(label string) bool { return strings.EqualFold(label, "legion") })
+		event.Payload.Legion = carriesLegion(after.Labels)
 		if err := queueIssueEngineEvent(ledger, after.Key, writer.actor, engineevent.EngineEventIssueLabelsChanged, event); err != nil {
 			return err
 		}

@@ -63,13 +63,20 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 }
 
 func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
+	return queueApprovalGatesFrom(ctx, b, keys, inboxsql.ApprovalGateQueries{
+		Reviews: inboxsql.GateReviews, Versions: inboxsql.GateVersions,
+		OpenAsks: inboxsql.GateOpenAsks, OpenAsksAtCut: inboxsql.GateOpenAsksAtCut,
+	})
+}
+
+func queueApprovalGatesFrom(ctx context.Context, b *pgx.Batch, keys []string, queries inboxsql.ApprovalGateQueries) map[string][]displaymodel.ApprovalGateLine {
 	if len(keys) == 0 {
 		return nil
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))
-	facts := queueApprovalFacts(ctx, b, keys, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateOpenAsksAtCut)
+	facts := queueApprovalFacts(ctx, b, keys, queries.Reviews, queries.OpenAsks, queries.OpenAsksAtCut)
 	collect := func(rows pgx.Rows) error {
 		inputs := make(map[string]*gateInput, len(keys))
 		for rows.Next() {
@@ -83,7 +90,7 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 		fillGates(gates, inputs)
 		return nil
 	}
-	b.Queue(inboxsql.GateVersions, keys).Query(collect)
+	b.Queue(queries.Versions, keys).Query(collect)
 	return gates
 }
 

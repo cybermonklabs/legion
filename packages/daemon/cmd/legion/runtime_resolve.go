@@ -20,18 +20,31 @@ import (
 )
 
 func newRuntimeCommand(stdout io.Writer) *cobra.Command {
-	var configPath, key string
+	var configPath, key, issue string
 	resolve := &cobra.Command{
 		Use:   "resolve",
-		Short: "Show the work and prompt named by a runtime handle",
-		Args:  noArguments,
+		Short: "Render a runtime launch prompt without starting a session",
+		Long: "Use --handle HANDLE with the runtime_handle field in the work record's session_requests. " +
+			"Use --issue KEY --architect to render the architect's prompt from the current work record.",
+		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.LoadForValidation(configPath, nil)
 			if err != nil {
 				return err
 			}
 			resolver := handle.New(cfg.DispatchURL, cfg.DispatchRuntimeTokenFile)
-			work, err := resolver.Inspect(cmd.Context(), key)
+			var start runtime.SessionStart
+			var work handle.Work
+			if cmd.Flags().Changed("issue") {
+				start, work, err = resolver.InspectArchitect(cmd.Context(), issue)
+			} else {
+				work, err = resolver.Inspect(cmd.Context(), key)
+				mode := "a2"
+				if work.StepID != nil {
+					mode = "a1"
+				}
+				start = runtime.SessionStart{Issue: work.IssueKey, Role: work.Role, Mode: mode, RuntimeHandle: key}
+			}
 			if err != nil {
 				return err
 			}
@@ -48,13 +61,7 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			mode := "a2"
-			if work.StepID != nil {
-				mode = "a1"
-			}
-			spec := runtime.SpawnSpec{Issue: work.IssueKey, Role: legionclaim.Role(work.Role), Session: runtime.SessionStart{
-				Issue: work.IssueKey, Role: work.Role, Mode: mode, RuntimeHandle: key,
-			}}
+			spec := runtime.SpawnSpec{Issue: work.IssueKey, Role: legionclaim.Role(work.Role), Session: start}
 			preparation := handle.SessionWork{Prompts: composer}
 			if work.Checkout != nil {
 				spec.Repository, err = ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
@@ -87,7 +94,11 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 	}
 	resolve.Flags().StringVar(&configPath, "config", "legion.yaml", "Legion configuration")
 	resolve.Flags().StringVar(&key, "handle", "", "Dispatch runtime handle")
-	_ = resolve.MarkFlagRequired("handle")
+	resolve.Flags().StringVar(&issue, "issue", "", "Dispatch issue key for the architect")
+	resolve.Flags().Bool("architect", false, "Read the issue selected by --issue and render its architect prompt")
+	resolve.MarkFlagsRequiredTogether("issue", "architect")
+	resolve.MarkFlagsMutuallyExclusive("handle", "issue")
+	resolve.MarkFlagsOneRequired("handle", "issue")
 	return group(&cobra.Command{Use: "runtime", Short: "Inspect workspace runtime work"}, resolve)
 }
 

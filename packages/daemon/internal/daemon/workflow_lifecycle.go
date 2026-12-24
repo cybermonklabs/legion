@@ -160,10 +160,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			w.runEngineWaits(pg.Worker(running, pg.ClassFacts))
 			return nil
 		})
-		group.Go(func() error {
-			w.runEngineRequestedStarts(pg.Worker(running, pg.ClassSupervise))
-			return nil
-		})
 	}
 	group.Go(func() error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))

@@ -313,29 +313,29 @@ func (s *server) createStoredMessage(
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
 	}
-	s.finishStoredMessage(ctx, &message, written)
+	if err := s.finishStoredMessage(ctx, &message, written); err != nil {
+		return model.Message{}, nil, err
+	}
 	return message, advice, nil
 }
 
-func (s *server) finishStoredMessage(ctx context.Context, message *model.Message, written storedMessageWrite) {
+func (s *server) finishStoredMessage(ctx context.Context, message *model.Message, written storedMessageWrite) error {
 	s.publish(ctx, written.event)
 	if written.event.Payload != nil && written.event.Payload.(model.MessageEventPayload).BodyTruncated {
 		s.storeBodyDisplayTrees(ctx, message.ID, message.Body)
 	}
 	if message.Target != nil && len(written.intentIDs) != 0 {
-		message.Deliveries = []model.MessageDelivery{written.attempt}
-		s.awaitRelayOutcome(ctx,
-			deliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: written.intentIDs},
-			written.intentIDs,
-			func(ctx context.Context) (bool, error) {
-				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, message.ID, written.attempt.Attempt)
-				if err != nil {
-					return false, err
-				}
-				message.Deliveries = []model.MessageDelivery{settled}
-				return settled.State != model.DeliveryStatePending, nil
-			})
+		write := deliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: written.intentIDs}
+		s.awaitRelayOutcome(ctx, write, written.intentIDs, func(ctx context.Context) (bool, error) {
+			settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, message.ID, written.attempt.Attempt)
+			if err != nil {
+				return false, err
+			}
+			message.Deliveries = []model.MessageDelivery{settled}
+			return settled.State != model.DeliveryStatePending, nil
+		})
 	}
+	return nil
 }
 
 type storedMessageWrite struct {
@@ -556,6 +556,9 @@ func (s *server) writeStoredMessage(
 		}); err != nil {
 			return model.Message{}, nil, err
 		}
+	}
+	if message.Target != nil {
+		message.Deliveries = []model.MessageDelivery{attempt}
 	}
 	*written = storedMessageWrite{event: event, attempt: attempt, intentIDs: intentIDs}
 	return message, advice, nil

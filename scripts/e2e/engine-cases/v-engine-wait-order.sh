@@ -2,10 +2,12 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-if [[ $# != 0 ]]; then
-  printf 'Usage: engine-cases.sh v-engine-wait-order\n' >&2
-  exit 2
-fi
+case "$#:${1:-}" in
+  0:) ;;
+  1:--person-answer) exec bash "$root/scripts/e2e/engine-cases.sh" dispatch/wait-person-answer ;;
+  1:--test-first) exec bash "$root/scripts/e2e/engine-cases.sh" dispatch/wait-child-status-test-first ;;
+  *) printf 'Usage: engine-cases.sh v-engine-wait-order [--person-answer | --test-first]\n' >&2; exit 2 ;;
+esac
 if [[ -z ${LEGION_TEST_PG_DSN:-} ]]; then
   printf 'UNKNOWN v-engine-wait-order: LEGION_TEST_PG_DSN does not name a test database\n' >&2
   exit 3

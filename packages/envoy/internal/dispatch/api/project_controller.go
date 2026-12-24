@@ -68,6 +68,13 @@ func (writer issueWriter) provesProjectDaemon(project string) bool {
 		!writer.credential.Holds(model.ScopePerson)
 }
 
+func (writer issueWriter) provesProjectRedistributor(project string) bool {
+	return writer.callerProject == project && writer.actor.Project != nil && *writer.actor.Project == project &&
+		writer.actor.Proven && credentialProvesSession(writer.actor) &&
+		writer.credential.Holds(model.ScopeIssueCreate) &&
+		writer.credential.Session == writer.actor.ID && !writer.credential.Delegated
+}
+
 const (
 	controllerStatusSessionSelect = `select 1 from project_controllers where project_key = $1 and status_session = $2`
 	controllerP0SessionSelect     = `select 1 from project_controllers where project_key = $1 and session = $2`

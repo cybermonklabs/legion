@@ -1,20 +1,22 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestBlockerMergeWaitConfigurationDefaultsOff(t *testing.T) {
-	for _, tc := range []struct {
-		name, text string
-		want       bool
-	}{
-		{name: "unset"},
-		{name: "false", text: "blocker_merge_ends_wait: false\n"},
-		{name: "true", text: "blocker_merge_ends_wait: true\n", want: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+tc.text), noEnv)
-			if err != nil || cfg.BlockerMergeEndsWait != tc.want {
-				t.Fatalf("blocker_merge_ends_wait = %t, %v; want %t", cfg.BlockerMergeEndsWait, err, tc.want)
+func TestRetiredBlockerMergeWaitWarnsAndDoesNotEnableMergeReads(t *testing.T) {
+	for _, value := range []string{"true", "false", "{unparsed: value}"} {
+		t.Run(value, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"blocker_merge_ends_wait: "+value+"\n"), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Warnings) != 1 || !strings.HasPrefix(cfg.Warnings[0], "setting blocker_merge_ends_wait changes nothing:") {
+				t.Errorf("Warnings = %q, want one warning that blocker_merge_ends_wait is ignored", cfg.Warnings)
+			}
+			if cfg.BlockerMergeEndsWait {
+				t.Error("the retired key enabled blocker merge reads")
 			}
 		})
 	}

@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/sjawhar/envoy/commitid"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,12 +26,23 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	ids := make([]string, len(body.Actions))
 	var targets []string
 	verify := make(map[string]bool)
+	locksWorkTree := false
+	var workSources []string
+	var plans map[int]*engineevent.EnginePlanSelectAction
+	key := r.PathValue("key")
+	project := legionProjectOf(key)
+	addSource := func(source *string) {
+		if source != nil && *source != key && legionProjectOf(*source) == project {
+			workSources = append(workSources, *source)
+		}
+	}
 	for i, action := range body.Actions {
 		var head struct {
-			ActionID    string `json:"action_id"`
-			Kind        string `json:"kind"`
-			TargetIssue string `json:"target_issue"`
-			Result      string `json:"result"`
+			ActionID     string  `json:"action_id"`
+			Kind         string  `json:"kind"`
+			TargetIssue  string  `json:"target_issue"`
+			Result       string  `json:"result"`
+			TaskIssueKey *string `json:"task_issue_key"`
 		}
 		if err := json.Unmarshal(action, &head); err != nil || !workUUID(head.ActionID) || head.Kind == "" {
 			writeError(w, r, apicode.StatusWriteInput, "each action must name its kind and action_id")
@@ -41,17 +53,43 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, head.TargetIssue)
 			verify[head.TargetIssue] = verify[head.TargetIssue] || head.Result == "verified"
 		}
+		locksWorkTree = locksWorkTree || head.Kind == "plan_select" || head.Kind == "session_request"
+		addSource(head.TaskIssueKey)
+		if head.Kind == "plan_select" {
+			var plan engineevent.EnginePlanSelectAction
+			if err := json.Unmarshal(action, &plan); err != nil {
+				writeError(w, r, apicode.StatusWriteInput, "invalid plan selection")
+				return
+			}
+			if plans == nil {
+				plans = make(map[int]*engineevent.EnginePlanSelectAction)
+			}
+			plans[i] = &plan
+			for _, task := range plan.Tasks {
+				for _, need := range task.Needs {
+					addSource(need.IssueKey)
+				}
+			}
+		}
 	}
 	placements, err := s.preloadWorkDecisionCloses(r, body, targets, verify)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	selfStop := slices.Contains(kinds, "stop")
+	if selfStop && (len(kinds) != 1 || len(body.ObligationIDs) == 0 || len(body.Defer) != 0) {
+		writeError(w, r, apicode.StatusWriteInput, "A self-stop must be the only action and decide an overdue child obligation.")
+		return
+	}
+	obligations := decisionObligationKeys(body)
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
-		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: len(targets) != 0, CloseTargets: targets,
-		ClosePlacement: placements, PublishEngineAnswer: true,
-	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
+		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: len(targets) != 0 || selfStop, CloseTargets: targets,
+		ClosePlacement: placements, PublishEngineAnswer: true, LocksWorkTree: locksWorkTree || len(obligations) != 0,
+		WorkSourceIssues: workSources, ObligationIDs: obligations,
+		AuthorityEpoch: body.AuthorityEpoch,
+	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
 			if !writer.provesProjectDaemon(issue.Project) || issue.Mode != "a1" || len(kinds) == 0 || len(body.ObligationIDs) != 0 || len(body.Defer) != 0 {
@@ -67,9 +105,19 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(kinds, "close") && issue.Custodian != actor.ID {
 			return "writer_not_permitted", nil
 		}
+		if len(obligations) != 0 && issue.AuthorityEpoch != 0 {
+			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
+			current, err := currentStatusArchitect(ctx, tx, writer, issue.Key)
+			if err != nil {
+				return "", err
+			}
+			if !current {
+				return "authority_stale", nil
+			}
+		}
 		return workCustodianReason(issue, actor), nil
 	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
-		return s.applyWorkDecision(ctx, tx, issue, actor, body, kinds, ids)
+		return s.applyWorkDecision(ctx, tx, issue, actor, body, kinds, ids, plans)
 	})
 }
 
@@ -125,8 +173,26 @@ func committedWorkResult(value any) (engineevent.EngineHTTPAnswer, error) {
 	return engineevent.EngineHTTPAnswer{Answer: "committed", Result: result}, err
 }
 
-func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, body engineevent.EngineWorkDecisionRequest, kinds, ids []string) (engineevent.EngineHTTPAnswer, error) {
+type workActionRefusal struct {
+	reason string
+	result any
+}
+
+func (r *workActionRefusal) Error() string { return r.reason }
+
+func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, body engineevent.EngineWorkDecisionRequest, kinds, ids []string, plans map[int]*engineevent.EnginePlanSelectAction) (engineevent.EngineHTTPAnswer, error) {
 	var zero engineevent.EngineHTTPAnswer
+	overdue, stale, err := s.recheckOverdueChildDecisions(ctx, tx, issue, actor, decisionObligationKeys(body))
+	if err != nil {
+		return zero, err
+	}
+	if stale {
+		return cancelledOverdueAnswer(), nil
+	}
+	stop := slices.Contains(kinds, "stop")
+	if stop && !overdue {
+		return engineAnswerRefused("writer_not_permitted"), nil
+	}
 	revision, moved, err := advanceWorkRecord(ctx, tx, issue.Key, body.ExpectedRecordRevision)
 	if err != nil {
 		return zero, err
@@ -151,6 +217,10 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 		if _, err := tx.Exec(ctx, `insert into work_actions (action_id, decision_id, issue_key, kind) values ($1,$2,$3,$4)`, ids[j], decision.DecisionID, issue.Key, kind); err != nil {
 			return zero, err
 		}
+		if kind == "stop" {
+			result.Actions = append(result.Actions, engineevent.EngineDecisionActionResult{ActionID: ids[j]})
+			continue
+		}
 		if kind == "close" {
 			closeAnswer, err := s.applyWorkClose(ctx, tx, issue, actor, decision, body.Actions[j])
 			if err != nil || closeAnswer.Answer == "refused" {
@@ -159,7 +229,13 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 			result.Actions = append(result.Actions, engineevent.EngineDecisionActionResult{ActionID: ids[j]})
 			continue
 		}
-		action, reason, err := s.applyWorkAction(ctx, tx, issue, actor, decision, kind, ids[j], body.AuthorityEpoch, body.Actions[j])
+		action, reason, err := s.applyWorkAction(ctx, tx, issue, actor, decision, kind, ids[j], body.AuthorityEpoch, body.Actions[j], plans[j])
+		var refusal *workActionRefusal
+		if errors.As(err, &refusal) {
+			answer := engineAnswerRefused(refusal.reason)
+			answer.Result, err = encodeJSON(refusal.result)
+			return answer, err
+		}
 		if err != nil {
 			return zero, err
 		}
@@ -171,6 +247,17 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 	if err := s.disposeWorkObligations(ctx, tx, issue, actor, decision, ids); err != nil {
 		return zero, err
 	}
+	if stop {
+		before, err := s.loadIssue(ctx, tx, issue.Key)
+		if err != nil {
+			return zero, err
+		}
+		if _, err := s.applyEngineIssueStatus(ctx, tx, before, actor, "backlog", issueCloseCoreFact{
+			requestID: decision.DecisionID, reason: "stop", issue: issue,
+		}); err != nil {
+			return zero, err
+		}
+	}
 	if slices.Contains(kinds, "session_request") {
 		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {
 			return zero, err
@@ -179,12 +266,12 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 	return committedWorkResult(result)
 }
 
-func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, kind, id string, authorityEpoch *int64, raw json.RawMessage) (engineevent.EngineDecisionActionResult, string, error) {
+func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, kind, id string, authorityEpoch *int64, raw json.RawMessage, plan *engineevent.EnginePlanSelectAction) (engineevent.EngineDecisionActionResult, string, error) {
 	result := engineevent.EngineDecisionActionResult{ActionID: id}
 	switch kind {
 	case "session_request":
 		if issue.Mode != "a2" {
-			return result, "writer_not_permitted", nil
+			return result, "", &workActionRefusal{reason: "writer_not_permitted"}
 		}
 		var action engineevent.EngineSessionRequestAction
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || action.Role == "" || action.Checkout.Repo == "" {
@@ -204,14 +291,25 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 				}
 			}
 		}
+		taskIssue, refusal, err := workRequestTaskIssue(ctx, tx, issue, action)
+		if err != nil {
+			return result, "", err
+		}
+		if refusal != nil {
+			return result, "", refusal
+		}
 		requestID, handle := uuid.NewString(), "rh_"+uuid.NewString()
-		if err := moveWorkTask(ctx, tx, issue.Key, action.TaskID); err != nil {
+		canonical := issue.Key
+		if taskIssue != nil {
+			canonical = *taskIssue
+		}
+		if err := moveWorkTask(ctx, tx, canonical, action.TaskID); err != nil {
 			return result, "", err
 		}
 		if _, err := tx.Exec(ctx, `insert into work_session_requests
-			(request_id, issue_key, task_id, action_id, role, model, work_label, agent_key, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs)
-			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, requestID, issue.Key, action.TaskID, id,
-			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs)); err != nil {
+			(request_id, issue_key, task_id, action_id, role, model, work_label, agent_key, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs, task_issue_key)
+			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, requestID, issue.Key, action.TaskID, id,
+			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs), taskIssue); err != nil {
 			return result, "", err
 		}
 		if _, err := tx.Exec(ctx, `update work_delivery_sets set invalidated_at_revision = $3
@@ -232,6 +330,7 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		payload.RequestID, payload.Role, payload.RuntimeHandle, payload.AgentKey = requestID, action.Role, handle, action.AgentKey
 		payload.RecordRevision, payload.DecisionID, payload.ActionID = decision.RecordRevision, decision.DecisionID, id
 		payload.TaskID, payload.WorkLabel, payload.Model = action.TaskID, action.WorkLabel, action.Model
+		payload.TaskIssueKey = taskIssue
 		if authorityEpoch != nil {
 			payload.AuthorityEpoch = *authorityEpoch
 		}
@@ -239,6 +338,23 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		projected.Payload.RequestID, projected.Payload.Role, projected.Payload.RuntimeHandle, projected.Payload.AgentKey = payload.RequestID, payload.Role, payload.RuntimeHandle, payload.AgentKey
 		projected.Payload.RecordRevision, projected.Payload.AuthorityEpoch = payload.RecordRevision, payload.AuthorityEpoch
 		return result, "", s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkSessionRequested, architect, projected)
+	case "session_cancel":
+		var action engineevent.EngineSessionCancelAction
+		if err := json.Unmarshal(raw, &action); err != nil || !validWorkUUID(action.RequestID) || strings.TrimSpace(action.Reason) == "" {
+			return result, "", errorf(apicode.StatusWriteInput, "session_cancel needs a session request ID and a reason")
+		}
+		return result, "", s.cancelWorkSession(ctx, tx, issue, actor, decision, action)
+	case "plan_select":
+		if issue.Mode != "a2" || plan == nil {
+			return result, "", errorf(apicode.StatusWriteInput, "invalid plan selection")
+		}
+		return result, "", s.selectA2WorkPlan(ctx, tx, issue, actor, decision, *plan)
+	case "handover_acknowledge":
+		var action engineevent.EngineHandoverAcknowledgeAction
+		if err := json.Unmarshal(raw, &action); err != nil || action.ParentIssue == "" || issue.Mode != "a2" {
+			return result, "", errorf(apicode.StatusWriteInput, "handover_acknowledge needs the receiving parent issue")
+		}
+		return result, "", acknowledgeWorkHandover(ctx, tx, issue, action.ParentIssue)
 	case "task_terminal":
 		var action engineevent.EngineTaskTerminalAction
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || (action.Outcome != "done" && action.Outcome != "cancelled") {

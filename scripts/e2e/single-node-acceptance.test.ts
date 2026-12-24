@@ -11,6 +11,55 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+test("single-node config renders both the architect and admission fixtures", () => {
+  const work = mkdtempSync(join(dir, "rig-config-"));
+  writeFileSync(join(work, "github-apps.yaml"), "github_apps: {}\n");
+  const functions = scriptFunctions(
+    join(import.meta.dir, "single-node-acceptance.sh"),
+    join(import.meta.dir, "lib/rig-services.sh")
+  );
+  const script = `set -euo pipefail
+work=$1 scenario=$2 state=$1/state model_base_url= project=RIG pin=fixture
+port_daemon=50001 port_listener=50002 port_nats=50003 port_dispatch=50004
+pg_url=postgres://fixture listener_host=127.0.0.1 nats_host=127.0.0.1
+rig_admission_cap=1
+if [ "$scenario" = v-engine-capacity-notice ]; then
+  rig_admission_cap=2
+  rig_dispatch_daemon_url=http://127.0.0.1:50005
+  rig_project_settings='{experiments: {planning: {mode: on, unit: issue, on_variant: b, variants: [{name: a, plan: owner}, {name: b, plan: owner}]}}}'
+  rig_child_wait_limit=1h
+fi
+${functions("scratch_legion_config")}
+${functions("scratch_pane_env")}
+${functions("write_legion_config")}
+write_legion_config
+cat "$work/legion.yaml"`;
+  for (const [scenario, expected] of [
+    [
+      "architect-a2-e4",
+      {
+        admission_cap: 3,
+        dispatch_url: "http://127.0.0.1:50004",
+        dispatch: { runtime_token_file: join(work, "architect-a2-runtime-credential") },
+        projects: { RIG: {} },
+      },
+    ],
+    [
+      "v-engine-capacity-notice",
+      {
+        admission_cap: 2,
+        dispatch_url: "http://127.0.0.1:50005",
+        admission: { child_wait_limit: "1h" },
+        projects: { RIG: { experiments: { planning: { on_variant: "b" } } } },
+      },
+    ],
+  ] as const) {
+    const result = Bun.spawnSync(["bash", "-c", script, "rig-config", work, scenario]);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(Bun.YAML.parse(result.stdout.toString()), scenario).toMatchObject(expected);
+  }
+});
+
 test("the architect A2 daemon starts without the engine-events scenario's NATS seed", () => {
   const startDaemon = scriptFunctions(join(import.meta.dir, "single-node-acceptance.sh"))(
     "start_daemon"
@@ -20,7 +69,7 @@ test("the architect A2 daemon starts without the engine-events scenario's NATS s
     "-c",
     `set -euo pipefail
 ${startDaemon}
-scenario=architect-a2
+scenario=architect-a2 expect= engine_grants=no daemon_keeper_pid=
 work=/fixture omp_home=/fixture profile=fixture state=/fixture realbin=/fixture rig_path=$PATH kit=/fixture
 app_key_unsets=() session_unsets=() dispatch_broker_daemon_env=()
 keep_port() { port_daemon=50003; }

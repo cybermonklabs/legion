@@ -682,6 +682,7 @@ type Machine struct {
 	held                  *RequestSuspend
 	heldLaunch            bool
 	staleRelaunch         *string
+	engineCompletion      EngineWorkDone
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string
@@ -2946,7 +2947,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	return nil
 }
 
-func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+func (m *Machine) retire(ctx context.Context, cause string, released bool, kind ClaimEndKind) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -2967,10 +2968,6 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	var eventErr error
 	if m.deps.RecordClaimEnd != nil {
-		kind := ClaimEndExited
-		if released {
-			kind = ClaimEndStopped
-		}
 		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), kind)
 	}
 	return errors.Join(eventErr, m.answerAskFirstAfterDrop(ctx))
@@ -3013,6 +3010,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.engineCompletion = EngineWorkDone{}
 	m.busyTurn = false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
@@ -3743,6 +3741,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestDeliver:
 		return ev.Claim
 	case RequestExit:
+		return ev.Claim
+	case EngineWorkDone:
 		return ev.Claim
 	case RequestTurnOutcome:
 		return ev.Claim

@@ -170,6 +170,89 @@ func TestArchitectA2Composed(t *testing.T) {
 	})
 }
 
+func TestArchitectA2OverdueChildChoices(t *testing.T) {
+	t.Parallel()
+	for _, root := range []bool{true, false} {
+		t.Run(fmt.Sprintf("root=%t", root), func(t *testing.T) {
+			prompt := assembledA2Architect(t, root)
+			choices := sectionIn(t, prompt, "Overdue child admission")
+			for _, terms := range [][]string{
+				{"`overdue_child`", "`obligation_ids`"},
+				{"`defer`", "`until`"},
+				{"Do the child's work"},
+				{"Change the child's plan"},
+				{"--child CHILD", "--result verified", "--result cancelled", "--reason"},
+				{`"kind":"stop"`, "your own issue", "same decision"},
+				{"`premise_stale`", "read the work record again"},
+			} {
+				for _, term := range terms {
+					if !strings.Contains(choices, term) {
+						t.Errorf("the assembled overdue-child choices lack %q", term)
+					}
+				}
+			}
+			if strings.Contains(prompt, "--status in_progress") {
+				t.Error("the architect prompt tells an ordinary agent to write admission status")
+			}
+		})
+	}
+}
+
+func TestArchitectA2ArmInstructions(t *testing.T) {
+	t.Parallel()
+	prompt := assembledA2Architect(t, true)
+	policy := sectionIn(t, prompt, "Workflow experiment")
+	for _, row := range []struct {
+		group string
+		work  []string
+	}{
+		{"Group 1", []string{"write the plan"}},
+		{"Group 2", []string{"default steps", "no daemon plan gate"}},
+		{"Group 3", []string{"one implementation step", "independent tester", "acceptance"}},
+		{"No assignment", []string{"choose the steps"}},
+	} {
+		t.Run(row.group, func(t *testing.T) {
+			_, after, ok := strings.Cut(policy, "**"+row.group+"**:")
+			if !ok {
+				t.Fatalf("the assembled prompt has no %s policy", row.group)
+			}
+			line, _, _ := strings.Cut(after, "\n")
+			for _, work := range row.work {
+				if !strings.Contains(line, work) {
+					t.Errorf("%s's rendered instructions do not say %q: %s", row.group, work, line)
+				}
+			}
+		})
+	}
+}
+
+func assembledA2Architect(t *testing.T, root bool) string {
+	t.Helper()
+	composer, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := composer.ForMode("a2").Compose(claim.RoleArchitect, root)
+	if err != nil || len(parts.RolePromptPaths) != 1 {
+		t.Fatalf("assemble A2 architect: %v, %v", parts, err)
+	}
+	body, err := os.ReadFile(parts.RolePromptPaths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func sectionIn(t *testing.T, prompt, heading string) string {
+	t.Helper()
+	_, text, found := strings.Cut(prompt, "\n### "+heading+"\n")
+	if !found {
+		t.Fatalf("the assembled architect prompt has no %q section", heading)
+	}
+	section, _, _ := strings.Cut(text, "\n###")
+	return section
+}
+
 func TestWorkerA2Composed(t *testing.T) {
 	t.Parallel()
 	checkIssueModes(t, []composeRow{

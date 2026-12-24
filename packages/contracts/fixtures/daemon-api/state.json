@@ -14,7 +14,7 @@
     "p0Holders": 1,
     "p0Bound": {
       "bound": 3,
-      "configured": 4,
+      "configured": null,
       "live": {
         "bound": 3,
         "setBy": {
@@ -35,6 +35,7 @@
       "LEGION-240",
       "LEGION-241"
     ],
+    "reservations": [],
     "waiting": [
       "LEGION-212",
       "LEGION-211",
@@ -2202,7 +2203,6 @@
       }
     },
     "admission_cap": 7,
-    "admission_p0_bound": 4,
     "daemon_url": "http://legion-daemon.internal.example:13370",
     "worker_stream_port": 13371,
     "omp_launch_prefix": [],

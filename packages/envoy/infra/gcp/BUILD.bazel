@@ -119,6 +119,7 @@ go_test(
         "consumer_names_test.go",
         "data_disk_test.go",
         "dispatch_admission_test.go",
+        "dispatch_blocker_policy_test.go",
         "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
         "dispatch_connections_test.go",

@@ -78,7 +78,9 @@ On GKE Autopilot the cap is 10Gi of ephemeral storage for the main containers' s
 
 The image probe pod's reservation is the daemon's own and no issue pod's share (`probeReservation`, `packages/daemon/internal/daemon/kubernetes.go`):
 `legion probe-image` starts one Oh My Pi at a time, runs no lane, and checks the image's capability rows and the roles' overlays.
-The live probe must pass before the daemon serves unless the daemon accepts a [matching preflight verdict](probing-a-configuration-before-the-daemon-boots-on-it.md#reuse-the-probe-verdict-during-a-rollout). Leave enough capacity for the probe pod; a pool with no room for it can block preflight or boot ([Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod), "The bound").
+The live probe must pass before the daemon serves unless the daemon accepts a [matching preflight verdict](probing-a-configuration-before-the-daemon-boots-on-it.md#reuse-the-probe-verdict-during-a-rollout).
+Leave enough capacity for the probe pod;
+a pool with no room for it can block preflight or boot ([Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod), "The bound").
 
 At the defaults an issue pod reserves 2 CPU and 8 GiB, an ephemeral-storage limit of 80Gi and a request of 6Gi.
 `issue_volume` sizes each issue pod's own disk:

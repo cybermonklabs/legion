@@ -24,7 +24,7 @@ for (const configured of [false, true]) {
         "bash",
         "-c",
         `set -euo pipefail
-work=$1 state=$1/state model_base_url=
+work=$1 state=$1/state model_base_url= scenario=two-merges
 export HOME=/operator
 unset RUSTUP_HOME CARGO_HOME
 if [[ $2 == yes ]]; then

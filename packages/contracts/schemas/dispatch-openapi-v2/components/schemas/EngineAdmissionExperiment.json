@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "experiment_id": {
+      "type": "string"
+    },
+    "group": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

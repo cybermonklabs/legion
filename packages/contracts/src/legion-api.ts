@@ -174,6 +174,8 @@ export const LegionWaitEnd = z
   .strictObject({
     type: z.enum([
       "work.obligation_opened",
+      "ask.answered",
+      "issue.status_changed",
       "review.ready_changed",
       "evidence.standing_changed",
       "session.fact_recorded",
@@ -186,10 +188,17 @@ export const LegionWaitEnd = z
     ({ type, id, request_id, state }) =>
       type === "session.fact_recorded"
         ? id === undefined && request_id !== undefined && state !== undefined
-        : request_id === undefined &&
-          state === undefined &&
-          (type === "work.obligation_opened" || id !== undefined),
+        : request_id === undefined && state === undefined,
     { error: "A session fact needs request_id and state; other waits use id." }
+  )
+  .refine(
+    ({ type, id }) =>
+      type === "work.obligation_opened" || type === "session.fact_recorded" || id !== undefined,
+    {
+      path: ["id"],
+      message:
+        "For ask.answered, supply the ask ID. For issue.status_changed, supply the child issue key. For review or evidence events, supply the Dispatch record ID.",
+    }
   );
 
 const legionWaitView = z.object({
@@ -820,8 +829,20 @@ const legionP0Bound = z.object({
     .optional(),
 });
 
+const legionSlotReservation = z.object({
+  issue: issueKey,
+  project: nonEmptyString,
+  reservationId: z.uuid(),
+  requestId: z.uuid().optional(),
+  runEpoch: z.number().int().nonnegative(),
+  route: z.enum(["grant", "status_only"]),
+  state: z.enum(["pending", "committed"]),
+  reservedAt: timestamp,
+});
+
 const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
+  reservations: z.array(legionSlotReservation).optional(),
   p0Holders: z.number().int().nonnegative().optional(),
   p0Bound: legionP0Bound.optional(),
   active: z.array(nonEmptyString).optional(),

@@ -63,13 +63,24 @@ func lockRepositoryProtection(ctx context.Context, tx pgx.Tx, repo string) error
 	return err
 }
 
+func protectedBaseNeedsDefault(ctx context.Context, q store.Queryer, repo, base string) (bool, error) {
+	var needsSeed bool
+	err := q.QueryRow(ctx, `select exists (select 1 from (`+configuredRepositories+`) c where c.repo=lower($1))
+		and not exists (select 1 from repository_protected_bases b
+			where b.repo=lower($1) and (b.source='github_default' or b.base_ref=$2))`, repo, base).Scan(&needsSeed)
+	return needsSeed, err
+}
+
 func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases []string) error {
+	if err := store.LockIssueDependencies(ctx, tx); err != nil {
+		return err
+	}
 	const query = `with bound as (
 		select b.number,b.issue_key,b.carrier_issue from work_pr_bindings b
 		where b.repo=$1 and exists (select from work_pr_finalized f where f.repo=b.repo and f.number=b.number)
 	)
 	select issue_key from work_pr_finalized where repo=$1 and issue_key is not null
-		and ((base_ref=any($2) and outcome='merged' and not protected_base) or number in (select number from bound))
+		and (((base_ref=any($2) and outcome='merged' and not protected_base) or outcome='unread') or number in (select number from bound))
 	union select issue_key from bound
 	union select i.key from bound b join issues i on i.key=b.carrier_issue
 	union select issue_key from pull_request_heads where lower(repo)=$1 and number in (select number from bound)
@@ -126,7 +137,7 @@ func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases 
 
 func reconcileProtection(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `select number from work_pr_finalized f where repo=$1
-		and exists (select from work_pr_bindings b where b.repo=f.repo and b.number=f.number) order by number`, repo)
+		and (f.outcome='unread' or exists (select from work_pr_bindings b where b.repo=f.repo and b.number=f.number)) order by number`, repo)
 	if err != nil {
 		return nil, err
 	}

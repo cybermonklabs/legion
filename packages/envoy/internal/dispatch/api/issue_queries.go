@@ -1579,6 +1579,7 @@ type issueReadParts struct {
 	progress bool
 
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+	pullRequestHeads                                                                                    bool
 }
 
 type issueArtifactsRead int
@@ -1608,6 +1609,7 @@ type issueRead struct {
 	gatedSteps        []string
 	referencedByCount int
 	pullRequest       *issuePullRequest
+	pullRequestHeads  []issuePullRequestHead
 }
 
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees, counted bool) (issueDetail, error) {
@@ -1691,6 +1693,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 				return nil
 			}
 			read.pullRequest = pullRequest
+			return err
+		})
+	}
+	if parts.pullRequestHeads && !atCut {
+		first.Queue(issuePullRequestHeadsStatement, key).Query(func(rows pgx.Rows) error {
+			heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[issuePullRequestHead])
+			read.pullRequestHeads = heads
 			return err
 		})
 	}
@@ -1944,6 +1953,12 @@ const issuePullRequestStatement = `
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
 		limit 1
 	`
+
+const issuePullRequestHeadsStatement = `
+	select h.repo, h.number, h.state, h.head_ref, h.head_sha from pull_request_heads h
+	where h.issue_key = $1 and h.head_ref <> '' and h.head_sha <> '' and ` + delivery.HeadWinsItsSpellings + `
+	order by h.repo, h.number
+`
 
 func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
 	var pullRequest issuePullRequest
