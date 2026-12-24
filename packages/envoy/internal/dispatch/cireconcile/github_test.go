@@ -202,8 +202,18 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
+		digest := sha256.Sum256([]byte(body))
+		etag := `"` + hex.EncodeToString(digest[:8]) + `"`
+		f.mu.Lock()
+		f.etags[r.URL.RequestURI()] = etag
+		f.mu.Unlock()
+		w.Header().Set("ETag", etag)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, body)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
 	})
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

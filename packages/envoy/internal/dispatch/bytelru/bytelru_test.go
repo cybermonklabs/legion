@@ -164,6 +164,52 @@ func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	}
 }
 
+func TestReplacingAKeyChargesItsNewValueAlone(t *testing.T) {
+	t.Parallel()
+	cache := New[string, []byte](64)
+	consistent := func(when string) {
+		t.Helper()
+		var counted int64
+		for element := cache.order.Front(); element != nil; element = element.Next() {
+			counted += element.Value.(*entry[string, []byte]).size
+		}
+		if counted != cache.held || len(cache.items) != cache.order.Len() {
+			t.Fatalf("%s the list is charged %d, the cache counts %d, and the map holds %d keys against %d entries",
+				when, counted, cache.held, len(cache.items), cache.order.Len())
+		}
+	}
+
+	cache.Replace("answer", make([]byte, 16), 16)
+	cache.Replace("answer", make([]byte, 24), 40)
+	consistent("after a key's value was replaced")
+	if held := cache.Held(); held != 40 {
+		t.Fatalf("a key replaced with a value charged 40 bytes counts %d, want 40", held)
+	}
+	if value, held := cache.Get("answer"); !held || len(value) != 24 {
+		t.Fatalf("the replaced key reads %d bytes held=%t, want its new 24", len(value), held)
+	}
+
+	cache.Put("other", make([]byte, 24))
+	cache.Replace("answer", make([]byte, 8), 48)
+	consistent("after a replacement past the limit")
+	if held := cache.Held(); held != 48 {
+		t.Fatalf("after a replacement charged 48 bytes evicted the other key the cache counts %d, want 48", held)
+	}
+	if _, held := cache.Get("other"); held {
+		t.Fatal("the key used least recently was kept though the replacement's new charge passed the limit")
+	}
+	if value, held := cache.Get("answer"); !held || len(value) != 8 {
+		t.Fatalf("the replaced key reads %d bytes held=%t, want its new 8", len(value), held)
+	}
+
+	cache.Replace("answer", []byte("[]"), 65)
+	consistent("after a replacement charged past the whole cache")
+	if _, held := cache.Get("answer"); held || cache.Held() != 0 {
+		t.Fatalf("a key replaced with a value charged past the whole cache is held=%t and the cache counts %d, want neither",
+			held, cache.Held())
+	}
+}
+
 func TestAnEntryCostsNoMoreHeapAfterTheCacheTurnsOverForLong(t *testing.T) {
 	type key struct {
 		sum  [sha256.Size]byte
