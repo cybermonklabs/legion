@@ -243,14 +243,20 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		cfg.client = faulty
 		sweep := newKeptRoleSweep()
 		sweepAgain(t, cfg, sweep)
-		if got := rig.count(sweepWalkedSeries); got != 3 {
-			t.Errorf("the failed first pass read %d of four copies, want three: with no record it reads the lanes in subject order, so the two keep-time lanes' copies and the default lane's first copy, and then its read past that copy fails", got)
+		if got := rig.count(sweepWalkedSeries); got != 1 {
+			t.Errorf("the first pass whose connection closed read %d of four copies, want one: its stretch reads take the default lane first, name its first copy, and lose the read past it", got)
 		}
-		if sweep.from != 0 || sweep.through != 0 {
-			t.Errorf("a failed first pass left the sweep holding from %d and reading through %d, want neither: a failed pass records no coverage", sweep.from, sweep.through)
+		defaultLane := keptLane{role: role}
+		if open := sweep.held.open[defaultLane]; open.from != before.sequence+1 || open.unseen {
+			t.Errorf("after the read past role %s's first copy failed, its default lane's stretch is %+v, want it open from %d, past the copy the pass named", role, open, before.sequence+1)
+		}
+		for _, keepFor := range []time.Duration{30 * time.Minute, 3 * time.Hour} {
+			if open := sweep.held.open[keptLane{role: role, keepFor: keepFor}]; !open.unseen {
+				t.Errorf("role %s's %v lane's stretch is %+v after reads that got no answer, want it still unseen", role, keepFor, open)
+			}
 		}
 		if _, found, err := listener.cfg.client.ReadKeptSweepStart(rig.ctx); err != nil || found {
-			t.Errorf("after a failed first pass the stream holds a recorded sweep state (found %v, %v), want none", found, err)
+			t.Errorf("after a pass whose connection closed the stream holds a recorded sweep state (found %v, %v), want none", found, err)
 		}
 
 		sweepAgain(t, listener.cfg, sweep)

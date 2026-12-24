@@ -111,7 +111,7 @@ func recordedSweep(ctx context.Context, client *bus.Client, stream string, last 
 			}
 		}
 		if held.Open != 0 && held.Open <= held.OpenThrough && held.OpenThrough <= start.Through {
-			state.held.openLane(lane, keptOpenRange{from: held.Open, through: held.OpenThrough})
+			state.held.openLane(lane, keptOpenRange{from: held.Open, through: held.OpenThrough, unseen: held.Unseen})
 		}
 	}
 	return state, true, nil
@@ -142,6 +142,11 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 			return bus.StoredMessage{}, err
 		}
 		if !found {
+			// No pass named this lane's copies: the read by subject from after walks to its next
+			// copy, so it waits its turn with the sweep's stretch reads (keptReadPacer).
+			if err := cfg.keptReads.wait(ctx); err != nil {
+				return bus.StoredMessage{}, err
+			}
 			return cfg.client.NextStoredMessage(ctx, subject, after+1)
 		}
 		index = state.held.view(lane, stream, state.through, state.throughAt)
@@ -178,6 +183,9 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 // later copy of the lane (later) is no proof the lane is drained, so it fails rather than reading
 // as drained.
 func heldLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, later []uint64) (bus.StoredMessage, error) {
+	if err := cfg.keptReads.wait(ctx); err != nil {
+		return bus.StoredMessage{}, err
+	}
 	stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), start)
 	if errors.Is(err, nats.ErrMsgNotFound) && len(later) != 0 {
 		return bus.StoredMessage{}, fmt.Errorf("read role %s's kept lane from %d: the stream answers no message, though the sweep holds the lane's copy at %d (%v)", lane.role, start, later[0], err)

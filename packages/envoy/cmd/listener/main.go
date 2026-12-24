@@ -1039,6 +1039,8 @@ func main() {
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's passes read, one stream read each: from where the last completed pass read through to the last kept message, or, on a first pass with no recorded state, from each lane's cursor")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose reads ended and whose context did not end, the passes that record the sweep's state and set envoy_role_kept_sweep_hold_age_seconds. A pass whose reads failed or whose context ended counts none, though the copies it read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from one that only read copies")
+	roleKeptSweepRecordFailures := met.NewCounter("envoy_role_kept_sweep_record_failures_total", "Completed passes of the kept-role sweep whose state the listener could not record on notifications.envoy.kept.sweep: a publish that failed, or a state too large for the server's max_payload even with every lane's copies kept as one range. A listener that starts after such a pass starts from an older record, or seeds from each lane's cursor")
+	roleKeptSweepStretchReads := met.NewCounter("envoy_role_kept_sweep_stretch_reads_total", "Stored-message reads the kept-role sweep's passes made on the lanes' open stretches: a lane's last copy and cursor for a lane a pass with no record listed, and reads by subject of the copies no pass named yet. Each pass makes at most a bounded number, one at a time and spaced, and leaves the rest for the next pass")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the oldest kept role copy the kept-role sweep holds because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when the sweep holds no copy. Set by each completed pass")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	var ciLegacyHeld *metrics.Gauge
@@ -1339,34 +1341,37 @@ func main() {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
-		client:                client,
-		edge:                  edge,
-		repositoryRenames:     renames,
-		forwardRole:           startRoleForward(client, clock.Real()),
-		registry:              registry,
-		sessions:              sessions,
-		known:                 known,
-		machineID:             cfg.MachineID,
-		dedupeCache:           dedupeCache,
-		attemptCache:          attemptCache,
-		logger:                logger,
-		messagesReceived:      messagesReceived,
-		messagesDelivered:     messagesDelivered,
-		messagesNAKed:         messagesNAKed,
-		deliveryDuration:      deliveryDuration,
-		roleKeptExpired:       roleKeptExpired,
-		outcomes:              deliverySeries.outcomes,
-		roleDeadLetters:       roleDeadLetters,
-		roleReceipts:          roleReceipts,
-		roleKeptExpiryNotices: roleKeptExpiryNotices,
-		roleKeptUndecodable:   roleKeptUndecodable,
-		roleKeptSweepWalked:   roleKeptSweepWalked,
-		roleKeptSweepPasses:   roleKeptSweepPasses,
-		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
-		keptIndex:             newKeptLaneIndex(),
-		publishDeadLetter:     client.PublishStoredAs,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
+		client:                      client,
+		edge:                        edge,
+		repositoryRenames:           renames,
+		forwardRole:                 startRoleForward(client, clock.Real()),
+		registry:                    registry,
+		sessions:                    sessions,
+		known:                       known,
+		machineID:                   cfg.MachineID,
+		dedupeCache:                 dedupeCache,
+		attemptCache:                attemptCache,
+		logger:                      logger,
+		messagesReceived:            messagesReceived,
+		messagesDelivered:           messagesDelivered,
+		messagesNAKed:               messagesNAKed,
+		deliveryDuration:            deliveryDuration,
+		roleKeptExpired:             roleKeptExpired,
+		outcomes:                    deliverySeries.outcomes,
+		roleDeadLetters:             roleDeadLetters,
+		roleReceipts:                roleReceipts,
+		roleKeptExpiryNotices:       roleKeptExpiryNotices,
+		roleKeptUndecodable:         roleKeptUndecodable,
+		roleKeptSweepWalked:         roleKeptSweepWalked,
+		roleKeptSweepPasses:         roleKeptSweepPasses,
+		roleKeptSweepRecordFailures: roleKeptSweepRecordFailures,
+		roleKeptSweepStretchReads:   roleKeptSweepStretchReads,
+		keptReads:                   newKeptReadPacer(roleKeepReadSpacing),
+		roleKeptSweepHoldAge:        roleKeptSweepHoldAge,
+		keptIndex:                   newKeptLaneIndex(),
+		publishDeadLetter:           client.PublishStoredAs,
+		publishExpiryNotice:         client.PublishKeptCopyExpiry,
+		keepPublish:                 client.PublishStoredAckKeptFor,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 

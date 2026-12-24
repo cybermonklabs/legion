@@ -1,0 +1,133 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// TestEachPassNamesMoreOfALanesOpenStretch keeps four copies on a lane no cursor passed, with a
+// scan bound of one. A first pass names the first copy and leaves the rest of the lane open; each
+// later pass must name the next copy and start the stretch after it, so no pass reads the same
+// part of the stretch again.
+func TestEachPassNamesMoreOfALanesOpenStretch(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	cfg.keptScanMax = 1
+	const role = "sweep-stretch-advances"
+	lane := keptLane{role: role}
+	copies := make([]uint64, 4)
+	for i := range copies {
+		copies[i] = keepUnended(t, harness.client, role)
+	}
+	sweep := newKeptRoleSweep()
+	named := func() []uint64 {
+		var seqs []uint64
+		for _, walked := range sweep.held.lanes[role][0] {
+			seqs = append(seqs, walked.seq)
+		}
+		return seqs
+	}
+	for pass := 1; pass <= 3; pass++ {
+		sweepAgain(t, cfg, sweep)
+		open := sweep.held.open[lane]
+		t.Logf("after pass %d the sweep names %v and holds the stretch %+v", pass, named(), open)
+		if pass == 1 {
+			continue
+		}
+		want := copies[pass-1]
+		seqs := named()
+		if len(seqs) == 0 || seqs[len(seqs)-1] < want {
+			t.Fatalf("after pass %d the sweep names %v of role %s's copies %v, want the copy at %d: each pass names the next part of the open stretch", pass, seqs, role, copies, want)
+		}
+		if pass < 3 && open.from != want+1 {
+			t.Fatalf("after pass %d the open stretch starts at %d, want %d, past the copy that pass named", pass, open.from, want+1)
+		}
+	}
+}
+
+// TestASweepRecordLargerThanTheServersMaxPayloadStillRecordsEveryHeldCopy holds 400 copies on four
+// lanes, more than a 16 KiB max_payload holds named one by one. The record must still be written,
+// within the server's max_payload, and name or cover each copy.
+func TestASweepRecordLargerThanTheServersMaxPayloadStillRecordsEveryHeldCopy(t *testing.T) {
+	t.Parallel()
+	const maxPayload = 16 << 10
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", maxPayload), []string{"-js"}, true)
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url))
+	cfg := harness.config
+	cfg.keptScanMax = 1000
+	cfg.keptPassReadsMax = 1000
+	held := map[string][]uint64{}
+	for i := range 4 {
+		role := fmt.Sprintf("sweep-record-size-%d", i)
+		for range 100 {
+			held[bus.KeptRoleSubject(role)] = append(held[bus.KeptRoleSubject(role)], keepUnended(t, harness.client, role))
+		}
+	}
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	ctx := testwait.Context(t)
+	start, found, err := harness.client.ReadKeptSweepStart(ctx)
+	if err != nil || !found {
+		t.Fatalf("after the pass the stream holds no sweep record (found %v, %v), want one within max_payload %d", found, err, maxPayload)
+	}
+	data, err := json.Marshal(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > maxPayload {
+		t.Fatalf("the record is %d bytes, past max_payload %d", len(data), maxPayload)
+	}
+	for subject, seqs := range held {
+		var lane *bus.KeptSweepLane
+		for i := range start.Held {
+			if start.Held[i].Subject == subject {
+				lane = &start.Held[i]
+			}
+		}
+		if lane == nil {
+			t.Fatalf("the record holds no lane %s, want its %d copies", subject, len(seqs))
+		}
+		named := map[uint64]bool{}
+		for _, copy := range lane.Copies {
+			named[copy.Seq] = true
+		}
+		for _, seq := range seqs {
+			if !named[seq] && (lane.Open == 0 || seq < lane.Open || seq > lane.OpenThrough) {
+				t.Fatalf("the record's lane %s neither names the copy at %d nor holds it in its open stretch %d-%d", subject, seq, lane.Open, lane.OpenThrough)
+			}
+		}
+	}
+	recorded, err := harness.client.LastStoredSequence(ctx, bus.KeptSweepSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweepAgain(t, cfg, sweep)
+	again, err := harness.client.LastStoredSequence(ctx, bus.KeptSweepSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != recorded {
+		t.Errorf("a pass whose held state did not change wrote the record again (at %d, after %d), want no write", again, recorded)
+	}
+}
+
+// TestAWalkThatFailsPartWayKeepsWhatItRead loses a walk's read past its first copy with its
+// connection: the next pass must read on from that copy, not from where the failed walk began.
+func TestAWalkThatFailsPartWayKeepsWhatItRead(t *testing.T) {
+	t.Parallel()
+	harness, sweep, first, second := walkLostWithItsConnection(t, "sweep-pass-walk-progress")
+	if sweep.through != first {
+		t.Fatalf("after the walk that read the copy at %d and lost its next read, the sweep has read through %d, want %d: the next pass reads on from there", first, sweep.through, first)
+	}
+	walked := counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
+	sweepAgain(t, harness.config, sweep)
+	if got := counterValue(t, metricsBody(t, harness), sweepWalkedSeries) - walked; got != 1 {
+		t.Errorf("the pass after the failed walk read %d copies, want 1, the copy at %d: it reads on from %d", got, second, first+1)
+	}
+}

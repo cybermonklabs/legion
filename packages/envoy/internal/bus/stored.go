@@ -75,6 +75,7 @@ type KeptSweepLane struct {
 	Subject     string          `json:"subject"`
 	Open        uint64          `json:"open,omitempty"`
 	OpenThrough uint64          `json:"open_through,omitempty"`
+	Unseen      bool            `json:"unseen,omitempty"`
 	Copies      []KeptSweepCopy `json:"copies,omitempty"`
 }
 

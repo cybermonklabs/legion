@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -50,14 +53,19 @@ type keptRoleSweep struct {
 	// copy below it was passed by its lane's cursor when the last completed pass read the lane.
 	from    uint64
 	adopted bool
+	// recorded is the held state the listener last wrote in the record, and recordedAt the store
+	// time of the message that write read through.
+	recorded   []byte
+	recordedAt time.Time
 }
 
 // keptOpenRange is a lane's stretch, from through through, whose copies past the lane's cursor
-// a pass did not name: a pass that started with no recorded state names each lane's copies from
-// its cursor up to the scan bound, and a reader reads the rest of the stretch by the lane's
-// subject.
+// no pass named yet: the pass's budgeted reads (nameOpenCopies) name more of them each pass, and a
+// drain reads the stretch by the lane's subject. An unseen stretch is a lane a pass with no record
+// listed and whose cursor no read has read yet.
 type keptOpenRange struct {
 	from, through uint64
+	unseen        bool
 }
 
 func newKeptRoleSweep() *keptRoleSweep {
@@ -76,36 +84,45 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 	}
 	completed := false
+	var fresh keptCopyWalk
+	walked := false
 	defer func() {
-		if !completed {
-			sweep.unstage()
+		if completed {
+			return
 		}
+		if !walked {
+			sweep.keepProgress(fresh)
+		}
+		sweep.unstage()
 	}()
 	end, endAt, ok := keptEnd(ctx, cfg)
 	if !ok {
 		return
 	}
-	var walk keptCopyWalk
 	var err error
 	if sweep.through == 0 {
-		walk, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
+		fresh, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
 	} else {
-		walk, err = walkKeptCopies(ctx, cfg.client, sweep.through+1, end)
+		fresh, err = walkKeptCopies(ctx, cfg.client, sweep.through+1, end)
 	}
-	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
-	walked := err == nil
+	cfg.roleKeptSweepWalked.Add(int64(fresh.copies))
+	walked = err == nil
 	if err != nil && ctx.Err() == nil {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the kept copies",
 			slog.Uint64("from", sweep.through+1),
-			slog.Int("read", walk.copies),
+			slog.Int("read", fresh.copies),
+			slog.Uint64("read_through", fresh.read.seq),
 			slog.String("error", err.Error()))
 	}
 	through, throughAt := sweep.through, sweep.throughAt
 	if end >= through {
 		through, throughAt = end, endAt
 	}
-	walk = sweep.held.before(walk)
+	walk := sweep.held.before(fresh)
+	budget := keptReadBudget{left: cfg.keptPassReadBound(), pacer: cfg.keptReads}
 	if walked {
+		cfg.roleKeptSweepWalked.Add(int64(nameOpenCopies(ctx, cfg, &walk, &budget)))
+		cfg.roleKeptSweepStretchReads.Add(int64(budget.reads))
 		cfg.keptIndex.publish(walk, through, throughAt, sweep.stream)
 	}
 	taken := takenRoles(ctx, cfg)
@@ -133,7 +150,13 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		var left []keptLane
 		for _, keepFor := range lanes[role] {
 			lane := keptLane{role: role, keepFor: keepFor}
-			if laneHasCopiesLeft(ctx, cfg, lane, walk.lanes[role][keepFor], walk.open[lane], &hold) {
+			copies, open := walk.lanes[role][keepFor], walk.open[lane]
+			if open.unseen && len(copies) == 0 {
+				// No read has read this lane's cursor yet: the next pass's budgeted reads do.
+				hold.at(lane, keptSweepHoldUnseen, nil, open)
+				continue
+			}
+			if laneHasCopiesLeft(ctx, cfg, lane, copies, open, &hold) {
 				left = append(left, lane)
 			}
 		}
@@ -182,6 +205,20 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	sweep.advance(cfg, walk.copies, hold, through, throughAt)
 	cfg.keptIndex.publish(sweep.held, sweep.through, sweep.throughAt, sweep.stream)
 	sweep.record(ctx, cfg)
+	open, unseen := 0, 0
+	for _, stretch := range sweep.held.open {
+		open++
+		if stretch.unseen {
+			unseen++
+		}
+	}
+	cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep pass",
+		slog.Int("lanes", len(lanes)),
+		slog.Int("stretch_reads", budget.reads),
+		slog.Int("copies", walk.copies),
+		slog.Int("open_stretches", open),
+		slog.Int("unseen_lanes", unseen),
+		slog.Uint64("through", sweep.through))
 	completed = true
 	sweep.adopted = false
 }
@@ -196,10 +233,189 @@ func (s *keptRoleSweep) unstage() {
 	}
 }
 
+// keepProgress keeps what a walk that failed part way read: every kept message through
+// fresh.read, its copies held by sequence for the next pass's lane-head reads, so the next pass
+// reads on from there and not from where this one started. A pass that adopted the record, or
+// seeded the sweep, keeps nothing: its next pass checks the record or seeds again.
+func (s *keptRoleSweep) keepProgress(fresh keptCopyWalk) {
+	if s.adopted || s.through == 0 || fresh.read.seq <= s.through {
+		return
+	}
+	s.held = s.held.before(keptCopyWalk{lanes: fresh.lanes, copies: fresh.copies, last: fresh.last})
+	s.through, s.throughAt = fresh.read.seq, fresh.read.stored
+	s.from = s.held.oldest(s.through + 1)
+}
+
+// roleKeepPassReads is how many stored-message reads one sweep pass makes on the lanes' open
+// stretches (nameOpenCopies), and roleKeepReadSpacing the least time between two of them. A read
+// by subject loads every cold block between its start and the lane's next copy under the
+// stream's read lock, so the pass makes them one at a time, spaced, and leaves the rest of each
+// lane for the next pass.
+const (
+	roleKeepPassReads   = 300
+	roleKeepReadSpacing = 200 * time.Millisecond
+)
+
+// keptReadPacer spaces the stored-message reads by subject that one listener makes on kept
+// lanes whose copies no pass named (the sweep's open stretches, and a drain's read of such a
+// stretch): one read starts at most every spacing. A nil pacer spaces nothing.
+type keptReadPacer struct {
+	mu      sync.Mutex
+	spacing time.Duration
+	next    time.Time
+}
+
+func newKeptReadPacer(spacing time.Duration) *keptReadPacer {
+	return &keptReadPacer{spacing: spacing}
+}
+
+func (p *keptReadPacer) wait(ctx context.Context) error {
+	if p == nil || p.spacing <= 0 {
+		return ctx.Err()
+	}
+	p.mu.Lock()
+	at := max(p.next, time.Now())
+	p.next = at.Add(p.spacing)
+	p.mu.Unlock()
+	wait := time.NewTimer(time.Until(at))
+	defer wait.Stop()
+	select {
+	case <-wait.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// keptReadBudget is one pass's reads of the lanes' open stretches: at most left more, each
+// spaced by the listener's pacer.
+type keptReadBudget struct {
+	left, reads int
+	pacer       *keptReadPacer
+}
+
+func (b *keptReadBudget) take(ctx context.Context, n int) bool {
+	if b.left < n {
+		b.left = 0
+		return false
+	}
+	for range n {
+		if b.pacer.wait(ctx) != nil {
+			return false
+		}
+	}
+	b.left -= n
+	b.reads += n
+	return true
+}
+
+// nameOpenCopies spends the pass's read budget on the lanes' open stretches, the stretches no
+// lane-head read has narrowed first (unseen: a lane a pass with no record listed), then the
+// others. For an unseen stretch it reads the lane's last copy and cursor, and closes the stretch
+// when the cursor passed the copy, or starts it after the cursor. Then it reads by subject up to
+// the scan bound more copies, names them by sequence in walk, and moves the stretch's start past
+// the last one read, so each pass reads a new part of a stretch and no pass reads one part twice.
+// A read that fails, or answers no message, leaves the stretch as it is. Once the budget is spent
+// it reads nothing more: the next pass goes on.
+func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, walk *keptCopyWalk, budget *keptReadBudget) int {
+	lanes := slices.SortedFunc(maps.Keys(walk.open), func(a, b keptLane) int {
+		return cmp.Or(compareBools(!walk.open[a].unseen, !walk.open[b].unseen), cmp.Compare(a.role, b.role), cmp.Compare(a.keepFor, b.keepFor))
+	})
+	named := 0
+	for _, lane := range lanes {
+		if ctx.Err() != nil || budget.left == 0 {
+			break
+		}
+		open := walk.open[lane]
+		if open.unseen {
+			if !budget.take(ctx, 2) {
+				break
+			}
+			headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
+			head, err := readKeptLaneHead(headCtx, cfg.client, lane)
+			cancelHead()
+			if err != nil && (ctx.Err() != nil || keptReadUnanswered(err)) {
+				// The read got no answer: the lane stays unseen for the next pass.
+				continue
+			}
+			if err != nil || head.last == 0 {
+				// The lane is listed, yet the answers tell neither its last copy nor how far its
+				// cursor passed (a cursor no read decodes, or no message for a block the server
+				// cannot read): the pass names the lane's copies from the stretch's start, as a read
+				// by subject from before the stream's first sequence goes straight to the subject's
+				// first block.
+				head = keptLaneHead{last: open.through, left: true}
+			}
+			stop := min(open.through, head.last)
+			if !head.left || head.cursor.Kept >= stop {
+				delete(walk.open, lane)
+				continue
+			}
+			open = keptOpenRange{from: max(open.from, head.cursor.Kept+1), through: stop}
+			walk.open[lane] = open
+		}
+		next := open.from
+		read := 0
+		for read < cfg.keptScanBound() && next <= open.through && budget.take(ctx, 1) {
+			stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), next)
+			if err == nil && stored.Sequence > open.through {
+				next = open.through + 1
+				break
+			}
+			if err != nil {
+				if ctx.Err() == nil && !errors.Is(err, nats.ErrMsgNotFound) {
+					cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep could not read a role's open kept stretch",
+						slog.String("role", lane.role),
+						slog.Uint64("from", next),
+						slog.String("error", err.Error()))
+				}
+				break
+			}
+			walk.add(lane, walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)})
+			walk.copies++
+			named++
+			read++
+			next = stored.Sequence + 1
+		}
+		if read != 0 {
+			copies := walk.lanes[lane.role][lane.keepFor]
+			slices.SortFunc(copies, func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+		}
+		if next > open.through {
+			delete(walk.open, lane)
+		} else {
+			walk.open[lane] = keptOpenRange{from: next, through: open.through}
+		}
+	}
+	return named
+}
+
+// keptReadUnanswered reports whether a read failed for want of an answer (the connection, a
+// timeout, no responder) rather than on an answer it could not use.
+func keptReadUnanswered(err error) bool {
+	return lostConnection(err) != nil ||
+		errors.Is(err, nats.ErrConnectionClosed) ||
+		errors.Is(err, nats.ErrTimeout) ||
+		errors.Is(err, nats.ErrNoResponders) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled)
+}
+
+func compareBools(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
+}
+
 // seedKeptCopies is the first pass's read when no pass recorded its state: it lists the kept
-// lanes from the stream's per-subject index (filtered STREAM.INFO), reads each lane's last copy
-// and cursor by subject, and reads a lane by subject from its cursor only when the lane holds a
-// copy past it. No read walks the stream from its start under the whole kept prefix.
+// lanes from the stream's per-subject index (filtered STREAM.INFO), which loads no message block,
+// and holds each as an unseen open stretch through end. The pass's budgeted reads
+// (nameOpenCopies) then read each lane's head and copies, over as many passes as they take.
 func seedKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, end uint64) (keptCopyWalk, error) {
 	var walk keptCopyWalk
 	if end == 0 {
@@ -210,52 +426,8 @@ func seedKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 		return walk, fmt.Errorf("list the kept lanes: %w", err)
 	}
 	for _, subject := range subjects {
-		lane, ok := keptLaneOf(subject)
-		if !ok {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return walk, err
-		}
-		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
-		head, err := readKeptLaneHead(headCtx, cfg.client, lane)
-		cancelHead()
-		if err != nil || head.last == 0 {
-			// The lane is listed, yet no read told its last copy or how far its cursor passed (the
-			// server answers no message for a block it cannot read): the pass names the lane's copies
-			// from its first, as a read by subject from the stream's start goes straight to the
-			// subject's first block, and what it cannot name stays open.
-			head = keptLaneHead{last: end, left: true}
-		}
-		stop := min(end, head.last)
-		if !head.left || head.cursor.Kept >= stop {
-			continue
-		}
-		// A read by subject past the lane's last copy ends at the block that read starts in, and
-		// one from the cursor walks only the blocks between the cursor's copy and the lane's next.
-		next := head.cursor.Kept + 1
-		for range cfg.keptScanBound() {
-			if next > stop {
-				break
-			}
-			stored, err := cfg.client.NextStoredMessage(ctx, subject, next)
-			if err == nil && stored.Sequence > stop {
-				next = stop + 1
-				break
-			}
-			if errors.Is(err, nats.ErrMsgNotFound) {
-				// An answer of no message below a copy the lane was read to hold proves nothing.
-				break
-			}
-			if err != nil {
-				return walk, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
-			}
-			walk.add(lane, walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)})
-			walk.copies++
-			next = stored.Sequence + 1
-		}
-		if next <= stop {
-			walk.openLane(lane, keptOpenRange{from: next, through: stop})
+		if lane, ok := keptLaneOf(subject); ok {
+			walk.openLane(lane, keptOpenRange{from: 1, through: end, unseen: true})
 		}
 	}
 	return walk, nil
@@ -293,6 +465,9 @@ type keptCopyWalk struct {
 	open   map[keptLane]keptOpenRange
 	copies int
 	last   walkedKeptCopy
+	// read is the last kept message the walk read, a copy or not: a walk that fails part way
+	// has read every kept message through read.seq.
+	read walkedKeptCopy
 }
 
 func walkKeptCopies(ctx context.Context, client *bus.Client, from, last uint64) (keptCopyWalk, error) {
@@ -313,6 +488,7 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from, last uint64) 
 			return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
 		}
 		next = stored.Sequence + 1
+		walk.read = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
 		lane, ok := keptLaneOf(stored.Subject)
 		if !ok {
 			continue
@@ -381,6 +557,7 @@ func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, 
 const (
 	keptSweepHoldLeft   = "copies_left"
 	keptSweepHoldUnread = "head_unread"
+	keptSweepHoldUnseen = "head_unseen"
 )
 
 // keptSweepHold is what a pass's lane-head reads leave held: each lane's copies past its cursor
@@ -451,7 +628,7 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 		left = walked[first:]
 	}
 	if open.from != 0 {
-		open.from = max(open.from, head.cursor.Kept+1)
+		open.from, open.unseen = max(open.from, head.cursor.Kept+1), false
 		if open.from > open.through {
 			open = keptOpenRange{}
 		}
@@ -471,6 +648,7 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 
 func (s *keptRoleSweep) reset() {
 	s.from, s.through, s.throughAt, s.held, s.adopted = 0, 0, time.Time{}, keptCopyWalk{}, false
+	s.recorded, s.recordedAt = nil, time.Time{}
 }
 
 func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, bool) {
@@ -582,21 +760,86 @@ func (w keptCopyWalk) oldest(past uint64) uint64 {
 	return oldest
 }
 
-// record writes the state of the pass that just completed on bus.KeptSweepSubject, once per pass,
-// for the next listener that starts.
+// keptSweepRecordRefresh is how long a listener leaves the record unwritten while its held state
+// does not change: a listener that starts reads at most this stretch of kept messages again.
+const keptSweepRecordRefresh = time.Hour
+
+// keptSweepRecordHeadroom is the room the record leaves below the server's max_payload for the
+// publish's headers.
+const keptSweepRecordHeadroom = 4 << 10
+
+// record writes the state of the pass that just completed on bus.KeptSweepSubject, for the next
+// listener that starts. A state too large for the server's max_payload keeps the copies of its
+// largest lanes as one open range each (fitKeptSweepLanes). It writes nothing when the held state
+// is the one it last wrote, unless that write is keptSweepRecordRefresh old by the stream's clock.
 func (s *keptRoleSweep) record(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	if s.stream == "" || s.through == 0 {
 		return
 	}
+	start := bus.KeptSweepStart{Version: bus.KeptSweepVersion, Stream: s.stream, Through: s.through, ThroughAt: s.throughAt}
+	held, fits := fitKeptSweepLanes(start, s.held.sweepLanes(), int(cfg.client.Conn.MaxPayload())-keptSweepRecordHeadroom)
+	if !fits {
+		cfg.roleKeptSweepRecordFailures.Inc()
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts: it is larger than the server's max_payload even with each lane's copies kept as one range",
+			slog.Uint64("through", s.through),
+			slog.Int("lanes", len(held)),
+			slog.Int64("max_payload", cfg.client.Conn.MaxPayload()))
+		return
+	}
+	key, err := json.Marshal(held)
+	if err == nil && bytes.Equal(key, s.recorded) && s.throughAt.Sub(s.recordedAt) < keptSweepRecordRefresh {
+		return
+	}
+	start.Held = held
 	writeCtx, cancel := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	defer cancel()
-	start := bus.KeptSweepStart{Stream: s.stream, Through: s.through, ThroughAt: s.throughAt, Held: s.held.sweepLanes()}
-	if err := cfg.client.PublishKeptSweepStart(writeCtx, start); err != nil && ctx.Err() == nil {
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts",
-			slog.Uint64("through", s.through),
-			slog.Int("lanes", len(start.Held)),
-			slog.String("error", err.Error()))
+	if err := cfg.client.PublishKeptSweepStart(writeCtx, start); err != nil {
+		if ctx.Err() == nil {
+			cfg.roleKeptSweepRecordFailures.Inc()
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts",
+				slog.Uint64("through", s.through),
+				slog.Int("lanes", len(start.Held)),
+				slog.String("error", err.Error()))
+		}
+		return
 	}
+	s.recorded, s.recordedAt = key, s.throughAt
+}
+
+// fitKeptSweepLanes keeps the record start with lanes at most limit bytes long: while it is
+// longer, it keeps the copies of the lane that names the most of them as one open range, from its
+// first to its last, which a reader reads by the lane's subject. It reports whether the record
+// fits.
+func fitKeptSweepLanes(start bus.KeptSweepStart, lanes []bus.KeptSweepLane, limit int) ([]bus.KeptSweepLane, bool) {
+	start.Held = lanes
+	whole, err := json.Marshal(start)
+	if err != nil {
+		return lanes, false
+	}
+	size := len(whole)
+	if size <= limit {
+		return lanes, true
+	}
+	order := make([]int, len(lanes))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(len(lanes[b].Copies), len(lanes[a].Copies)) })
+	for _, i := range order {
+		if size <= limit || len(lanes[i].Copies) == 0 {
+			break
+		}
+		before, _ := json.Marshal(lanes[i])
+		lane := &lanes[i]
+		first, last := lane.Copies[0].Seq, lane.Copies[len(lane.Copies)-1].Seq
+		if lane.Open != 0 {
+			first, last = min(first, lane.Open), max(last, lane.OpenThrough)
+		}
+		lane.Open, lane.OpenThrough, lane.Copies = first, last, nil
+		after, _ := json.Marshal(*lane)
+		size -= len(before) - len(after)
+	}
+	return lanes, size <= limit
 }
 
 func (w keptCopyWalk) sweepLanes() []bus.KeptSweepLane {
@@ -615,7 +858,7 @@ func (w keptCopyWalk) sweepLanes() []bus.KeptSweepLane {
 	})
 	for lane, open := range w.open {
 		held := laneOf(lane)
-		held.Open, held.OpenThrough = open.from, open.through
+		held.Open, held.OpenThrough, held.Unseen = open.from, open.through, open.unseen
 	}
 	lanes := make([]bus.KeptSweepLane, 0, len(byLane))
 	for _, held := range byLane {
