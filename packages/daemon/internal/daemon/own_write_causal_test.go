@@ -692,7 +692,11 @@ func exploreStatusOrders(t *testing.T, first, second claim.Role) {
 	started := time.Now()
 	askers := [2]claim.Role{first, second}
 	var schedules, resets, routes, checks atomic.Int64
-	fixtures := make(chan *causalRig, 4)
+	count := 2
+	if second == claim.RoleArchitect {
+		count = 4
+	}
+	fixtures := make(chan *causalRig, count)
 	for range cap(fixtures) {
 		fixtures <- newCausalFixture(t)
 	}
