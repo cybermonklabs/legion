@@ -52,6 +52,10 @@ func TestA1CloseLeasesOnlyEffectsForRetainedClaims(t *testing.T) {
 				}
 				must(t, records.MarkRunStarted(ctx, tx, key, generation, key, now.Add(-time.Hour), true))
 				must(t, records.MarkRetroStarted(ctx, tx, key, generation, now.Add(-time.Minute)))
+				runTask(t, tx, key, generation, "default")
+				_, err = tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
+					values ($1, $2, 'default', 2, 'implementer', 'implementation', '')`, key, generation)
+				must(t, err)
 
 				var effects []postCloseEffect
 				enqueue := func(payload OutboxPayload) int64 {
@@ -88,6 +92,9 @@ func TestA1CloseLeasesOnlyEffectsForRetainedClaims(t *testing.T) {
 						continue
 					}
 					run := start(t, tx, key, target.place, target.token, now.Add(-time.Minute))
+					if run.Role != target.role {
+						t.Fatalf("the wait's run for %s has role %q, want %q", target.name, run.Role, target.role)
+					}
 					must(t, records.PutRunWait(ctx, tx, run.Ref, target.token, RunWait{ID: target.waitID, WaitingOn: "the next finding",
 						WakeAt: now, DeclaredAt: now.Add(-time.Minute), Session: target.session}))
 					owe(target.name, WaitDue{ID: target.waitID, Claim: target.token}, target.keep)
