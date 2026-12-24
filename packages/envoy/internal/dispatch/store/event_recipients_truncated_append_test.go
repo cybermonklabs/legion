@@ -22,7 +22,7 @@ func TestAnAppendAfterAResetOfTheEventLogIsMarkedOnce(t *testing.T) {
 		t.Run(reset.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			db := store.OpenLatestMigratedTestStore(t)
+			db := store.OpenTestStore(t)
 			seedProjectAndIssues(t, ctx, db, "RST", "RST-1")
 			broker := events.NewBroker()
 			comment := func(route string) model.Event {

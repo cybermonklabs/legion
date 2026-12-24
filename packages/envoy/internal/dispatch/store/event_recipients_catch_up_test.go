@@ -559,7 +559,7 @@ func passUntil(t *testing.T, db *store.Store, what string, holds func() bool) {
 
 func catchUpDatabase(t *testing.T) *store.Store {
 	t.Helper()
-	database := store.OpenLatestMigratedTestStore(t)
+	database := store.OpenTestStore(t)
 	seedProjectAndIssues(t, t.Context(), database, "TT", "T-1")
 	return database
 }
