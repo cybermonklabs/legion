@@ -1,12 +1,12 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
 
 go_library(
     name = "architecture",
     srcs = [
+        "ci_checks_map.go",
         "doc.go",
         "flight.go",
         "importer.go",
@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -39,6 +40,7 @@ go_library(
 go_test(
     name = "architecture_test",
     srcs = [
+        "ci_checks_map_test.go",
         "importer_line_endings_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
@@ -53,11 +55,10 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
@@ -67,6 +68,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -98,7 +100,6 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server architecture_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",

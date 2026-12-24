@@ -394,7 +394,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}
