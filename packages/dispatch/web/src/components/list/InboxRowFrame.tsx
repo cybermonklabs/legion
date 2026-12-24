@@ -43,6 +43,7 @@ export function InboxRowShell({
           if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
         };
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows); the click is the pointer's way to that same selection.
     <li
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
