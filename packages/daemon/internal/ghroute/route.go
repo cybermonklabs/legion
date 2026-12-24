@@ -29,7 +29,10 @@ type Target struct {
 	FileArguments       []FileArgument
 	RewrittenArgs       []string
 	PrintsOnly          bool
-	Watches             bool
+	// Watches marks a call that reads GitHub again and again until something ends. A watch whose
+	// repository could not be resolved comes back with no Dir, Owner or Repo and no error, so a
+	// caller refuses a watch before it routes the target.
+	Watches bool
 }
 
 type TargetOptions struct {

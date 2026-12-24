@@ -1355,7 +1355,7 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 	}
 }
 
-func TestTheGhToolRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
+func TestTheGhToolRefusesAWatchAndAsksForOneRead(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "ran"})
 	seq := 0

@@ -4,7 +4,8 @@ body: |-
     The refusal names the Envoy topic that announces the end the watch waited for, `notifications.github.<owner>.<repo>.workflow.<file>.completed` (or `….ci.workflow_run.completed` where the listener publishes CI copies) for a run, matched by its run id, or `….pr.<n>.checks` for a head's checks, matched by its SHA, and the one read to make after it.
     A help call, `gh pr checks` with no `--watch`, with `--watch=false` or with `--web`, and every other call run as before.
     This is the gh of `legion controller start`'s controller, and of every Legion pane and pod until they leave `legion gh`.
-    The answer service's gh tool refuses the same two calls with the same reason, where it ran them.
+    The answer service's gh tool refuses the same two calls, where it ran them, and says to read the run or the checks once and answer from that read, since an answer cannot subscribe to Envoy.
+    A watch whose repository cannot be resolved is refused as a watch, before any repository error.
 time: 2026-12-24T18:18:39Z
 custom:
     Issue: INFRA-3663
