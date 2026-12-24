@@ -1,7 +1,7 @@
 import type { RequestCredential } from "./bearer";
 import { readingTokenExpiry } from "./dispatch-http";
 
-const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
+const TOKEN_EXPIRY_WARNING_MS = 0 * 24 * 60 * 60 * 1_000;
 
 export interface TokenExpiryWarningIo {
   readonly fetchImpl?: typeof fetch | undefined;
