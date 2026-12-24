@@ -237,7 +237,7 @@ def _native_clock_carried_tree_impl(rctx):
         if not build.exists:
             fail("%s: the derived targets name package //%s, which has no BUILD.bazel" % (what, package))
         srcs = "".join(['        ":%s",\n' % name for name in sorted(names)])
-        rctx.file(build, rctx.read(build) + '\nfilegroup(\n    name = "%s",\n    testonly = True,\n    srcs = [\n%s    ],\n    visibility = ["//visibility:public"],\n)\n' % (NATIVE_CLOCK_BUILD, srcs), executable = False)
+        rctx.file(build, rctx.read(build) + '\nfilegroup(\n    name = "%s",\n    testonly = True,\n    srcs = [\n%s    ],\n    output_group = "compilation_outputs",\n    visibility = ["//visibility:public"],\n)\n' % (NATIVE_CLOCK_BUILD, srcs), executable = False)
     return rctx.repo_metadata(reproducible = True)
 
 NATIVE_CLOCK_BUILD = "native_clock_build"
