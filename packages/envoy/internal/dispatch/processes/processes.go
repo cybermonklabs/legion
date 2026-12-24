@@ -35,8 +35,9 @@
 // highest version form the process reads (VersionForms, migration 20261222010750); and
 // server_process_message_id_forms records that the process publishes outbox topic sends under
 // their recorded message ID form, which a write that records a new form reads
-// (EarlierMessageIDBuildLive). admit writes each in the statement that writes the process's
-// server_processes row, and deregister and prune delete each in the statement that deletes it.
+// (EarlierMessageIDBuildRegisteredSQL). admit writes each in the statement that writes the
+// process's server_processes row, and deregister and prune delete each in the statement that
+// deletes it.
 package processes
 
 import (
@@ -256,25 +257,14 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 	return earlier, nil
 }
 
-// EarlierMessageIDBuildLiveSQL writes the window as a literal so callers can embed the fleet
-// predicate without reserving parameters. LiveWindow can change at startup for a test process.
-func EarlierMessageIDBuildLiveSQL() string {
-	return fmt.Sprintf(`exists (
-		select from server_processes p
-		where p.heartbeat_at > now() - make_interval(secs => %g)
-			and not exists (
-				select from server_process_message_id_forms f where f.instance = p.instance))`, LiveWindow.Seconds())
-}
-
-// EarlierMessageIDBuildLive reports whether a process Live counts registered no message ID
-// feature row: such a build sends every topic send under the bus-derived ID.
-func EarlierMessageIDBuildLive(ctx context.Context, db store.Queryer) (bool, error) {
-	var earlier bool
-	if err := db.QueryRow(ctx, `select `+EarlierMessageIDBuildLiveSQL()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a live Dispatch process records no message ID forms: %w", err)
-	}
-	return earlier, nil
-}
+// EarlierMessageIDBuildRegisteredSQL is a SQL expression, true while the registry holds a row of a
+// process that registered no message ID feature row: a build before this one, which sends every
+// topic send under the bus-derived ID. The row counts whatever its heartbeat, until the process
+// deregisters or the prune deletes it, since a process whose heartbeat has lapsed can still serve
+// and take the outbox's publisher hold.
+const EarlierMessageIDBuildRegisteredSQL = `exists (
+	select from server_processes p
+	where not exists (select from server_process_message_id_forms f where f.instance = p.instance))`
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.

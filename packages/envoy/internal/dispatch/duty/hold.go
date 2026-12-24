@@ -59,7 +59,9 @@ type HoldOptions struct {
 	TTL, Renew, Margin time.Duration
 	Token              string
 	CompareToken       bool
-	// CarryBuild lets a takeover distinguish a predecessor of this build from an unmarked one.
+	// CarryBuild makes the take carry the build the row names to the new holder: a take of a row
+	// that names its holder's build (NameBuild) names the build for the new holder too, and any
+	// other take leaves the row naming none (Hold.BuildNamed).
 	CarryBuild bool
 	Logger     *slog.Logger
 	Clock      clock.Clock
@@ -93,6 +95,10 @@ const (
 			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
 				and (not $5::boolean or duty_holds.token = excluded.token)
 		returning coalesce(build_holder = holder, false)`
+	// nameBuild reads the row as renewHold does, on clock_timestamp(), so a holder stalled past its
+	// expiry names nothing on a row another holder may take.
+	nameBuild = `update duty_holds set build_holder = holder
+		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
 	// renewHold extends the row only while it is this holder's and still live at the moment the
 	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
 	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
@@ -232,9 +238,33 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	return h, nil
 }
 
-// BuildNamed is meaningful only for a CarryBuild take; later marker writes cannot change its
-// answer, which determines whether that take needs to revert outstanding forms.
+// BuildNamed reports whether the take found the row naming its holder's build and carried it to
+// this holder (HoldOptions.CarryBuild). It is false for a take without CarryBuild, for the insert
+// of a free name and for a row that named no build or another holder's, and it answers what the
+// take found: a later NameBuild does not change it.
 func (h *Hold) BuildNamed() bool { return h.buildNamed }
+
+// NameBuild names holder's build on name's row, only while the row is holder's and live: it
+// answers ErrHoldLost where it changed no row. The row names the build until a take without
+// CarryBuild, which writes no build, takes it, or Release deletes it. db can be the caller's
+// transaction, so the naming commits with the caller's own writes.
+func NameBuild(ctx context.Context, db Holds, name string, holder uuid.UUID) error {
+	tag, err := db.Exec(ctx, nameBuild, name, holder)
+	if err != nil {
+		return fmt.Errorf("name the build on hold %q: %w", name, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("name the build on hold %q: %w", name, ErrHoldLost)
+	}
+	return nil
+}
+
+// HoldNamesBuildSQL is a SQL expression, true while the hold whose name the statement passes as
+// nameParam (such as "$1") names its current holder's build (NameBuild, HoldOptions.CarryBuild).
+// A hold with no row names none.
+func HoldNamesBuildSQL(nameParam string) string {
+	return `exists (select from duty_holds where name = ` + nameParam + ` and build_holder = holder)`
+}
 
 // Lost is closed when the hold is no longer this process's to act on: its loss deadline passed, a
 // renewal found the row another's, lapsed or gone, a SetToken found it another's or recording a

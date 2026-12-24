@@ -1856,26 +1856,25 @@ func TestAProcessWithoutTheMessageIDFeatureRowIsAnEarlierBuild(t *testing.T) {
 	if !messageIDFeatureRow(t, database.Pool, registration.ID) {
 		t.Fatal("Register omitted this process's message ID feature row")
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from server_process_message_id_forms where instance = $1`, registration.ID); err != nil {
-		t.Fatal(err)
-	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	exec := func(statement string, arguments ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, statement, arguments...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	requireEarlier := func(what string, want, wantLive bool) {
 		t.Helper()
-		got, err := EarlierMessageIDBuildLive(ctx, tx)
-		if err != nil {
-			t.Fatalf("EarlierMessageIDBuildLive (%s): %v", what, err)
-		}
-		var expression bool
-		if err := tx.QueryRow(ctx, `select (`+EarlierMessageIDBuildLiveSQL()+`) and $1::boolean`, true).Scan(&expression); err != nil {
+		var earlier bool
+		if err := tx.QueryRow(ctx, `select (`+EarlierMessageIDBuildRegisteredSQL+`) and $1::boolean`, true).Scan(&earlier); err != nil {
 			t.Fatalf("embedded earlier-build expression (%s): %v", what, err)
 		}
-		if got != want || expression != want {
-			t.Errorf("%s: function = %t, expression = %t; want both %t", what, got, expression, want)
+		if earlier != want {
+			t.Errorf("%s: an earlier build registered = %t, want %t", what, earlier, want)
 		}
 		live, err := Live(ctx, tx)
 		if err != nil {
@@ -1885,35 +1884,29 @@ func TestAProcessWithoutTheMessageIDFeatureRowIsAnEarlierBuild(t *testing.T) {
 			t.Errorf("%s: Live returned %d rows, want live = %t", what, len(live), wantLive)
 		}
 	}
-	if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now() + interval '1 day' where instance = $1`, registration.ID); err != nil {
+	requireEarlier("a live process with its feature row", false, true)
+	exec(`delete from server_process_message_id_forms where instance = $1`, registration.ID)
+	requireEarlier("a live process without its feature row", true, true)
+	exec(`update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1`, registration.ID, LiveWindow.Seconds())
+	requireEarlier("a process whose heartbeat has lapsed and whose row stands", true, false)
+	exec(`update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1`, registration.ID, PruneAge.Seconds()+1)
+	requireEarlier("a process past the prune age whose row the prune has not deleted yet", true, false)
+	if pruned, err := prune(ctx, tx); err != nil || pruned != 1 {
+		t.Fatalf("prune the process past the prune age: %d rows, %v", pruned, err)
+	}
+	requireEarlier("a process the prune deleted", false, false)
+	exec(`insert into server_process_message_id_forms (instance) values ($1)`, registration.ID)
+	requireEarlier("an orphaned feature row", false, false)
+	var earlier string
+	if err := tx.QueryRow(ctx, `insert into server_processes (instance, commit, signing_keys, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), 'earlier', '{}', $1, now() - interval '1 minute') returning instance::text`, store.OwnerLockProtocol).Scan(&earlier); err != nil {
 		t.Fatal(err)
 	}
-	requireEarlier("live process without feature row", true, true)
-	if _, err := tx.Exec(ctx, `insert into server_process_message_id_forms (instance) values ($1)`, registration.ID); err != nil {
+	requireEarlier("a lapsed process of an earlier build", true, false)
+	if err := deregister(ctx, tx, earlier); err != nil {
 		t.Fatal(err)
 	}
-	requireEarlier("live process with feature row", false, true)
-	if _, err := tx.Exec(ctx, `delete from server_process_message_id_forms where instance = $1`, registration.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1`, registration.ID, LiveWindow.Seconds()); err != nil {
-		t.Fatal(err)
-	}
-	requireEarlier("heartbeat exactly at Live's excluded boundary", false, false)
-	if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now() - make_interval(secs => $2) + interval '1 microsecond' where instance = $1`, registration.ID, LiveWindow.Seconds()); err != nil {
-		t.Fatal(err)
-	}
-	requireEarlier("heartbeat one microsecond inside Live's boundary", true, true)
-	if _, err := tx.Exec(ctx, `delete from server_processes where instance = $1`, registration.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `insert into server_process_message_id_forms (instance) values ($1)`, registration.ID); err != nil {
-		t.Fatal(err)
-	}
-	var earlier bool
-	if err := tx.QueryRow(ctx, `select `+EarlierMessageIDBuildLiveSQL()).Scan(&earlier); err != nil || earlier {
-		t.Fatalf("an orphaned feature row counts as an earlier process: %t, %v", earlier, err)
-	}
+	requireEarlier("a process of an earlier build that deregistered", false, false)
 }
 
 func TestARejoiningProcessRegistersItsMessageIDFeatureAgain(t *testing.T) {
@@ -1932,59 +1925,8 @@ func TestARejoiningProcessRegistersItsMessageIDFeatureAgain(t *testing.T) {
 	if !messageIDFeatureRow(t, database.Pool, registration.ID) {
 		t.Fatal("rejoin omitted the message ID feature row")
 	}
-	if earlier, err := EarlierMessageIDBuildLive(ctx, database.Pool); err != nil || earlier {
-		t.Fatalf("EarlierMessageIDBuildLive after rejoin = %t, %v; want false, nil", earlier, err)
+	var earlier bool
+	if err := database.Pool.QueryRow(ctx, `select `+EarlierMessageIDBuildRegisteredSQL).Scan(&earlier); err != nil || earlier {
+		t.Fatalf("an earlier build registered after the rejoin = %t, %v; want false, nil", earlier, err)
 	}
-}
-
-func TestTheMessageIDFleetReadReturnsDatabaseErrors(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if earlier, err := EarlierMessageIDBuildLive(t.Context(), tx); !errors.Is(err, pgx.ErrTxClosed) || earlier {
-		t.Fatalf("fleet read on a closed transaction = %t, %v; want false and pgx.ErrTxClosed", earlier, err)
-	}
-}
-
-//nolint:paralleltest // LiveWindow is changed before each SQL expression is rendered.
-func TestTheMessageIDFleetReadUsesTheCurrentLiveWindow(t *testing.T) {
-	setInterval(t, &LiveWindow, 3*time.Second)
-	database := storetest.Open(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `insert into server_processes (instance, commit, signing_keys, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), 'earlier', '{}', $1, now() - interval '4 seconds')`, store.OwnerLockProtocol); err != nil {
-		t.Fatal(err)
-	}
-	requireEarlier := func(want bool) {
-		t.Helper()
-		got, err := EarlierMessageIDBuildLive(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var expression bool
-		if err := tx.QueryRow(ctx, `select (`+EarlierMessageIDBuildLiveSQL()+`) and $1::boolean`, true).Scan(&expression); err != nil {
-			t.Fatal(err)
-		}
-		live, err := Live(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != want || expression != want || (len(live) != 0) != want {
-			t.Errorf("LiveWindow %s: function = %t, SQL = %t, Live has %d rows; want live = %t", LiveWindow, got, expression, len(live), want)
-		}
-	}
-	requireEarlier(false)
-	LiveWindow = 5 * time.Second
-	requireEarlier(true)
 }

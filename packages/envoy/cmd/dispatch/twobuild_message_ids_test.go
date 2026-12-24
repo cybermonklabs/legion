@@ -269,22 +269,23 @@ func messageIDCutoff(t *testing.T, builds *twoBuilds) *int64 {
 
 // A roll from the previous build to this tree's, and a rollback, with processes of the two builds
 // on one database and one NATS, and the announcer's lock held by the test, so no agreement pass
-// runs but where the test lets one. While a process of the previous build is live, every topic
-// send goes under today's form, the bus's own id: an event this tree appended and one the previous
-// build appended, which holds no stored value, are each sent by the previous build, whose process
-// is killed before its mark, and each is stored once after this tree's outbox takes the hold
-// over: that take names no build, so it records today's form on the row, and, the killed process
-// still registered, clears the cutoff. Once the previous build's processes have left, an event
-// still goes under today's form, since no agreement ran. One agreement pass records the cutoff,
-// and the next event goes under the new form. A process of the previous build back beside this
-// tree makes this tree's next event go under today's form. Last the rollback: this tree's process
-// is killed after the stream stored an event under the new form and before its mark, and the
-// previous build takes the hold and sends it again under today's form, since it cannot compute the
-// new one, so the stream holds that event twice, the one case no build can prevent.
+// runs but where the test lets one. While a process of the previous build is registered, every
+// topic send goes under today's form, the bus's own id: an event this tree appended and one the
+// previous build appended, which holds no stored value, are each sent by the previous build, whose
+// process is killed before its mark, and each is stored once after this tree's outbox takes the
+// hold over: that take names no build, so it records today's form on the row, and, the killed
+// process still registered, clears the cutoff. Once the previous build's processes have left, their
+// rows deleted as the registry's prune deletes a killed process's row, an event still goes under
+// today's form, since no agreement ran. One agreement pass records the cutoff, and the next event
+// goes under the new form. A process of the previous build back beside this tree makes this tree's
+// next event go under today's form. Last the rollback: this tree's process is killed after the
+// stream stored an event under the new form and before its mark, and the previous build takes the
+// hold and sends it again under today's form, since it cannot compute the new one, so the stream
+// holds that event twice, the one case no build can prevent.
 //
 // This tree's build is stamped, as the cutover's row stamps it, since an unstamped fleet never
 // agrees. The row skips where the previous build carries this change: its process then registers
-// the message id feature row, and no process of an earlier build is live.
+// the message id feature row, and no process of an earlier build is registered.
 func TestATwoBuildRollSendsEachTopicSendUnderOneID(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -304,7 +305,8 @@ func TestATwoBuildRollSendsEachTopicSendUnderOneID(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := builds.startPrevious(t, nil)
-	if earlier, err := processes.EarlierMessageIDBuildLive(t.Context(), builds.database.Pool); err != nil {
+	var earlier bool
+	if err := builds.database.Pool.QueryRow(t.Context(), `select `+processes.EarlierMessageIDBuildRegisteredSQL).Scan(&earlier); err != nil {
 		t.Fatal(err)
 	} else if !earlier {
 		t.Skipf("the %s registers the message id feature: it records forms as this tree does", builds.previousName())
@@ -350,7 +352,21 @@ func TestATwoBuildRollSendsEachTopicSendUnderOneID(t *testing.T) {
 	requireRollMessageIDs(t, builds, js, baseAuthored, "today", 1, 1)
 
 	if _, err := builds.database.Pool.Exec(t.Context(), `
-		update server_processes set heartbeat_at = now() - interval '1 hour' where commit = $1
+		with pruned as (
+			delete from server_processes where commit = $1
+			returning instance
+		), ranks as (
+			delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
+		), keywords as (
+			delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+		), forms as (
+			delete from server_process_version_forms f using pruned where f.instance = pruned.instance
+		), message_ids as (
+			delete from server_process_message_id_forms f using pruned where f.instance = pruned.instance
+		), excerpts as (
+			delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+		)
+		delete from server_process_mergeable_barriers b using pruned where b.instance = pruned.instance
 	`, builds.build.commit); err != nil {
 		t.Fatal(err)
 	}

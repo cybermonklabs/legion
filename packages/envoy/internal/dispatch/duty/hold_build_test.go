@@ -2,14 +2,101 @@ package duty_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func holdNamesBuild(t *testing.T, database *store.Store) bool {
+	t.Helper()
+	var named bool
+	if err := database.Pool.QueryRow(t.Context(), `select `+duty.HoldNamesBuildSQL("$1"), holdName).Scan(&named); err != nil {
+		t.Fatalf("read whether the hold names its holder's build: %v", err)
+	}
+	return named
+}
+
+func TestNamingTheBuildChangesOnlyTheHoldersLiveRow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"the holder's live row", "the holder's lapsed row", "another holder's row", "no row"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := context.Background()
+			holder := uuid.New()
+			if row != "no row" {
+				taker := holder
+				if row == "another holder's row" {
+					taker = uuid.New()
+				}
+				hold := mustTakeHold(t, database.Pool, taker, tokenHoldOptions(""))
+				if row == "the holder's lapsed row" {
+					if err := hold.Lapse(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			err := duty.NameBuild(ctx, database.Pool, holdName, holder)
+			want := row == "the holder's live row"
+			if want && err != nil {
+				t.Fatalf("NameBuild on %s: %v", row, err)
+			}
+			if !want && !errors.Is(err, duty.ErrHoldLost) {
+				t.Fatalf("NameBuild on %s answered %v, want %v", row, err, duty.ErrHoldLost)
+			}
+			if got := holdNamesBuild(t, database); got != want {
+				t.Fatalf("after NameBuild on %s the hold names its holder's build = %t, want %t", row, got, want)
+			}
+		})
+	}
+}
+
+func TestAHoldNamesABuildOnlyWhileItIsItsHoldersOwn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	requireNamed := func(after string, want bool) {
+		t.Helper()
+		if got := holdNamesBuild(t, database); got != want {
+			t.Fatalf("after %s the hold names its holder's build = %t, want %t", after, got, want)
+		}
+	}
+	requireNamed("no take", false)
+	opts := tokenHoldOptions("")
+	opts.CarryBuild = true
+	first := uuid.New()
+	firstHold := mustTakeHold(t, database.Pool, first, opts)
+	requireNamed("a take of a free name", false)
+	if err := duty.NameBuild(ctx, database.Pool, holdName, first); err != nil {
+		t.Fatal(err)
+	}
+	requireNamed("the holder named its build", true)
+	if err := firstHold.Lapse(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireNamed("the holder let the hold lapse", true)
+	older := opts
+	older.CarryBuild = false
+	if err := mustTakeHold(t, database.Pool, uuid.New(), older).Lapse(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireNamed("an earlier build's take", false)
+	next := uuid.New()
+	if mustTakeHold(t, database.Pool, next, opts).BuildNamed() {
+		t.Fatal("a take after an earlier build's carried a build")
+	}
+	requireNamed("a take after an earlier build's", false)
+	if err := duty.NameBuild(ctx, database.Pool, holdName, next); err != nil {
+		t.Fatal(err)
+	}
+	requireNamed("the next holder named its build", true)
+}
 
 func TestAHoldTakeCarriesOnlyTheBuildNamedByThePreviousHolder(t *testing.T) {
 	t.Parallel()

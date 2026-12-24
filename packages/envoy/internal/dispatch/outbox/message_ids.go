@@ -6,16 +6,19 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // idForm is the form of the Nats-Msg-Id an event's topic sends go under, recorded on its row
@@ -24,15 +27,21 @@ import (
 // and the stream drops it as a repeat.
 type idForm int8
 
+// The forms' values are the ones events.message_id_form stores (its check admits 1 and 2), and the
+// outbox's statements write them from these constants.
 const (
-	// idFormUnset: no topic send of the event has been made under a recorded form yet.
-	idFormUnset idForm = iota
+	// idFormUnset: no topic send of the event has been made under a recorded form yet; the column
+	// holds null, which a read coalesces to this value.
+	idFormUnset idForm = 0
 	// idFormToday: the id the bus derives for the envelope (bus.StoredMsgID), which a build
 	// without the row's form also sends under.
-	idFormToday
+	idFormToday idForm = 1
 	// idFormNew: messageID of the row's stored value and the send's subject.
-	idFormNew
+	idFormNew idForm = 2
 )
+
+// sql is the form's value as a statement writes it.
+func (f idForm) sql() string { return strconv.Itoa(int(f)) }
 
 // formedRow is an event's recorded form and its stored value, uuid.Nil where the row holds none.
 type formedRow struct {
@@ -59,15 +68,6 @@ func messageID(value uuid.UUID, subject string) string {
 	return string(id[:])
 }
 
-// topicSendID is the Nats-Msg-Id of a topic send, or of the stand-in sent in its place, under its
-// row's form. A stand-in carries its send's topic, so it goes under the id of the send it replaces.
-func topicSendID(row formedRow, item contracts.Envelope) string {
-	if id := newFormID(row, item); id != "" {
-		return id
-	}
-	return bus.StoredMsgID(item)
-}
-
 // newFormID is the id a topic send carries explicitly, "" where its form is today's, which the
 // bus's own call derives as it does for a build without the row's form.
 func newFormID(row formedRow, item contracts.Envelope) string {
@@ -87,7 +87,7 @@ func runItem(send *chainSend) bus.BatchItem {
 // envelope goes to: the sends whose id the row's form decides. Every other send keeps the id its
 // bus call derives.
 func ownerTopicSend(dest destination) bool {
-	return dest.forward == nil && dest.intent == nil && dest.key() == ownerTopicKey
+	return dest.key() == ownerTopicKey
 }
 
 // recordChainForms records the forms of the rows chains make a topic send of, before the window's
@@ -139,14 +139,28 @@ func recordChainForms(ctx context.Context, deps Deps, holder uuid.UUID, events [
 
 // deciding is the one expression that decides a form, from the row's value, the state row's
 // cutoff and the registry as they stand when the statement runs: new only for a row holding a
-// value, above a recorded cutoff, while no live process of an earlier build is registered. A null
-// cutoff compares to nothing, so the row records today.
-func deciding() string {
-	return `case when e.message_id_value is not null
+// value, above a recorded cutoff, while the registry holds no row of an earlier build, live or
+// lapsed. A null cutoff compares to nothing, so the row records today.
+var deciding = `case when e.message_id_value is not null
 		and e.id > (select event_cutoff from outbox_message_id_state where id)
-		and not ` + processes.EarlierMessageIDBuildLiveSQL() + `
-		then 2 else 1 end`
-}
+		and not ` + processes.EarlierMessageIDBuildRegisteredSQL + `
+		then ` + idFormNew.sql() + ` else ` + idFormToday.sql() + ` end`
+
+// recordFormsStatement records the forms of the unset rows of $3, fenced on the hold of $1 naming
+// $2 as recordBatch's fence is, but on clock_timestamp(), and answers whether the fence held with
+// each row it recorded.
+var recordFormsStatement = `
+	with hold as materialized (
+		select exists (
+			select from duty_holds where name = $1 and holder = $2 and expires_at > clock_timestamp()
+		) as mine
+	), recorded as (
+		update events e set message_id_form = ` + deciding + `
+		where e.id = any($3::bigint[]) and e.message_id_form is null and (select mine from hold)
+		returning e.id, e.message_id_form, e.message_id_value
+	)
+	select hold.mine, recorded.id, recorded.message_id_form, recorded.message_id_value
+	from hold left join recorded on true`
 
 // recordForms records, for each row of rows whose form is unset, the form the rule decides, in
 // one transaction inside the outbox's one-statement gate, fenced on holder's hold as recordBatch
@@ -175,19 +189,7 @@ func recordForms(ctx context.Context, deps Deps, holder uuid.UUID, rows map[int6
 			return err
 		}
 		defer tx.Rollback(ctx)
-		recorded, err := tx.Query(ctx, `
-			with hold as materialized (
-				select exists (
-					select from duty_holds where name = $1 and holder = $2 and expires_at > clock_timestamp()
-				) as mine
-			), recorded as (
-				update events e set message_id_form = `+deciding()+`
-				where e.id = any($3::bigint[]) and e.message_id_form is null and (select mine from hold)
-				returning e.id, e.message_id_form, e.message_id_value
-			)
-			select hold.mine, recorded.id, recorded.message_id_form, recorded.message_id_value
-			from hold left join recorded on true
-		`, publisherHold, holder, ids)
+		recorded, err := tx.Query(ctx, recordFormsStatement, publisherHold, holder, ids)
 		if err != nil {
 			return err
 		}
@@ -217,41 +219,19 @@ func recordForms(ctx context.Context, deps Deps, holder uuid.UUID, rows map[int6
 	return mine, nil
 }
 
-// predictForms answers the form recordForms would record for each row now, writing nothing.
-func predictForms(ctx context.Context, db store.Queryer, ids []int64) (map[int64]formedRow, error) {
-	read, err := db.Query(ctx, `
-		select e.id, coalesce(e.message_id_form, `+deciding()+`), e.message_id_value
-		from events e where e.id = any($1::bigint[])
-	`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("predict the topic sends' message ID forms: %w", err)
-	}
-	defer read.Close()
-	forms := make(map[int64]formedRow, len(ids))
-	for read.Next() {
-		var id int64
-		var form int16
-		var value uuid.NullUUID
-		if err := read.Scan(&id, &form, &value); err != nil {
-			return nil, fmt.Errorf("predict the topic sends' message ID forms: %w", err)
-		}
-		forms[id] = formedRow{form: idForm(form), value: value.UUID}
-	}
-	if err := read.Err(); err != nil {
-		return nil, fmt.Errorf("predict the topic sends' message ID forms: %w", err)
-	}
-	return forms, nil
-}
-
 // lockMessageIDState locks the state row before a cutoff write reads the registry, the hold and
 // the events, so a stalled writer cannot write a cutoff it read before a later clear committed.
 const lockMessageIDState = `select id from outbox_message_id_state where id for update`
 
 // RecordMessageIDCutoff is the agreement pass's write of the cutoff, run in the announcing
 // transaction (startup.Deps.Agreed). It records the events' last id, the cutoff a row must be
-// above to take the new form, only while the publisher hold's row names this build and no live
-// process of an earlier build is registered: an absent row, or one an earlier build's take left,
-// may stand for a build that sent rows under today's form since.
+// above to take the new form, only where no cutoff stands, while the publisher hold's row names
+// this build and while the registry holds no row of an earlier build, live or lapsed: an absent
+// hold row, or one an earlier build's take left, may stand for a build that sent rows under
+// today's form since. A standing cutoff stays where it is, so a row committed above it takes the
+// new form at its first send however many agreements come first, as a backlog does across an
+// outage of the publisher; the revert after a take is the write that records it again or clears
+// it.
 func RecordMessageIDCutoff(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, lockMessageIDState); err != nil {
 		return fmt.Errorf("lock the message ID state: %w", err)
@@ -259,40 +239,65 @@ func RecordMessageIDCutoff(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `
 		update outbox_message_id_state
 		set event_cutoff = (select coalesce(max(id), 0) from events), cutoff_at = now()
-		where id and not `+processes.EarlierMessageIDBuildLiveSQL()+`
-		  and exists (select from duty_holds where name = $1 and build_holder = holder)
-	`, publisherHold); err != nil {
+		where id and event_cutoff is null and not `+processes.EarlierMessageIDBuildRegisteredSQL+`
+		  and `+duty.HoldNamesBuildSQL("$1"), publisherHold); err != nil {
 		return fmt.Errorf("record the message ID cutoff: %w", err)
 	}
 	return nil
 }
 
+// revertForms records today on every unpublished row whose form is new or unset. It reads only
+// the rows the outbox can send, as readBatchSQL does: a pending command is never published, and
+// with its predicate an index on the unpublished events (events_outbox_owner) serves the
+// statement, where the whole table would otherwise be read.
+var revertForms = `
+	update events set message_id_form = ` + idFormToday.sql() + `
+	where published_at is null and (payload ->> 'pending') is distinct from 'true'
+		and (message_id_form = ` + idFormNew.sql() + ` or message_id_form is null)`
+
+// revertTakeOver runs the revert (revertAfterTake) after a take that named no build
+// (duty.Hold.BuildNamed), before the intent pass or a scan sends anything under hold: such a take
+// is a take-over from an earlier build, or from a holder whose build cannot be read, which may
+// have sent any unpublished row under today's form. It answers revertFailed where the revert did
+// not commit, and the turn ends with nothing sent: the hold then still names no build, so the
+// next take reverts again.
+func (o *Outbox) revertTakeOver(ctx context.Context, hold *duty.Hold) holdEnd {
+	if hold.BuildNamed() {
+		return ""
+	}
+	if o.beforeRevert != nil {
+		o.beforeRevert()
+	}
+	if err := revertAfterTake(ctx, o.deps, o.instance); err != nil {
+		slog.Error("dispatch outbox: revert the topic sends' message ID forms after a take-over", "instance", o.instance, "error", err)
+		return revertFailed
+	}
+	return ""
+}
+
 // revertAfterTake is the transaction a take that named no build runs before anything is sent
 // under it: such a take is a take-over from an earlier build, which may have sent any unpublished
-// row under today's form. It records today on every unpublished row whose form is new or unset,
-// waiting on any forms' transaction still open on such a row and reading it again once that ends;
-// then, under the state row's lock, clears the cutoff while a live process of an earlier build is
-// registered, or records one; and last names this build on the hold, fenced on clock_timestamp(),
-// so a holder stalled past its expiry rolls back instead of reverting a later holder's rows. The
-// naming takes the hold's row lock only across the commit, so the hold's renewal never waits
-// behind the events or the state row.
+// row under today's form. It records today on every unpublished row whose form is new or unset
+// (revertForms), waiting on any forms' transaction still open on such a row and reading it again
+// once that ends; then, under the state row's lock, clears the cutoff while the registry holds a
+// row of an earlier build, live or lapsed, or records one; and last names this build on the hold
+// (duty.NameBuild), fenced on clock_timestamp(), so a holder stalled past its expiry rolls back
+// instead of reverting a later holder's rows. The naming takes the hold's row lock only across the
+// commit, so the hold's renewal never waits behind the events or the state row.
 func revertAfterTake(ctx context.Context, deps Deps, holder uuid.UUID) error {
 	tx, err := deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `
-		update events set message_id_form = 1
-		where published_at is null and (message_id_form = 2 or message_id_form is null)
-	`); err != nil {
+	if _, err := tx.Exec(ctx, revertForms); err != nil {
 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)
 	}
 	if _, err := tx.Exec(ctx, lockMessageIDState); err != nil {
 		return fmt.Errorf("lock the message ID state: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		with fleet as (select `+processes.EarlierMessageIDBuildLiveSQL()+` as earlier)
+		with fleet as (select `+processes.EarlierMessageIDBuildRegisteredSQL+` as earlier)
 		update outbox_message_id_state set
 			event_cutoff = case when fleet.earlier then null else (select coalesce(max(id), 0) from events) end,
 			cutoff_at = case when fleet.earlier then null else now() end
@@ -300,15 +305,11 @@ func revertAfterTake(ctx context.Context, deps Deps, holder uuid.UUID) error {
 	`); err != nil {
 		return fmt.Errorf("record the message ID cutoff after a take: %w", err)
 	}
-	named, err := tx.Exec(ctx, `
-		update duty_holds set build_holder = holder
-		where name = $1 and holder = $2 and expires_at > clock_timestamp()
-	`, publisherHold, holder)
-	if err != nil {
-		return fmt.Errorf("name this build on the publisher hold: %w", err)
-	}
-	if named.RowsAffected() != 1 {
-		return errNotTheHolder
+	if err := duty.NameBuild(ctx, tx, publisherHold, holder); err != nil {
+		if errors.Is(err, duty.ErrHoldLost) {
+			return errNotTheHolder
+		}
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)

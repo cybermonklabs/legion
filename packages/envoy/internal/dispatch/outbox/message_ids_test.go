@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -43,7 +46,7 @@ func readMessageIDRows(t *testing.T, database *store.Store, ids []int64) map[int
 
 func readMessageIDForms(ctx context.Context, database *store.Store, ids []int64) (map[int64]formedRow, error) {
 	rows, err := database.Pool.Query(ctx, `
-		select id, coalesce(message_id_form, 0), message_id_value from events where id = any($1::bigint[])
+		select id, coalesce(message_id_form, `+strconv.Itoa(int(idFormUnset))+`), message_id_value from events where id = any($1::bigint[])
 	`, ids)
 	if err != nil {
 		return nil, err
@@ -114,7 +117,7 @@ func lapseMessageIDHold(t *testing.T, database *store.Store, holder uuid.UUID) {
 }
 
 // baseProcessCommit stands for the commit of the base's build on a baseProcess's registry row. The
-// head reads no commit: a live row with no message ID forms row is an earlier build to it.
+// head reads no commit: a row with no message ID forms row is an earlier build to it.
 var baseProcessCommit = strings.Repeat("ba5e", 10)
 
 func readMessageIDCutoff(t *testing.T, database *store.Store) *int64 {
@@ -126,10 +129,19 @@ func readMessageIDCutoff(t *testing.T, database *store.Store) *int64 {
 	return cutoff
 }
 
+// cutoffText is a cutoff as a failure names it: its event id, or none.
+func cutoffText(cutoff *int64) string {
+	if cutoff == nil {
+		return "none"
+	}
+	return strconv.FormatInt(*cutoff, 10)
+}
+
 // baseProcess stands in for a Dispatch process of a build without this change. It registers in the
-// registry of live processes as that build does from its start, with no message ID forms row, so
-// the head's agreement, revert and forms write read an earlier build live while it is registered.
-// Its outbox takes the publisher hold with that build's statement, a take that carries no build.
+// registry of processes as that build does from its start, with no message ID forms row, so the
+// head's agreement, revert and forms write read an earlier build while its row stands, live or
+// lapsed, until it deregisters or is pruned. Its outbox takes the publisher hold with that build's
+// statement, a take that carries no build.
 type baseProcess struct {
 	database *store.Store
 	instance uuid.UUID
@@ -199,12 +211,43 @@ func (b *baseProcess) stop(t *testing.T) {
 }
 
 // die ends the process with no shutdown: the hold lapses at its TTL and the registry row stops
-// heartbeating until it is older than processes.LiveWindow.
+// heartbeating until it is older than processes.PruneAge, where the registry's prune deletes it
+// (prune).
 func (b *baseProcess) die(t *testing.T) {
 	t.Helper()
 	lapseMessageIDHold(t, b.database, b.holder)
 	if _, err := b.database.Pool.Exec(t.Context(), `update server_processes set heartbeat_at = now() - interval '1 hour' where instance = $1`, b.instance); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// stall stops the process's heartbeat and its outbox's renewal while it still serves: the hold
+// lapses, and the registry row's heartbeat falls past processes.LiveWindow and short of
+// processes.PruneAge, so the row stands.
+func (b *baseProcess) stall(t *testing.T) {
+	t.Helper()
+	if err := b.hold.Lapse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.database.Pool.Exec(t.Context(), `
+		update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1
+	`, b.instance, 2*processes.LiveWindow.Seconds()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// prune deletes the process's row as the registry's prune does, once its heartbeat is older than
+// processes.PruneAge: the process has left.
+func (b *baseProcess) prune(t *testing.T) {
+	t.Helper()
+	pruned, err := b.database.Pool.Exec(t.Context(), `
+		delete from server_processes where instance = $1 and heartbeat_at < now() - make_interval(secs => $2)
+	`, b.instance, processes.PruneAge.Seconds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned.RowsAffected() != 1 {
+		t.Fatal("the base's process is not past the registry's prune age")
 	}
 }
 
@@ -397,18 +440,19 @@ func TestTheFormIsRecordedAtTheFirstTopicSend(t *testing.T) {
 		name     string
 		value    bool
 		cutoff   string
-		earlier  bool
+		earlier  string
 		existing idForm
 		want     idForm
 	}{
-		{"no value", false, "below", false, idFormUnset, idFormToday},
-		{"no cutoff", true, "unset", false, idFormUnset, idFormToday},
-		{"at the cutoff", true, "equal", false, idFormUnset, idFormToday},
-		{"below the cutoff", true, "above", false, idFormUnset, idFormToday},
-		{"an earlier build live", true, "below", true, idFormUnset, idFormToday},
-		{"above the cutoff with a value and none live", true, "below", false, idFormUnset, idFormNew},
-		{"recorded today", true, "below", false, idFormToday, idFormToday},
-		{"recorded new", true, "above", true, idFormNew, idFormNew},
+		{"no value", false, "below", "", idFormUnset, idFormToday},
+		{"no cutoff", true, "unset", "", idFormUnset, idFormToday},
+		{"at the cutoff", true, "equal", "", idFormUnset, idFormToday},
+		{"below the cutoff", true, "above", "", idFormUnset, idFormToday},
+		{"an earlier build live", true, "below", "1 hour", idFormUnset, idFormToday},
+		{"an earlier build whose heartbeat lapsed and whose row stands", true, "below", "-1 hour", idFormUnset, idFormToday},
+		{"above the cutoff with a value and no earlier build", true, "below", "", idFormUnset, idFormNew},
+		{"recorded today", true, "below", "", idFormToday, idFormToday},
+		{"recorded new", true, "above", "1 hour", idFormNew, idFormNew},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -439,10 +483,10 @@ func TestTheFormIsRecordedAtTheFirstTopicSend(t *testing.T) {
 			`, cutoff); err != nil {
 				t.Fatal(err)
 			}
-			if c.earlier {
+			if c.earlier != "" {
 				if _, err := database.Pool.Exec(t.Context(), `
-					insert into server_processes (instance, owner_lock_protocol, heartbeat_at) values (gen_random_uuid(), $1, now() + interval '1 hour')
-				`, store.OwnerLockProtocol); err != nil {
+					insert into server_processes (instance, owner_lock_protocol, heartbeat_at) values (gen_random_uuid(), $1, now() + $2::text::interval)
+				`, store.OwnerLockProtocol, c.earlier); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -773,6 +817,7 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 			publishMessageIDToday(t, scene, written)
 			if end == "the earlier build's hold lapses" {
 				base.die(t)
+				base.prune(t)
 			} else {
 				base.stop(t)
 			}
@@ -786,7 +831,7 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 			runMessageIDSuccessor(t, next, scene, written)
 			last := written[len(written)-1].ID
 			if cutoff := readMessageIDCutoff(t, scene.database); cutoff == nil || *cutoff != last {
-				t.Fatalf("the head's revert once the base's process had left recorded the cutoff %v, want %d", cutoff, last)
+				t.Fatalf("the head's revert once the base's process had left recorded the cutoff %s, want %d", cutoffText(cutoff), last)
 			}
 			scene.assertStored(t, written, "")
 			assertMessageIDHeaders(t, scene, written, idFormToday)
@@ -843,38 +888,99 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 	})
 }
 
+func TestARowSentWhileAnEarlierBuildsLapsedRowStandsIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
+	lapseMessageIDHold(t, scene.database, scene.outbox.instance)
+	base := startBaseProcess(t, scene.database)
+	base.stall(t)
+	head := New(scene.outbox.deps)
+	stop := runOn(t, head)
+	waitFor(t, "the head's revert naming its build", func() bool { return holdNamesItsHolder(t, scene.database, head.instance) })
+	held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+	written := scene.append(t, 20, 0, 0, 0)
+	testwait.Receive(t, "the head's lane stored with its answer withheld", held.Held())
+	stop()
+	held.Release()
+	base.takeHold(t)
+	publishMessageIDToday(t, scene, written)
+	base.releaseHold(t)
+	runMessageIDSuccessor(t, New(scene.outbox.deps), scene, written)
+	scene.assertStored(t, written, "")
+	assertMessageIDHeaders(t, scene, written, idFormToday)
+}
+
+func TestAnAgreementLeavesAStandingCutoffWhereItIs(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	commitMessageIDCutoff(t, scene.database)
+	lapseMessageIDHold(t, scene.database, scene.outbox.instance)
+	written := scene.append(t, 20, 0, 0, 0)
+	before := readMessageIDCutoff(t, scene.database)
+	if before == nil || *before >= written[0].ID {
+		t.Fatalf("the cutoff before the agreement is %s, want one below the lane's first event %d", cutoffText(before), written[0].ID)
+	}
+	if !holdNamesItsHolder(t, scene.database, scene.outbox.instance) {
+		t.Fatal("the lapsed hold's row names no build of this tree")
+	}
+	commitMessageIDCutoff(t, scene.database)
+	if after := readMessageIDCutoff(t, scene.database); after == nil || *after != *before {
+		t.Fatalf("an agreement while the hold's row names this build moved the cutoff from %d to %s", *before, cutoffText(after))
+	}
+	runMessageIDSuccessor(t, New(scene.outbox.deps), scene, written)
+	scene.assertStored(t, written, "")
+	assertMessageIDHeaders(t, scene, written, idFormNew)
+}
+
+func TestARowAnEarlierBuildSentGoesAloneAfterTheTakeOver(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	lapseMessageIDHold(t, scene.database, scene.outbox.instance)
+	base := startBaseProcess(t, scene.database)
+	written := scene.append(t, 20, 0, 0, 0)
+	publishMessageIDToday(t, scene, written)
+	assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormUnset)
+	base.stop(t)
+	runMessageIDSuccessor(t, New(scene.outbox.deps), scene, written)
+	scene.assertStored(t, written, "")
+	assertMessageIDHeaders(t, scene, written, idFormToday)
+	calls, singles := scene.publisher.snapshot()
+	for _, call := range calls {
+		for _, item := range call.items {
+			t.Errorf("event %s, which the earlier build sent, went in a fast batch on %s after the take-over's revert", item.Item.SourceEventID, item.Item.Topic)
+		}
+	}
+	sent := map[string]int{}
+	for _, item := range singles {
+		sent[item.SourceEventID]++
+	}
+	for _, event := range written {
+		if got := sent[fmt.Sprint(event.ID)]; got < len(laneSubjects()) {
+			t.Errorf("the head sent event %d alone %d times, want it on each of its %d subjects", event.ID, got, len(laneSubjects()))
+		}
+	}
+}
+
 func TestATakeOverBetweenTwoProcessesOfThisBuildRevertsNothing(t *testing.T) {
 	t.Parallel()
-	for _, end := range []string{"the first dies between its answer and its mark", "the first stops cleanly", "the second takes and dies", "a head names its build before its first send"} {
+	const tookFromTheBase = "a head that took from the base dies with its first send stored and unmarked"
+	for _, end := range []string{"the first dies between its answer and its mark", "the first stops cleanly", "the second takes and dies", tookFromTheBase} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
 			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
 			first := scene.outbox
 			var written []model.Event
 			switch end {
-			case "a head names its build before its first send":
+			case tookFromTheBase:
 				lapseMessageIDHold(t, scene.database, first.instance)
 				startBaseProcess(t, scene.database).stop(t)
-				// The head names its build before any send: a row sent under the new form while the hold
-				// names no build is reverted by the next head and stored twice.
-				lead := scene.append(t, 1, 0, 0, 0)
-				firstSend := scene.proxy.Withhold("", "lane-event-001-only")
+				scene.publisher.firstGate = make(chan struct{})
 				first = New(scene.outbox.deps)
 				stop := runOn(t, first)
-				testwait.Receive(t, "the head's first send after its take held before the server", firstSend.Held())
-				if !holdNamesItsHolder(t, scene.database, first.instance) {
-					t.Fatal("the head's first send after its take went out under a hold that names no build")
-				}
-				firstSend.Release()
-				waitFor(t, "the lane's first event published", func() bool { return publishedAt(t, scene.database, lead[0].ID) != nil })
-				// The lead was appended before the take's cutoff, so it goes under today's form; the
-				// checks after this row read the new-form lane alone.
-				if err := scene.client.JS().PurgeStream(bus.Stream); err != nil {
-					t.Fatal(err)
-				}
-				held := scene.proxy.WithholdPublishAck(bus.Stream, 42)
-				written = scene.append(t, 20, 1, 0, 0)
-				testwait.Receive(t, "the head's new-form lane stored with its answer withheld", held.Held())
+				waitFor(t, "the head's revert recording the cutoff", func() bool { return readMessageIDCutoff(t, scene.database) != nil })
+				held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+				written = scene.append(t, 20, 0, 0, 0)
+				testwait.Receive(t, "the head's first send after its take stored with its answer withheld", held.Held())
 				stop()
 				held.Release()
 				assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormNew)
@@ -1126,16 +1232,25 @@ func TestTheFormsWriteIsOneTransactionInsideTheGate(t *testing.T) {
 	if _, stopped, _, err := readBatch(t.Context(), deps); err != nil || stopped {
 		t.Fatalf("read the batch: stopped=%t error=%v", stopped, err)
 	}
-	forms := readMessageIDRows(t, scene.database, eventMessageIDs(written))
+	ids := eventMessageIDs(written)
+	forms := readMessageIDRows(t, scene.database, ids)
 	waiting := make(chan struct{})
 	deps.lanes.afterGateWait = sync.OnceFunc(func() { close(waiting) })
 	gateHeld := make(chan bool, 1)
+	unseen := make(chan error, 1)
 	deps.beforeFormsCommit = func() {
 		free := deps.lanes.statements.TryLock()
 		if free {
 			deps.lanes.statements.Unlock()
 		}
 		gateHeld <- !free
+		seen, err := readMessageIDForms(context.Background(), scene.database, ids)
+		for id, row := range seen {
+			if err == nil && row.form != idFormUnset {
+				err = fmt.Errorf("another connection reads event %d's form %d before the forms' write commits", id, row.form)
+			}
+		}
+		unseen <- err
 	}
 	deps.lanes.lock()
 	unlock := sync.OnceFunc(deps.lanes.unlock)
@@ -1163,12 +1278,10 @@ func TestTheFormsWriteIsOneTransactionInsideTheGate(t *testing.T) {
 	if err := testwait.Receive(t, "the forms' write", done); err != nil {
 		t.Fatal(err)
 	}
-	statements := trace.matching()[before:]
-	if len(statements) != 3 || strings.TrimSpace(statements[0].sql) != "begin" ||
-		!strings.Contains(statements[1].sql, "update events e set message_id_form") || strings.TrimSpace(statements[2].sql) != "commit" {
-		t.Fatalf("the forms' write sent %+v, want begin, one update of events, commit", statements)
+	if err := testwait.Receive(t, "another connection's read of the forms before their commit", unseen); err != nil {
+		t.Fatal(err)
 	}
-	assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormNew)
+	assertMessageIDForms(t, scene.database, ids, idFormNew)
 }
 
 func TestAFormsWriteThatSkipsOrIsRefusedSendsNothingOfItsRows(t *testing.T) {
@@ -1359,8 +1472,11 @@ func TestTwoDatabasesGiveOneEventTwoIDs(t *testing.T) {
 
 func TestACutoffWriterReadsTheFleetOnlyAfterItLocksTheState(t *testing.T) {
 	t.Parallel()
-	for _, writer := range []string{"the agreement", "the revert"} {
-		t.Run(writer, func(t *testing.T) {
+	for _, row := range []struct{ writer, heartbeat string }{
+		{"the agreement", "1 hour"}, {"the agreement", "-1 hour"}, {"the revert", "1 hour"}, {"the revert", "-1 hour"},
+	} {
+		writer := row.writer
+		t.Run(writer+" beside a heartbeat at now() + "+row.heartbeat, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			box := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}})
@@ -1404,8 +1520,8 @@ func TestACutoffWriterReadsTheFleetOnlyAfterItLocksTheState(t *testing.T) {
 				return backendWaitsOn(t, database, waiting.pid.Load(), statePID)
 			})
 			if _, err := state.Exec(t.Context(), `
-				insert into server_processes (instance, owner_lock_protocol, heartbeat_at) values (gen_random_uuid(), $1, now() + interval '1 hour')
-			`, store.OwnerLockProtocol); err != nil {
+				insert into server_processes (instance, owner_lock_protocol, heartbeat_at) values (gen_random_uuid(), $1, now() + $2::text::interval)
+			`, store.OwnerLockProtocol, row.heartbeat); err != nil {
 				t.Fatal(err)
 			}
 			if err := state.Commit(t.Context()); err != nil {
@@ -1453,13 +1569,48 @@ func TestAnAgreementRecordsTheCutoffOnlyWhileTheHoldNamesThisBuild(t *testing.T)
 				return
 			}
 			if cutoff := readMessageIDCutoff(t, database); cutoff == nil || *cutoff != written.ID {
-				t.Fatalf("the agreement recorded the cutoff %v, want %d", cutoff, written.ID)
+				t.Fatalf("the agreement recorded the cutoff %s, want %d", cutoffText(cutoff), written.ID)
 			}
-			later := appendIssueMessage(t, database, events.NewBroker())
+			appendIssueMessage(t, database, events.NewBroker())
 			commitMessageIDCutoff(t, database)
-			if cutoff := readMessageIDCutoff(t, database); cutoff == nil || *cutoff != later.ID {
-				t.Fatalf("a later agreement left the cutoff at %v, want %d", cutoff, later.ID)
+			if cutoff := readMessageIDCutoff(t, database); cutoff == nil || *cutoff != written.ID {
+				t.Fatalf("a later agreement moved the cutoff to %s, want it kept at %d", cutoffText(cutoff), written.ID)
 			}
 		})
+	}
+}
+
+func TestTheRevertReadsOnlyTheRowsTheOutboxCanSend(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	broker := events.NewBroker()
+	pending := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"session_id": "session-removed", "topics": []string{"notifications.dispatch.issue.T-1"}, "pending": true},
+	})
+	sendable := appendIssueMessage(t, database, broker)
+	box := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}})
+	if err := revertAfterTake(t.Context(), box.deps, box.instance); err != nil {
+		t.Fatal(err)
+	}
+	if row := readMessageIDRows(t, database, []int64{pending.ID})[pending.ID]; row.form != idFormUnset {
+		t.Errorf("the revert recorded form %d on a pending command, which the outbox never sends", row.form)
+	}
+	assertMessageIDForms(t, database, []int64{sendable.ID}, idFormToday)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(t.Context(), `explain (format json) `+revertForms).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if plan := explaintest.OnePlan(t, raw); explaintest.SeqScansRelation(t, plan, "events") {
+		t.Fatalf("the revert scans events sequentially:\n%s", plan)
 	}
 }

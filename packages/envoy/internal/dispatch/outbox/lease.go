@@ -495,11 +495,9 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // lapse keeps the row and the build it names (duty.Hold.Lapse), so the next take by a process of
 // this build names the build and reverts nothing.
 //
-// A take that named no build (duty.Hold.BuildNamed) is a take-over from an earlier build, or from
-// a holder whose build cannot be read, which may have sent any unpublished row under today's
-// form: before the intent pass or a scan sends anything under it, publish runs the revert
-// (revertAfterTake), and a revert that does not commit ends the turn as revertFailed with nothing
-// sent. The hold then still names no build, so the next take reverts again.
+// Before the intent pass or a scan sends anything under a take that named no build, publish runs
+// the take-over's revert (revertTakeOver), and a revert that does not commit ends the turn as
+// revertFailed with nothing sent.
 //
 // The line that ends the turn is written before the lapse, and carries two bounds on the moment
 // this process stopped publishing, stopped and stopped_by. The order matters to a reader of the
@@ -572,16 +570,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	var end holdEnd
-	if !hold.BuildNamed() {
-		if o.beforeRevert != nil {
-			o.beforeRevert()
-		}
-		if err := revertAfterTake(ctx, o.deps, o.instance); err != nil {
-			slog.Error("dispatch outbox: revert the topic sends' message ID forms after a take-over", "instance", o.instance, "error", err)
-			end = revertFailed
-		}
-	}
+	end := o.revertTakeOver(ctx, hold)
 	if end != revertFailed {
 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
@@ -791,9 +780,12 @@ type scanEnd struct {
 // settles the sends it had in flight as lost, records what NATS answered and releases the rest,
 // as a stopping process's batch does. It returns why it stopped, once every batch it started
 // has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
-// given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
-// logged as a sent batch with this process's instance, the span of event ids it sent, how many
-// events it sent at least one envelope of (sent) and how many it marked published (published).
+// given back (signal), so the scan serve starts next sees it, and so is one spent on a batch that
+// read past the owners the others held when the scan stopped before reading them again: that wake
+// may be a reconnect's, which a batch releasing its events for the new connection waits on. Every
+// batch that sent anything is logged as a sent batch with this process's instance, the span of
+// event ids it sent, how many events it sent at least one envelope of (sent) and how many it
+// marked published (published).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -836,7 +828,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				missed, due = false, true
 				continue
 			}
-			if due {
+			if due || missed {
 				o.signal()
 			}
 			return end

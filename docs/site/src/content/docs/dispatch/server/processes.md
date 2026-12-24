@@ -730,13 +730,17 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each send of an outbox event to its owner's topic family, and the stand-in sent in place of a refused one, goes under a `Nats-Msg-Id` whose form is recorded on the event's row at its first topic send (`events.message_id_form`), so every resend by any process that reads the row goes under the same id and the stream drops it.
   Today's form is the id the bus derives from the envelope; the new form is a SHA-256 of a random value stored on the row at the append (`events.message_id_value`) and the subject, which nothing without the row can compute (`internal/dispatch/outbox/message_ids.go`).
   The value is in no envelope, header, `model.Event` JSON or API read of events; the envelope's `event_id` and `dedupe_key` keep their form.
-  A row takes the new form only when it holds a value, its id is above the cutoff (`outbox_message_id_state`) and no live process of an earlier build is registered (`server_process_message_id_forms`); every other row takes today's form.
+  A row takes the new form only when it holds a value, its id is above the cutoff (`outbox_message_id_state`) and the registry holds no row of a process of an earlier build, one with no `server_process_message_id_forms` row, whether its heartbeat is live or has lapsed; every other row takes today's form.
+  A process whose heartbeat has lapsed can still serve and take the publisher hold, so its row counts until it deregisters or the prune deletes it, and the new form waits up to the registry's prune age (10 minutes) after a process of an earlier build exits without deregistering.
   The form changes with no step a person runs.
-  A take of the publisher hold that does not name this build is a take-over from an earlier build: before anything is sent under it, the new holder records today's form on every unpublished row whose form is new or not yet recorded, clears the cutoff while an earlier build is registered or records one otherwise, and only then names its build on the hold.
+  A take of the publisher hold that does not name this build is a take-over from an earlier build: before anything is sent under it, the new holder records today's form on every unpublished row whose form is new or not yet recorded, clears the cutoff while the registry holds a row of an earlier build or records one otherwise, and only then names its build on the hold.
   A fresh database's first take records the cutoff at once.
-  Each agreement pass of a stamped fleet records the cutoff again in its announcing transaction (`startup.Deps.Agreed`); an unstamped fleet never agrees, so there only the take-over records one.
+  A row above the cutoff stands in for a row committed after the take, which errs only toward today's form, since ids commit out of order.
+  An agreement pass of a stamped fleet records the cutoff in its announcing transaction (`startup.Deps.Agreed`) only where none stands, while the hold names this build and the registry holds no row of an earlier build; an unstamped fleet never agrees, so there only the take-over records one.
+  Once a cutoff stands, no agreement moves it, so a row above it takes the new form at its first send however many agreements come first, as a backlog does through a NATS outage across a restart of a process of this build.
   During a rollback, this build sends under today's form every row it first sends while an earlier build is registered.
-  One repeat no build can prevent: a row this build sent under the new form and did not mark published before an earlier build took the hold is sent again under today's form, so the stream holds it twice;
+  One repeat no build can prevent: a row this build sent under the new form and did not mark published before an earlier build took the hold is sent again under today's form, so the stream holds it twice.
+  It arises only where that process had no row in the registry when this build recorded the row's form: one started after it, as in a rollback, or one whose heartbeat stopped for longer than the prune age, so that the prune deleted its row;
   the Legion daemon drops the repeat by its owner's sequence, and a session's host by the envelope's unchanged dedupe key.
 
 - **Settings.**
