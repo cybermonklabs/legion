@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/processes/processes.go
++++ b/packages/envoy/internal/dispatch/processes/processes.go
+@@ -264,7 +264,7 @@
+ // and take the outbox's publisher hold.
+ const EarlierMessageIDBuildRegisteredSQL = `exists (
+ 	select from server_processes p
+-	where not exists (select from server_process_message_id_forms f where f.instance = p.instance))`
++	where p.heartbeat_at > now() - interval '15 seconds' and not exists (select from server_process_message_id_forms f where f.instance = p.instance))`
+ 
+ // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
+ // database's now(), the oldest first.

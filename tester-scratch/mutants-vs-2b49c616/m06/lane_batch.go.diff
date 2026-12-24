@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -67,6 +67,9 @@
+ 	if c.next < c.alone {
+ 		return nil
+ 	}
++	if deps.batchesRefused != nil && deps.batchesRefused.Load() {
++		return nil
++	}
+ 	run := laneRun(c, window)
+ 	if len(run) < minLaneBatch {
+ 		return nil

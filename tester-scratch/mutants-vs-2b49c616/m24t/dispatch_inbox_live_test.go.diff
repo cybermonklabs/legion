@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsgrant/dispatch_inbox_live_test.go
++++ b/packages/envoy/natsgrant/dispatch_inbox_live_test.go
+@@ -71,7 +71,7 @@
+ 
+ 	proxy := testnats.StartProxy(t, server.URL())
+ 	client, err := bus.Connect([]string{proxy.URL()}, bus.WithName("dispatch-outbox"),
+-		bus.WithInboxPrefix(natsgrant.DispatchOutboxInbox("outbox-inbox")), bus.WithPublishAcknowledgementClock(outboxCommitWait{2 * time.Second}),
++		bus.WithPublishAcknowledgementClock(outboxCommitWait{2 * time.Second}),
+ 		bus.WithEnvironment(func(key string) (string, bool) {
+ 			if key == bus.NkeySeedEnvVar {
+ 				return dispatchSeed, true

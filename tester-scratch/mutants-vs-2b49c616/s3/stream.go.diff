@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -908,6 +908,9 @@
+ 	if err != nil {
+ 		return false, err
+ 	}
++	if major, minor, _, _, ok := natsversion.Parse(version); !ok || major < 2 || (major == 2 && minor < 14) {
++		return false, fmt.Errorf("bus: the server %s knows no fast batch", version)
++	}
+ 	return serverDefaultsAnUnsetCap(version), nil
+ }
+ 

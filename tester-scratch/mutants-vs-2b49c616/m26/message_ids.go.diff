@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/message_ids.go
++++ b/packages/envoy/internal/dispatch/outbox/message_ids.go
+@@ -262,7 +262,7 @@
+ var revertForms = `
+ 	update events set message_id_form = ` + idFormToday.sql() + `
+ 	where published_at is null and (payload ->> 'pending') is distinct from 'true'
+-		and (message_id_form = ` + idFormNew.sql() + ` or message_id_form is null)`
++		and message_id_form = ` + idFormNew.sql()
+ 
+ // revertTakeOver runs the revert (revertAfterTake) after a take that named no build
+ // (duty.Hold.BuildNamed), before the intent pass or a scan sends anything under hold: such a take

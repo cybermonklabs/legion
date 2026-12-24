@@ -1,0 +1,27 @@
+Each mutant is a Go -overlay of the head's own source in the checkout under $TMPDIR (mutants3/<n>/), run on its named case. No mutant run had a build failure, except a first copy of mutant 2 that a fuzzy port put in the wrong place; that copy was fixed and run again. Every unmutated run of the same cases passes, with database_skips=0. scripts/database-skips.sh refused the mutant rows' single-name -run patterns and gave no count, except on the two-build rows; each mutant's own test output shows the named case ran and failed.
+(1) Plain async publishes: TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches fails in both rows: "holds events [1 2 3 4 6 7 8 9 10], want each once in order [1 2 3 4]".
+(2) ContinueOnGap: TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches fails in both rows: "holds events [1 2 3 4 6 7 8 9 10], want each once in order [1 2 3 4]" (r2-mut-m02b).
+(3) No resend of a stopped run's rest in the same pass: "holds events [1 2 3 4], want ... [1 ... 20]" (lane_window_test.go:623).
+(4) No Nats-Msg-Id on batch messages: first_stored holds [1 1 2 ...].
+(5) Refused send's place left empty. As a cut at the refused send (m05b), past_the_max_payload fails: "fast batches = 2, want 1", because the batch stops at the gap and the rest go on in a second fast batch, not one at a time. With the oversized original kept in its place (m05), it fails "batch 0: 40 items, outcome {Sent:0 ... too large to publish whole ...}; want 40 covered".
+(6) The first refusal kept: TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem fails "once the stream takes batches".
+(7) Role forward in the topic batch: role_forward, "batch 0: 21 items".
+(8) No version gate and (9) neither gate: TestAnOldServerGetsNoFastBatch, "a batch to the old server = {Sent:40 Stored:8 ... gap detected}, want a stop with nothing sent". Mutant 9 on the 2.10.29 binary in the pod: TestAnOldServerGetsNoFastBatchOnThe210Image fails "{Sent:1 Stored:0 ... invalid jetstream batch publish response}". On a stream that refuses batches, mutant 9 fails TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem: "on a stream that refuses batches: batches [...]". No in-process case pairs the version stand-in with a stream that reports no allow_batched (return item 5). The merge group runs only the head, so no merge-group run applies mutant 9 on the 2.10 image.
+(10) Today's ids kept: "holds [1 2 3 4 6 ...], want all 20 once and in order, the 5th (5) among them".
+(11) New form for a row the base sent: the two-build roll (DISPATCH_PREVIOUS_BUILD of main 83ec432b, GOFLAGS=-overlay so the test's own build of the head carries the mutant) fails, "the stream holds event 14 2 times on ...comment.created, want 1".
+(12) Form decided at each send: TestAFormReadBeforeTheCutoffIsKeptByTheNextPass, every event twice.
+(13) SHA-256 of event id and subject: "event 1 goes under dispatch-m1-18efb62c... on both databases, want two ids".
+(14) The new form waits for a write no case makes: the two-build roll fails, "event 17 records message id form 1, want 2" (twobuild_message_ids_test.go:390).
+(15) A recorded new form kept after the base held the hold: TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm, stored twice.
+(16) Revert on every take-over: "the first dies between its answer and its mark", stored twice.
+(17) Hold row deleted on stop: "the first stops cleanly", stored twice.
+(18) Build named in the take unconditionally: "a head takes and dies before its revert", stored twice.
+(19) Hold's build read without matching the holder: "the earlier build takes a head's lapsed hold", stored twice.
+(20) Take names the build in a later write: "the second takes and dies", stored twice.
+(21) Build named after the first send: "a head that took from the base dies with its first send stored and unmarked", stored twice (message_ids_test.go:1008; one iteration on record).
+(22) Agreement records the cutoff again: "an agreement while the hold's row names this build moved the cutoff from 0 to 20".
+(23) Only a live heartbeat counts: TestARowSentWhileAnEarlierBuildsLapsedRowStandsIsStoredOnce, stored twice.
+(24) The outbox's connection keeps an inbox under _INBOX., as a product mutant (dialOutbox without bus.WithInboxPrefix): the forged-answer case TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox PASSES, and so does TestTheOutboxSendsNothingWhileItsInboxIsRefused. Only TestOnlyTheOutboxsConnectionTakesDispatchsInbox fails: "the outbox's connection's send is answered on _INBOX..., want a reply subject under _INBOX_envoy.dispatch.host%2Eexample.outbox.". The forged case fails as v30's 24th control says only when the test's own client option is mutated: "the window's outcome {Sent:20 Stored:20 Err:<nil>} came while the stream's commit answer was held". So the 24th control's named failure is unreachable for the product mutant, and that part of the control fails.
+(25) No formedAtRead stop: lost_answer fails (the 20 recorded events go in a batch on the next attempt).
+(26) Revert reverts only form 2: "event 1, which the earlier build sent, went in a fast batch ... after the take-over's revert".
+(27) Connected and the refusal both ignore CoreSubOK: TestTheOutboxSendsNothingWhileItsInboxIsRefused fails, "gave up waiting for the server's refusal of the outbox's inbox", after its whole 900 s deadline. With only Connected ignoring CoreSubOK (27b), it fails at once: "the outbox's connection reads connected while its inbox is refused" (outbox_connection_test.go:110 via :135).

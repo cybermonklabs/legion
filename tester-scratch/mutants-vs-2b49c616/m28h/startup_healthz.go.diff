@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/dispatch/startup_healthz.go
++++ b/packages/envoy/cmd/dispatch/startup_healthz.go
+@@ -216,6 +216,9 @@
+ 		}
+ 		<-filesProbed
+ 		ok := databaseOK
++		if outboxOK != nil && !*outboxOK {
++			ok = false
++		}
+ 		status := http.StatusOK
+ 		if !ok {
+ 			status = http.StatusServiceUnavailable

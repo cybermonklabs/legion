@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1388,7 +1388,7 @@
+ // a bucket's stream holds none of them, so its update and read stay nats.go's calls.
+ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, settings servedSettings, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+ 	name := info.Config.Name
+-	keeps := name == Stream
++	keeps := name == Stream && false
+ 	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
+ 		if keeps {
+ 			return updateServedStream(js, update, settings)

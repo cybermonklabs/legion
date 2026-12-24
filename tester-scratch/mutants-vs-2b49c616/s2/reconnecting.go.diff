@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/bus/reconnecting.go
++++ b/packages/envoy/internal/bus/reconnecting.go
+@@ -230,9 +230,7 @@
+ }
+ 
+ func (j namedRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+-	if !settings.allowBatched {
+-		return j.UpdateStream(cfg, opts...)
+-	}
++	_ = settings
+ 	ctx, cancel := j.servedContext(opts)
+ 	defer cancel()
+ 	return namedCall(j, ctx, func() (*nats.StreamInfo, error) { return updateStreamAllowingBatches(ctx, j.conn, cfg) })

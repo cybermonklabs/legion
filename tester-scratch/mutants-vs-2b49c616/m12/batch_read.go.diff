@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/outbox/batch_read.go
++++ b/packages/envoy/internal/dispatch/outbox/batch_read.go
+@@ -179,7 +179,8 @@
+ 			stopped = true
+ 			continue
+ 		}
+-		item.formed = formedRow{form: idForm(form), value: value.UUID}
++		item.formed = formedRow{form: idFormUnset, value: value.UUID}
++		_ = form
+ 		item.formedAtRead = item.formed.form != idFormUnset
+ 		if owner != nil {
+ 			item.owner = *owner

@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -63,7 +63,7 @@
+ // before it sent anything, answered as PublishBatchAsync returns, sends its run one at a time at
+ // once: read in its turn instead, another chain's lost connection could stop the pass first and
+ // leave the run unsent.
+-func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) *batchRun {
++func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int, chains []*chain) *batchRun {
+ 	if c.next < c.alone {
+ 		return nil
+ 	}
+@@ -71,6 +71,12 @@
+ 	if len(run) < minLaneBatch {
+ 		return nil
+ 	}
++	for _, other := range chains {
++		if other != c && other.owner == c.owner && other.next < len(other.sends) && other.sends[other.next].dest.forward != nil && other.sends[other.next].run == nil {
++			run = append([]*chainSend{other.sends[other.next]}, run...)
++			break
++		}
++	}
+ 	items := make([]bus.BatchItem, len(run))
+ 	for i, send := range run {
+ 		items[i] = runItem(send)

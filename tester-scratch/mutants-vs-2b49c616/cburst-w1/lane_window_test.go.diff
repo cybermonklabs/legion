@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/lane_window_test.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_window_test.go
+@@ -208,7 +208,7 @@
+ 	seedIssue(t, database, "T-1", nil)
+ 	publisher := &laneRecordingPublisher{Publisher: client}
+ 	box := wiredOutbox(t, database, client, publisher, broker)
+-	box.deps.LaneWindow = 200
++	box.deps.LaneWindow = 1
+ 	registry := metrics.New()
+ 	box.deps.Windows = registry.NewCounter("envoy_dispatch_outbox_windows_total", "Lane runs by outcome")
+ 	box.deps.PublishFailures = registry.NewCounter("envoy_dispatch_outbox_publish_failures_total", "Unreached destinations by reason")

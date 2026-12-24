@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -85,6 +85,7 @@
+ 			cut = i
+ 			break
+ 		}
++		continue
+ 		deps.replaceRefused(run[i], err)
+ 		items[i].Item = routedEnvelope(run[i])
+ 		standIns = append(standIns, i)

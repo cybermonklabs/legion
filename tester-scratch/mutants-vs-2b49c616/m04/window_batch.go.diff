@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -93,7 +93,7 @@
+ 	if id == "" {
+ 		id = StoredMsgID(item.Item)
+ 	}
+-	return &nats.Msg{Subject: item.Item.Topic, Data: body, Header: windowHeader(id)}, nil
++	return &nats.Msg{Subject: item.Item.Topic, Data: body, Header: windowHeader("")}, nil
+ }
+ 
+ // BatchRefusals answers, for each item, the refusal a window send of it would meet before anything

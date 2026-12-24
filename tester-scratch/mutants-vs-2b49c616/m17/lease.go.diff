@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -605,7 +605,7 @@
+ 	}
+ 	lapse, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+ 	defer cancel()
+-	if err := hold.Lapse(lapse); err != nil {
++	if err := hold.Release(lapse); err != nil {
+ 		// The renewal has stopped, and the row lapses on its own, TTL after the last renewal.
+ 		slog.Error("dispatch outbox: lapse the publisher hold", "instance", o.instance, "error", err)
+ 	}
