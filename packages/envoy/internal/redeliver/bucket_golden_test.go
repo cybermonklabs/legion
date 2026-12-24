@@ -54,7 +54,10 @@ const (
 	goldenExpiredGUID   = "50000000-0000-4000-8000-000000000005"
 	goldenUndoneGUID    = "60000000-0000-4000-8000-000000000006"
 	goldenUnreadGUID    = "70000000-0000-4000-8000-000000000007"
+	goldenSettledGUID   = "80000000-0000-4000-8000-000000000008"
 )
+
+const goldenHolder = "golden-holder"
 
 var goldenStart = time.Date(2026, time.January, 15, 10, 0, 30, 0, time.UTC)
 
@@ -69,7 +72,7 @@ var goldenStates = []goldenState{
 	{name: "open and due", guid: goldenOpenGUID, holds: []string{"delivery", "awaiting", "pending", "seen"}, lacks: []string{"next_attempt_at", "in_flight", "delivered", "expired"}},
 	{name: "in backoff", guid: goldenBackoffGUID, holds: []string{"delivery", "next_attempt_at", "pending", "seen"}, lacks: []string{"in_flight", "delivered", "expired"}},
 	{name: "claimed", guid: goldenClaimedGUID, holds: []string{"delivery", "in_flight", "claimed_at", "pending", "seen"}, lacks: []string{"delivered", "expired"}},
-	{name: "delivered", guid: goldenDeliveredGUID, holds: []string{"delivery", "delivered", "seen"}, lacks: []string{"pending", "in_flight", "expired"}},
+	{name: "delivered", guid: goldenDeliveredGUID, holds: []string{"delivery", "delivered", "seen"}, lacks: []string{"pending", "in_flight", "expired", "settled_by"}},
 	{name: "expired", guid: goldenExpiredGUID, holds: []string{"delivery", "expired", "expired_reason", "seen"}, lacks: []string{"pending", "in_flight", "delivered"}},
 	{
 		name: "first claim undone", guid: goldenUndoneGUID,
@@ -81,6 +84,11 @@ var goldenStates = []goldenState{
 		holds: []string{"delivery", "awaiting", "unanswered", "next_attempt_at", "pending", "seen"},
 		lacks: []string{"in_flight", "delivered", "expired"},
 	},
+	{
+		name: "settled by its event", guid: goldenSettledGUID,
+		holds: []string{"delivery", "delivered", "settled_by", "seen"},
+		lacks: []string{"pending", "in_flight", "expired"},
+	},
 }
 
 func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
@@ -91,7 +99,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		switch attempt.GUID {
 		case goldenBackoffGUID:
 			return http.StatusServiceUnavailable
-		case goldenUnreadGUID:
+		case goldenUnreadGUID, goldenSettledGUID:
 			return 0
 		}
 		return http.StatusOK
@@ -105,6 +113,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	expired := h.fail(goldenExpiredGUID, http.StatusServiceUnavailable, time.Minute)
 	h.fail(goldenDeliveredGUID, http.StatusServiceUnavailable, time.Minute)
 	h.fail(goldenBackoffGUID, http.StatusServiceUnavailable, time.Minute)
+	h.fail(goldenSettledGUID, http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Refuse(expired.ID, http.StatusNotFound)
 	requireGoldenOutcomes(t, "the sweep at 10:00:40", h.sweep(), map[string]redeliver.Outcome{
 		goldenOpenGUID:      redeliver.ClaimedElsewhere,
@@ -112,7 +121,11 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		goldenDeliveredGUID: redeliver.Redelivered,
 		goldenExpiredGUID:   redeliver.Expired,
 		goldenUnreadGUID:    redeliver.Redelivered,
+		goldenSettledGUID:   redeliver.Redelivered,
 	})
+	if settled, err := redeliver.Settle(h.state, "", goldenSettledGUID, h.clock.Now(), slog.New(slog.NewTextHandler(h.logs, nil))); err != nil || !settled {
+		t.Fatalf("the listener's settle of the redelivery at 10:00:40: settled %t, error %v; want it settled", settled, err)
+	}
 
 	h.clock.Set(goldenStart.Add(20 * time.Second))
 	h.fail(goldenClaimedGUID, http.StatusServiceUnavailable, 5*time.Second)
@@ -125,6 +138,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		goldenBackoffGUID:   redeliver.Waiting,
 		goldenClaimedGUID:   redeliver.ClaimedElsewhere,
 		goldenDeliveredGUID: redeliver.Closed,
+		goldenSettledGUID:   redeliver.Closed,
 		goldenExpiredGUID:   redeliver.Closed,
 	})
 	if !report.Complete {
@@ -159,7 +173,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	}
 
 	// A named hook records its own progress. Closed failures fill its listing without
-	// changing the seven delivery records above or sending requests under another hook.
+	// changing the eight delivery records above or sending requests under another hook.
 	const hook, filler = "backlog", "guid-closed-filler"
 	if _, err := h.state.Put(redeliver.RecordKey(hook, filler), []byte(`{"attempts":1,"delivered":true}`)); err != nil {
 		t.Fatal(err)
@@ -178,6 +192,12 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		if !errors.As(err, &status) || status.Status != http.StatusBadGateway || report.ListingRequests != 2 {
 			t.Fatalf("the backlog sweep must stop at its second page: %+v, %v", report, err)
 		}
+	}
+
+	holder := h.sweeper()
+	holder.Holder = goldenHolder
+	if held, err := holder.TakeLease(t.Context()); err != nil || !held {
+		t.Fatalf("take the lease as %s: held %t, error %v", goldenHolder, held, err)
 	}
 
 	held := h.bucketValues()
@@ -309,6 +329,10 @@ func (h *harness) requireGoldenStates(got map[string]any) {
 		if _, held := hold[member]; !held {
 			h.t.Errorf("the hold %s holds no member %s", shownGolden(got["hold"]), member)
 		}
+	}
+	lease, _ := got["lease"].(map[string]any)
+	if _, until := lease["until"]; lease["holder"] != goldenHolder || !until {
+		h.t.Errorf("the lease %s does not name its holder %s and when it lapses", shownGolden(got["lease"]), goldenHolder)
 	}
 }
 

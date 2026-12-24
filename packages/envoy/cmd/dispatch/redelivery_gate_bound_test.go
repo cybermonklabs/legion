@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"go/constant"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -115,16 +117,36 @@ func TestAHandBackWhoseStatementsStallEndsByItsBound(t *testing.T) {
 	}
 }
 
+// Where infra writes the stop grace it gives Dispatch: infraStopGraceRead is the path from this
+// package's directory, infraStopGracePath names the same file from the repository root for a
+// failure read in CI, and infraStopGraceName is the constant in it. infra is a Go module of its
+// own, so the test reads the constant from its source rather than importing it.
+const (
+	infraStopGraceRead = "../../infra/gcp/dispatch.go"
+	infraStopGracePath = "packages/envoy/infra/gcp/dispatch.go"
+	infraStopGraceName = "dispatchStopGraceSeconds"
+)
+
 // The shutdown of a process that keeps the webhook redelivery gate waits for its hand-back
 // (gateHandBackExitWait) and keeps shutdownExitReserve for the close of NATS after it. Both must
-// end before Kubernetes kills the process: infra/gcp gives Dispatch dispatchStopGraceSeconds, 55 s,
-// from SIGTERM, so a change to either side that breaks the fit fails here.
+// end before Kubernetes kills the process: infra/gcp gives Dispatch dispatchStopGraceSeconds from
+// SIGTERM, read here from infra's source, so a change to either side that breaks the fit fails
+// here. A file that cannot be parsed, no constant of that name, or a value that is no whole
+// number of seconds fails by name, since each is this check losing its other side.
 func TestTheHandBackFitsTheStopGraceInfraGivesDispatch(t *testing.T) {
 	t.Parallel()
-	const infraStopGrace = 55 * time.Second
+	value, err := cmdtest.ConstValue(infraStopGraceRead, infraStopGraceName)
+	if err != nil {
+		t.Fatalf("read %s from %s: %v", infraStopGraceName, infraStopGracePath, err)
+	}
+	seconds, exact := constant.Int64Val(value)
+	if !exact || seconds <= 0 {
+		t.Fatalf("%s declares %s = %s, want a positive whole number of seconds", infraStopGracePath, infraStopGraceName, value)
+	}
+	infraStopGrace := time.Duration(seconds) * time.Second
 	if need := gateHandBackExitWait + shutdownExitReserve; need > infraStopGrace {
-		t.Errorf("the shutdown waits %s for the hand-back (gateStatementTimeout %s, gateRenewEvery %s, gateHandBackBound %s and a second) and keeps %s after it, %s in all, past the %s infra/gcp's dispatchStopGraceSeconds gives Dispatch",
-			gateHandBackExitWait, gateStatementTimeout, gateRenewEvery, gateHandBackBound, shutdownExitReserve, need, infraStopGrace)
+		t.Errorf("the shutdown waits %s for the hand-back (gateStatementTimeout %s, gateRenewEvery %s, gateHandBackBound %s and a second) and keeps %s after it, %s in all, past the %s %s's %s gives Dispatch",
+			gateHandBackExitWait, gateStatementTimeout, gateRenewEvery, gateHandBackBound, shutdownExitReserve, need, infraStopGrace, infraStopGracePath, infraStopGraceName)
 	}
 }
 

@@ -108,7 +108,9 @@ type Decision struct {
 
 // Report is one sweep's listing and decisions: the deliveries the listing named, newest first,
 // then the open deliveries it did not name that the index says are due: still owed a request, or
-// claimed by a sweeper that never recorded GitHub's answer.
+// claimed by a sweeper that never recorded GitHub's answer. Standby says the sweep found the
+// hook's lease another sweeper's (Sweeper.Holder) and did nothing else; LeaseLost says another
+// sweeper took the lease during the sweep, which stopped before its next request to GitHub.
 type Report struct {
 	Since              time.Time
 	Listed             int
@@ -128,6 +130,8 @@ type Report struct {
 	Complete           bool
 	RateLimitedUntil   time.Time
 	Gated              bool
+	Standby            bool
+	LeaseLost          bool
 }
 
 func (r Report) costAttrs() []any {
@@ -159,10 +163,19 @@ func (r Report) Count(outcome Outcome) int {
 	return n
 }
 
+// Sweeper sweeps one hook's failed deliveries. Holder, when set, names this sweeper in the hook's
+// lease (lease.go), so that among every sweeper of the hook over one bucket, the listener's
+// replicas, two listener Deployments and the old and new pods of a rollout, the one that holds the
+// lease alone sends GitHub requests; a sweeper with no Holder takes no lease. EventWait is how long
+// after a redelivery request the sweep leaves the request's answer to the listener, which closes
+// the record as it accepts the redelivered event (Settle), before it reads GitHub's OK attempts for
+// that answer; zero reads them at the next sweep.
 type Sweeper struct {
 	GitHub          GitHub
 	Hook            string
 	Gate            bool
+	Holder          string
+	EventWait       time.Duration
 	Open            func(ctx context.Context) (bus.KeyValue, error)
 	Logger          *slog.Logger
 	Requests        *metrics.Counter
@@ -179,6 +192,7 @@ type Sweeper struct {
 	state             bus.KeyValue
 	budgetUnknownSaid atomic.Bool
 	gatedSince        time.Time
+	leaseSaid         string
 }
 
 const gateWarnAfter = 5 * time.Minute
@@ -192,10 +206,12 @@ var jittered = func(interval time.Duration) time.Duration {
 }
 
 // Run requests failed webhook redeliveries at startup and then waits jittered(interval) after each
-// sweep, until ctx ends. Each sweep logs the counts of failed attempts, deliveries and outcomes. It
-// takes no lease: every redelivery is claimed by a compare-and-set on the delivery's record in the
-// sweep's bucket, so two processes sweeping at once, as a rollout of the listener's one replica
-// makes for a moment, ask GitHub for no delivery twice; what the second costs is its listing.
+// sweep, until ctx ends. Each sweep logs the counts of failed attempts, deliveries and outcomes. A
+// sweeper with a Holder sweeps only while it holds the hook's lease (leased), and a pass it finds
+// another's lease on sends GitHub nothing and logs nothing but the line that says who holds it,
+// once each time that holder changes. Every redelivery is still claimed by a compare-and-set on
+// the delivery's record, so a sweeper with no Holder beside another asks GitHub for no delivery
+// twice.
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	c := s.clock()
 	for {
@@ -211,21 +227,22 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 }
 
 // SweepsMetric counts the sweeps of the running loop (Run) by result: complete, a sweep that read
-// its whole listing; cut_short, one a cap, a rate limit or a failed page left unfinished, which
-// the next sweep takes up; gated, one the gate stopped (Sweeper.Gate), which asks GitHub nothing,
-// and no sweep after it anything, until a Dispatch of this release holds the lease of the sweep an
-// earlier Dispatch ran; and failed, one that stopped at an error. It is the one series that says
-// the sweep is alive: a sweep failing every run, on a NATS refusal or a key GitHub turns down, or
-// gated every run, redelivers nothing and loses every delivery it has not asked for within GitHub's
-// 72 hours.
+// its whole listing; cut_short, one a cap, a rate limit, a failed page or the loss of the lease
+// left unfinished, which the next sweep takes up; gated, one the gate stopped (Sweeper.Gate), which
+// asks GitHub nothing, and no sweep after it anything, until a Dispatch of this release holds the
+// lease of the sweep an earlier Dispatch ran; standby, one that found another sweeper's lease
+// (Sweeper.Holder) and asked GitHub nothing, as every sweeper of the hook but one does; and failed,
+// one that stopped at an error. It is the one series that says the sweep is alive: a sweep failing
+// every run, on a NATS refusal or a key GitHub turns down, or gated every run, redelivers nothing
+// and loses every delivery it has not asked for within GitHub's 72 hours.
 const SweepsMetric = "envoy_webhook_redelivery_sweeps_total"
 
-var sweepResults = []string{"complete", "cut_short", "gated", "failed"}
+var sweepResults = []string{"complete", "cut_short", "gated", "standby", "failed"}
 
 // NewSweepsCounter registers SweepsMetric on met, for Sweeper.Sweeps.
 func NewSweepsCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(SweepsMetric,
-		"Sweeps of the webhook redelivery loop, by result (complete, cut_short, gated, failed)")
+		"Sweeps of the webhook redelivery loop, by result (complete, cut_short, gated, standby, failed)")
 	for _, result := range sweepResults {
 		counter.Declare([2]string{"result", result})
 	}
@@ -239,6 +256,10 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 		s.Sweeps.Inc([2]string{"result", "failed"})
 		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...),
 			append(report.costAttrs(), report.lateAttrs()...)...)...)
+		return
+	}
+	if report.Standby {
+		s.Sweeps.Inc([2]string{"result", "standby"})
 		return
 	}
 	result := "cut_short"
@@ -269,6 +290,9 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	if !report.RateLimitedUntil.IsZero() {
 		attrs = append(attrs, "rate_limited_until", report.RateLimitedUntil.Format(time.RFC3339))
 	}
+	if report.LeaseLost {
+		attrs = append(attrs, "lease_lost", true)
+	}
 	level := slog.LevelInfo
 	if report.Gated {
 		attrs = append(attrs, "gated", true, "gated_since", s.gatedSince.Format(time.RFC3339))
@@ -284,6 +308,15 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
+	}
+	if s.Holder != "" {
+		_, held, err := s.leased(ctx)
+		if err != nil {
+			return Report{}, err
+		}
+		if !held {
+			return Report{Standby: true}, nil
+		}
 	}
 	run := s.newRun(ctx)
 	now := run.now
@@ -393,10 +426,13 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error) bool {
 	var held *heldLimit
 	var struck *struckLimit
+	var lost *lostLease
 	limited, isLimit := githubapp.AsRateLimit(err)
 	switch {
 	case errors.As(err, &held):
 		report.Complete, report.RateLimitedUntil, report.Gated = false, held.until, held.gateClosed
+	case errors.As(err, &lost):
+		report.Complete, report.LeaseLost = false, true
 	case errors.As(err, &struck):
 		s.reportStruck(report, struck.limited, struck.hold)
 	case isLimit:
@@ -613,8 +649,17 @@ func firstDeliveredAt(current record, listed time.Time) time.Time {
 	return earliest(first, listed)
 }
 
+// recordOutcome writes GitHub's answer over the claim. A write that loses to a record closed
+// meanwhile, by the listener that accepted the redelivery before the answer to the request was
+// written (Settle), leaves the record closed and drops the index entry the answer's write put.
 func (s *Sweeper) recordOutcome(guid string, answered record, claimedAt time.Time, claimRevision uint64, now time.Time, decision Decision) error {
 	_, written, err := s.writeRecord(guid, &answered, claimRevision, now)
+	if err == nil && !written && s.settledMeanwhile(guid) {
+		if answered.Pending != "" {
+			s.dropPending(answered.Pending)
+		}
+		return nil
+	}
 	if err != nil || !written {
 		s.outcomeNotRecorded(claimedAt, decision)
 	}

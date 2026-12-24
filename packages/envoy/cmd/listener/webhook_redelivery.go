@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -187,23 +188,40 @@ func gitHubAPIBaseRefusal(raw string) error {
 	return nil
 }
 
-func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client, replicas int, logger *slog.Logger) *redeliver.Sweeper {
-	open := func(ctx context.Context) (bus.KeyValue, error) {
-		settings.refreshKey(logger)
+// webhookRedeliveryEventWait is how long the listener's sweep leaves a redelivery to its event
+// (redeliver.Sweeper.EventWait) before it reads GitHub's OK attempts for the answer: two sweep
+// intervals, four minutes in production. GitHub answers the redelivery request 202 Accepted and
+// then delivers, giving the listener ten seconds to answer, and the listener closes the record
+// from its settle queue within a bucket write of that answer, so the wait leaves both many times
+// their time; a prompt build's shorter interval shortens it with the sweep.
+var webhookRedeliveryEventWait = 2 * listenerWebhookRedeliveryInterval
+
+// redeliveryState opens the sweep's bucket on client's connection, for the sweep and the settler.
+func redeliveryState(client *bus.Client, replicas int) func(context.Context) (bus.KeyValue, error) {
+	return func(ctx context.Context) (bus.KeyValue, error) {
 		conn := client.ConnectedConn()
 		if conn == nil {
 			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
 		}
 		return redeliver.OpenState(ctx, conn, client.JS(), replicas)
 	}
+}
+
+func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client, replicas int, logger *slog.Logger) *redeliver.Sweeper {
+	state := redeliveryState(client, replicas)
+	open := func(ctx context.Context) (bus.KeyValue, error) {
+		settings.refreshKey(logger)
+		return state(ctx)
+	}
 	return &redeliver.Sweeper{
-		GitHub:   settings.gitHub(),
-		Hook:     settings.hook,
-		Gate:     true,
-		Open:     open,
-		Logger:   logger,
-		Requests: settings.requests,
-		Sweeps:   settings.sweeps,
+		GitHub:    settings.gitHub(),
+		Hook:      settings.hook,
+		Gate:      true,
+		EventWait: webhookRedeliveryEventWait,
+		Open:      open,
+		Logger:    logger,
+		Requests:  settings.requests,
+		Sweeps:    settings.sweeps,
 		ReportHold: func(limit limitstate.Limit, _ int) {
 			settings.holds.Inc([2]string{"caller", redeliver.Caller}, [2]string{"cause", string(limit.Cause)})
 		},
@@ -214,22 +232,33 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 	}
 }
 
-func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, client *bus.Client, replicas int, logger *logging.Logger) <-chan struct{} {
+// startWebhookRedelivery runs the sweep as holder, its name in the hook's lease, and the settler
+// that closes a redelivery's record from its event, until ctx ends. The channel closes once both
+// have stopped. A nil settler, for a listener with no GitHub route, settles nothing.
+func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, settler *redeliverySettler, client *bus.Client, replicas int, holder string, logger *logging.Logger) <-chan struct{} {
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger.Slog())
+	sweeper.Holder = holder
 	logger.Info(webhookRedeliveryEnv+"=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook",
 		append([]slog.Attr{
 			slog.String("app_client_id", settings.clientID),
 			slog.String("interval", listenerWebhookRedeliveryInterval.String()),
 			slog.String("hook", settings.hook),
 			slog.String("github_api_base", settings.apiBase),
+			slog.String("holder", holder),
+			slog.String("event_wait", webhookRedeliveryEventWait.String()),
 		}, settings.keyAttrs()...)...)
 	logger.Warn("webhook redelivery gate: this sweep sends only while a Dispatch of this release keeps this key open, so that Dispatch's DISPATCH_REDELIVERY_HOOK must equal ENVOY_WEBHOOK_REDELIVERY_HOOK",
 		slog.String("key", redeliver.GateKey(settings.hook)),
 		slog.String("hook", settings.hook))
 	done := make(chan struct{})
+	var loops sync.WaitGroup
+	loops.Go(func() { sweeper.Run(ctx, listenerWebhookRedeliveryInterval) })
+	if settler != nil {
+		loops.Go(func() { settler.run(ctx, redeliveryState(client, replicas)) })
+	}
 	go func() {
-		defer close(done)
-		sweeper.Run(ctx, listenerWebhookRedeliveryInterval)
+		loops.Wait()
+		close(done)
 	}()
 	return done
 }

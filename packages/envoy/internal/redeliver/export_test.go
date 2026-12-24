@@ -89,3 +89,13 @@ func (s *Sweeper) WidenCursorRacing(ctx context.Context, until time.Time, racer 
 	})
 	return err
 }
+
+// TakeLease takes or renews the hook's lease as a sweep's start does (leased), for a test that
+// puts a lease in the bucket without a sweep, and says whether s holds it.
+func (s *Sweeper) TakeLease(ctx context.Context) (bool, error) {
+	if err := s.openState(ctx); err != nil {
+		return false, err
+	}
+	_, held, err := s.leased(ctx)
+	return held, err
+}

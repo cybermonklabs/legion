@@ -43,12 +43,17 @@ func parsePendingKey(prefix, key string) (at time.Time, guid string, ok bool) {
 
 func (s *Sweeper) pendingPrefix() string { return s.key(pendingPrefix) }
 
-func attention(r record) time.Time {
+// attention is when record r next needs a sweep: its claim's end while it is in flight; while it
+// awaits the answer to its last request and no read has marked it unanswered, EventWait after that
+// request, by when the listener has closed it on the redelivered event in all but the cases the
+// read of GitHub's OK attempts is left for (Sweeper.EventWait); and otherwise its next request's
+// time.
+func (s *Sweeper) attention(r record) time.Time {
 	switch {
 	case r.InFlight:
 		return r.claimEndsAt()
 	case !r.Awaiting.IsZero() && !r.unanswered():
-		return r.Awaiting
+		return r.Awaiting.Add(s.EventWait)
 	}
 	return r.NextAttemptAt
 }
@@ -57,7 +62,7 @@ func (s *Sweeper) pendingFor(r record, guid string, now time.Time) string {
 	if r.closed() {
 		return ""
 	}
-	at := attention(r)
+	at := s.attention(r)
 	if at.Before(now) {
 		at = now
 	}

@@ -32,6 +32,30 @@ body: |-
   a deployment that changes which App the sweep signs as leaves the old App's sweep unset and
   gives the new App's sweep a hook.
 
+  Only one sweeper of a hook sends GitHub requests, however many listeners run the sweep over one
+  bucket (replicas, two listener Deployments, the old and new pods of a rollout): each listener
+  names itself in the hook's lease, the bucket key `lease` (`<hook>.lease` for a named hook), with
+  `holder` and `until`, and only the holder sweeps. The holder takes or renews the lease by
+  compare-and-set at the start of each sweep and before each request once 30 seconds of it are
+  spent; it lapses five minutes after the holder last wrote it, and another sweeper takes it at its
+  first sweep after that. A holder another sweeper replaced stops before its next request, with
+  that request's claim undone. A sweep that finds another's lease asks GitHub nothing, logs no
+  pass line and counts `standby` in `envoy_webhook_redelivery_sweeps_total`; each sweeper logs one
+  INFO line each time the holder it finds changes (lease taken, lost, or held by another). The
+  lease is among sweepers; the gate is still Dispatch's, and the holder sends only while it is open.
+
+  The listener settles a redelivery from its event: when its GitHub route answers 2xx to a delivery
+  whose GUID has an open record in the redelivery bucket, it closes that record as delivered, with
+  `settled_by: "event"`, by the compare-and-set every record write is, from a bounded queue off the
+  request's path, so a bucket write that is slow or refused neither delays nor fails the delivery's
+  answer (a WARN line, at most once a minute, names what it could not settle). The listener's sweep
+  reads GitHub's OK attempts for a redelivery only if its record is still open two sweep intervals,
+  four minutes, after the request, reading back to the request less 30 seconds: 32 to 203 pages at
+  700 to 4,500 deliveries a minute, once, then as before. With every redelivery settled by its
+  event, a hook's sweep sends one listing request for failed attempts a sweep, about 30 an hour,
+  and one request for each redelivery; with none settled, one sweeper's cap, about 9,000 listing
+  requests an hour, is the hook's, where each listener that swept used to spend it again.
+
   Rolling the sweep's build back below this release is its image pin alone only while no sweep has
   a hook set and the webhook carries no high-rate events such as `workflow_job`. Once a hook is
   set, an older build sweeps the unprefixed keys as whatever App its own settings name, asks that

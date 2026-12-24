@@ -6,8 +6,9 @@ body: |-
   `ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID` and `ENVOY_WEBHOOK_REDELIVERY_APP_KEY`, and keeps the
   redelivery bucket `envoy_webhook_redelivery` as Dispatch left it: its cursor, records, claims,
   index and listing progress are read and written as they were, so the first sweep takes up where
-  Dispatch's last one stopped. It takes no lease: every redelivery is claimed by a compare-and-set
-  on the delivery's record, so two processes sweeping at once ask GitHub for no delivery twice.
+  Dispatch's last one stopped. Only the holder of the hook's lease (the bucket key `lease`) sweeps,
+  however many listeners run the sweep; every redelivery is also claimed by a compare-and-set on
+  the delivery's record, so two processes sweeping at once ask GitHub for no delivery twice.
 
   The App's key comes from `ENVOY_WEBHOOK_REDELIVERY_APP_KEY`, read once at start, or from the file
   `ENVOY_WEBHOOK_REDELIVERY_APP_KEY_FILE` names, a PEM or its base64, such as a synced Secret's
@@ -37,10 +38,16 @@ body: |-
 
   A redelivery's OK answer is not in that listing, so each request GitHub accepted, or whose
   answer was lost or was a server error, marks its record `awaiting` (the request's time); a
-  request GitHub refused with a client error (4xx) sent nothing and awaits nothing. The next sweep
-  reads the OK attempts (`status=success`) logged since the last read began, less 30 seconds (the
-  bucket key `answers` keeps that start as `top`), and closes the record on its OK answer; a failed
-  answer is in the listing of failed attempts. A read settles that no OK answer came only for a
+  request GitHub refused with a client error (4xx) sent nothing and awaits nothing. GitHub sends
+  the redelivery to the listener itself under the delivery's GUID, so when the listener's
+  `/webhook/github` route answers a POST 2xx it closes that GUID's open record as delivered
+  (`settled_by: "event"`) in the same compare-and-set write a sweep uses, and no sweep reads for
+  it. Only a record still open twice the sweep interval (4 minutes) after its request is read
+  back: the first sweep after that reads the OK attempts (`status=success`) logged since the last
+  read began, less 30 seconds (the bucket key `answers` keeps that start as `top`), and closes the
+  record on its OK answer; a failed answer is in the listing of failed attempts. The costs below
+  are those of such reads, which a redelivery whose event arrived no longer pays. A read settles
+  that no OK answer came only for a
   request claimed 30 seconds or more before the read began, so another listener's request made
   while a sweep reads is left to the sweep after. A read that finds no answer before the next
   request is due marks the record `unanswered` (the read's start) and moves its index entry to the
@@ -94,7 +101,8 @@ body: |-
   sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total` by `call` (`list`,
   `redeliver`) and `caller` (`webhook_redelivery`, `webhook_redelivery_late`), and counts each
   sweep in `envoy_webhook_redelivery_sweeps_total` by `result` (`complete`, `cut_short`, `gated`,
-  `failed`), all four series from the listener's start, so a sweep that fails every run shows.
+  `standby`, `failed`), all five series from the listener's start, so a sweep that fails every run
+  shows; `standby` is a sweep that found another sweeper's lease and sent GitHub nothing.
   `gated` is a sweep the gate stopped (below), which sends GitHub nothing, and no sweep after it
   anything, until a Dispatch of this release holds the gate open; its summary line carries
   `gated=true` and `gated_since`, the start of the first of the sweeps the gate stopped in a row,
@@ -127,8 +135,10 @@ body: |-
   them on.
 
   An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting`, `unanswered`,
-  `hold`, `answers`, `gate` and a merge-state record's `in_flight`, and its scans skip receipts. An
-  older Dispatch or listener drops a record's `in_flight` when it writes the record, so until both
+  `settled_by`, `hold`, `answers`, `gate`, `lease` and a merge-state record's `in_flight`, and its
+  scans skip receipts. An older build takes no lease, so while one sweeps beside this release's
+  holder each sends its own listing requests. An older Dispatch or listener drops a record's
+  `in_flight` when it writes the record, so until both
   take this release, a redelivery after a crash between a record's write and the receipt owes that
   record one read.
 time: 2026-12-20T23:14:00Z

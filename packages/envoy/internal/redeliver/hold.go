@@ -95,7 +95,19 @@ func (s *Sweeper) readHold() (hold, uint64, error) {
 	return readState[hold](s.state, s.key(holdKey), "hold")
 }
 
+// limitHeld is the last thing a sweep does before each request to GitHub: it stops the sweep when
+// this sweeper has lost the hook's lease (leased), when the hold has not passed, or when the gate
+// is closed (Sweeper.Gate).
 func (s *Sweeper) limitHeld(ctx context.Context) error {
+	if s.Holder != "" {
+		held, holding, err := s.leased(ctx)
+		if err != nil {
+			return err
+		}
+		if !holding {
+			return &lostLease{holder: held.Holder, until: held.Until}
+		}
+	}
 	current, _, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
 	if err != nil {
 		return err
@@ -229,7 +241,9 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 	now := s.now()
 	strikeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
-	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) { return current.struck(now, limited.Wait, s.holdBackoff()).paying(guid), true })
+	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) {
+		return current.struck(now, limited.Wait, s.holdBackoff()).paying(guid), true
+	})
 	if err != nil {
 		next = hold{}.struck(now, limited.Wait, s.holdBackoff())
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",

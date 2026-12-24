@@ -33,7 +33,12 @@ type record struct {
 	InFlight         bool               `json:"in_flight,omitempty"`
 	ClaimedAt        time.Time          `json:"claimed_at,omitzero"`
 	Pending          string             `json:"pending,omitempty"`
+	SettledBy        string             `json:"settled_by,omitempty"`
 }
+
+// settledByEvent is the settled_by of a record the listener closed as it accepted the redelivered
+// event itself (Settle), where a sweep that read GitHub's OK attempt leaves settled_by out.
+const settledByEvent = "event"
 
 func claimDeadline() time.Duration { return 3 * githubapp.RequestTimeout }
 
@@ -98,7 +103,7 @@ func ValidHook(name string) error {
 	return nil
 }
 
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, answersKey, gateKey}
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, answersKey, gateKey, leaseKey}
 
 type openRecord struct {
 	guid     string

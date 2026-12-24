@@ -20,9 +20,10 @@
 // all of them to find 0 or 1 failure. GitHub judges a GUID with an OK attempt delivered, whatever
 // its failures, and the OK attempt a GUID with a failure can have is a redelivery's answer. So each
 // request GitHub accepted, or whose answer was lost, marks its record awaiting that answer
-// (record.Awaiting; a request GitHub refused with a status sent nothing), the record is due at
-// once, and the next sweep reads GitHub's OK attempts (status=success) logged since the last read
-// began, less listingLookback (answersProgress.Top), and closes the record on its OK answer; a
+// (record.Awaiting; a request GitHub refused with a status sent nothing), the record is due
+// Sweeper.EventWait after the request, at once for a sweeper with no EventWait, and the first sweep
+// then reads GitHub's OK attempts (status=success) logged since the last read began, less
+// listingLookback (answersProgress.Top), and closes the record on its OK answer; a
 // failed answer is in the listing of failed attempts. A read settles that no OK answer came only
 // for a request whose claim is listingLookback or more older than the moment the read began
 // (answerWindow.covers): an answer to a later one, another sweeper's request claimed as this sweep
@@ -47,12 +48,30 @@
 // asked GitHub for, of a failure no sweep has decided yet, is not seen either: the sweep asks for
 // that delivery too, which delivers it twice.
 //
+// The listener closes most awaiting records itself, before any read. GitHub sends a redelivery to
+// the webhook under the original delivery's GUID (X-GitHub-Delivery), and once the listener's
+// GitHub route has answered it 2xx, the answer GitHub logs as the OK attempt a read would find, the
+// listener closes the open record of that GUID as delivered, with settled_by "event" (Settle),
+// through the compare-and-set every record write is. It writes from a bounded queue off the
+// request's path, so a slow or refused bucket write neither delays nor fails the delivery's answer:
+// it logs the failure and leaves the record to the read. The listener's sweep sets EventWait to
+// twice its interval, four minutes. GitHub answers a redelivery request 202 Accepted and makes the
+// redelivery after, giving the receiver ten seconds to answer it, so four minutes leave that
+// delivery and the bucket write room many times over. A record still open then is one whose event
+// settled nothing: the redelivery failed, and its failed attempt is in the listing of failures;
+// the listener that took it could not write the bucket; or a listener that does not sweep took it.
+// The read of GitHub's OK attempts decides that record as it always has. A redelivery the listener
+// settles costs no read of OK attempts at all.
+//
 // What the reads of OK attempts cost is a page for each 100 OK attempts GitHub logged in the time
 // they read. The read after a request reads the time since the last read began, less
 // listingLookback: at 700 to 4,500 deliveries a minute, 18 to 113 pages in a sweep two minutes
-// after the last, and 27 to 173 after a sweep that spent its pace on a long read. A request whose
-// answer no listing returns is read for once more, when its next request is due, at most nine
-// tenths of the longest backoff, 54 minutes, after it: the read-back is then 382 to 2,453 pages,
+// after the last, and 27 to 173 after a sweep that spent its pace on a long read. For the listener,
+// whose sweep reads only for a request its event did not settle within EventWait, that first read
+// reaches back to the request less listingLookback, four and a half minutes: 32 to 203 pages. A
+// request whose answer no listing returns is read for once more, when its next request is due, at
+// most nine tenths of the longest backoff, 54 minutes, after it: the read-back is then 382 to 2,453
+// pages,
 // and with the OK attempts GitHub logs while the page cap (defaultListingPages, 600 a sweep, its
 // head among them) spreads it over sweeps paced Sweeper.ListingPace apart, 392 to 3,484 pages over
 // 1 to 6 sweeps. From such a request to its next, the sweeps send about 420 listing requests for
@@ -64,9 +83,13 @@
 // every other request due by then: with their next requests spread evenly over the hour, 2 cost
 // about 940 an hour at 700 deliveries a minute and 5,790 at 4,500, 3 about 1,380 and 8,540, 10
 // about 4,550 and 8,510, and 30 about 7,240 and 8,470. The cap and the pace hold one sweeper to
-// about 9,000 listing requests an hour however many await; at 4,500 deliveries a minute what more
-// of them cost is time instead, since a read-back of 6 sweeps paced to the cap takes about 22
-// minutes: from 3 awaiting at once, one can be asked for again up to about 45 minutes after its
+// about 9,000 listing requests an hour however many await, and the lease (lease.go) holds the hook
+// to one sweeper however many listeners sweep it, where each listener with the sweep on spent those
+// requests again. With every redelivery settled by its event, the one sweeper reads no OK attempt:
+// it sends one page of failed attempts a sweep, about 30 listing requests an hour, and one request
+// for each redelivery. At 4,500 deliveries a minute what more awaiting reads cost is time instead,
+// since a read-back of 6 sweeps paced to the cap takes about 22 minutes: from 3 awaiting at once,
+// one can be asked for again up to about 45 minutes after its
 // next request's time, against 22 with one alone, and 3 to 6 minutes at 700 to 1,680 a minute.
 //
 // GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
@@ -172,9 +195,19 @@
 //     longer after the cuts above is cut whole, with the size of that text.
 //
 // Envoy's webhook listener runs the sweep (cmd/listener), signing its calls with the App's private
-// key, which the list and redeliver endpoints require (they take only an App JWT). It takes no
-// lease: two processes sweeping at once, as a rollout of the listener makes for a moment, each take
-// a delivery only through the compare-and-set claim on its record, so neither asks for one twice.
+// key, which the list and redeliver endpoints require (they take only an App JWT). Every listener
+// with the setting on sweeps, and those of one hook share the bucket: the listener's replicas, two
+// listener Deployments, the old and the new pods of a rollout. So each names itself in the hook's
+// lease (Sweeper.Holder, lease.go), and only the holder sends GitHub requests. A sweep starts by
+// taking or renewing the lease, and a sweep that finds another sweeper's live lease does nothing
+// else; it counts standby in SweepsMetric and logs no line of its own, only an INFO line each time
+// the holder it finds changes. The holder checks the lease again before each request (limitHeld),
+// so a holder another sweeper replaced after its lease lapsed stops before its next request, with
+// that request's claim undone. A lease lapses LeaseFor, five minutes, after its holder last wrote
+// it, and another sweeper takes it at its first sweep after that. The lease is among sweepers and
+// the gate is Dispatch's: a holder still sends only while the gate is open. Two sweepers sweeping
+// at once, through a lapse a slow holder did not see, still take a delivery only through the
+// compare-and-set claim on its record, so neither asks for one twice.
 //
 // # The bucket's format
 //
@@ -183,10 +216,12 @@
 // bucket then holds exactly, and each value as JSON with its members in any order, with
 // packages/envoy/internal/redeliver/testdata/bucket-golden.json. The states are open and
 // due with no next_attempt_at, in backoff with a next_attempt_at, claimed in_flight, delivered,
-// expired, a first claim undone at a rate limit, and awaiting its read-back, which the test reaches
+// expired, a first claim undone at a rate limit, awaiting its read-back, which the test reaches
 // through the sweep itself: when GitHub returns 429 on the first request, undoClaim restores
 // the discovered delivery and keeps the claim's index entry without counting a request; a read
-// finds no answer for another delivery before its next request is due.
+// finds no answer for another delivery before its next request is due; and delivered with
+// settled_by "event", which Settle closes after the sweep's request. The golden also holds the
+// lease a sweeper with a Holder takes.
 //
 // The golden also captures a named hook with two unfinished stretches and the older one due first.
 //
@@ -201,7 +236,7 @@
 // every entry a record names. A change of a member's name, type or default, or of a key or the key
 // layout, fails the test until the same change rewrites the golden (-args -update).
 //
-// The App hook's state is eight kinds of key, all under the bucket's 72-hour TTL (retention in
+// The App hook's state is ten kinds of key, all under the bucket's 72-hour TTL (retention in
 // sweep.go, which OpenState gives the bucket), so a key nothing writes again expires 72 hours after
 // its last write. A named hook (Sweeper.Hook) keeps the same keys, each behind its hook and a dot
 // (Sweeper.key):
@@ -213,9 +248,11 @@
 //     attempt a sweep decided the delivery from) when zero, as an older build writes it, awaiting
 //     (the time of the request whose answer no sweep has read) and unanswered (the start of the
 //     read that found no answer to that request before the next one was due) when zero, and
-//     delivered, expired, expired_reason, in_flight and pending when false or empty. A record is
-//     open while it is neither delivered nor expired and its delivery names a GUID (record.open),
-//     so a record with the zero delivery is not open, whatever else it holds.
+//     delivered, expired, expired_reason, in_flight and pending when false or empty; settled_by,
+//     "event" on a record the listener closed as it accepted the redelivery (Settle), is left out
+//     of every other record. A record is open while it is neither delivered nor expired and its
+//     delivery names a GUID (record.open), so a record with the zero delivery is not open, whatever
+//     else it holds.
 //   - cursor (cursorKey): at, indexed, judged, measured and widened_until (cursorRecord): at is the
 //     start of the last complete sweep, which always writes indexed and measured true
 //     (writeCursor); judged, left out until GitHub has listed the sweep any failed attempt, holds
@@ -228,8 +265,9 @@
 //     reading every record, when it is not, or when the cursor lacks indexed.
 //   - pending.<YYYYMMDD>.<HH>.<MM>.<GUID> (pendingKey, pendingLayout): one index entry per open
 //     record, keyed by the UTC minute that delivery next needs a sweep, with an empty value; an
-//     awaiting record needs one at once, at the minute of its request, until a read marks it
-//     unanswered, and then at the minute its next request is due (attention).
+//     awaiting record needs one Sweeper.EventWait after its request, at the minute of its request
+//     for a sweeper with none, until a read marks it unanswered, and then at the minute its next
+//     request is due (attention).
 //   - listing (progressKey): a running sweep's unfinished listing (listingProgress): at, the start
 //     of the sweep that last read the newest attempts; judged, left out when zero, the id of the
 //     newest attempt that sweep judged; and owed, newest first, at most four stretches (maxOwed),
@@ -251,6 +289,10 @@
 //   - since: the progress older builds kept for the operator's sweeps given a window of their own,
 //     which a bucket may still hold until its TTL; no sweep reads or writes it.
 //   - gate (gateKey): the gate (GateState) that Dispatch, not a sweep, writes while it holds the earlier Dispatch sweep's lease (cmd/dispatch, redelivery_gate.go): until, zero once closed, and holder; a sweep with Sweeper.Gate sends GitHub a request only while until is more than gateSendBound ahead.
+//   - lease (leaseKey): the hook's lease among its sweepers (lease): holder, the Sweeper.Holder of
+//     the sweeper that holds it, and until, when it lapses on that sweeper's clock. Only a sweeper
+//     with a Holder reads or writes it, by compare-and-set over the revision it read from the
+//     stream's leader.
 //
 // The rules the bytes do not carry:
 //
@@ -281,8 +323,8 @@
 //     settle; a progress that loses a race makes a later sweep read again what one of them read.
 //   - The pending index follows each open record. pendingFor is the entry a record must have once
 //     it is written at now: none once it is delivered or expired, and otherwise the minute of the
-//     claim's end while it is in_flight, else of its awaiting while that is set and no read has
-//     marked it unanswered, else of its next_attempt_at (attention), but never a
+//     claim's end while it is in_flight, else of its awaiting plus Sweeper.EventWait while that is
+//     set and no read has marked it unanswered, else of its next_attempt_at (attention), but never a
 //     minute before now. writeRecord, which every record write but undoClaim's goes through, writes
 //     that entry first (putPending), then the record with pending naming it (putRecord), then
 //     deletes the entry the record named before (dropPending). undoClaim keeps the claim's entry.

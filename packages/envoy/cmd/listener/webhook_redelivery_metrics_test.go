@@ -26,7 +26,7 @@ func TestTheListenerRegistersTheSweepsCounterAtZero(t *testing.T) {
 		t.Fatalf("countOn left a counter nil: requests %v, sweeps %v", settings.requests, settings.sweeps)
 	}
 	text := string(met.Text(redeliver.SweepsMetric, redeliver.RequestsMetric))
-	for _, result := range []string{"complete", "cut_short", "gated", "failed"} {
+	for _, result := range []string{"complete", "cut_short", "gated", "standby", "failed"} {
 		want := redeliver.SweepsMetric + `{result="` + result + `"} 0`
 		if !strings.Contains(text, want) {
 			t.Errorf("the sweeps counter has no series %q; got:\n%s", want, text)
@@ -86,5 +86,21 @@ func TestTheListenersSweeperPacesItsListing(t *testing.T) {
 	pace := newWebhookRedeliverySweeper(settings, nil, 1, nil).ListingPace
 	if pace <= 0 || 2*int64(time.Minute/pace) >= 900 {
 		t.Errorf("the sweeper's listing pace is %s: two sweepers send %d listing requests a minute, want fewer than 900", pace, 2*int64(time.Minute/max(pace, 1)))
+	}
+}
+
+// A sweeper the listener builds leaves a redelivery to its event for two of its sweep intervals
+// (redeliver.Sweeper.EventWait) before it reads GitHub's OK attempts for the answer: the settler
+// closes the record as the listener accepts the redelivery, and the read is left for the record
+// that is still open then. Fails if the listener's sweeper reads at the next sweep, as a sweeper
+// with no wait does, which spends the read on every redelivery the event already settled.
+func TestTheListenersSweeperWaitsTwoIntervalsForTheEvent(t *testing.T) {
+	t.Parallel()
+	settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, nil)))
+	if err != nil {
+		t.Fatalf("read the sweep's settings: %v", err)
+	}
+	if wait := newWebhookRedeliverySweeper(settings, nil, 1, nil).EventWait; wait != 2*listenerWebhookRedeliveryInterval {
+		t.Errorf("the sweeper waits %s for a redelivery's event, want two sweep intervals, %s", wait, 2*listenerWebhookRedeliveryInterval)
 	}
 }
