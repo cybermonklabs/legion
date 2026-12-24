@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+test_path=$script_dir/test-path.sh
+deadline=$script_dir/deadline.sh
+bash=$(command -v bash)
+work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/action-deadline.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+export ACTION_DEADLINE_TEST_WORK=$work
+unset LEGION_ACTION_DEADLINE_MS
+
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+mkdir "$work/clock"
+cat >"$work/clock/date" <<'SH'
+#!/usr/bin/env bash
+[ "$#" = 1 ] && [ "$1" = +%s ] || exit 2
+printf '%s\n' 1000
+SH
+chmod +x "$work/clock/date"
+
+assert_budget() {
+  local want=$1 got
+  shift
+  got=$(env PATH="$work/clock:$PATH" "$@" \
+    "$bash" "$deadline" 60 "$bash" -c 'printf "%s %s\n" "$TEST_TIMEOUT" "$LEGION_DEADLINE_END"')
+  [ "$got" = "$want" ] || fail "deadline.sh 60 with ${*:-no action deadline} gave TEST_TIMEOUT and LEGION_DEADLINE_END $got, want $want"
+}
+assert_budget '55 1055'
+assert_budget '30 1030' LEGION_ACTION_DEADLINE_MS=1030999
+assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=1080000
+assert_budget '1 1001' LEGION_ACTION_DEADLINE_MS=999000
+assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=
+assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=soon
+assert_budget '55 1055' LEGION_ACTION_DEADLINE_MS=01030999
+
+mkdir -p "$work/tools/test" "$work/runner"
+setup=$work/tools/test/test-setup.sh
+cat >"$setup" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${EPOCHREALTIME/[.,]/}" >"$ACTION_DEADLINE_TEST_WORK/setup-started"
+"$@"
+status=$?
+exit "$status"
+SH
+ln -s "$bash" "$work/runner/process-wrapper"
+print_stamp='printf "%s\n" "${LEGION_ACTION_DEADLINE_MS:-unset}"'
+
+run_action() {
+  local runner=$1 timeout=$2 pause=$3
+  rm -f "$work/stamp" "$work/stderr" "$work/forking" "$work/setup-started"
+  launched=${EPOCHREALTIME/[.,]/}
+  TEST_TIMEOUT=$timeout "$runner" -c '
+    sleep "$1"
+    printf "%s\n" "${EPOCHREALTIME/[.,]/}" >"$ACTION_DEADLINE_TEST_WORK/forking"
+    "${@:2}"
+    exit "$?"' _ "$pause" "$bash" "$setup" "$bash" "$test_path" "$bash" -c "$print_stamp" \
+    >"$work/stamp" 2>"$work/stderr"
+  stamp=$(<"$work/stamp")
+  stderr=$(<"$work/stderr")
+}
+
+start_ms() {
+  [[ $stamp =~ ^[1-9][0-9]*$ ]] || fail "the test got LEGION_ACTION_DEADLINE_MS=$stamp, want epoch milliseconds; test-path.sh wrote: $stderr"
+  printf '%s\n' $((stamp - $1 * 1000 + 1000))
+}
+
+run_action "$work/runner/process-wrapper" 60 1
+start=$(start_ms 60)
+forking=$(($(<"$work/forking") / 1000))
+earliest=$((launched / 1000 - 50))
+latest=$((forking - 1000 + 50))
+if ((start < earliest || start > latest)); then
+  fail "under process-wrapper the stamp counts from $start, want from the runner's start, between $earliest and $latest; test-setup.sh started at $(($(<"$work/setup-started") / 1000))"
+fi
+[ -z "$stderr" ] || fail "under process-wrapper test-path.sh wrote: $stderr"
+
+run_action "$bash" 60 1
+start=$(start_ms 60)
+forking=$(($(<"$work/forking") / 1000))
+started=$(($(<"$work/setup-started") / 1000))
+if ((start < forking - 50 || start > started + 50)); then
+  fail "under an unknown runner the stamp counts from $start, want from test-setup.sh's start, between $((forking - 50)) and $((started + 50))"
+fi
+[[ $stderr == 'test-path.sh: '* ]] || fail "under an unknown runner test-path.sh wrote '$stderr', want its warning"
+
+run_action "$work/runner/process-wrapper" 1 2
+[ "$stamp" = unset ] || fail "an action that spent more than its TEST_TIMEOUT before test-path.sh got the stamp $stamp, want none"
+[ -z "$stderr" ] || fail "an action past its TEST_TIMEOUT: test-path.sh wrote: $stderr"
+
+run_action "$work/runner/process-wrapper" soon 0
+[ "$stamp" = unset ] || fail "TEST_TIMEOUT=soon gave the stamp $stamp, want none"
+
+mkfifo "$work/go" "$work/done"
+exec 5<>"$work/done"
+(
+  TEST_TIMEOUT=60 "$bash" -c '
+    read -r _ <"$1"
+    "${@:2}" >"$ACTION_DEADLINE_TEST_WORK/stamp" 2>"$ACTION_DEADLINE_TEST_WORK/stderr"
+    printf "done\n" >"$ACTION_DEADLINE_TEST_WORK/done"' _ "$work/go" "$bash" "$test_path" "$bash" -c "$print_stamp" &
+)
+printf 'go\n' >"$work/go"
+read -r -t 30 -u 5 _ || fail "test-path.sh, with no test-setup.sh above it, did not end in 30 s"
+[ "$(<"$work/stamp")" = unset ] || fail "with no test-setup.sh above it test-path.sh exported the stamp $(<"$work/stamp"), want none"
+[ ! -s "$work/stderr" ] || fail "with no test-setup.sh above it test-path.sh wrote: $(<"$work/stderr")"

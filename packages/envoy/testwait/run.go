@@ -12,6 +12,8 @@ import (
 
 const deadlineEndVariable = "LEGION_DEADLINE_END"
 
+const actionDeadlineVariable = "LEGION_ACTION_DEADLINE_MS"
+
 const watchdogDelay = 2 * time.Second
 
 func init() {
@@ -61,18 +63,32 @@ func Run(m *testing.M) int {
 		flag.Parse()
 	}
 	current := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
-	if end, bounded := OuterDeadline(); bounded {
-		if span, shorter := alarmSpan(current, time.Until(end)); shorter {
-			if err := flag.Set("test.timeout", span.String()); err != nil {
-				panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", span, err))
-			}
-			current = span
+	if span, shorter := runTimeout(current, time.Now()); shorter {
+		if err := flag.Set("test.timeout", span.String()); err != nil {
+			panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", span, err))
 		}
+		current = span
 	}
 	if current > 0 {
 		alarm = time.Now().Add(current)
 	}
 	return m.Run()
+}
+
+func runTimeout(current time.Duration, now time.Time) (time.Duration, bool) {
+	end, bounded := ByOuterDeadline(actionDeadline())
+	if !bounded {
+		return current, false
+	}
+	return alarmSpan(current, end.Sub(now))
+}
+
+func actionDeadline() (time.Time, bool) {
+	milliseconds, err := strconv.ParseInt(os.Getenv(actionDeadlineVariable), 10, 64)
+	if err != nil || milliseconds <= 0 {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(milliseconds), true
 }
 
 var alarm time.Time

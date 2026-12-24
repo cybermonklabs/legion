@@ -115,6 +115,7 @@ Tool declaration alone does not install or start a service.
 With `--config=ci`, cacheable tests start with a fixed system path.
 `bazel/sh/test-path.sh` prevents managed tool names from resolving to the runner's copies; targets declare those tools to put their runfiles first.
 An `external` test can inherit the caller's path because Bazel does not reuse its result.
+`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, 1 s before Bazel's TERM, which a Go test's alarm and a deadline's budget keep to ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 

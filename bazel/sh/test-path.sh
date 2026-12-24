@@ -9,6 +9,39 @@ case $1 in
   /*) ;;
   *) set -- "$PWD/${1#./}" "${@:2}" ;;
 esac
+action_deadline() {
+  local pid=$$ setup='' parent comm='' anchor stat argument started uptime='' now spent
+  local -a fields
+  ((BASH_VERSINFO[0] >= 5)) && [[ ${TEST_TIMEOUT:-} =~ ^[1-9][0-9]*$ ]] || return 0
+  while [[ $pid =~ ^[1-9][0-9]*$ ]] && IFS= read -r stat 2>/dev/null <"/proc/$pid/stat"; do
+    read -ra fields <<<"${stat##*)}"
+    argument=''
+    { IFS= read -r -d '' _ && IFS= read -r -d '' argument; } 2>/dev/null <"/proc/$pid/cmdline" || true
+    if [[ $argument == *tools/test/test-setup.sh ]]; then
+      setup=$pid
+      break
+    fi
+    pid=${fields[1]:-}
+  done
+  [ -n "$setup" ] || return 0
+  parent=${fields[1]:-}
+  IFS= read -r comm 2>/dev/null <"/proc/$parent/comm" || true
+  anchor=$parent
+  if [[ $comm != linux-sandbox && $comm != process-wrapper ]]; then
+    anchor=$setup
+    echo "test-path.sh: the parent of test-setup.sh, process $parent ($comm), is neither linux-sandbox nor process-wrapper, so LEGION_ACTION_DEADLINE_MS counts from test-setup.sh's own start" >&2
+  fi
+  IFS= read -r stat 2>/dev/null <"/proc/$anchor/stat" || return 0
+  read -ra fields <<<"${stat##*)}"
+  started=${fields[19]:-}
+  read -r uptime _ 2>/dev/null </proc/uptime || return 0
+  now=${EPOCHREALTIME/[.,]/}
+  [[ $started =~ ^[0-9]+$ && $uptime =~ ^[0-9]+\.[0-9][0-9]$ ]] || return 0
+  spent=$(((10#${uptime/./} - started) * 10))
+  ((spent >= 0 && spent <= TEST_TIMEOUT * 1000)) || return 0
+  export LEGION_ACTION_DEADLINE_MS=$((now / 1000 - spent + TEST_TIMEOUT * 1000 - 1000))
+}
+action_deadline
 incoming_path=${PATH:-}
 incoming_path=${incoming_path#.:}
 if [[ $incoming_path == /__legion_ci__:* ]]; then
