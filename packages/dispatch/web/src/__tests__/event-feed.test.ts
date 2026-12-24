@@ -1883,9 +1883,11 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
   ]);
   const child = event("result.recorded", {
     check_block_id: "k1",
@@ -1897,10 +1899,12 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1914,9 +1918,11 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1924,8 +1930,10 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
+    { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
 
@@ -1939,10 +1947,12 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1951,9 +1961,11 @@ test("a result without a visible recording issue refreshes only the check's resu
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
       ["issue", "CORE-1"],
+      ["issue", "CORE-1", "full"],
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
       ["issue", "CORE-1", "results"],
+      ["issues", "board", "CORE"],
     ]);
   }
 });
