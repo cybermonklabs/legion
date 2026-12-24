@@ -51,6 +51,31 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 	return stored, err
 }
 
+// FirstSequenceWithin is the sequence of the first message the notification stream stored within
+// window of its newest message, and false when the stream holds no message. It reads the stream's
+// info and then names a start time and no subject, so the leader finds the sequence by the time
+// range of each block and loads one block: a start from it bounds how far back a later filtered
+// read walks, which no filtered read bounds by itself. An answer of no message is an error, not
+// the end of the stream: the newest message lies within every window, so that answer means the
+// stream changed under the read, and a caller that took it as the end would skip every copy.
+func (c *Client) FirstSequenceWithin(ctx context.Context, window time.Duration) (uint64, bool, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil || state.lastSeq == 0 || state.lastTime.IsZero() {
+		return 0, false, err
+	}
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	first, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
+		StartTime time.Time `json:"start_time"`
+		NoHeader  bool      `json:"no_hdr"`
+	}{StartTime: state.lastTime.Add(-window).UTC(), NoHeader: true})
+	if err != nil {
+		return 0, false, fmt.Errorf("bus: read the first sequence %s stored within %v of its newest message: %w", Stream, window, err)
+	}
+	return first.Sequence, true, nil
+}
+
 // KeptSweepSubject holds the kept-role sweep's state: the record each completed pass of any
 // listener writes (KeptSweepStart), which a listener that starts reads back.
 const KeptSweepSubject = KeptTopicPrefix + "sweep"
