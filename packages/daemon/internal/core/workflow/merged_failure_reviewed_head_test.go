@@ -2,9 +2,6 @@ package workflow
 
 import "testing"
 
-// A review step's failure of its own task, whose work is on main, stands and marks its row
-// recorded; the row keeps the head the review read, as a pass or a failure that returns keeps it.
-// The control is the same failure of work not on main, which returns the task and keeps the head.
 func TestAStepsMergedFailureKeepsItsReviewedHead(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
