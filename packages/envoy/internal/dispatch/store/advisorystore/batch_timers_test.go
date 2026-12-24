@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of a batched take's timing on the server's clock (Batch.Send). Each is serial: it
-// installs the process's lock timers, and holds a lock for a span of real time that its bounds
-// measure.
-
-// instrumented is a timerTest on pool with the process's lock timers installed for t alone.
 func instrumented(t *testing.T, pool *pgxpool.Pool) timerTest {
 	t.Helper()
 	met := metrics.New()
@@ -30,16 +25,12 @@ func instrumented(t *testing.T, pool *pgxpool.Pool) timerTest {
 	return timerTest{t, testwait.Context(t), pool, met}
 }
 
-// holdLock takes lock in holder by hand, as another session that holds it does, outside the
-// registry's timers.
 func (r timerTest) holdLock(holder pgx.Tx, lock Take) {
 	r.t.Helper()
 	sql, args := lock.SQL()
 	r.sql(holder, sql, args...)
 }
 
-// pause holds the test for d: the span a holder keeps its lock once its waiter queued behind it,
-// which the timers measure.
 func (r timerTest) pause(d time.Duration) {
 	r.t.Helper()
 	select {
@@ -49,8 +40,6 @@ func (r timerTest) pause(d time.Duration) {
 	}
 }
 
-// aside runs send on a goroutine of its own, on a context that the returned cancel ends, and
-// answers its result. The test's cleanup cancels that context and waits for the goroutine.
 func (r timerTest) aside(send func(context.Context) error) (<-chan error, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	answered, done := make(chan error, 1), make(chan struct{})
@@ -65,7 +54,6 @@ func (r timerTest) aside(send func(context.Context) error) (<-chan error, contex
 	return answered, cancel
 }
 
-// observed fails the test unless row's metric holds one observation, at least low and under high.
 func (r timerTest) observed(row *Row, metric string, low, high time.Duration) {
 	r.t.Helper()
 	count, seconds := r.samples(row, metric)
@@ -74,8 +62,6 @@ func (r timerTest) observed(row *Row, metric string, low, high time.Duration) {
 	}
 }
 
-// recordTakes turns the recorder on, into a directory of t's own (recordInto), and answers what
-// reads the takes recorded so far.
 func recordTakes(t *testing.T) func() []Taken {
 	t.Helper()
 	dir := recordInto(t)
@@ -363,11 +349,6 @@ func TestATrackedScalarTryRecordsItsGrantedHold(t *testing.T) {
 	}
 }
 
-// delayOneBatchRead holds back one response on a real Postgres connection. Armed after Connect,
-// its next response is the first of a cold batch's preparation, before the batch's statements run:
-// the answer to the lift that its take that waits has its statements prepared under
-// (liftedPrepare). The read closes reached once that response has arrived, and returns it once
-// release is closed.
 type delayOneBatchRead struct {
 	net.Conn
 	armed   atomic.Bool
@@ -425,8 +406,6 @@ func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
 		if !cold {
 			must(t, locks.Send(r.ctx, conn, batch).Close())
 		} else {
-			// The batch goes out on a goroutine of its own, so the span that holds its response back
-			// runs on the test's.
 			release := sync.OnceFunc(func() { close(wire.release) })
 			t.Cleanup(release)
 			sent := make(chan error, 1)

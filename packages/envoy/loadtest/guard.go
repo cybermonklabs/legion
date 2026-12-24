@@ -96,6 +96,8 @@ func loadStack(path string) (*stackFile, error) {
 	return &st, nil
 }
 
+// warnRetiredStackKeys warns of ports.metrics, which a stack.json from before still records, naming
+// ports.dispatch, with would_refuse=true; loadStack reads the file all the same.
 func warnRetiredStackKeys(path string, st *stackFile) {
 	if st == nil || len(st.Ports.Metrics) == 0 {
 		return
@@ -477,6 +479,8 @@ func (f endpointFlags) resolve() (endpoints, error) {
 	return e, err
 }
 
+// resolveEndpoints defaults -metrics, the base URL of the sampler's 5 s /metrics scrape, to the
+// stack's Dispatch API: the stack has no metrics port.
 func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 	if st == nil && !f.allowForeign {
 		return endpoints{}, fmt.Errorf("no stack.json, and -allow-foreign is not set")

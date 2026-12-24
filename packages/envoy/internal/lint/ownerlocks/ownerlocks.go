@@ -18,6 +18,10 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
+// OwnerRowLockSites are the only functions whose statements may lock an owner's row in issues,
+// artifacts or projects: store.QueueOwnerRow, in an event append's write phase. Otherwise only a
+// statement that writes the row, or the key share a foreign key takes for a write of a row that
+// references it, locks it, in a write phase too.
 var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {"QueueOwnerRow"},
 }

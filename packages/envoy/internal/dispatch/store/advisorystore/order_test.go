@@ -7,12 +7,8 @@ import (
 	"testing"
 )
 
-// packagesEnv names the test binaries (api.test, store.test, ...) that must have left a record
-// file, so that a package whose tests took no lock through the registry cannot pass in silence.
 const packagesEnv = "DISPATCH_LOCK_ORDER_PACKAGES"
 
-// recordedGraph is the graph of the records that the server's concurrent write tests left in
-// RecordEnv's directory (CI's //packages/envoy:dispatch_lock_order). It skips where the variable is unset.
 func recordedGraph(t *testing.T) Graph {
 	t.Helper()
 	dir := os.Getenv(RecordEnv)
@@ -66,7 +62,6 @@ func TestEveryKnownCycleStillOccurs(t *testing.T) {
 	}
 }
 
-// took is one record: classes taken at site while held, each taken at site too.
 func took(site string, held []string, takes ...string) Record {
 	r := Record{}
 	for _, c := range held {

@@ -106,7 +106,6 @@ declare -A PORT_VAR=(
   [listener]=LOADTEST_LISTENER_PORT [dispatch]=LOADTEST_DISPATCH_PORT
   [pprof]=LOADTEST_PPROF_PORT [envoy_proxy]=LOADTEST_ENVOY_PROXY_PORT
 )
-# Offset 7 stays unused, so every other key keeps its port.
 declare -A PORT_OFFSET=(
   [postgres]=0 [proxy]=1 [nats]=2 [nats_monitor]=3 [listener]=4 [dispatch]=5 [pprof]=6
   [proxy_stats]=8 [envoy_proxy]=9

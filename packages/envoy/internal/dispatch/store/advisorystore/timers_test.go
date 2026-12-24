@@ -188,7 +188,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"rollback to savepoint keeps earlier holds", func(r timerTest) {
 			tx := r.tx()
 			r.take(tx, LockIssueRank("ACME"))
-			sp, err := tx.Begin(r.ctx) // pgx names the first savepoint sp_1
+			sp, err := tx.Begin(r.ctx)
 			must(r.t, err)
 			r.take(sp, LockSpecTerms("ACME-1"))
 			r.counts(&SpecTerms, 1, 0)
@@ -326,9 +326,6 @@ func TestTheHoldTable(t *testing.T) {
 			tx := r.tx()
 			r.take(tx, LockIssueRank("ACME"))
 			r.counts(&IssueRank, 1, 0)
-			// A rollback on an ended context fails before it is sent, so the connection still reads
-			// as in a transaction and no tracer callback ends the hold; pgx then closes the
-			// connection, and the pool destroys it at its release.
 			ended, cancel := context.WithCancel(r.ctx)
 			cancel()
 			if err := tx.Rollback(ended); err == nil {
@@ -496,9 +493,6 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 	}
 }
 
-// waitBehind takes the issue rank lock behind a holder of that same lock, which lets it go 300 ms
-// after the take queued behind it: through Exec, or in a batch behind a text begin, where the
-// take's wait is its own statement's, timed on the server's clock (Batch.Send).
 func (r timerTest) waitBehind(asBatch bool) {
 	r.t.Helper()
 	holder, waiter := r.tx(), r.conn()
@@ -547,8 +541,6 @@ func (r timerTest) waitBehind(asBatch bool) {
 		must(r.t, r.pool.QueryRow(r.ctx, `select exists(select 1 from pg_stat_activity where pid=$1 and `+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&waiting))
 		return waiting, waiting
 	})
-	// The state witness above orders the test. This timer gives the metrics assertion a real
-	// minimum elapsed wait of the take's own lock.
 	r.pause(300 * time.Millisecond)
 	must(r.t, holder.Commit(r.ctx))
 	must(r.t, testwait.Receive(r.t, "the lock take to finish", result))
@@ -556,7 +548,6 @@ func (r timerTest) waitBehind(asBatch bool) {
 	if _, sum := r.samples(&IssueRank, waitMetric); sum < 0.3 {
 		r.t.Errorf("wait = %g seconds, want at least 0.3", sum)
 	}
-	// For a batch, its final result must have drained before the caller owns the connection again.
 	for range result {
 	}
 	r.sql(waiter, `commit`)

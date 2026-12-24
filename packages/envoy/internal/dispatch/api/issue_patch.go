@@ -328,6 +328,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 
+	// The patch reads the issue's project and then takes the dependency locks
+	// (lockIssueDependencyWrite) where its body sends parent, priority, a non-null needs or
+	// blocked_by, needs_add or needs_remove, or refuse_open_foreign_children as true, or where it
+	// closes the issue while the parent-status rule holds for its project.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool

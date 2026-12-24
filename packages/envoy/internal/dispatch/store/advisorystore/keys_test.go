@@ -1,8 +1,5 @@
 package advisorystore
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.up.sql testPool applies the migrations needed by the lock key and hold tests.
-//ci:reads packages/envoy/internal/dispatch/store/advisorystore/testdata/keys_at_base.txt TestEveryRowTakesItsKeyAtTheBase compares pg_locks with this fixture.
-
 import (
 	"bufio"
 	"context"
@@ -47,9 +44,6 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 				t.Fatalf("apply %s: %v", name, err)
 			}
 		}
-		// The priority_members locks are functions of migrations whose triggers need the whole
-		// schema, so only the functions, in their migrations' own text, are installed here:
-		// priority_members_lock_shared after priority_members_lock, which it calls.
 		for _, lock := range []struct{ migration, function string }{
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
@@ -338,12 +332,8 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 			}
 		}
 		if row == &DeliveryChangeLog {
-			// The Go take must match the existing SQL take, not replace its check.
 			statements = append(slices.Clone(statements), Statement{Mode: Exclusive, Scope: Transaction})
 		}
-		// A statement's case is at the row's capture commit, or at its own where it joined the row
-		// later (StatementCaptures); a mode that only SQL takes is taken through its function, at that
-		// mode's own capture commit.
 		type baseCase struct {
 			statement            Statement
 			function, capturedAt string
@@ -397,10 +387,6 @@ type fixtureRunner interface {
 	Querier
 }
 
-// meaningVectorsOwnerStatement is the statement of migration 20261212052520 that takes the meaning
-// vectors' owner key in mode, in the migration's own text, over an owner's kind $1 and id $2:
-// meaning_vectors_sync's shared take, or the try of meaning_vectors_fill_batch. The rest of those
-// functions reads the whole schema, which this package's test database does not hold.
 func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
 	t.Helper()
 	migration, err := os.ReadFile("../migrations/20261212052520_meaning_vectors.up.sql")
@@ -422,8 +408,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	ctx := t.Context()
 	pooled, err := pool.Acquire(ctx)
 	must(t, err)
-	// These session takes belong to this test case, including the test-hook lock that is
-	// intentionally never unlocked. Close rather than return a connection with a leaked lock.
 	conn := pooled.Hijack()
 	defer func() { _ = conn.Close(context.Background()); ReportClosed(conn) }()
 	var q fixtureRunner = conn
@@ -436,7 +420,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	var take Take
 	switch {
 	case function != "":
-		// The transaction is fresh, so it set no dispatch.priority_members_exclusive.
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
 	case row == &OwnerLockGate:
@@ -528,8 +511,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 }
 
-// A nil hash function compares declared forms; the Postgres check also compares the values
-// of constant hash expressions against one another and against numeric constants.
 func duplicateKeys(rows []*Row, hash func(string) (int64, error)) ([]string, error) {
 	seen := make(map[Key]string)
 	var problems []string

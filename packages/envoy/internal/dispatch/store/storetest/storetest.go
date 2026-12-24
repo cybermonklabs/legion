@@ -216,11 +216,10 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
 // them for sessions fill left open.
 //
-// Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open's
-// configuration has no record: its BeforeClose is advisorystore.ReportClosed, which ends the lock
-// holds of a connection its pool destroys. So the store fill is given is a second pool opened from
-// the configuration of throughStore's, whose BeforeClose records the connection and then calls that
-// hook. The pools the given store opens on demand (store.Pool.Rooms and the rest) copy its
+// Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
+// production configuration, whose BeforeClose (advisorystore.ReportClosed) records nothing, so the
+// store fill is given is a second pool opened from the configuration of throughStore's, with the
+// record added. The pools the given store opens on demand (store.Pool.Rooms and the rest) copy its
 // configuration, record included, as does a pool fill opens from database.Pool.Config(); a pool
 // fill leaves open closes nothing, so its connections are in no record. throughStore's own pool
 // holds only the connection store.Open pinged on, recorded before fill runs, and closes as

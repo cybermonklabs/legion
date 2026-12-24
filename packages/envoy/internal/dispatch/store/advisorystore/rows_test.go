@@ -155,7 +155,6 @@ func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 			row := tc.row
 			row.Name = "planted-" + row.Name
 			tc.plant(&row)
-			// The map names the planted copy, so only the planted fault shows.
 			functions := map[string][]*Row{"priority_members_lock_shared": {&row}}
 			problems := rowProblems([]*Row{&row}, functions)
 			if len(problems) != 1 || !strings.Contains(problems[0], row.Name) || !strings.Contains(problems[0], tc.want) {

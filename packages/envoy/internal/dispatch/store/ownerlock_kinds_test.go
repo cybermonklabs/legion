@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// ownerLockStatement is the statement of the read phase's exclusive owner lock as the registry
-// sends it.
 var ownerLockStatement, _ = advisorystore.OwnerLocks(advisorystore.Exclusive, nil).SQL()
 
-// ownerLockTrace records the keys of each owner-lock statement, grouped by round trip.
 type ownerLockTrace struct {
 	trips [][][]string
 }
@@ -52,9 +49,6 @@ func TestLockOwnersTakesEachKindInItsOwnStatement(t *testing.T) {
 	t.Parallel()
 	s, owners := openOwnerLockStore(t)
 	ctx := testwait.Context(t)
-	// storetest.Traced also reopens the pool with a tracer, but imports package store. The
-	// test's tracer runs after the store's own chain, so the registry's tracer still times and
-	// records each take (the dispatch-lock-order job runs this test).
 	tr := &ownerLockTrace{}
 	config := s.Pool.Config()
 	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tr)
@@ -96,8 +90,6 @@ func TestAMixedLockAndAnInboxMarkOnOneIssueAndOneDocumentBothCommit(t *testing.T
 	ctx := testwait.Context(t)
 	issue := owners.issueA
 	var documentID string
-	// The previous build sorts both owners together by signed hashtext. Pick a document it
-	// would lock after the issue, the opposite of the Inbox's two statements.
 	if err := s.Pool.QueryRow(ctx, `
 		insert into artifacts (id, created_by, kind, name, slug, project_key)
 		select id::uuid, '{}', 'doc', 'Mixed owner test', 'mixed-owner-test', $2
