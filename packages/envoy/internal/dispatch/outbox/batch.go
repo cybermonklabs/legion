@@ -107,8 +107,8 @@ const ownerTopicKey = "owner"
 // every key, where a send to any other key holds back that key alone (planChains,
 // chainSend.after).
 func destinationKey(subject string) string {
-	if session, ok := dispatchFormSession(subject); ok {
-		return contracts.LegacyAgentSubject(session)
+	if key, ok := dispatchFormKey(subject); ok {
+		return key
 	}
 	if strings.HasPrefix(subject, dispatchTopicPrefix) {
 		return ownerTopicKey
@@ -133,10 +133,18 @@ func sessionOfSubject(subject string) (string, bool) {
 }
 
 func recordedKey(subject string) string {
-	if session, ok := dispatchFormSession(subject); ok {
-		return contracts.LegacyAgentSubject(session)
+	if key, ok := dispatchFormKey(subject); ok {
+		return key
 	}
 	return subject
+}
+
+func dispatchFormKey(subject string) (string, bool) {
+	session, ok := dispatchFormSession(subject)
+	if !ok {
+		return "", false
+	}
+	return contracts.LegacyAgentSubject(session), true
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
