@@ -110,6 +110,7 @@ async function main(): Promise<void> {
   // The e2e modules read the ports when they are first imported, so they are imported only now.
   Object.assign(process.env, harness.env);
   const { baseUrl, listAgents, listBroadcasts, userHeaders } = await import("./api");
+  const { seedIssuesAcross } = await import("./issues-across-seed");
   const { resetDatabase } = await import("./reset");
   const { seedWorkspace, workspaceSessionIds } = await import("./workspace");
 
@@ -123,6 +124,9 @@ async function main(): Promise<void> {
   const seedBoundMs = 15_000;
   const seeded = await untilInterrupted(
     seedWorkspace({ boundMs: seedBoundMs, signal: supervisor.signal })
+  );
+  await untilInterrupted(
+    seedIssuesAcross(AbortSignal.any([supervisor.signal, AbortSignal.timeout(seedBoundMs)]))
   );
   const whoami = await fetch(`${baseUrl}/auth/whoami`, { headers: await userHeaders("alice") });
   const identity = (await whoami.json()) as { login?: string };

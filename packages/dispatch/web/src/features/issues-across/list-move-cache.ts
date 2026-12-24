@@ -1,4 +1,4 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { QueryClient, QueryKey, QueryState } from "@tanstack/react-query";
 
 import type { IssueSummary } from "../../api/types";
 import type { MoveCache } from "../rank-move/useRankMove";
@@ -29,7 +29,10 @@ export function listMoveCache(
       let next: string | null | undefined = null;
       for (const cursor of cursors) {
         if (cursor !== next) break;
-        const state = client.getQueryState<IssuesAcrossPageData>([...queryKey, cursor]);
+        const state: QueryState<IssuesAcrossPageData> | undefined = client.getQueryState([
+          ...queryKey,
+          cursor,
+        ]);
         if (state?.data === undefined) break;
         pages.push({ cursor, answer: state.data, fetchedAt: state.dataUpdatedAt });
         next = state.data.next_cursor;
