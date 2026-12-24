@@ -1,0 +1,18 @@
+Control fanout-state-limit-without-header: envoy_fanout's value limit is its largest record's
+encoded maximum alone, the authority state's 1,047,552 bytes, without the header block of the state
+batch message that stores it, which nats-server counts against the same max_msg_size, so the stream
+refuses a state batch that carries the largest authority state with err_code 10054.
+It must fail the envoy_fanout case of TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit$/^envoy_fanout$' ./topology/
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -67,7 +67,7 @@
+ 		Bucket: &nats.KeyValueConfig{
+ 			Bucket:       FanoutStateBucket,
+ 			History:      1,
+-			MaxValueSize: int32(fanoutStateMaxValueBytes + fanoutHeaderBytes(FanoutStateBatchHeader(FanoutStateBucket, true))),
++			MaxValueSize: fanoutStateMaxValueBytes, // Control fanout-state-limit-without-header: the largest value alone.
+ 			Storage:      nats.FileStorage,
+ 			Replicas:     3,
+ 		},
