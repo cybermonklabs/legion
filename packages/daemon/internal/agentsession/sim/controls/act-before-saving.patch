@@ -5,10 +5,10 @@
  	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 -	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
  	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
  )
- 
-@@ -219,13 +218,14 @@
+@@ -238,13 +237,14 @@
  			if err != nil {
  				return err
  			}
