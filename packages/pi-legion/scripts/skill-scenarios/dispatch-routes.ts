@@ -91,6 +91,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
   ["POST", "/me/agent-tokens", ["name"]],
+  ["POST", "/me/push-subscriptions", ["device_label"]],
   ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
