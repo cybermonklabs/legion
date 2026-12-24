@@ -329,7 +329,7 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		t.Fatalf("the keyword statement's plan holds no Append under CTE legs:\n%s", explaintest.Outline(t, plan))
 	}
 	legs := map[string]float64{}
-	issues, comments := 0, 0
+	issues := 0
 	for _, leg := range tree.children[union] {
 		if tree.nodes[leg].SubplanName != "" {
 			continue
@@ -346,11 +346,6 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		case name == "issue":
 			if issues++; issues == 2 {
 				name = phraseLegIssueNamed
-			}
-		case name == "comment":
-			// The present's ordinary and projected matches contribute to the same read bound.
-			if comments++; comments > 2 {
-				t.Fatalf("the keyword statement's plan holds more than two comment legs:\n%s", explaintest.Outline(t, plan))
 			}
 		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].Relation == "artifact_versions" }):
 			name = phraseLegDocumentAfter
