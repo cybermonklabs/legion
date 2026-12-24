@@ -7,14 +7,6 @@ import (
 	"time"
 )
 
-type TimeWindow struct {
-	Start, End time.Time
-}
-
-func (w TimeWindow) Contains(t time.Time) bool {
-	return !t.Before(w.Start) && t.Before(w.End)
-}
-
 type RawPullRequest struct {
 	Repo     string
 	Number   int

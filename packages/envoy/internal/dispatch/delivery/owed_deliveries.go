@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	owedDeliveryBatch = 100
-	maxOwedBackoff    = time.Hour
+	owedDeliveryBatch    = 100
+	owedEnvelopeLifetime = 28 * 24 * time.Hour
+	maxOwedBackoff       = time.Hour
 )
 
 type owedPayload struct {
@@ -37,6 +38,10 @@ func needsPullRequestReplay(raw string) bool {
 	payload, ok := readOwedPayload(raw)
 	return ok && payload.Kind == "pr" &&
 		(payload.Action == "reopened" || (payload.Action == "closed" && payload.Merged == "true"))
+}
+
+func pullRequestWriteIsOwed(err error) bool {
+	return errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
 }
 
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
@@ -134,7 +139,9 @@ type owedFailure struct {
 	err      error
 }
 
-func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, timeline bool, kept []owedFailure) ([]owedFailure, error) {
+// Before the permission check, replay pull request heads without importing the timeline.
+// With settings configured, keep those envelopes for the second pass, even if the head write succeeded.
+func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, keepForTimeline bool, kept []owedFailure) ([]owedFailure, error) {
 	keptGUIDs := make([]string, 0, len(kept))
 	for _, failure := range kept {
 		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
@@ -143,7 +150,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		select delivery_guid, payload, attempts, received_at from delivery_owed_envelopes
 		where (owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr')) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs)
+		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch+len(keptGUIDs), settings != nil, keptGUIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +158,6 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	if err != nil || len(owed) == 0 {
 		return nil, err
 	}
-	keepForTimeline := !timeline && settings != nil
 	var failed []owedFailure
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
@@ -159,9 +165,9 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery.Payload, timeline)
+		err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery.Payload, keepForTimeline)
 		cancel()
-		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
+		retry := errors.Is(err, errTimelineNotStored) || pullRequestWriteIsOwed(err)
 		if err == nil && keepForTimeline {
 			continue
 		}
@@ -170,9 +176,9 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 				return failed, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 			}
 			if err == nil {
-				slog.Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
+				r.logger().Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
 			} else {
-				slog.Warn("dispatch delivery: dropped an owed envelope GitHub has no answer for", "delivery_guid", delivery.GUID, "error", githubapp.ShownErr(err))
+				r.logger().Warn("dispatch delivery: dropped an owed envelope GitHub has no answer for", "delivery_guid", delivery.GUID, "error", githubapp.ShownErr(err))
 			}
 			continue
 		}
@@ -204,7 +210,7 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 			failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
 			return fmt.Errorf("retain owed delivery %s: %w", failure.delivery.GUID, err)
 		}
-		slog.Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,
+		r.logger().Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,
 			"attempts", attempts, "next_attempt_at", next, "error", shown)
 	}
 	return nil
@@ -218,7 +224,7 @@ func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
 	return min(wait, maxOwedBackoff)
 }
 
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, raw []byte, timeline bool) error {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, raw []byte, keepForTimeline bool) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
@@ -228,20 +234,19 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 	case "pr":
 		writer := pullRequestWriter{
 			pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
-			clock: r.clock, log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
+			clock: r.clock, log: r.logger(), mergedHeadRecords: r.mergedHeadRecords,
 		}
-		applied := settings
-		if !timeline {
-			applied = nil
-		}
-		if _, err := writer.apply(ctx, applied, payload); err != nil {
+		if _, err := writer.apply(ctx, settings, payload); err != nil {
 			return err
 		}
-		if payload["action"] == "closed" && r.mergedHeadRecords == nil && (timeline || settings == nil) {
+		if payload["action"] == "closed" && r.mergedHeadRecords == nil && !keepForTimeline {
 			return fmt.Errorf("%w: this server has no reader of the listener's CI records", errMergedHeadCINotKept)
 		}
 		return nil
 	case "workflow":
+		if settings == nil {
+			return fmt.Errorf("%w: delivery settings are unavailable", errTimelineNotStored)
+		}
 		if !strings.EqualFold(payload["repo"], settings.DeployRepo) || !workflowPathIs(payload["path"], settings.DeployWorkflowPath) {
 			return nil
 		}

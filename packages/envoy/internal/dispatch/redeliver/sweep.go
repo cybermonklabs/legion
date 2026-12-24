@@ -531,6 +531,7 @@ func (s *Sweeper) expire(guid string, next record, claimedAt time.Time, revision
 	return err
 }
 
+// firstDeliveredAt keeps the earliest known attempt, even when GitHub no longer lists it.
 func firstDeliveredAt(current record, listed time.Time) time.Time {
 	first := current.FirstDeliveredAt
 	if first.IsZero() {
