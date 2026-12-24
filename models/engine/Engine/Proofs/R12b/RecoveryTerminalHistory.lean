@@ -196,6 +196,35 @@ private def armTerminalFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   let s := (queuedStop merge).fleet
   s.afterBase (.engine (.engine .reboot)) s.fleet
 
+private theorem rebootNativeFrame (s : RuleRunner.State) (cfg : s.native.limits = some {})
+    (pending : s.native.pendingRelease = none) :
+    let t := s.fleet.afterBase (.engine (.engine .reboot)) s.fleet.fleet
+    s.native.captureFleet s.fleet terminalRebootLabel t = s.native := by
+  let t := s.fleet.afterBase (.engine (.engine .reboot)) s.fleet.fleet
+  have drain : s.native.drain.afterFleet s.fleet terminalRebootLabel t = s.native.drain := by
+    apply NativeDrain.afterFleetUnchanged
+    rintro i ⟨kind, id⟩
+    cases kind <;> exact ⟨rfl, rfl⟩
+  have spend : NativeTiming.meters s.fleet s.native.spent t.now = s.native.spent := by
+    change NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent
+    funext id
+    unfold NativeTiming.meters
+    split <;> simp
+  change s.native.captureFleet s.fleet terminalRebootLabel t = s.native
+  simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome,
+    ite_true, spend, drain, pending, terminalRebootLabel, NativeChoice.observesFleet, Bool.and_false,
+    Bool.false_eq_true, ite_false, NativeDuties.State.captureFleet]
+  generalize s.native = previous at cfg pending ⊢
+  cases previous
+  cases cfg
+  cases pending
+  rfl
+
+private theorem submittedSnapshot (s : RuleRunner.State) (snapshot : Option Fleet.State) :
+    RootShutdown.submitted { s with fleet := { s.fleet with recoverySnapshot := snapshot } } =
+      { RootShutdown.submitted s with fleet := { (RootShutdown.submitted s).fleet with recoverySnapshot := snapshot } } :=
+  rfl
+
 def terminalRecovered (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := queuedStop merge
   let t := armTerminalFleet merge
@@ -237,7 +266,13 @@ theorem terminalRecoveryAnswers (merge : OpaqueMerge.State) (faulty : Bool) :
         | exact (fun h => by cases h)
         | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
     have before : terminalRecovered merge = RootShutdown.submitted (stoppedWorkerWithSnapshot merge) := by
-      rfl
+      unfold terminalRecovered stoppedWorkerWithSnapshot
+      rw [submittedSnapshot]
+      have frame := rebootNativeFrame (queuedStop merge) rfl rfl
+      change { queuedStop merge with fleet := armTerminalFleet merge,
+        native := (queuedStop merge).native.captureFleet (queuedStop merge).fleet terminalRebootLabel
+          (armTerminalFleet merge) } = _
+      rw [frame]
     rw [before]
     exact RootShutdown.commitStop context
   · let s := terminalRecovered merge
