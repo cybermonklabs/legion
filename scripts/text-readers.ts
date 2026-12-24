@@ -139,14 +139,6 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
       reads: 1,
     },
   },
-  "packages/envoy/infra/aws/dispatch_alarms_test.go": {
-    '`msg="envoy nats`: `msg="envoy`, then `nats`.': {
-      class: CLASSES.olderBuilds,
-      evidence:
-        "the CloudWatch filters' test, which says how CloudWatch splits a text line that the filters' text patterns (dispatch_service.go, this class) match",
-      reads: 1,
-    },
-  },
   "packages/envoy/infra/aws/dispatch_service.go": {
     "m=%^msg=.dispatch:$%": {
       class: CLASSES.olderBuilds,
