@@ -147,6 +147,53 @@ func TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd(t *testin
 	}
 }
 
+// TestASlowLaneHeadReadEndsThePassOnce holds a first pass's read of an unseen lane's last copy at a
+// proxy for 1.2 s. The pass must log that it ended its stretch reads exactly once, for the one slow
+// read. The control row, with no read held, logs no such line.
+func TestASlowLaneHeadReadEndsThePassOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		lines int
+	}{
+		{name: "control: no read held"},
+		{name: "the lane's last-copy read held 1.2 s", lines: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
+			cfg := harness.config
+			const role = "sweep-slow-head"
+			keepUnended(t, harness.client, role)
+			subject, err := json.Marshal(bus.KeptRoleSubject(role))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			if row.lines != 0 {
+				read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"last_by_subj":`+string(subject))
+				t.Cleanup(read.Release)
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+				}()
+				testwait.Receive(t, "the pass's read of role "+role+"'s last copy", read.Held())
+				time.Sleep(roleKeepSlowRead + 200*time.Millisecond)
+				read.Release()
+				testwait.Receive(t, "the pass to end", ended)
+			} else {
+				sweepAgain(t, cfg, newKeptRoleSweep())
+			}
+			if lines := linesIn(harness.logs.String(), sweepSlowReadLine, map[string]any{"role": role}); len(lines) != row.lines {
+				t.Fatalf("the pass logged %d lines that it ended its stretch reads (%v), want %d", len(lines), lines, row.lines)
+			}
+		})
+	}
+}
+
 // TestAFirstPassOverManyStuckLanesSpendsItsReadBudgetAndEndsEveryCopyOverLaterPasses keeps one
 // session copy whose keep ended on each of eight lanes, with no record and a budget of six reads a
 // pass. The broker must see at most six reads by a lane's subject in any pass, and the passes
