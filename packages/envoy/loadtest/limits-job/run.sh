@@ -1961,6 +1961,13 @@ q postgres 'drop database if exists dispatch' > /dev/null
 q postgres 'drop database if exists dispatch_seed' > /dev/null
 q postgres 'create database dispatch' > /dev/null || fail "create dispatch"
 migrate_on base "$PHASE_DIR/dispatch-migrate.log"
+# Main's 20261224031500 gives the role the migration ran as, the stack's one role, a 30 s default
+# statement_timeout in this database alone. The seed's bulk statements and the graph store backfill
+# that follow run as that role here and take longer; no later database holds the default, since a
+# clone or a copy of a database keeps none of its role settings and the writes phase's swap drops
+# this one, so the stored copy and every timed server run without it, as before that migration.
+q dispatch 'alter role current_user in database dispatch reset statement_timeout' > /dev/null ||
+  fail "reset the role's statement_timeout in the template database"
 BASE_NEWEST=$(jq -r .newest_migration "$BIN/dispatch-base.json")
 [ "$(q dispatch 'select max(version) from schema_migrations')" = "$BASE_NEWEST" ] || fail "the base's boot left the schema at $(q dispatch 'select max(version) from schema_migrations'), not $BASE_NEWEST"
 mapfile -t store_env < <(file_store_env)

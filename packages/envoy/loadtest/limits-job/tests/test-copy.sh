@@ -517,10 +517,12 @@ case_filestore_damaged() {
 # The template's first migration (run.sh, from the drop of dispatch to the schema check): an empty
 # database dispatch, migrated by the base binary's own migrate command with the stack's environment,
 # the database's URL and $DISPATCH_ENV_BASE's lines, and no stack.sh reset, whose clone of an empty
-# template refuses the commit-time trigger. The base binary is a stub that records its words and
-# environment; the base's binary then serves the stack, as after a reset.
+# template refuses the commit-time trigger; then the role's statement_timeout default in that
+# database reset before anything else runs there (the seed's bulk statements outlast its 30 s). The
+# base binary is a stub that records its words and environment; the base's binary then serves the
+# stack, as after a reset.
 case_template_migrate() {
-  local out s e
+  local out s e calls
   job_env template-migrate
   eval "$(functions_of "$JOB/lib.sh" migrate_on use_binary server_line)"
   DISPATCH_ENV_BASE=$ROOT/dispatch-base.env PHASE_DIR=$ROOT/out/02-template
@@ -531,11 +533,13 @@ case_template_migrate() {
   e=$(grep -n -F "= \"\$BASE_NEWEST\" ] || fail" "$JOB/run.sh" | head -n 1 | cut -d: -f1)
   [ -n "$s" ] && [ -n "$e" ] || { echo "run.sh holds no template migration lines"; return 1; }
   out=$(eval "$(sed -n "${s},${e}p" "$JOB/run.sh")" 2>&1) || { echo "$out"; return 1; }
+  calls=$(grep '^q dispatch ' "$ROOT/calls")
   want "$(cat "$ROOT/calls")" "q postgres create database dispatch" && want_not "$(cat "$ROOT/calls")" "stack reset" &&
     want "$(cat "$ROOT/migrate.out" 2> /dev/null)" "args migrate" &&
     want "$(cat "$ROOT/migrate.out")" "DATABASE_URL=postgres://postgres@127.0.0.1:5432/dispatch?sslmode=disable" &&
     want "$(cat "$ROOT/migrate.out")" "DISPATCH_TEST_HOOKS=1" && want "$(cat "$ROOT/migrate.out")" "HOME=$ROOT/lt/home" &&
-    cmp -s "$BIN/dispatch-base" "$BIN/envoy-dispatch" && want "$out" "IR-MIGRATED base database=dispatch" ||
+    cmp -s "$BIN/dispatch-base" "$BIN/envoy-dispatch" && want "$out" "IR-MIGRATED base database=dispatch" &&
+    [ "$(head -n 1 <<< "$calls")" = "q dispatch alter role current_user in database dispatch reset statement_timeout" ] ||
     { echo "$out"; cat "$ROOT/calls"; return 1; }
 }
 

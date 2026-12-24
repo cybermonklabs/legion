@@ -538,9 +538,11 @@ What run.sh does that the plan leaves to the Job
   the BASE binary's own migrate command (migrate_on: the stack's environment, the database's URL and
   the Job's Dispatch environment, as stack.sh runs migrate before a start; MIGRATED line), not by a
   stack.sh reset, whose clone of an empty template refuses the commit-time trigger it installs since
-  main's 723e5a6f; then the shapes seeded into it through the base's newest migration, then the API
-  writes on a clone of that, settled by loadgen seed-finish (the stack seed's own last step), which
-  becomes dispatch_seed for every later reset.
+  main's 723e5a6f; the role's 30 s statement_timeout default that main's 20261224031500 then gives
+  that database is reset, since the seed and the graph store backfill run there as the same role and
+  no clone or copy of a database keeps a role setting; then the shapes seeded into it through the
+  base's newest migration, then the API writes on a clone of that, settled by loadgen seed-finish
+  (the stack seed's own last step), which becomes dispatch_seed for every later reset.
 - Every Dispatch boot of the run may take LOADTEST_DISPATCH_HEALTHZ_SECONDS (run.sh sets 10800): the
   first boot of a freshly seeded copy ran past stack.sh's default 120 s in run 1. Each RESET line gives
   its boot's seconds, and HEAD-BOOT the HEAD server's first boot (its migrations and the version
