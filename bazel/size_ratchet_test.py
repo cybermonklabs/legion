@@ -392,10 +392,27 @@ class SizeRatchetTest(unittest.TestCase):
         base_leg.write_text(targets + smoke + held + filters)
         unread = "comparison UNKNOWN: .github/scripts/ci-leg.sh: "
         mangled = "x --test_time\\\\out"
+        smoke_command = smoke.replace(" \\\n  ", " ").rstrip("\n")
+        with_hash = smoke_command.replace(
+            "--test_timeout", "--test_env=FOO=foo#bar --test_timeout"
+        ) + "\n"
+        mangled_with_flag = f"{smoke_command} {mangled.removeprefix('x ')}"
         for text, diagnostics in (
             (smoke + held + filters, ()),
             (smoke.replace("1200", "900") + held, ()),
             (smoke + held.replace("=900", " 900"), ()),
+            (
+                with_hash.replace("1200", "3600") + held,
+                ("--test_timeout for //p:smoke rose from 1200 to 3600",),
+            ),
+            (
+                with_hash.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held,
+                ("--test_timeout for //p:smoke rose from 1200 to 3600",),
+            ),
+            (with_hash.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, ()),
+            (smoke.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, ()),
+            (with_hash.replace("foo#bar", "'foo #bar'") + held, ()),
+            (with_hash.replace("foo#bar", "foo\\ #bar") + held, ()),
             (
                 smoke.replace("1200", "1201") + held,
                 ("--test_timeout for //p:smoke rose from 1200 to 1201",),
@@ -443,6 +460,10 @@ class SizeRatchetTest(unittest.TestCase):
             (
                 smoke + held + mangled + "\n",
                 (unread + f"{mangled!r} spells --test_timeout in a form this check does not read",),
+            ),
+            (
+                mangled_with_flag + "\n" + held,
+                (unread + f"{mangled_with_flag!r} spells --test_timeout",),
             ),
         ):
             with self.subTest(text=text):

@@ -22,6 +22,7 @@ CI_LEG = Path(".github/scripts/ci-leg.sh")
 IMAGE_TARGET = re.compile(r"([A-Z_]+_TARGET)=(//\S+)")
 TARGET_WORD = re.compile(r"\$\{?([A-Z_]+_TARGET)\}?")
 TIMEOUT_FLAG = re.compile(r"--test_timeout(\S*)")
+TIMEOUT_MENTION = re.compile(r"test_timeout(?!_filters=)")
 BAZEL_FILE = re.compile(
     r"(?:^|/)(?:BUILD|BUILD\.bazel|MODULE\.bazel|MODULE\.bazel\.lock|REPO\.bazel"
     r"|WORKSPACE|WORKSPACE\.bazel|WORKSPACE\.bzlmod|\.bazelrc|\.bazelversion|\.bazelignore)$"
@@ -395,26 +396,41 @@ def ledger(graph, budgets, rows, earlier, problems):
             )
 
 
+def shell_comment_start(line):
+    quote = ""
+    escaped = False
+    at_word_start = True
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and at_word_start:
+            return index
+        elif char in " \t;&|<>()":
+            at_word_start = True
+            continue
+        at_word_start = False
+    return len(line)
+
+
 def shell_lines(text):
-    """The lines of a Bash script as Bash joins them: a newline after an odd run of backslashes
-    continues the command, except where that backslash is in a comment, which ends at the newline."""
+    """Read logical command lines, excluding comments and joining escaped newlines."""
     lines, current = [], ""
     for line in text.split("\n"):
         current += line
-        escaped = (len(current) - len(current.rstrip("\\"))) % 2
-        if escaped and not in_comment(current[:-1]):
+        comment = shell_comment_start(current)
+        if comment == len(current) and (len(current) - len(current.rstrip("\\"))) % 2:
             current = current[:-1]
             continue
-        lines.append(current)
+        lines.append(current[:comment])
         current = ""
     return lines
-
-
-def in_comment(text):
-    try:
-        return shlex.split(text, comments=True) == shlex.split(text + " ''", comments=True)
-    except ValueError:
-        return False
 
 
 def image_test_timeouts(path):
@@ -429,20 +445,15 @@ def image_test_timeouts(path):
     )
     found = {}
     for line in lines:
-        if "test_timeout" not in re.sub(r"[\"'\\]", "", line):
+        mentions = len(TIMEOUT_MENTION.findall(re.sub(r"[\"'\\]", "", line)))
+        if not mentions:
             continue
         try:
-            words = shlex.split(line, comments=True)
+            words = shlex.split(line)
         except ValueError as error:
             raise ValueError(
                 f"{path}: cannot read the words of {line.strip()!r}: {error}"
             ) from error
-        if not any("test_timeout" in word for word in words) and "test_timeout" in re.sub(
-            r"[\"'\\]", "", " ".join(words)
-        ):
-            raise ValueError(
-                f"{path}: {line.strip()!r} spells --test_timeout in a form this check does not read"
-            )
         values = []
         for index, word in enumerate(words):
             for flag in TIMEOUT_FLAG.finditer(word):
@@ -456,8 +467,10 @@ def image_test_timeouts(path):
                     raise ValueError(
                         f"{path}: {word!r} is a --test_timeout form this check does not read"
                     )
-        if not values:
-            continue
+        if len(values) != mentions:
+            raise ValueError(
+                f"{path}: {line.strip()!r} spells --test_timeout in a form this check does not read"
+            )
         targets = {
             labels.get(match.group(1))
             for match in map(TARGET_WORD.fullmatch, words)
