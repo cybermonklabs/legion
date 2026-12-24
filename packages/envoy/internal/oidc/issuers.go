@@ -50,7 +50,7 @@ func ParseNamedIssuers(setting, value string) ([]NamedIssuer, error) {
 		if err := IssuerRefusal(entry, issuer); err != nil {
 			return nil, err
 		}
-		if !issuerNamePattern.MatchString(name) || !httpURL(issuer) {
+		if !IsIssuerName(name) || !httpURL(issuer) {
 			return nil, issuerForm(entry)
 		}
 		for j, other := range issuers {

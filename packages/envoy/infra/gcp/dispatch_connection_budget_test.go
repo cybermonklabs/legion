@@ -25,6 +25,14 @@ func exampleConnectionBudget(server, otherDatabases int) *gcp.DispatchConnection
 	}
 }
 
+// rollWithMigrateJobBudgetArgs is a two-replica rolling app whose instance budget holds six pods,
+// the roll's five and a migrate Job, with the lock watch's 1 and the census Job's 2.
+func rollWithMigrateJobBudgetArgs(server int) *gcp.DispatchArgs {
+	budget := exampleConnectionBudget(server, 0)
+	budget.MaxConnections = 3 + 6*perPod + 3
+	return connectionBudgetArgs(2, false, budget)
+}
+
 func connectionBudgetArgs(replicas int, held bool, budget *gcp.DispatchConnectionBudgetArgs) *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.Replicas = pulumi.IntRef(replicas)
@@ -140,9 +148,7 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
 	t.Parallel()
 	args := func(migrateStep bool, server int) *gcp.DispatchArgs {
-		budget := exampleConnectionBudget(server, 0)
-		budget.MaxConnections = 3 + 6*perPod + 3
-		args := connectionBudgetArgs(2, false, budget)
+		args := rollWithMigrateJobBudgetArgs(server)
 		args.MigrateStep = migrateStep
 		return args
 	}

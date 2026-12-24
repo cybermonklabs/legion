@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/url"
 	"os"
 	"regexp"
@@ -82,36 +81,11 @@ var removedSettings = []removedSetting{
 	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
 }
 
-var retiredSettings = []struct{ Name, Replacement string }{
-	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
-	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
-	{"DISPATCH_ANSWERER", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_AZURE_CHAT_API_VERSION", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_AZURE_CHAT_DEPLOYMENT", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_AZURE_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_AZURE_CHAT_SCOPE", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
-	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
-}
-
 // requiredBesideTheGroupClause is how a Required line counts the settings that require it: one that
 // is set counts unless it is refused or open for a reason other than a refused setting of its group.
 const requiredBesideTheGroupClause = "not refused or open other than through a refused setting of the same group"
 
-const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
-
 const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
-
-func warnRetiredSettings(env settingValues) {
-	for _, retired := range retiredSettings {
-		if _, set := env.lookup(retired.Name); set {
-			slog.Warn(retired.Name + " is no longer read by Dispatch: " + retired.Replacement)
-		}
-	}
-}
 
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
@@ -256,13 +230,6 @@ func mergeWindowRepos(env settingValues) ([]string, error) {
 	return parseMergeWindowRepos(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
 }
 
-// mergeWindowList is the window's repository list, nil when its own form refuses it, and that
-// refusal. It records no read: each check records the read its judgment makes.
-func mergeWindowList(view settingValues) ([]string, error) {
-	raw, _ := view.unrecorded().lookup("DISPATCH_MERGE_WINDOW_REPOS")
-	return parseMergeWindowRepos(raw)
-}
-
 // mergeWindowListRead reports whether a check of the window's repositories reads a list with this
 // refusal. Beside DISPATCH_NATS_DISABLED=1 a list refused by its own form is no read: the only list
 // a repair leaves accepted there is an empty one, so the check judges against no repository.
@@ -274,7 +241,7 @@ func mergeWindowListRead(view settingValues, err error) bool {
 // well-formed list as written, and a list refused by its own form as a fact the check waits on,
 // since a repair may name the entry.
 func mergeWindowMembers(view settingValues) []string {
-	repos, err := mergeWindowList(view)
+	repos, err := mergeWindowRepos(view.unrecorded())
 	if mergeWindowListRead(view, err) {
 		view.fact("DISPATCH_MERGE_WINDOW_REPOS", func(string) error { return err })
 	}
@@ -405,7 +372,7 @@ func mergeWindowApprovalCheck(env settingValues, problems *settingProblems) merg
 			if strings.TrimSpace(env.get(setting)) == "" {
 				return nil
 			}
-			repos, err := mergeWindowList(env)
+			repos, err := mergeWindowRepos(env.unrecorded())
 			if mergeWindowListRead(env, err) {
 				// A dependency, not a fact: the repair of a list refused for NATS empties it, which refuses this check.
 				env.get("DISPATCH_MERGE_WINDOW_REPOS")

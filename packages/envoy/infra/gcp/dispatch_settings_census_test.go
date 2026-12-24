@@ -19,9 +19,8 @@ import (
 
 // dispatchServerSettingNames reads only the rows each feature declares through declareSettingGroup,
 // not other constants or strings in the source that could mention a variable which no setting reads.
-// A row names its variable with a string literal or with a string constant that one of the
-// settings_*.go files declares; of cmd/dispatch's Go files, only those and settings.go, read for its
-// retiredSettings, are in this test's Bazel data.
+// A row names its variable with a string literal or with a string constant that one of the same
+// settings_*.go files declares, the only Go files of cmd/dispatch in this test's Bazel data.
 func dispatchServerSettingNames(t *testing.T) map[string]bool {
 	t.Helper()
 	files := dispatchSettingsSources(t)
@@ -221,10 +220,8 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}), []string{"DISPATCH_LEGION_STATE_TOKEN_DIR", "DISPATCH_LEGION_STATE_TOKEN_URLS"}},
 		{"connection budget", func() *gcp.DispatchArgs {
-			// roles.server holds a two-replica roll's five pods and the migrate Job, so both step rows take it.
-			budget := exampleConnectionBudget(6*perPod, 0)
-			budget.MaxConnections = 3 + 6*perPod + 3
-			return connectionBudgetArgs(2, false, budget)
+			// roles.server holds the roll's five pods and the migrate Job, so both step rows take it.
+			return rollWithMigrateJobBudgetArgs(6 * perPod)
 		}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
 	} {
 		for _, step := range []bool{false, true} {
@@ -256,8 +253,9 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 // the server now lists as retired, so each name it renders is a setting or a retired setting.
 func TestTheLegacyChatBranchRendersOnlyServerSettingsOrRetiredOnes(t *testing.T) {
 	t.Parallel()
-	known := dispatchServerSettingNames(t)
-	for name := range dispatchRetiredSettingNames(t) {
+	files := dispatchSettingsSources(t)
+	known := dispatchSettingRowNames(t, files, dispatchSettingConstants(t, files))
+	for name := range dispatchRetiredSettingNames(t, files) {
 		known[name] = true
 	}
 	for _, row := range []struct {
@@ -299,30 +297,65 @@ func TestTheLegacyChatBranchRendersOnlyServerSettingsOrRetiredOnes(t *testing.T)
 	}
 }
 
-// dispatchRetiredSettingNames is each name of retiredSettings in cmd/dispatch/settings.go: the
-// variables a current server ignores with a warning.
-func dispatchRetiredSettingNames(t *testing.T) map[string]bool {
+// dispatchRetiredSettingNames is each name of retiredSettings, which a settings_*.go file declares:
+// the variables a current server ignores with a warning. Its rows give Name by key or in the
+// struct's field order.
+func dispatchRetiredSettingNames(t *testing.T, files []*ast.File) map[string]bool {
 	t.Helper()
-	f, err := parser.ParseFile(gotoken.NewFileSet(), "../../cmd/dispatch/settings.go", nil, parser.SkipObjectResolution)
-	require.NoError(t, err)
-	names := map[string]bool{}
-	for _, declaration := range f.Decls {
-		varDecl, ok := declaration.(*ast.GenDecl)
-		if !ok || varDecl.Tok != gotoken.VAR {
-			continue
-		}
-		for _, spec := range varDecl.Specs {
-			decl := spec.(*ast.ValueSpec)
-			if len(decl.Names) != 1 || decl.Names[0].Name != "retiredSettings" {
+	var list *ast.CompositeLit
+	for _, f := range files {
+		for _, declaration := range f.Decls {
+			varDecl, ok := declaration.(*ast.GenDecl)
+			if !ok || varDecl.Tok != gotoken.VAR {
 				continue
 			}
-			require.Len(t, decl.Values, 1)
-			for _, element := range decl.Values[0].(*ast.CompositeLit).Elts {
-				name, err := strconv.Unquote(element.(*ast.CompositeLit).Elts[0].(*ast.BasicLit).Value)
-				require.NoError(t, err)
-				names[name] = true
+			for _, spec := range varDecl.Specs {
+				decl := spec.(*ast.ValueSpec)
+				if len(decl.Names) != 1 || decl.Names[0].Name != "retiredSettings" {
+					continue
+				}
+				require.Nil(t, list, "retiredSettings is declared once")
+				require.Len(t, decl.Values, 1)
+				var ok bool
+				list, ok = decl.Values[0].(*ast.CompositeLit)
+				require.True(t, ok, "retiredSettings is a composite literal, which this census reads")
 			}
 		}
+	}
+	require.NotNil(t, list, "a cmd/dispatch/settings_*.go file declares retiredSettings")
+	row, ok := list.Type.(*ast.ArrayType).Elt.(*ast.StructType)
+	require.True(t, ok, "retiredSettings is a slice of an inline struct, whose Name field this census reads")
+	position := -1
+	index := 0
+	for _, field := range row.Fields.List {
+		for _, name := range field.Names {
+			if name.Name == "Name" {
+				position = index
+			}
+			index++
+		}
+	}
+	require.GreaterOrEqual(t, position, 0, "retiredSettings' struct has a Name field")
+	names := map[string]bool{}
+	for _, element := range list.Elts {
+		var value ast.Expr
+		for i, field := range element.(*ast.CompositeLit).Elts {
+			switch field := field.(type) {
+			case *ast.KeyValueExpr:
+				if field.Key.(*ast.Ident).Name == "Name" {
+					value = field.Value
+				}
+			default:
+				if i == position {
+					value = field
+				}
+			}
+		}
+		literal, ok := value.(*ast.BasicLit)
+		require.True(t, ok && literal.Kind == gotoken.STRING, "a retiredSettings row gives its Name as a string literal, which this census reads, not %T", value)
+		name, err := strconv.Unquote(literal.Value)
+		require.NoError(t, err)
+		names[name] = true
 	}
 	require.NotEmpty(t, names, "retiredSettings was read")
 	return names

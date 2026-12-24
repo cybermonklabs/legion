@@ -22,14 +22,14 @@ func privacyStoreEntries(raw string) (names, entries []string, err error) {
 		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(account.Subject) == "" {
 			return nil, nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
 		}
-		if err := issuerReferenceShape(privacyStoresSetting, entry); err != nil {
-			return nil, nil, err
-		}
 		if previous, held := stores[account]; held && previous != name {
 			return nil, nil, fmt.Errorf("%s entry for store %q assigns a service account to more than one store", privacyStoresSetting, name)
 		}
 		stores[account] = name
 		names, entries = append(names, name), append(entries, entry)
+	}
+	if err := serviceSubjectShapes(privacyStoresSetting, entries); err != nil {
+		return nil, nil, err
 	}
 	return names, entries, nil
 }
@@ -68,14 +68,27 @@ func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssue
 	return subjects, nil
 }
 
+// serviceSubjectShapes refuses what no value of DISPATCH_OIDC_ISSUER admits, so the list is refused by
+// its own value: an entry with no subject, an issuer reference outside the issuer-name form, and a
+// list mixing bare and named entries, since a bare issuer URL refuses every named entry and named
+// issuers refuse every bare one.
 func serviceSubjectShapes(setting string, entries []string) error {
+	var bare, named string
 	for _, text := range entries {
-		if account, _ := serviceSubjectOf(text); account.Subject == "" {
+		account, names := serviceSubjectOf(text)
+		switch {
+		case account.Subject == "":
 			return fmt.Errorf("%s gives the entry %q no subject: write it <subject>, or <subject>=<issuer name> beside named issuers", setting, text)
+		case names && !oidc.IsIssuerName(account.Issuer):
+			return fmt.Errorf("%s names the issuer %q in the entry %q, which is no issuer's name: a name in DISPATCH_OIDC_ISSUER is lowercase letters, digits and hyphens, at most 64", setting, account.Issuer, text)
+		case names && named == "":
+			named = text
+		case !names && bare == "":
+			bare = text
 		}
-		if err := issuerReferenceShape(setting, text); err != nil {
-			return err
-		}
+	}
+	if bare != "" && named != "" {
+		return fmt.Errorf("%s gives the entry %q no issuer and names the issuer of the entry %q: a bare DISPATCH_OIDC_ISSUER URL refuses every named entry and named issuers refuse every bare one, so name the issuer of every entry or of none", setting, bare, named)
 	}
 	return nil
 }
@@ -85,13 +98,4 @@ func serviceSubjectShapes(setting string, entries []string) error {
 func serviceSubjectOf(entry string) (account api.ServiceSubject, named bool) {
 	subject, issuer, named := strings.Cut(entry, "=")
 	return api.ServiceSubject{Issuer: issuer, Subject: subject}, named
-}
-
-// issuerReferenceShape refuses an entry that names an issuer outside the issuer-name form: no
-// value of DISPATCH_OIDC_ISSUER holds such a name, so the entry is refused by its own value.
-func issuerReferenceShape(setting, entry string) error {
-	if account, named := serviceSubjectOf(entry); named && !oidc.IsIssuerName(account.Issuer) {
-		return fmt.Errorf("%s names the issuer %q in the entry %q, which is no issuer's name: a name in DISPATCH_OIDC_ISSUER is lowercase letters, digits and hyphens, at most 64", setting, account.Issuer, entry)
-	}
-	return nil
 }

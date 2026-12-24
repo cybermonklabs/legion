@@ -1834,8 +1834,6 @@ func r1GroupReads(t *testing.T, base map[string]string, groups []r1Group, accept
 				for _, combination := range combinations {
 					add(r1Case{name: group.name + " members: " + combination.by, env: r1Env(context, conditions, combination.env)}, r1Intent{members, combination.requested, nil})
 				}
-				// registered is, for each combination standing beside these settings, the
-				// production group it registers, or nil.
 				registered := func(beside map[string]string) []*r1Production {
 					held := make([]*r1Production, len(combinations))
 					if production == nil {
@@ -3058,6 +3056,34 @@ func r1Named(t *testing.T) []r1Case {
 			name: "DISPATCH_SESSION_MOVE_CONSUMERS naming an issuer outside the issuer-name form is refused beside a refused issuer",
 			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_SESSION_MOVE_CONSUMERS": "reader=OIDC"},
 			want: []string{"DISPATCH_SESSION_MOVE_CONSUMERS: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "DISPATCH_PRIVACY_STORES mixing bare and named entries is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PRIVACY_STORES": "archive/reader,backup/writer=oidc"},
+			want: []string{"DISPATCH_PRIVACY_STORES: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "DISPATCH_ACCESS_ACCOUNTS mixing bare and named entries is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_ACCESS_ACCOUNTS": "reader,writer=oidc"},
+			want: []string{"DISPATCH_ACCESS_ACCOUNTS: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "DISPATCH_PROJECT_REPOSITORY_READERS mixing bare and named entries is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PROJECT_REPOSITORY_READERS": "reader writer=oidc"},
+			want: []string{"DISPATCH_PROJECT_REPOSITORY_READERS: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "DISPATCH_SESSION_MOVE_CONSUMERS mixing bare and named entries is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_SESSION_MOVE_CONSUMERS": "reader writer=oidc"},
+			want: []string{"DISPATCH_SESSION_MOVE_CONSUMERS: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "a mixed list and an issuer reference outside the issuer-name form are both own-value refusals, ranked by name",
+			env: map[string]string{
+				"DISPATCH_OIDC_ISSUER": "oidc=https://oidc.example", "DISPATCH_OIDC_AUDIENCE": "dispatch",
+				"DISPATCH_PROJECT_REPOSITORY_READERS": "reader writer=oidc", "DISPATCH_SESSION_MOVE_CONSUMERS": "watch=OIDC",
+			},
+			want: []string{"DISPATCH_PROJECT_REPOSITORY_READERS: invalid", "DISPATCH_SESSION_MOVE_CONSUMERS: invalid"}, binary: true,
 		},
 		{
 			name: "two privacy stores whose subjects differ only in spacing are two accounts, as authorization reads them",
