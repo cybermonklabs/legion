@@ -1006,8 +1006,6 @@ private theorem terminalDaemonTimedOffer {merge n e t event}
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
       | exact terminalDaemonTimedQuiet (by assumption) selected
       | contradiction
-  case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
-  case gapDropChildFailureDuty => contradiction
   case acceptReady => cases label; exact selected
   case recoverReady => cases label; exact selected
   case dutyInput =>
@@ -1049,16 +1047,10 @@ private theorem terminalDroppedDaemon {merge n e t}
     all_goals obtain ⟨_, tracked⟩ : ∃ cursor, (terminalDroppedAt merge n).gap = some cursor := ⟨_, by assumption⟩
     all_goals cases tracked
   case request event =>
+    have settled := RetryTrace.committedCursorOffersExcluded (rules := terminalRules true)
+      (s := terminalDroppedAt merge n) (id := 5) rfl
     cases event <;> try (change False at localEvent; contradiction)
-    all_goals cases step
-    all_goals expose_names
-    all_goals cases Option.some.inj tracked
-    all_goals cases move
-    all_goals expose_names
-    · rcases allowed with ⟨⟨unseen, _, _⟩, _⟩ | ⟨fault, _⟩
-      · cases unseen
-      · cases fault
-    · cases sent
+    all_goals first | exact settled.2.1 _ _ step | exact settled.2.2 _ _ step
   case queueExpired => cases step; exact terminalNoPending (merge := merge) (n := n) (by assumption)
   case workerClock event =>
     cases event <;> try (change False at localEvent; contradiction)
@@ -1146,6 +1138,12 @@ private theorem terminalDispatchBase {merge n action next}
     subst id
     cases fresh
 
+private theorem terminalDispatchFromTimed {merge n e t}
+    (edge : TimedFleet.Step (terminalDroppedAt merge n).fleet .dispatch e t)
+    (selected : terminalDispatchTimed e) : terminalPulse .dispatch (.fleet e) := by
+  cases edge
+  exact terminalDispatchBase (merge := merge) (n := n) (by assumption) selected
+
 set_option maxHeartbeats 1800000 in
 private theorem terminalDispatchTimedOffer {merge n e t event}
     (edge : RuleRunner.Step (terminalRules true) (terminalDroppedAt merge n) .dispatch e t)
@@ -1156,24 +1154,23 @@ private theorem terminalDispatchTimedOffer {merge n e t event}
   case fleet =>
     cases label
     cases ‹Audit.MoveWith _ _ _ _ _› <;> first
-      | (cases ‹TimedFleet.Step _ _ _ _›; exact terminalDispatchBase (by assumption) selected)
+      | exact terminalDispatchFromTimed (merge := merge) (n := n) (by assumption) selected
       | exact ⟨rfl, rfl⟩
       | contradiction
   case admission =>
     cases label
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-      | (cases ‹TimedFleet.Step _ _ _ _›; exact terminalDispatchBase (by assumption) selected)
+      | exact terminalDispatchFromTimed (merge := merge) (n := n) (by assumption) selected
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;>
          exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)))
       | contradiction
   case parent =>
     cases label
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
-      | (cases ‹TimedFleet.Step _ _ _ _›; exact terminalDispatchBase (by assumption) selected)
+      | exact terminalDispatchFromTimed (merge := merge) (n := n) (by assumption) selected
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;>
          exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)))
       | contradiction
-  case gap => contradiction
   case eligibility =>
     cases label
     exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h))
@@ -1192,13 +1189,10 @@ private theorem terminalDroppedDispatch {merge n e t}
   · exact terminalDispatchTimedOffer edge label (Or.inr ⟨id, rfl⟩)
   cases e <;> try (change False at localEvent; contradiction)
   case request event =>
+    have settled := RetryTrace.committedCursorOffersExcluded (rules := terminalRules true)
+      (s := terminalDroppedAt merge n) (id := 5) rfl
     cases event <;> try (change False at localEvent; contradiction)
-    cases edge
-    expose_names
-    cases Option.some.inj tracked
-    cases move
-    expose_names
-    cases unseen
+    exact (settled.1 _ _ edge).elim
   case duties event =>
     cases event <;> try (change False at localEvent; contradiction)
     case session =>
