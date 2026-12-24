@@ -29,8 +29,8 @@ func TestTheFirstStallArmReadsNoTaskOfAnotherRole(t *testing.T) {
 		}
 	}()
 	tookNothing, err := (&Admission{}).architectTookNothing(context.Background(), nil, root, record.PhaseEntry{Entry: 1}, run, stallFloor{}, now)
-	if err != nil || tookNothing != "" {
-		t.Fatalf("the arm answers %q, %v over the implementer's task of entry 1, want no reason: it is no task of the architect's entry", tookNothing, err)
+	if err != nil || tookNothing {
+		t.Fatalf("the arm answers %t, %v over the implementer's task of entry 1, want false: it is no task of the architect's entry", tookNothing, err)
 	}
 }
 

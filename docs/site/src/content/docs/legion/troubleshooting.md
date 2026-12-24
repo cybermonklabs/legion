@@ -1554,11 +1554,9 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     controller on its role topic before you act; your own resume or delivery lifts that suspension
     too, since the operator's outranks it.
 
-- **`retry`** (a failed architect): while its issue can run, the daemon retries an eligible root claim on its existing session.
-  If the architect is still stalled, look for `admission: a root architect is still stalled` in the daemon log.
-  The line includes the claim, launch and recorded failure. `startPending=true` means a start is still queued;
-  when an attempt failed, the line keeps that error. Wait for the queued start rather than sending a second task.
-  To retry manually, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
+- **`retry`** (a failed architect): while its issue runs, the daemon queues a start of a failed root architect
+  and retries it on its backoff. Wait for that start rather than sending a second task.
+  To retry by hand, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The death notice carries the structured cause and runtime detail. The catch-up names each issue of the tree

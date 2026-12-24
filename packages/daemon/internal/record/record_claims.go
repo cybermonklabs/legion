@@ -81,13 +81,12 @@ type RoleRun struct {
 }
 
 type QueuedSupervise struct {
-	ID        int64
-	Request   SuperviseRequest
-	Attempts  int
-	Running   bool
-	AwaitsPod bool
-	Age       time.Duration
-	QueuedAt  time.Time
+	ID       int64
+	Request  SuperviseRequest
+	Attempts int
+	Running  bool
+	Age      time.Duration
+	QueuedAt time.Time
 }
 
 type RoleClaim struct {

@@ -180,23 +180,22 @@ func TestTheArchitectUpgradeStillShowsAClaimThatFailsOrIsRetired(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
 			admission := quiet(t, 1)
-			reports := recordStallReports(t, pool, admission)
 			const root = "LEGION-833"
 			seedArchitectWakeRoot(t, pool, upgradedRoot(root, supervise.StateIdle))
 			applyArchitectUpgrade(t, pool)
 			setArchitectState(t, pool, root, tc.state)
-			applySweep(t, pool, admission, "initial-recovery")
-			if tc.state == supervise.StateFailed {
-				ageUnattemptedArchitectStarts(t, pool, root)
-			}
 
 			for _, pass := range []string{"failed-1", "failed-2", "failed-3"} {
 				applySweep(t, pool, admission, pass)
 			}
 
-			reports.assert(root, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, tc.why)
+			assertNoArchitectWakes(t, pool, root)
+			want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
+			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
+				t.Fatalf("stall arms for %s = %v, want %v: %s", root, arms, want, tc.why)
+			}
 			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); !slices.Equal(marks, upgradeMarks) {
-				t.Fatalf("recovery changed the historical marks on %s: %v", root, marks)
+				t.Fatalf("stall marks for %s = %v, want only the upgrade's %v", root, marks, upgradeMarks)
 			}
 		})
 	}
@@ -284,7 +283,6 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := newAdmission(t, 1, nil)
-	reports := recordStallReports(t, pool, admission)
 	const root = "LEGION-837"
 	until := fixedNow.Add(72 * time.Hour)
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
@@ -310,11 +308,11 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	}
 
 	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheGate))
-	reports.assert(root, nil, "the re-admitted root is inside its own bound")
+	assertNoArchitectWakes(t, pool, root)
+	assertDesignGateOverdue(t, pool, root, 0, "the re-admitted root is inside its own bound")
 	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
 
-	reports.assert(root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the re-admission stood ninety minutes at admitted with no design gate registered")
+	assertDesignGateOverdue(t, pool, root, 1, "the new run has spent ninety minutes at admitted without a registered design-gate step")
 	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
 		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
 	}

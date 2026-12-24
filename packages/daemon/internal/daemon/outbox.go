@@ -2779,60 +2779,6 @@ func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload recor
 	return nil
 }
 
-func (r *outbox) failedArchitectRecheckRoot(ctx context.Context, issue string, payload record.SuperviseRequest) (*record.Issue, error) {
-	var root *record.Issue
-	var eligible bool
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		root, err = r.records.Issue(ctx, tx, issue)
-		if err != nil || root == nil || root.Tree != payload.Tree || root.TreeRun() != payload.Generation ||
-			!root.AllowsArchitectRecovery() {
-			return err
-		}
-		pause, found, err := store.OpenOrLastPauseTx(ctx, tx, root.Project)
-		if err != nil || found && !pause.Ended() {
-			return err
-		}
-		eligible, err = record.TreeRunning(ctx, r.records, tx, *root, r.gatedSteps)
-		return err
-	})
-	if err != nil || !eligible {
-		return nil, err
-	}
-	return root, nil
-}
-
-func (r *outbox) recheckFailedArchitect(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
-	root, err := r.failedArchitectRecheckRoot(ctx, row.Issue, payload)
-	if err != nil || root == nil {
-		return err
-	}
-	token, slot, err := claim.ResolveSlot(r.project, root.Key, claim.RoleArchitect, "")
-	if err != nil {
-		return err
-	}
-	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
-	if err != nil || !found {
-		return err
-	}
-	defer release()
-	failed := machine.Claim()
-	if failed.Tree != root.Tree || !failed.CanRecheckFailedLaunch(*payload.RecheckFailedLaunch) {
-		return nil
-	}
-	if held, err := r.roleWaitsForItsPod(ctx, row, *root, slot, claim.RoleArchitect, nil); err != nil || held {
-		return err
-	}
-	if root, err := r.failedArchitectRecheckRoot(ctx, row.Issue, payload); err != nil || root == nil {
-		return err
-	}
-	err = machine.Handle(ctx, supervise.RequestRetry{Claim: token, RecheckFailedLaunch: payload.RecheckFailedLaunch})
-	if errors.Is(err, supervise.ErrStartLeft) {
-		return nil
-	}
-	return err
-}
-
 var errStartPredatesRetirement = errors.New("the start was queued before the claim retired")
 
 func (r *outbox) checkStartRetirement(ctx context.Context, rowID int64, token claim.Token) error {
@@ -2870,9 +2816,6 @@ func (r *outbox) startFenceError(ctx context.Context, row record.OutboxRow, payl
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
-	}
-	if payload.RecheckFailedLaunch != nil {
-		return r.recheckFailedArchitect(ctx, row, payload)
 	}
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)

@@ -328,13 +328,12 @@ type RequestIssueClose struct {
 type RequestOperatorClose struct{ Claim claim.Token }
 
 type RequestRetry struct {
-	Claim               claim.Token
-	FreshSession        bool
-	Readmission         Readmission
-	OneAttemptLeft      bool
-	Start               StartWork
-	CheckRetirement     func(context.Context) error
-	RecheckFailedLaunch *uint64
+	Claim           claim.Token
+	FreshSession    bool
+	Readmission     Readmission
+	OneAttemptLeft  bool
+	Start           StartWork
+	CheckRetirement func(context.Context) error
 }
 
 type RequestAskedRetry struct {

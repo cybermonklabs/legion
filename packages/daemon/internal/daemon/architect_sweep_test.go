@@ -1,9 +1,7 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -128,12 +126,11 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 }
 
-func TestTheArchitectSweepLogsAStallOnceInAQuietProject(t *testing.T) {
+func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	var logged bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&logged, nil))
+	log := quietLogger()
 	records := record.NewStore()
 	registerProjectController(t, pool, quietStallProject)
 	root := seedQuietArchitectStall(t, pool, time.Now().UTC().Add(-20*time.Minute))
@@ -155,24 +152,19 @@ func TestTheArchitectSweepLogsAStallOnceInAQuietProject(t *testing.T) {
 	}
 
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if n := swept(); n != 1 {
-		t.Fatalf("the sweep applied %d facts, want one fact for the stall alone", n)
+	if n := swept(); n != 0 {
+		t.Fatalf("the sweep applied %d facts for an untaken task, want none", n)
 	}
-	const message = "admission: a root architect is still stalled"
-	if count := strings.Count(logged.String(), message); count != 1 ||
-		!strings.Contains(logged.String(), "arm=architect-took-nothing") || !strings.Contains(logged.String(), "issue="+root.Key) {
-		t.Fatalf("the sweep log did not report the stalled task of %s once:\n%s", root.Key, logged.String())
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("controller stall notices for %s = %q, want none", root.Key, wakes)
 	}
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
 		t.Fatalf("the sweep wrote %s %+v, want no start: its architect already holds the task of its entry", root.Key, starts)
 	}
 
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
-	if n := swept(); n != 1 {
-		t.Fatalf("a second sweep after the report applied %d facts in all, want one", n)
-	}
-	if count, wakes := strings.Count(logged.String(), message), architectStalledWakes(t, pool, root.Key); count != 1 || len(wakes) != 0 {
-		t.Fatalf("after a second sweep the log has %d reports and the controller has %q, want one log and no copies", count, wakes)
+	if n := swept(); n != 0 {
+		t.Fatalf("the second sweep brought the total to %d facts, want none", n)
 	}
 }
 
@@ -220,12 +212,11 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) r
 	return root
 }
 
-func TestTheArchitectSweepsStallArmsAreServedBeforeAndAfterTheReport(t *testing.T) {
+func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	var logged bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&logged, nil))
+	log := quietLogger()
 	records := record.NewStore()
 	root := seedQuietArchitectStall(t, pool, time.Now().UTC().Add(-20*time.Minute))
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
@@ -274,19 +265,19 @@ func TestTheArchitectSweepsStallArmsAreServedBeforeAndAfterTheReport(t *testing.
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v once a controller is registered, want %v", root.Key, arms, tookNothing)
 	}
-	if logged.Len() != 0 || len(architectStalledWakes(t, pool, root.Key)) != 0 {
-		t.Fatal("reading state reported the stall")
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("the architect-stalled wakes of %s = %q, want none: the state's reading sends nothing", root.Key, wakes)
 	}
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: quietStallProject, bootID: "test-boot", log: log,
 	}
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if !strings.Contains(logged.String(), "admission: a root architect is still stalled") {
-		t.Fatalf("the sweep did not report the stall:\n%s", logged.String())
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("the architect-stalled notices of %s after the sweep = %q, want none", root.Key, wakes)
 	}
 	if arms := served(); !slices.Equal(arms, tookNothing) {
-		t.Fatalf("the state serves %s the arms %v after reporting it, want %v", root.Key, arms, tookNothing)
+		t.Fatalf("the state serves %s the arms %v after the sweep, want %v", root.Key, arms, tookNothing)
 	}
 }
 

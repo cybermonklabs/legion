@@ -965,13 +965,6 @@ func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool
 	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
 }
 
-// AllowsArchitectRecovery checks the issue mirror before the caller checks TreeRuns or TreeRunning.
-// A root that is stopped, held, or waiting for a person must not revive a failed architect.
-func (root Issue) AllowsArchitectRecovery() bool {
-	return claim.IsTreeRoot(root.Key, root.Tree) && !Stopped(root) &&
-		root.Hold == nil && root.Phase != phase.Held && root.Phase != phase.AwaitingPerson
-}
-
 func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
 	if !claim.IsTreeRoot(root.Key, root.Tree) || root.Lingers() {
 		return false, nil

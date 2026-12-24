@@ -2821,29 +2821,14 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	if len(owed) > 0 {
+	if len(owed) > 0 || len(a.failedArchitects(read, floor)) > 0 {
 		return true, nil
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil || len(stalls) == 0 {
 		return false, err
 	}
-	for i := range stalls {
-		if stalls[i].recheck {
-			return true, nil
-		}
-	}
-	keys := stallReportKeys(stalls)
-	reported, err := record.ArchitectStallReports(ctx, tx, architectStallReportSource, keys)
-	if err != nil {
-		return false, err
-	}
-	for _, key := range keys {
-		if key != "" && !reported[key] {
-			return true, nil
-		}
-	}
-	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(overdueDesigns(stalls)))
+	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
 }
 
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
@@ -3117,13 +3102,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 	if err != nil {
 		return err
 	}
-	var sent map[string]bool
-	startedArchitect := func(root string) {
-		if sent == nil {
-			sent = map[string]bool{}
-		}
-		sent[root] = true
-	}
 	for _, role := range owed {
 		current := role.Step.Phase
 		if role.Role == claim.RoleArchitect {
@@ -3138,7 +3116,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			if err := a.engine.StartArchitect(ctx, tx, role.Issue); err != nil {
 				return fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", role.Issue.Key, err)
 			}
-			startedArchitect(role.Issue.Key)
 			pg.OnCommit(ctx, func() {
 				a.log.Warn("admission: a root architect's phases row named no entry, so the pass raised one and sent its work",
 					"issue", role.Issue.Key, "role", role.Role, "phase", role.Issue.Phase, "given", role.Given)
@@ -3147,7 +3124,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			if err := a.engine.SendArchitectStart(ctx, tx, role.Issue, role.Row); err != nil {
 				return fmt.Errorf("start the architect of slotted root %s again: %w", role.Issue.Key, err)
 			}
-			startedArchitect(role.Issue.Key)
 			pg.OnCommit(ctx, behind)
 		case resendOpenStepEntry:
 			repair := role.Repair
@@ -3170,11 +3146,14 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			pg.OnCommit(ctx, behind)
 		}
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, sent)
+	if err := a.retryFailedArchitects(ctx, tx, read, floor); err != nil {
+		return err
+	}
+	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil {
 		return err
 	}
-	return a.recoverStalledArchitects(ctx, tx, stalls)
+	return a.remindOverdueDesigns(ctx, tx, stalls)
 }
 
 func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {

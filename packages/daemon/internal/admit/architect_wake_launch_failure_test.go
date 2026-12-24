@@ -18,7 +18,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailin
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := quiet(t, 1)
-	reports := recordStallReports(t, pool, admission)
 	const root = "LEGION-826"
 	fixture := architectWakeRoot(root)
 	fixture.state, fixture.task = supervise.StateFailed, false
@@ -54,8 +53,5 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailin
 	for _, pass := range []string{"launch-failing-1", "launch-failing-2"} {
 		applySweep(t, pool, admission, pass)
 	}
-	reports.assert(root, want, "the ordinary start has already failed against this launch")
-	if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].RecheckFailedLaunch != nil {
-		t.Fatalf("starts = %+v, want only the ordinary start that owns the retry", starts)
-	}
+	assertNoArchitectWakes(t, pool, root)
 }

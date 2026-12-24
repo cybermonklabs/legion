@@ -267,9 +267,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
 		}
-		if value.RecheckFailedLaunch != nil && !value.failedArchitectRecheck(issue) {
-			return fmt.Errorf("a failed launch recheck must be a taskless start of the root's own architect")
-		}
 		if value.Branch != "" {
 			key, slug, ok := claim.BranchTask(value.Branch)
 			if value.Op != "start" || (value.Task == "" && !value.News) || !ok || slug == "" || key != issue {

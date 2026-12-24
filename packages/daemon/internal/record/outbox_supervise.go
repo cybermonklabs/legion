@@ -62,12 +62,6 @@ type SuperviseRequest struct {
 	ExitWake             bool           `json:"exitWake,omitempty"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`
-	RecheckFailedLaunch  *uint64        `json:"recheckFailedLaunch,omitempty"`
-}
-
-func (r SuperviseRequest) failedArchitectRecheck(issue string) bool {
-	return r == (SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleArchitect, Generation: r.Generation,
-		RecheckFailedLaunch: r.RecheckFailedLaunch})
 }
 
 func (r SuperviseRequest) validateObligation() error {

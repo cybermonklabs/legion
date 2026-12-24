@@ -119,7 +119,6 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := quiet(t, 4)
-	reports := recordStallReports(t, pool, admission)
 	now := fixedNow
 	admission.now = func() time.Time { return now }
 	began, ended := fixedNow.Add(-2*time.Hour), fixedNow
@@ -182,7 +181,13 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 		t.Fatalf("apply the resume's pass: %v", err)
 	}
 	for _, root := range roots {
-		reports.assert(root, nil, "the pause held the project for that time")
+		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
+			t.Fatalf("the architect wakes of %s after the resume's pass = %q, want none: the pause held the project for that time", root, reasons)
+		}
+		if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
+			t.Fatalf("the arms %s is marked told for after the resume's pass = %v, want none: a mark spent now would keep a real stall "+
+				"of the run from waking anybody", root, marks)
+		}
 	}
 	assertDesignGateOverdue(t, pool, slow, 0, "no time has passed since the pause ended")
 
@@ -200,9 +205,6 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	assertArm(unsent, record.ArchitectTookNothing)
 	assertArm(unclaimed, record.ArchitectClaimUnreachable)
 	assertArm(failed, record.ArchitectClaimUnreachable)
-	reports.assert(unsent, []record.ArchitectStallArm{record.ArchitectTookNothing}, "the pending task is overdue after the pause")
-	reports.assert(unclaimed, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, "the claim is still absent after the pause")
-	reports.assert(failed, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, "the failed start is still held after the pause")
 	assertNoArchitectWakes(t, pool, slow)
 	assertDesignGateOverdue(t, pool, slow, 0, "only eleven minutes have passed since the pause ended")
 
@@ -254,7 +256,6 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
 			admission := quiet(t, 1)
-			reports := recordStallReports(t, pool, admission)
 			admission.now = func() time.Time { return now }
 			endTestPause(t, pool, pauseTestProject(t, pool, began), ended)
 			const root = "LEGION-880"
@@ -268,7 +269,6 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			}
 			applySweep(t, pool, admission, "let-out-1")
 			applySweep(t, pool, admission, "let-out-2")
-			reports.assert(root, tc.want, tc.why)
 			assertNoArchitectWakes(t, pool, root)
 		})
 	}
@@ -309,7 +309,6 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
 			admission := quiet(t, 1)
-			reports := recordStallReports(t, pool, admission)
 			now := ended.Add(91 * time.Minute)
 			admission.now = func() time.Time { return now }
 			pause := pauseTestProject(t, pool, began)
@@ -336,7 +335,6 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			}
 			applySweep(t, pool, admission, "gate-let-out-1")
 			assertNoArchitectWakes(t, pool, root)
-			reports.assert(root, nil, tc.why)
 			assertDesignGateOverdue(t, pool, root, 0, tc.why)
 			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
 				t.Fatalf("the arms %s is marked told for 91 minutes after the pause's end = %v, want none: %s", root, marks, tc.why)
@@ -362,7 +360,6 @@ func TestTheGateArmTellsOfAnEntryNoTurnOfTheArchitectConfirmed(t *testing.T) {
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := quiet(t, 1)
-	reports := recordStallReports(t, pool, admission)
 	const root = "LEGION-882"
 	since := fixedNow.Add(-91 * time.Minute)
 	fixture := architectWakeRoot(root)
@@ -385,7 +382,6 @@ func TestTheGateArmTellsOfAnEntryNoTurnOfTheArchitectConfirmed(t *testing.T) {
 		t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
 	}
 	applySweep(t, pool, admission, "unconfirmed-gate")
-	reports.assert(root, want, why)
 	assertDesignGateOverdue(t, pool, root, 1, why)
 }
 
