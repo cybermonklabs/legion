@@ -201,4 +201,27 @@ func TestActorBootstrapUsesRegisteredBinding(t *testing.T) {
 		}
 		refuse(tc.uid, key)
 	}
+
+	// The fixture writes the trusted record directly; this exercises issuance, not
+	// the separate registrar authorization that decides which policy can be stored.
+	for _, b := range []oauthstore.ActorBinding{
+		{ActorUID: "session-uid", Session: "cohort-session", CredentialKind: "session", CredentialPerson: person, CredentialProjects: []string{project}},
+		{ActorUID: "launcher-uid", Session: "launcher-record", CredentialKind: "launcher"},
+	} {
+		b.Owner, b.Registrar, b.Generation, b.Thumbprint = "fixture-registrar-owner", "fixture-registrar", 3, thumbprint(t, key)
+		if _, err := f.store.RegisterActorBinding(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+		status, response := first(b.ActorUID, key)
+		a := f.introspected(t, accessTokenOf(t, status, response))
+		wantKind, wantSession := "", b.Session
+		if b.CredentialKind == "launcher" {
+			wantSession = ""
+			wantKind = "launcher"
+		}
+		if !a.Active || a.Owner != b.Owner || a.Session != wantSession || a.BindingKind != wantKind ||
+			a.Person != b.CredentialPerson || a.Service != "" || a.PersonPod || a.BootstrapRoute != "actor" {
+			t.Fatalf("%s credential introspection: %+v", b.CredentialKind, a)
+		}
+	}
 }

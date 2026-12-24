@@ -71,3 +71,14 @@ func newBootstrapHandler(verify func(context.Context, string) (string, error), m
 		mint(w, r, uid)
 	})
 }
+
+// Other listeners reject the dedicated assertion header before it can reach a route.
+func refuseActorAssertion(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values(oauthwire.ActorBootstrapHeader)) != 0 {
+			http.Error(w, "actor assertion is not accepted on this listener", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

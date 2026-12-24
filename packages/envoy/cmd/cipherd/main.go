@@ -862,7 +862,7 @@ func main() {
 	// port serves, and the airlock's proxy port counts its answers on it too.
 	answers := answer.NewAnswers(registry)
 	srv := &http.Server{
-		Handler:           withRequestDeadline(answer.Middleware(mux, answers), requestDeadline),
+		Handler:           withRequestDeadline(answer.Middleware(refuseActorAssertion(mux), answers), requestDeadline),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      writeTimeout,
@@ -967,7 +967,7 @@ func main() {
 	// timeouts are the API's, since a scraper is a caller like any other to the server.
 	var callout atomic.Pointer[natscallout.Service]
 	metricsServer := &http.Server{
-		Handler:           metricsHandler(registry, &callout),
+		Handler:           refuseActorAssertion(metricsHandler(registry, &callout)),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
 		ReadTimeout:       srv.ReadTimeout,
 		WriteTimeout:      srv.WriteTimeout,

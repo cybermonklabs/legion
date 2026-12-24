@@ -36,7 +36,7 @@ const edgeIdleTimeout = 620 * time.Second
 // edgeIdleTimeout in place of the API's idle timeout.
 func newEdgeServer(mux http.Handler, answers *metrics.Counter, log *slog.Logger, apiServer *http.Server) *http.Server {
 	return &http.Server{
-		Handler:           edgeHandler(mux, answers, log),
+		Handler:           edgeHandler(refuseActorAssertion(mux), answers, log),
 		ReadHeaderTimeout: apiServer.ReadHeaderTimeout,
 		ReadTimeout:       apiServer.ReadTimeout,
 		WriteTimeout:      apiServer.WriteTimeout,

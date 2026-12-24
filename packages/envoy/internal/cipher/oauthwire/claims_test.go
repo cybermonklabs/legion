@@ -56,9 +56,9 @@ func claimRows() []claimRow {
 			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "theorem-session", BindingGeneration: 3, BootstrapRoute: "actor"},
 		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"theorem-session","binding_generation":3,"bootstrap_route":"actor"}`,
 	}, {
-		name: "a launcher binding has no session grant",
+		name:   "a launcher binding has no session grant",
 		claims: []string{"binding_kind"},
-		typed: oauthwire.Claims{ActorUID: "launcher-uid", Owner: "daemon", BindingGeneration: 2, BootstrapRoute: "actor", BindingKind: "launcher"},
+		typed:  oauthwire.Claims{ActorUID: "launcher-uid", Owner: "daemon", BindingGeneration: 2, BootstrapRoute: "actor", BindingKind: "launcher"},
 		stored: `{"actor_uid":"launcher-uid","owner":"daemon","binding_generation":2,"bootstrap_route":"actor","binding_kind":"launcher"}`,
 	}, {
 		name:   "a read entry's token: an empty person and an empty list are held, not missing",
