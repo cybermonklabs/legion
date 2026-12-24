@@ -34,7 +34,9 @@ func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env, argv 
 	route, err := b.cfg.captureRoute()
 	var upstream *url.URL
 	if err == nil {
-		upstream, err = url.Parse(route.upstream)
+		if upstream, err = url.Parse(route.upstream); err != nil {
+			err = fmt.Errorf("the ANTHROPIC_BASE_URL of %s does not parse as a URL", route.from)
+		}
 	}
 	if err == nil {
 		id, gate, holds := newCaptureID(), &CaptureGate{}, newCaptureHolds()
@@ -49,7 +51,7 @@ func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env, argv 
 				_ = stopped()
 			} else {
 				b.captureID, b.captureGate, b.captureHolds = id, gate, holds
-				b.log.Printf("capture %s forwards Claude Code's model calls to %s, the ANTHROPIC_BASE_URL of %s", id, upstream.Redacted(), route.from)
+				b.log.Printf("capture %s forwards Claude Code's model calls to the ANTHROPIC_BASE_URL of %s", id, route.from)
 				return captureEnv(b.cfg.Env, base), route.argv(flag), func() { _ = stopped(); _ = os.Remove(flag) }
 			}
 		}
@@ -207,7 +209,7 @@ func settingsBaseURL(source string, settings []byte) (string, bool, error) {
 	}
 	base, isString := value.(string)
 	if !isString {
-		return "", false, fmt.Errorf("%s sets ANTHROPIC_BASE_URL to %v, which is no URL", source, value)
+		return "", false, fmt.Errorf("%s sets ANTHROPIC_BASE_URL to a value that is no string", source)
 	}
 	return base, true, nil
 }
