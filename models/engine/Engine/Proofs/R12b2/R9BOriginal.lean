@@ -5,7 +5,7 @@ namespace Engine.V7.Contracts.Proofs.R12b2
 /-- Use the published universal silence proof, not a premise on the fitted control. -/
 theorem originalR9B : CertifiedOriginal Temporal r9B := R9.certifiedR9BProgress
 
-theorem fleetOnlyFault {variant : Audit.Variant} (different : variant ≠ Original.fleet) :
+theorem fleetOnlyFault {variant : TimedFleet.Audit.Variant} (different : variant ≠ Original.fleet) :
     SingleFault { fleet := variant } := by
   unfold SingleFault
   refine Or.inl ⟨different, ?_⟩
