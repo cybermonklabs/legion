@@ -271,20 +271,31 @@ func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow 
 	return answer.Path, nil
 }
 
-const workflowRunsPageSize = 10
+// WorkflowRunsPageSize is the page size of a listing of workflow runs whose caller names no other.
+const WorkflowRunsPageSize = 10
+
+// MaxWorkflowRunsPage is the largest page a listing of workflow runs asks for. One run's object is
+// about 13 KB (cybermonklabs/legion's CI-results runs, 2026-12-24), so a page of 50 runs is about
+// 640 KB, inside the 1 MiB bound of one read (responseLimit); a page of 100 would pass it.
+const MaxWorkflowRunsPage = 50
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
-// empty and of every event where it is. When splitAt is nonnegative and the first page reports
-// more runs, it stops after that page so the caller can narrow the window without paying to fetch
-// the remaining pages. before, where it is not nil, runs before each page's token is minted, and
-// an error it answers ends the listing as a failed page does, with no mint for that page.
-func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+// empty and of every event where it is, perPage runs to a page (WorkflowRunsPageSize where perPage
+// is not positive, and at most MaxWorkflowRunsPage). When splitAt is nonnegative and the first page
+// reports more runs, it stops after that page so the caller can narrow the window without paying
+// to fetch the remaining pages. before, where it is not nil, runs before each page's token is
+// minted, and an error it answers ends the listing as a failed page does, with no mint for that
+// page.
+func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, perPage, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
 	if event != "" {
 		path += "&event=" + url.QueryEscape(event)
 	}
-	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, before, retry, decode)
+	if perPage <= 0 {
+		perPage = WorkflowRunsPageSize
+	}
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, false, before, retry, decode)
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
@@ -292,7 +303,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, workflowRunsPageSize, -1, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, true, nil, retry, decode)
 	return err
 }
 

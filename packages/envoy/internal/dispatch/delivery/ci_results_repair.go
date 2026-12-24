@@ -97,7 +97,15 @@ const CIResultsQueueLimit = 24 * time.Hour
 // to the passes after it rather than reading faster.
 const CIResultsRequestPace = 500 * time.Millisecond
 
-const ciResultsRunsPerWindow = 10
+// ciResultsRunsPerWindow is the most runs a listing asks GitHub for in one window, and the page
+// size of its requests, so a window is one request. A window that holds more runs is halved
+// (walkWindowed), and each half is a request of its own: windows and pages of 10 runs made a sweep
+// of CIResultsSweepReach over cybermonklabs/legion's 2,500 runs hundreds of requests, about 52 a
+// pass while no run was read (INFRA-3663). 50 is githubapp.MaxWorkflowRunsPage, the largest page
+// that fits one read. The reads a window leads to stay bounded by CIResultsReadsPerPass. This is
+// interim: the delivery reconcile's cut replaces the recurring listing with workflow_run events and
+// one bounded re-read after a failed intake.
+const ciResultsRunsPerWindow = githubapp.MaxWorkflowRunsPage
 
 var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}
 
@@ -342,7 +350,7 @@ func (r *CIResultsRepair) readRunsOf(ctx context.Context, c *ciResultsCounts, pr
 func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, project, owner, name string, key ciRunsKey, since, until time.Time, listing, warning string, afterWindow func(windowUntil, open time.Time)) (finished bool, at *ciResultsStop, where string, ended bool) {
 	var open time.Time
 	capped := c.runsCapped
-	err := ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, ciResultsRunsPerWindow, func() error {
+	err := ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, ciResultsRunsPerWindow, ciResultsRunsPerWindow, func() error {
 		if r.cutShort(ctx, c) {
 			ended = true
 			return errRunsEnded

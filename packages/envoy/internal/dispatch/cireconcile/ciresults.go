@@ -152,7 +152,7 @@ func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, 
 func (r *Reconciler) listRuns(ctx context.Context, c *counts, project, owner, name string, key ciRunsKey, since, until time.Time, listing, warning string, afterWindow func(windowUntil, open time.Time)) (finished bool, at *stop, where string, ended bool) {
 	var open time.Time
 	capped := c.runsCapped
-	err := delivery.ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, ciResultsRunsPerWindow, func() error {
+	err := delivery.ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, ciResultsRunsPerWindow, githubapp.WorkflowRunsPageSize, func() error {
 		if r.cutShort(ctx, c) {
 			ended = true
 			return errRunsEnded
