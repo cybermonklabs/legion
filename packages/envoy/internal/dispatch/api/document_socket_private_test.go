@@ -26,10 +26,17 @@ import (
 )
 
 func (rig *privateDocumentRig) sayToken(token, person string, projects ...string) string {
+	return rig.sayTokenValidFor(0, token, person, projects...)
+}
+
+func (rig *privateDocumentRig) sayTokenValidFor(validFor time.Duration, token, person string, projects ...string) string {
 	answer := personScopedTokenAnswer(rig.caller.jkt)
 	if len(projects) > 0 {
 		answer = liveNamedToken(rig.caller.jkt)
 		answer.Projects = projects
+	}
+	if validFor != 0 {
+		answer.ValidFor = new(int64(validFor / time.Second))
 	}
 	answer.Session, answer.Person = "ses_"+strings.ReplaceAll(token, "-", ""), person
 	rig.broker.Says(token, answer)
@@ -117,7 +124,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
-	const check = ciphertoken.AffirmativeCacheTTL
+	const check = 5 * time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
@@ -125,8 +132,8 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	document := rig.public.document
-	listsNothing := rig.sayToken("owner-lists-nothing", brokerTestPerson)
-	listsPublic := rig.sayToken("owner-lists-the-public-project", brokerTestPerson, brokerTestProject)
+	listsNothing := rig.sayTokenValidFor(check, "owner-lists-nothing", brokerTestPerson)
+	listsPublic := rig.sayTokenValidFor(check, "owner-lists-the-public-project", brokerTestPerson, brokerTestProject)
 	byToken := func(token, who string) *docstest.Peer {
 		t.Helper()
 		return openRigRoom(t, server, document, presentingAt(t, rig.caller, document, token), who)
@@ -138,7 +145,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	closing := []socket{
 		{"the socket of the token listing no project", byToken(listsNothing, "the token listing no project")},
 		{"the socket of the token listing the private project alone", byToken(
-			rig.sayToken("owner-lists-the-private-project", brokerTestPerson, privateTestProject), "the token listing the private project")},
+			rig.sayTokenValidFor(check, "owner-lists-the-private-project", brokerTestPerson, privateTestProject), "the token listing the private project")},
 	}
 	staying := []socket{
 		{"the socket of the token listing the public project", byToken(listsPublic, "the token listing the public project")},
@@ -187,9 +194,10 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	}
 }
 
+// socket's project read (documentSocketStillReadsRoom) holds it to that.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
-	const check = ciphertoken.AffirmativeCacheTTL
+	const check = 5 * time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
@@ -197,8 +205,8 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	document := rig.private.document
-	listed := rig.sayToken("listed-lists-the-private-project", listedPerson, privateTestProject)
-	owner := rig.sayToken("owner-lists-the-private-project", brokerTestPerson, privateTestProject)
+	listed := rig.sayTokenValidFor(check, "listed-lists-the-private-project", listedPerson, privateTestProject)
+	owner := rig.sayTokenValidFor(check, "owner-lists-the-private-project", brokerTestPerson, privateTestProject)
 	read := func() *httptest.ResponseRecorder {
 		return rig.send(t, listed, http.MethodGet, "/api/v1/artifacts/"+document, nil)
 	}
@@ -279,7 +287,8 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
 	}
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	kept := read.Add(ciphertoken.AffirmativeCacheTTL)
+	holds := brokerAnswerHolds()
+	kept := opened.Add((read.Sub(opened)/holds + 1) * holds)
 	for next.Before(kept) {
 		next = checkOnce(next)
 	}

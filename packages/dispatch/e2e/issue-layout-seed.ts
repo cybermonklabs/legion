@@ -687,7 +687,9 @@ export interface PlanOrderSeed {
   readonly specArtifactId: string;
 }
 
-export async function seedPlanOrder(): Promise<PlanOrderSeed> {
+export async function seedPlanOrder(
+  options: { readonly sized?: boolean } = {}
+): Promise<PlanOrderSeed> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   const issue = await createIssue({
     force: true,
@@ -696,7 +698,7 @@ export async function seedPlanOrder(): Promise<PlanOrderSeed> {
     title: "The plan is drawn as ordered steps",
   });
   const plan = await createIssueArtifact(issue.key, {
-    content: planOrderDocument(issue.key, true),
+    content: planOrderDocument(issue.key, true, options),
     name: "plan.md",
   });
   await editArtifact(plan.artifact.id, {
