@@ -853,17 +853,21 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
-	for name, values := range held.headers {
+	filterKeyedHeaders(held.headers)
+	return held, true, nil
+}
+
+func filterKeyedHeaders(headers http.Header) {
+	for name, values := range headers {
 		if canonical := http.CanonicalHeaderKey(name); canonical != name {
-			if prior := held.headers[canonical]; len(prior) != 0 {
-				values = append(prior, values...)
+			if prior := headers[canonical]; len(prior) != 0 {
+				values = append(prior[:len(prior):len(prior)], values...)
 			}
-			held.headers[canonical] = values
-			delete(held.headers, name)
+			headers[canonical] = values
+			delete(headers, name)
 		}
 	}
-	hopheader.Remove(held.headers)
-	return held, true, nil
+	hopheader.Remove(headers)
 }
 
 func (s *server) answerHeldKey(
@@ -1196,7 +1200,7 @@ func (s *server) settleRequestKey(
 	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
 	// among them.
 	headers := maps.Clone(answer.Header())
-	hopheader.Remove(headers)
+	filterKeyedHeaders(headers)
 	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {

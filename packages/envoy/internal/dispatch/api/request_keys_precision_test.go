@@ -234,6 +234,44 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	})
 }
 
+func TestAKeyedWriteOmitsMixedCaseConnectionFieldsFromStorage(t *testing.T) {
+	t.Parallel()
+	metadata := []string{"original", "unused capacity"}
+	wire := http.Header{
+		"Connection": {"x-first"}, "coNNection": {"close, X-Second"},
+		"x-fIRst": {"one"}, "X-SECOND": {"two"}, "TE": {"trailers"},
+		"X-Meta": metadata[:1], "x-mEta": {"alias"},
+	}
+	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		maps.Copy(w.Header(), wire)
+		answerRun(run, w, r)
+	})
+	const key = "mixed-live"
+	first := rig.send(t, "a", nil, "alice", key)
+	for name, values := range wire {
+		if got := first.Result().Header[name]; !slices.Equal(got, values) {
+			t.Errorf("the first answer's %q = %q, want %q", name, got, values)
+		}
+	}
+	if metadata[1] != "unused capacity" {
+		t.Fatal("filtering the stored copy wrote into the first answer's header values")
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = $1`, key).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for name := range stored {
+		switch http.CanonicalHeaderKey(name) {
+		case "Connection", "Te", "X-First", "X-Second":
+			t.Errorf("the stored answer kept connection field %q", name)
+		}
+	}
+	if want := []string{"original", "alias"}; !slices.Equal(stored.Values("X-Meta"), want) {
+		t.Errorf("the stored metadata = %q, want %q", stored.Values("X-Meta"), want)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
