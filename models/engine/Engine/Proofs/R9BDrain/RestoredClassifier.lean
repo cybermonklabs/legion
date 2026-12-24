@@ -50,8 +50,11 @@ theorem actualAbortRestoresIdleOrStaleReader (r : Runner Original) (input : Inpu
         subst launch
         have noLaunch : timedEvent (r.event m) = none := by
           rcases abort.2.1 with label | ⟨_, label⟩ <;> rw [label] <;> rfl
-        rcases R9A.startWrittenHasLabel r m id ticket written with event | event <;>
-          exact (Option.noConfusion (noLaunch.symm.trans event))
+        rcases R9A.startWrittenHasLabel r m id ticket written with event | event
+        all_goals
+          change timedEvent (r.event m) = some _ at event
+          rw [noLaunch] at event
+          cases event
       obtain ⟨row, saved, effect⟩ := Ownership.writtenStartHasStamp r launch id ticket (by rw [config]; rfl) written
         (R9A.startWrittenHasLabel r launch id ticket written)
       obtain ⟨now, native, _, stepless, _, _⟩ := offered.1.2.2

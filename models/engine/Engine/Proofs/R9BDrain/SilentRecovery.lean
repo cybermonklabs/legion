@@ -76,8 +76,9 @@ theorem silentCutoverUnlessRestoredReader (r : Runner Original) (input : InputTr
       clear after
       induction d with
       | zero => exact ⟨held, admitted⟩
-      | succ d prior => exact R9.currentAdmittedReservationStays r boot (fence+d) owed.key res
-          (currentAt _ (by omega)) belongs prior.1 prior.2
+      | succ d prior =>
+        exact R9.currentAdmittedReservationStays r boot (fence+d) owed.key res
+          (currentAt (fence+d) (by omega)) belongs prior.1 prior.2
     have afterCut := grantAt (m+1) (by omega)
     rcases actualAbortRestoresIdleOrStaleReader r input boot limits config m (old+1) owed.key .a1 concluded
       (currentAt m (by omega)) (currentAt (m+1) (by omega)) ⟨res, afterCut.1, belongs, afterCut.2⟩

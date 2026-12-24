@@ -40,8 +40,9 @@ theorem finalRestorationExposesOwedArchitect (r : Runner Original) (input : Inpu
     clear after
     induction d with
     | zero => exact ⟨initial.2.1, paid⟩
-    | succ d prior => exact R9.currentAdmittedReservationStays r boot (abort+1+d) owed.key res
-        (quietWork _ (by omega)).1 initial.2.2 prior.1 prior.2
+    | succ d prior =>
+      exact R9.currentAdmittedReservationStays r boot (abort+1+d) owed.key res
+        (quietWork (abort+1+d) (by omega)).1 initial.2.2 prior.1 prior.2
   have loss : ∃ j > abort, ¬ (world (r.state j)).currentArchitect owed.key reader := by
     apply Classical.byContradiction
     intro never
