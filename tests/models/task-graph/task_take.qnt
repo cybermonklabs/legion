@@ -31,7 +31,7 @@ module task_take {
   /// A grant Dispatch stores under the take's request id (rule 8).
   type Grant = { d: str, a: int, released: bool }
   /// What a daemon last read from Dispatch.
-  type View = { known: bool, rev: int, holder: str, attempt: int, done: bool }
+  type View = { known: bool, rev: int, holder: str, attempt: int, done: bool, inPlan: bool, ready: bool }
 
   type State = {
     // Dispatch
@@ -66,6 +66,7 @@ module task_take {
     lnum: str -> int,              // the launch number of the recorded start
     confirmedOk: str -> bool,      // Dispatch confirmed this launch; the daemon has not launched yet
     rid: str -> int,               // rule 8: the request id of the daemon's last take, saved first, or -1
+    ridRev: str -> int,            // the revision that take named, saved with the request id
     nextRid: int,
     launched: str -> bool,         // the daemon launched its current launch number
     stopping: str -> bool,         // the team is stopped
@@ -86,7 +87,7 @@ module task_take {
 
   var s: State
 
-  pure val NO_VIEW: View = { known: false, rev: 0, holder: NOBODY, attempt: 0, done: false }
+  pure val NO_VIEW: View = { known: false, rev: 0, holder: NOBODY, attempt: 0, done: false, inPlan: false, ready: false }
   pure val NO_CHECK: Check = { holder: NOBODY, confirmed: false, live: 0, done: false, passed: false, on: -1 }
 
   pure val INIT: State = {
@@ -97,7 +98,7 @@ module task_take {
     reqs: Set(), answers: Set(), reports: Set(), releases: Set(),
     up: DAEMONS.mapBy(d => true), view: DAEMONS.mapBy(d => NO_VIEW), pending: DAEMONS.mapBy(d => false),
     record: DAEMONS.mapBy(d => -1), lnum: DAEMONS.mapBy(d => 0), confirmedOk: DAEMONS.mapBy(d => false),
-    rid: DAEMONS.mapBy(d => -1), nextRid: 0, launched: DAEMONS.mapBy(d => false),
+    rid: DAEMONS.mapBy(d => -1), ridRev: DAEMONS.mapBy(d => 0), nextRid: 0, launched: DAEMONS.mapBy(d => false),
     stopping: DAEMONS.mapBy(d => false),
     inflight: Set(), live: Set(), nextId: 0,
     grant: 0, badGrant: false, oldChanged: false, oldLaunch: false, badCheckStart: false, badMerge: false,
@@ -245,7 +246,9 @@ module task_take {
     else if (mv.kind == "read") st.up.get(d) and st.dup
     else if (mv.kind == "take")
       st.up.get(d) and not(st.stopping.get(d)) and not(st.pending.get(d)) and st.record.get(d) == -1 and
-      st.view.get(d).known and st.view.get(d).holder == NOBODY and not(st.view.get(d).done)
+      // The daemon's core takes X only if its snapshot shows X in the plan and ready (rule 7).
+      st.view.get(d).known and st.view.get(d).holder == NOBODY and not(st.view.get(d).done) and
+      st.view.get(d).inPlan and st.view.get(d).ready
     // Rule 8: after a crash the daemon repeats its saved take, under the same request id.
     else if (mv.kind == "retake")
       st.up.get(d) and st.rid.get(d) >= 0 and st.record.get(d) == -1 and not(st.pending.get(d)) and
@@ -355,13 +358,16 @@ module task_take {
     else if (mv.kind == "release")
       { ...st, releases: st.releases.union(Set(d)), record: st.record.set(d, -1), launched: st.launched.set(d, false) }
     else if (mv.kind == "read")
-      { ...st, view: st.view.set(d, { known: true, rev: st.rev, holder: st.holder, attempt: st.attempt, done: st.done }) }
+      { ...st, view: st.view.set(d, { known: true, rev: st.rev, holder: st.holder, attempt: st.attempt, done: st.done,
+                                      inPlan: st.inPlan, ready: st.ready }) }
     else if (mv.kind == "take")
       // Rule 8: the daemon saves the request id first, then sends the take.
       { ...st, reqs: st.reqs.union(Set({ d: d, rev: st.view.get(d).rev, rid: st.nextRid })),
-        rid: st.rid.set(d, st.nextRid), nextRid: st.nextRid + 1, pending: st.pending.set(d, true) }
+        rid: st.rid.set(d, st.nextRid), ridRev: st.ridRev.set(d, st.view.get(d).rev), nextRid: st.nextRid + 1,
+        pending: st.pending.set(d, true) }
     else if (mv.kind == "retake")
-      { ...st, reqs: st.reqs.union(Set({ d: d, rev: st.view.get(d).rev, rid: st.rid.get(d) })),
+      // The repeat is the same request: the same request id and the same revision.
+      { ...st, reqs: st.reqs.union(Set({ d: d, rev: st.ridRev.get(d), rid: st.rid.get(d) })),
         pending: st.pending.set(d, true) }
     else if (mv.kind == "seeEnd")
       { ...st, launched: st.launched.set(d, false), lnum: st.lnum.set(d, st.lnum.get(d) + 1) }
