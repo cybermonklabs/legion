@@ -735,11 +735,6 @@ func TestTypedWaitPredicateWireParity(t *testing.T) {
 	if len(vectors.Cases) == 0 {
 		t.Fatalf("%s contains no cases", fixture)
 	}
-	vectors.Cases = append(vectors.Cases,
-		predicateCase{"numeric ID", json.RawMessage(`{"type":"work.obligation_opened","id":1}`), "invalid body"},
-		predicateCase{"boolean request ID", json.RawMessage(`{"type":"session.fact_recorded","request_id":true,"state":"running"}`), "invalid body"},
-		predicateCase{"object state", json.RawMessage(`{"type":"session.fact_recorded","request_id":"00000000-0000-4000-8000-000000000022","state":{}}`), "invalid body"},
-	)
 	h, architect, at := newTypedWaitArchitect(t)
 	for i, tc := range vectors.Cases {
 		t.Run(tc.Name, func(t *testing.T) {

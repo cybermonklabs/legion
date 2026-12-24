@@ -173,6 +173,25 @@
       "name": "unknown predicate member",
       "predicate": { "type": "work.obligation_opened", "unexpected": "selector" },
       "verdict": "invalid body"
+    },
+    {
+      "name": "numeric ID",
+      "predicate": { "type": "work.obligation_opened", "id": 1 },
+      "verdict": "invalid body"
+    },
+    {
+      "name": "boolean request ID",
+      "predicate": { "type": "session.fact_recorded", "request_id": true, "state": "running" },
+      "verdict": "invalid body"
+    },
+    {
+      "name": "object state",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-4000-8000-000000000022",
+        "state": {}
+      },
+      "verdict": "invalid body"
     }
   ]
 }
