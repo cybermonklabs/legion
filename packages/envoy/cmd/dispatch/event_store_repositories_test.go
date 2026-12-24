@@ -321,19 +321,61 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 	namedAt := time.Now()
 	name(private, added)
 	deadline := namedAt.Add(repositoryNamedAfterBootHiddenWithin)
+	views := make([]string, 0, len(repositoryLanes))
 	for _, lane := range repositoryLanes {
-		got := both
-		for {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s after the private project %s named %s, legion_reader still reads rows of %s in events.%s, want of %s alone\nevents.project_visibility holds (project, visibility, event id, snapshot, repositories):\n%s",
-					repositoryNamedAfterBootHiddenWithin, private, added, got, lane.view, public,
-					eventStore.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, repositories FROM events.project_visibility WHERE project_key IN ('"+other+"', '"+private+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
-			}
-			if got = seen(telemetrytest.Reader, lane.view); got == "['"+public+"']" {
-				break
-			}
-			testwait.Pause(100 * time.Millisecond)
-		}
+		views = append(views, lane.view)
+	}
+	got := both
+	if view, hidden := hiddenBy(deadline, time.Now, func() { testwait.Pause(100 * time.Millisecond) }, views, func(view string) bool {
+		got = seen(telemetrytest.Reader, view)
+		return got == "['"+public+"']"
+	}); !hidden {
+		t.Fatalf("%s after the private project %s named %s, legion_reader still reads rows of %s in events.%s, want of %s alone\nevents.project_visibility holds (project, visibility, event id, snapshot, repositories):\n%s",
+			repositoryNamedAfterBootHiddenWithin, private, added, got, view, public,
+			eventStore.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, repositories FROM events.project_visibility WHERE project_key IN ('"+other+"', '"+private+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
 	}
 	t.Logf("%s after the private project %s named %s, legion_reader reads rows of %s alone in each lane's view", time.Since(namedAt).Round(100*time.Millisecond), private, added, public)
+}
+
+func hiddenBy(deadline time.Time, now func() time.Time, pause func(), views []string, hidden func(view string) bool) (string, bool) {
+	for _, view := range views {
+		for {
+			ok := hidden(view)
+			if now().After(deadline) {
+				return view, false
+			}
+			if ok {
+				break
+			}
+			pause()
+		}
+	}
+	return "", true
+}
+
+func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	deadline := start.Add(repositoryNamedAfterBootHiddenWithin)
+	views := []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
+	run := func(lastCheck time.Duration, hiddenAfter int) (string, bool, int, time.Duration) {
+		at, calls := start, 0
+		view, hidden := hiddenBy(deadline, func() time.Time { return at }, func() { at = at.Add(100 * time.Millisecond) }, views, func(view string) bool {
+			calls++
+			if view == views[len(views)-1] {
+				at = at.Add(lastCheck)
+			}
+			return calls > hiddenAfter
+		})
+		return view, hidden, calls, at.Sub(start)
+	}
+	if view, hidden, calls, elapsed := run(16*time.Second, 0); hidden || view != "ci_markers_public" || calls != 4 {
+		t.Errorf("three immediate successes and a last check that succeeds after %s: hidden=%t view=%q calls=%d, want not hidden at ci_markers_public after 4 calls", elapsed, hidden, view, calls)
+	}
+	if view, hidden, calls, elapsed := run(14*time.Second, 0); !hidden || calls != 4 {
+		t.Errorf("control: three immediate successes and a last check that succeeds after %s: hidden=%t view=%q calls=%d, want hidden after 4 calls", elapsed, hidden, view, calls)
+	}
+	if view, hidden, calls, elapsed := run(0, 1<<30); hidden || view != "github_deliveries_public" {
+		t.Errorf("a repository that never leaves: hidden=%t view=%q calls=%d elapsed=%s, want not hidden at github_deliveries_public", hidden, view, calls, elapsed)
+	}
 }
