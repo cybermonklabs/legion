@@ -1915,22 +1915,47 @@ test("readiness refuses a host the shipped admission hook cannot identify", asyn
   ).toBe(false)
 })
 
-test("readiness and the admission hook use the same supported ps host identity", async () => {
-  const options = setup()
+const trustedAdmissionHook = (plugin: string) => async () => [
+  {
+    key: "test",
+    currentHash: "test",
+    eventName: "userPromptSubmit",
+    handlerType: "command",
+    command: admissionHookCommand(plugin),
+    async: false,
+    enabled: true,
+    trustStatus: "trusted",
+  },
+]
+
+function hideProcOf(pid: number, stateDirectory: string): () => void {
   const readlink = fs.readlinkSync
-  spyOn(fs, "readlinkSync").mockImplementation(
+  const spy = spyOn(fs, "readlinkSync").mockImplementation(
     new Proxy(readlink, {
       apply(read, receiver, args) {
-        if (String(args[0]) === `/proc/${nativeHost.pid}/exe`)
+        if (String(args[0]) === `/proc/${pid}/exe`)
           throw Object.assign(new Error("no proc"), { code: "ENOENT" })
         return Reflect.apply(read, receiver, args)
       },
     }),
   )
-  spyOn(codexSession, "codexProcessId").mockReturnValue(nativeHost.pid)
   const { hasProc, proc } = processReads
   processReads.hasProc = false
-  processReads.proc = join(options.stateDirectory, "no-proc")
+  processReads.proc = join(stateDirectory, "no-proc")
+  return () => {
+    processReads.hasProc = hasProc
+    processReads.proc = proc
+    spy.mockRestore()
+  }
+}
+
+test("with no /proc the admission hook names the ps host identity readiness takes, and readiness refuses a host whose arguments only ps gives", async () => {
+  const options = setup()
+  const plugin = join(options.stateDirectory, "plugin")
+  const argv = codexSession.codexArguments(nativeHost.pid)
+  expect(argv?.length).toBeGreaterThan(0)
+  spyOn(codexSession, "codexProcessId").mockReturnValue(nativeHost.pid)
+  const restore = hideProcOf(nativeHost.pid, options.stateDirectory)
   try {
     const psHost = {
       pid: nativeHost.pid,
@@ -1938,33 +1963,64 @@ test("readiness and the admission hook use the same supported ps host identity",
     }
     expect(psHost.started.startsWith("ps:")).toBe(true)
     expect(hookHost()).toEqual(psHost)
-    const plugin = join(options.stateDirectory, "plugin")
-    expect(
-      await nativeAdmissionReady(
+    expect(codexSession.codexArguments(nativeHost.pid)).toBeUndefined()
+    const ready = (args: readonly string[] | undefined) =>
+      nativeAdmissionReady(
         options,
         psHost,
         options.stateDirectory,
         plugin,
         process.env,
-        codexSession.codexArguments(nativeHost.pid),
-        async () => [
-          {
-            key: "test",
-            currentHash: "test",
-            eventName: "userPromptSubmit",
-            handlerType: "command",
-            command: admissionHookCommand(plugin),
-            async: false,
-            enabled: true,
-            trustStatus: "trusted",
-          },
-        ],
+        args,
+        trustedAdmissionHook(plugin),
         async () => [],
-      ),
-    ).toBe(true)
+      )
+    expect(await ready(codexSession.codexArguments(nativeHost.pid))).toBe(false)
+    expect(await ready(argv)).toBe(true)
   } finally {
-    processReads.hasProc = hasProc
-    processReads.proc = proc
+    restore()
+  }
+})
+
+test("with no /proc a host's config override with spaces is never read from ps as cut words", async () => {
+  const options = setup()
+  const plugin = join(options.stateDirectory, "plugin")
+  const override = 'model="model with spaces"; read line'
+  const executable = codexHostExecutable(join(options.stateDirectory, "spaced"))
+  const spaced = Bun.spawn([executable, "-c", override], {
+    stdin: "pipe",
+    stdout: "ignore",
+    stderr: "ignore",
+  })
+  try {
+    await waitFor(
+      async () => codexSession.codexArguments(spaced.pid)?.[0] === executable,
+      "the spaced host's exec",
+    )
+    expect(codexSession.codexArguments(spaced.pid)?.slice(1, 3)).toEqual(["-c", override])
+    const restore = hideProcOf(spaced.pid, options.stateDirectory)
+    try {
+      const host = { pid: spaced.pid, started: processStarted(spaced.pid) ?? "" }
+      expect(host.started.startsWith("ps:")).toBe(true)
+      expect(codexSession.codexArguments(spaced.pid)).toBeUndefined()
+      expect(
+        await nativeAdmissionReady(
+          options,
+          host,
+          options.stateDirectory,
+          plugin,
+          process.env,
+          codexSession.codexArguments(spaced.pid),
+          trustedAdmissionHook(plugin),
+          async () => [],
+        ),
+      ).toBe(false)
+    } finally {
+      restore()
+    }
+  } finally {
+    spaced.stdin.end()
+    await spaced.exited
   }
 })
 
