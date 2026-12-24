@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"slices"
 	"testing"
@@ -41,6 +42,77 @@ func TestARestartedListenersSweepStartsFromTheStateTheLastPassRecorded(t *testin
 	}
 	if restarted.from != held || restarted.through < first.through {
 		t.Fatalf("the restarted listener's sweep holds from %d and read through %d, want %d, role %s's copy, and at least %d, where the first listener's pass read through", restarted.from, restarted.through, held, heldRole, first.through)
+	}
+}
+
+// TestAnUnusableRecordFallsBackToSeeding writes a record that names a lane's copy by sequence,
+// then runs a first pass with a read budget too small to read any lane's head: a pass that adopts
+// the record holds the copy by sequence, and a pass that seeds holds the lane unseen with no copy
+// named. The control row's record is usable and must be adopted; a record of another stream, one
+// whose ThroughAt is not the store time at its Through, one whose Through is past the stream's
+// end, and one of another form must each be refused, so the pass seeds.
+func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		adopted bool
+		spoil   func(*bus.KeptSweepStart)
+		version int
+	}{
+		{name: "control: a usable record", adopted: true},
+		{name: "a record of another stream", spoil: func(s *bus.KeptSweepStart) { s.Stream += "-other" }},
+		{name: "a ThroughAt that is not the store time at Through", spoil: func(s *bus.KeptSweepStart) { s.ThroughAt = s.ThroughAt.Add(time.Second) }},
+		{name: "a Through past the stream's end", spoil: func(s *bus.KeptSweepStart) { s.Through += 1000 }},
+		{name: "a record of another form", version: bus.KeptSweepVersion - 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			cfg := harness.config
+			cfg.keptPassReadsMax = 1
+			ctx := testwait.Context(t)
+			const role = "sweep-unusable-record"
+			held := keepUnended(t, harness.client, role)
+			stream, err := harness.client.StreamID(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := harness.client.StoredMessageAt(ctx, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := bus.KeptSweepStart{Stream: stream, Through: held, ThroughAt: stored.Time, Held: []bus.KeptSweepLane{{
+				Subject: bus.KeptRoleSubject(role),
+				Copies:  []bus.KeptSweepCopy{{Seq: held, Stored: stored.Time, Window: roleKeepWindow}},
+			}}}
+			if row.spoil != nil {
+				row.spoil(&start)
+			}
+			if row.version != 0 {
+				start.Version = row.version
+				data, err := json.Marshal(start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := harness.client.JS().Publish(bus.KeptSweepSubject, data, natsgo.Context(ctx)); err != nil {
+					t.Fatalf("write the record of form %d: %v", row.version, err)
+				}
+			} else if err := harness.client.PublishKeptSweepStart(ctx, start); err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == held })
+			open := sweep.held.open[keptLane{role: role}]
+			t.Logf("after the pass the sweep names %v of role %s's lane and holds the stretch %+v", sweep.held.lanes[role][0], role, open)
+			if row.adopted && !named {
+				t.Fatalf("the pass did not hold role %s's copy at %d by sequence, want the usable record adopted", role, held)
+			}
+			if !row.adopted && (named || !open.unseen) {
+				t.Fatalf("the pass holds role %s's copy at %d by sequence (%v) and its stretch %+v, want the record refused and the lane held unseen", role, held, named, open)
+			}
+		})
 	}
 }
 
