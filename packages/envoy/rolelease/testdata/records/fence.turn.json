@@ -1,0 +1,70 @@
+{
+  "kind": "fence.turn",
+  "valid": [
+    {
+      "name": "turn",
+      "key": "",
+      "value": "{\"kind\":\"turn\",\"writer\":\"listener-a/executor\",\"duration_ms\":1500}"
+    },
+    {
+      "name": "release",
+      "key": "",
+      "value": "{\"kind\":\"release\",\"writer\":\"listener-a/executor\",\"releases\":41}"
+    },
+    {
+      "name": "fence",
+      "key": "",
+      "value": "{\"kind\":\"fence\",\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "turn-without-duration",
+      "key": "",
+      "value": "{\"kind\":\"turn\",\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "turn-of-zero-duration",
+      "key": "",
+      "value": "{\"duration_ms\":0,\"kind\":\"turn\",\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "turn-without-writer",
+      "key": "",
+      "value": "{\"duration_ms\":1500,\"kind\":\"turn\"}"
+    },
+    {
+      "name": "turn-naming-a-release",
+      "key": "",
+      "value": "{\"duration_ms\":1500,\"kind\":\"turn\",\"releases\":3,\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "release-without-turn",
+      "key": "",
+      "value": "{\"kind\":\"release\",\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "fence-with-writer",
+      "key": "",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"kind\":\"fence\",\"writer\":\"x\"}"
+    },
+    {
+      "name": "unknown-kind",
+      "key": "",
+      "value": "{\"duration_ms\":1500,\"kind\":\"lease\",\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "empty",
+      "key": "",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "fence",
+    "bytes": 67
+  },
+  "longest_key": {
+    "name": "",
+    "bytes": 0
+  }
+}

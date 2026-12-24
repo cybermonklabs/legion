@@ -1,0 +1,85 @@
+{
+  "kind": "accounts.moved",
+  "valid": [
+    {
+      "name": "moved",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"RoleLeases\",\"succession_account\":\"RoleSuccession\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\"}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "empty",
+      "key": "accounts.moved",
+      "value": ""
+    },
+    {
+      "name": "no-leases-account",
+      "key": "accounts.moved",
+      "value": "{\"moved_at\":\"2026-12-24T16:33:01.762298000Z\",\"succession_account\":\"RoleSuccession\"}"
+    },
+    {
+      "name": "no-succession-account",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"RoleLeases\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\"}"
+    },
+    {
+      "name": "no-moved-at",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"RoleLeases\",\"succession_account\":\"RoleSuccession\"}"
+    },
+    {
+      "name": "extra-member",
+      "key": "accounts.moved",
+      "value": "{\"generation\":3,\"leases_account\":\"RoleLeases\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\",\"succession_account\":\"RoleSuccession\"}"
+    },
+    {
+      "name": "leases-account-RoleLease",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"RoleLease\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\",\"succession_account\":\"RoleSuccession\"}"
+    },
+    {
+      "name": "leases-account-roleleases",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"roleleases\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\",\"succession_account\":\"RoleSuccession\"}"
+    },
+    {
+      "name": "succession-account-other",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"RoleLeases\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\",\"succession_account\":\"RoleLeases\"}"
+    },
+    {
+      "name": "moved-at-non-utc",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"RoleLeases\",\"moved_at\":\"2026-12-24T18:33:01.762298000+01:00\",\"succession_account\":\"RoleSuccession\"}"
+    },
+    {
+      "name": "moved-at-not-rfc3339",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":\"RoleLeases\",\"moved_at\":\"1766597581\",\"succession_account\":\"RoleSuccession\"}"
+    },
+    {
+      "name": "null-member",
+      "key": "accounts.moved",
+      "value": "{\"leases_account\":null,\"succession_account\":\"RoleSuccession\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\"}"
+    },
+    {
+      "name": "not-an-object",
+      "key": "accounts.moved",
+      "value": "[\"RoleLeases\",\"RoleSuccession\"]"
+    },
+    {
+      "name": "other-key",
+      "key": "accounts.moved.3",
+      "value": "{\"leases_account\":\"RoleLeases\",\"succession_account\":\"RoleSuccession\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\"}"
+    }
+  ],
+  "largest_value": {
+    "name": "moved",
+    "bytes": 113
+  },
+  "longest_key": {
+    "name": "moved",
+    "bytes": 14
+  }
+}

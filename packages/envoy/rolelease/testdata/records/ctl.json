@@ -1,0 +1,110 @@
+{
+  "kind": "ctl",
+  "valid": [
+    {
+      "name": "open",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"open\":0}"
+    },
+    {
+      "name": "closed",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":2}"
+    },
+    {
+      "name": "reopened",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"reopened_at\":\"2026-12-24T17:32:01.762298000Z\",\"open\":8}"
+    },
+    {
+      "name": "at-n-ctl-plus-one",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"open\":9}"
+    },
+    {
+      "name": "at-n-ctl-plus-five",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\",\"open\":13}"
+    },
+    {
+      "name": "stored-under-higher-cap",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"open\":50}"
+    },
+    {
+      "name": "largest",
+      "key": "ctl.9007199254740991.ABCDEFGHIJ.rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\",\"open\":9007199254740991}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "no-open",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "open-negative",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":-1,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "open-2^53",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":9007199254740992,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "open-fraction",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":1.5,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "open-text",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":\"1\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "reopened-non-utc",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T18:33:01.762298000+01:00\"}"
+    },
+    {
+      "name": "reopened-not-rfc3339",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"Thu Dec 24 17:33:01 UTC 2026\"}"
+    },
+    {
+      "name": "closed-not-activation-id",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"ACTIVATION\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "unknown-member",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"cap\":8,\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "key-with-no-role",
+      "key": "ctl.3",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\",\"open\":13}"
+    },
+    {
+      "name": "key-generation-zero",
+      "key": "ctl.0.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\",\"open\":13}"
+    },
+    {
+      "name": "empty",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "largest",
+    "bytes": 116
+  },
+  "longest_key": {
+    "name": "largest",
+    "bytes": 96
+  }
+}

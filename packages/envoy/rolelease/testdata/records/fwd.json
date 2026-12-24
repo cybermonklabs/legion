@@ -1,0 +1,75 @@
+{
+  "kind": "fwd",
+  "valid": [
+    {
+      "name": "empty-creation",
+      "key": "fwd.3",
+      "value": "{\"generation\":3,\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"outstanding\":0}"
+    },
+    {
+      "name": "unswitched",
+      "key": "fwd.3",
+      "value": "{\"generation\":3,\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"outstanding\":4}"
+    },
+    {
+      "name": "switched",
+      "key": "fwd.3",
+      "value": "{\"generation\":3,\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"switched_at\":\"2026-12-27T17:33:01.762298000Z\",\"outstanding\":0}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "switched-without-evidence",
+      "key": "fwd.3",
+      "value": "{\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"generation\":3,\"outstanding\":0,\"switched_at\":\"2026-12-27T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "switched-with-outstanding",
+      "key": "fwd.3",
+      "value": "{\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"generation\":3,\"outstanding\":1,\"switched_at\":\"2026-12-27T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "switched-before-72-hours",
+      "key": "fwd.3",
+      "value": "{\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"generation\":3,\"outstanding\":0,\"switched_at\":\"2026-12-27T16:33:01.762298000Z\"}"
+    },
+    {
+      "name": "generation-of-another-key",
+      "key": "fwd.4",
+      "value": "{\"generation\":3,\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"switched_at\":\"2026-12-27T17:33:01.762298000Z\",\"outstanding\":0}"
+    },
+    {
+      "name": "no-barrier",
+      "key": "fwd.3",
+      "value": "{\"evidence\":\"deploy-record-7\",\"generation\":3,\"outstanding\":0,\"switched_at\":\"2026-12-27T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "no-outstanding-count",
+      "key": "fwd.3",
+      "value": "{\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"generation\":3,\"switched_at\":\"2026-12-27T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "outstanding-above-2^53-1",
+      "key": "fwd.3",
+      "value": "{\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"generation\":3,\"outstanding\":9007199254740992}"
+    },
+    {
+      "name": "key-with-two-tokens",
+      "key": "fwd.3.4",
+      "value": "{\"generation\":3,\"barrier\":\"2026-12-24T17:33:01.762298000Z\",\"evidence\":\"deploy-record-7\",\"switched_at\":\"2026-12-27T17:33:01.762298000Z\",\"outstanding\":0}"
+    },
+    {
+      "name": "empty",
+      "key": "fwd.3",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "switched",
+    "bytes": 151
+  },
+  "longest_key": {
+    "name": "empty-creation",
+    "bytes": 5
+  }
+}

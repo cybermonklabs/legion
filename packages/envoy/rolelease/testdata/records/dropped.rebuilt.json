@@ -1,0 +1,90 @@
+{
+  "kind": "dropped.rebuilt",
+  "valid": [
+    {
+      "name": "rebuilt",
+      "key": "dropped.rebuilt.5",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "largest-generation",
+      "key": "dropped.rebuilt.9007199254740991",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "empty",
+      "key": "dropped.rebuilt.5",
+      "value": ""
+    },
+    {
+      "name": "malformed",
+      "key": "dropped.rebuilt.5",
+      "value": "{\"older_executors_ended\":true"
+    },
+    {
+      "name": "false",
+      "key": "dropped.rebuilt.5",
+      "value": "{\"checked_at\":\"2026-12-24T17:33:01.762298000Z\",\"older_executors_ended\":false}"
+    },
+    {
+      "name": "no-checked-at",
+      "key": "dropped.rebuilt.5",
+      "value": "{\"older_executors_ended\":true}"
+    },
+    {
+      "name": "no-older-executors-ended",
+      "key": "dropped.rebuilt.5",
+      "value": "{\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "extra-member",
+      "key": "dropped.rebuilt.5",
+      "value": "{\"checked_at\":\"2026-12-24T17:33:01.762298000Z\",\"generation\":5,\"older_executors_ended\":true}"
+    },
+    {
+      "name": "checked-at-not-rfc3339",
+      "key": "dropped.rebuilt.5",
+      "value": "{\"checked_at\":\"yesterday\",\"older_executors_ended\":true}"
+    },
+    {
+      "name": "key-dropped.rebuilt",
+      "key": "dropped.rebuilt",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "key-dropped.rebuilt.5.x",
+      "key": "dropped.rebuilt.5.x",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "key-dropped.other.5",
+      "key": "dropped.other.5",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "key-dropped.5",
+      "key": "dropped.5",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "key-dropped.rebuilt.0",
+      "key": "dropped.rebuilt.0",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    },
+    {
+      "name": "key-dropped.rebuilt.05",
+      "key": "dropped.rebuilt.05",
+      "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
+    }
+  ],
+  "largest_value": {
+    "name": "rebuilt",
+    "bytes": 76
+  },
+  "longest_key": {
+    "name": "largest-generation",
+    "bytes": 32
+  }
+}
