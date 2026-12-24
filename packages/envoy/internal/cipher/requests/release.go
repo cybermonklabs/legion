@@ -156,11 +156,13 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 //
 // What the command does not hold is what loggedCommand redacts (redact.go): each value this
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
-// JSON value, each token inside a minted document, each airlock placeholder, and every credential
-// of a shape knownCredential matches, whatever its source. A secret that is none of these — a
-// value from another store, a password typed in, a token of a shape not listed — is logged as
-// the session typed it. A session passes its secrets in the command's environment, as the exec
-// form does, and never on its command line.
+// JSON value, each token inside a minted document, each airlock placeholder, every credential the
+// detector finds (credentials.Spans), whatever its source, the argument a curl reads as a cookie,
+// a password, a proxy, a client certificate, a passphrase or a bearer token, and the last word of
+// an argument the cut may have ended. A secret that is none of these — a value from another
+// store, a password typed in, a token the detector has no rule for — is logged as the session
+// typed it. A session passes its secrets in the command's environment, as the exec form does, and
+// never on its command line.
 const ReleasedMessage = "broker: released a grant"
 
 // ReleaseCall is what a session says of one release of its grant (Values): the command the

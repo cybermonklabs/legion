@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 const ciResultRole = "ci"
@@ -136,10 +137,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 	}
-	words, err := s.readLineWords(ctx, s.deps.Store.Pool)
-	if err != nil {
-		return nil, err
-	}
 	var atHeads []ciAtHead
 	var legacy []legacyCIHead
 	event, err := s.deps.eventCIServing(ctx)
@@ -166,7 +163,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			if reader.at == noCommitNamed && len(p.check.Branches) != 0 {
 				detail = fmt.Sprintf("Dispatch holds no time of merge for a merged pull request on the check's branches%s, so it cannot tell which merged last, and read no head.", ciInRepo(p.repo))
 			}
-			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed, detail, words)
+			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed, detail)
 			continue
 		}
 		if len(p.heads) == 0 {
@@ -179,7 +176,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				}
 			}
 			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateNoResult, ciCaseNoHead,
-				detail, words)
+				detail)
 			p.check.CI.Repo = p.repo
 			continue
 		}
@@ -195,22 +192,22 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				switch run := at.runs[p.name]; {
 				case at.err != nil:
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
-						text.HeadRunes(ciUnreadDetail(head, at.err), ciUnreadDetailRunes), words)
+						text.HeadRunes(ciUnreadDetail(head, at.err), ciUnreadDetailRunes))
 				case at.unread[p.name] != "":
-					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, at.unread[p.name], words)
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, at.unread[p.name])
 				case run != nil && legacyCIOKProvesNothing(run.name, run.startedAt):
 					if gate != nil {
 						gate.noteAbsent(p.check.BlockID, true)
 					}
-					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent, legacyCIOKDetail(run, ciHeadPlace(head)), words)
+					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent, legacyCIOKDetail(run, ciHeadPlace(head)))
 				case run == nil:
 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
-						fmt.Sprintf("No CI run named %s is on %s.", p.name, ciHeadPlace(head)), words)
+						fmt.Sprintf("No CI run named %s is on %s.", p.name, ciHeadPlace(head)))
 					if gate != nil {
 						gate.noteAbsent(p.check.BlockID, false)
 					}
 				default:
-					atHead[key], result = ciAnswerOf(*p.check, p.name, head, &run.ciRun, false, words)
+					atHead[key], result = ciAnswerOf(*p.check, p.name, head, &run.ciRun, false)
 				}
 				if result != nil {
 					p.check.Results = append(p.check.Results, *result)
@@ -223,17 +220,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				continue
 			case at.mapErr != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
-					ciMapUnreadDetail(head, at.mapErr), words)
+					ciMapUnreadDetail(head, at.mapErr))
 			case at.recordErr != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
-					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
+					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes))
 			default:
 				unreadCase := ciCaseReadFailed
 				if gate != nil {
 					unreadCase = ciCaseRecordUndecided
 				}
 				selected := at.answers[p.name]
-				answer, result := ciAnswerOfSelection(*p.check, p.name, head, selected, at.runs, words, unreadCase)
+				answer, result := ciAnswerOfSelection(*p.check, p.name, head, selected, at.runs, unreadCase)
 				if gate != nil && answer.Case == ciCaseAbsent {
 					gate.noteAbsent(p.check.BlockID, selected.CIOKProvesNothing)
 				}
@@ -244,7 +241,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
-		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
+		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead)
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
@@ -354,7 +351,7 @@ func ciInRepo(repo string) string {
 	return " in " + repo
 }
 
-func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
+func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI) *model.CheckCI {
 	if at == noCommitNamed {
 		return atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
 	}
@@ -368,7 +365,7 @@ func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.Newes
 		derivedAt[index] = "at " + ciHeadPlace(head)
 	}
 	ci := ciUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
-		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)), words)
+		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)))
 	ci.Commit = at
 	return ci
 }
@@ -563,58 +560,58 @@ func withGitHubMessage(reason, body, message string) string {
 	return kept + ": " + message
 }
 
-func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delivery.NewestHead, answer cichecks.Answer, runs map[int64]*ciRun, words lineWords, unreadCase string) (*model.CheckCI, *displaymodel.CheckResult) {
+func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delivery.NewestHead, answer cichecks.Answer, runs map[int64]*ciRun, unreadCase string) (*model.CheckCI, *displaymodel.CheckResult) {
 	switch {
 	case answer.Case == cichecks.CaseReadFailed:
 		return ciUnconcluded(check, name, &head, model.CIStateUnread, unreadCase,
-			text.HeadRunes(answer.Detail, ciUnreadDetailRunes), words), nil
+			text.HeadRunes(answer.Detail, ciUnreadDetailRunes)), nil
 	case answer.Case != "":
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, answer.Case, answer.Detail, words), nil
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, answer.Case, answer.Detail), nil
 	case answer.Mapped:
 		proof := delivery.ProofOfCheckRun(answer.Conclusion)
 		if proof.Verdict == "" {
-			return ciUnconcluded(check, name, &head, model.CIStateNoResult, proof.Case, answer.Detail, words), nil
+			return ciUnconcluded(check, name, &head, model.CIStateNoResult, proof.Case, answer.Detail), nil
 		}
 		mapped := make([]*ciRun, len(answer.Runs))
 		for index, run := range answer.Runs {
 			mapped[index] = runs[run.ID]
 		}
 		result, jobURL := ciMappedResult(check, head, mapped, proof.Verdict)
-		return ciVerdict(check, name, head, proof.Verdict, answer.Conclusion, answer.Detail, jobURL, result, words)
+		return ciVerdict(check, name, head, proof.Verdict, answer.Conclusion, answer.Detail, jobURL, result)
 	}
-	return ciAnswerOf(check, name, head, runs[answer.Runs[0].ID], false, words)
+	return ciAnswerOf(check, name, head, runs[answer.Runs[0].ID], false)
 }
 
-func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool) (*model.CheckCI, *displaymodel.CheckResult) {
 	at := ciHeadPlace(head)
 	if run.status != ciRunCompleted {
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
-			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at), words), nil
+			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at)), nil
 	}
 	proof := delivery.ProofOfCheckRun(run.conclusion)
 	switch {
 	case proof.Case == ciCaseNotCompleted:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
-			fmt.Sprintf("CI run %s completed at %s with the conclusion %q, which is none yet.", run.name, at, run.conclusion), words), nil
+			fmt.Sprintf("CI run %s completed at %s with the conclusion %q, which is none yet.", run.name, at, run.conclusion)), nil
 	case proof.Verdict == "":
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, proof.Case,
-			fmt.Sprintf("CI run %s concluded %s at %s, which proves nothing.", run.name, run.conclusion, at), words), nil
+			fmt.Sprintf("CI run %s concluded %s at %s, which proves nothing.", run.name, run.conclusion, at)), nil
 	}
 	if recorded {
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseJobRecorded,
 			fmt.Sprintf("CI run %s concluded %s at %s, and its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
-				run.name, run.conclusion, at, check.BlockID), words), nil
+				run.name, run.conclusion, at, check.BlockID)), nil
 	}
 	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name,
 		ciObserved(*run, ciObservedOutputRunes), proof.Verdict, run.app.slug, run.completedAt)
 	return ciVerdict(check, name, head, proof.Verdict, run.conclusion,
-		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), run.htmlURL, result, words)
+		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), run.htmlURL, result)
 }
 
-func ciVerdict(check displaymodel.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail, jobURL string, result displaymodel.CheckResult, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+func ciVerdict(check displaymodel.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail, jobURL string, result displaymodel.CheckResult) (*model.CheckCI, *displaymodel.CheckResult) {
 	answer := &model.CheckCI{
 		Run: name, State: verdict, Case: ciCase, Detail: detail,
-		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
+		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA),
 		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID, URL: jobURL,
 	}
 	result.CommitRepo = &answer.Repo
@@ -670,10 +667,10 @@ func ciHeadPlace(head delivery.NewestHead) string {
 	return fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 }
 
-func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
+func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string) *model.CheckCI {
 	ci := &model.CheckCI{
 		Run: name, State: state, Case: ciCase, Detail: detail,
-		Line: fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciRunOfLine(name, words), ciCase),
+		Line: fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciRunOfLine(name), ciCase),
 	}
 	if head != nil {
 		ci.Commit, ci.Repo = head.HeadSHA, head.Repo
@@ -681,22 +678,17 @@ func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.Ne
 	return ci
 }
 
-func ciRunOfLine(name string, words lineWords) string {
+func ciRunOfLine(name string) string {
 	fields := strings.Fields(name)
-	if len(fields) == 0 {
+	if len(fields) == 0 || credentials.Spans(name) != nil {
 		return "the CI run the check names"
-	}
-	for _, word := range fields {
-		if words.drops(word) {
-			return "the CI run the check names"
-		}
 	}
 	return "CI run " + strings.Join(fields, " ")
 }
 
-func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, words lineWords) string {
-	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name, words))
-	tail := words.cut(words.keepThrough(check.Text, checkResultReadingRunes))
+func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string) string {
+	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name))
+	tail := lineText(check.Text)
 	if tail == "" {
 		return line
 	}

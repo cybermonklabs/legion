@@ -51,7 +51,6 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	if len(proved) == 0 {
 		return nil, nil
 	}
-	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
 	named := make(map[int]bool, len(head.pullRequests))
@@ -75,7 +74,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 		answers := make(map[string]checkStateCI, len(proved))
 		for _, p := range proved {
 			answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
-				text.HeadRunes(detail, ciUnreadDetailRunes), words)}
+				text.HeadRunes(detail, ciUnreadDetailRunes))}
 		}
 		return answers
 	}
@@ -95,7 +94,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, current, at)
 	answers := make(map[string]checkStateCI, len(proved))
 	for _, p := range proved {
-		ci, result := ciAnswerOfSelection(p.check, p.name, at, selected[p.name], byID, words, ciCaseReadFailed)
+		ci, result := ciAnswerOfSelection(p.check, p.name, at, selected[p.name], byID, ciCaseReadFailed)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 			ci.Case = ciCaseFailure
 		}

@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the record refuses it before it writes, and otherwise " +
 			"answered 200 line, " +
 			"the result line the record would answer, with nothing recorded and no event appended. " +
-			resultLineMarksText + " A closed issue, " +
+			resultLineText + " A closed issue, " +
 			"a screenshot and a check reworded while the record writes are refused by the record alone. " +
 			"Only a before_merge pass with an absent, empty or whitespace-only negative_control returns 400 NEGATIVE_CONTROL_REQUIRED. " +
 			"The dry run checks this after resolving the check. The record checks it after the closed-issue refusal. " +
