@@ -197,13 +197,16 @@ module lease_inputs {
     commit({ ...now, lease: { ...lease, boundary: mailbox.tail, rev: lease.rev + 1 }, outcome: { ...outcomeOf("captureBoundary", "captured", lease), seq: mailbox.tail } }),
   }
 
-  // Legacy conservatism ends: each project's E keeps at least the captured L first.
+  // Legacy conservatism ends: each project's E and K keep at least the captured L first.
   action endConservatism: bool = all {
     lease.conservative,
     lease.boundary > 0,
     commit({
       ...now,
-      lease: { ...lease, conservative: false, projects: lease.projects.keys().mapBy(p => { ...lease.projects.get(p), exposed: max2(lease.projects.get(p).exposed, lease.boundary) }), rev: lease.rev + 1 },
+      lease: { ...lease, conservative: false, projects: lease.projects.keys().mapBy(p => {
+        val pr = lease.projects.get(p)
+        { ...pr, exposed: max2(pr.exposed, lease.boundary), uncertain: max2(pr.uncertain, lease.boundary) }
+      }), rev: lease.rev + 1 },
       outcome: { ...outcomeOf("endConservatism", "ended", lease), seq: lease.boundary },
     }),
   }

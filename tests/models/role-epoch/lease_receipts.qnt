@@ -101,9 +101,9 @@ module lease_receipts {
     else if (who != l.holder or pair != l.pair) answerOf("refused", "other_pair", l)
     else if (p == "") answerOf("refused", "other_holder", l)
     else if (not(SEES.get(who).contains(p))) answerOf("refused", "other_holder", l)
+    else if (pr.slot.kind == "refused" and pr.slot.seq == s) answerOf("retry", "refusal_pending", l)
     else if (s <= pr.handled) answerOf("success", "current", l)
     else if (expiryCovers(pr, s)) answerOf("success", "covered", l)
-    else if (pr.slot.kind == "refused" and pr.slot.seq == s) answerOf("retry", "refusal_pending", l)
     else if (prefixBlocked(m, pr, p, s)) answerOf("retry", "prefix", l)
     else answerOf("success", "moved", setProject(l, p, progressed(pr, s)))
   }

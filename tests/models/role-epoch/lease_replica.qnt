@@ -13,13 +13,15 @@ module lease_replica {
   // the scan started from and the last position it scanned, the project state, stream history and
   // lease revision it read (target 0 when none).
   type Scan = { project: str, target: int, start: int, position: int, base: Project, history: int, rev: int }
-  // An attempt that read the lease key of its generation at rev under the serving stamp, then
-  // writes (its write id, and the bucket sequence that acknowledged it) and answers: state
-  // "none", "started", "wrote", "answered" or "refused".
+  // An attempt that read the lease key of its generation at rev under the stamp that won the
+  // object's compare-and-set, then writes (its write id, and the bucket sequence that acknowledged
+  // it) and answers: state "none", "started", "wrote", "answered" or "refused".
   type Run = { state: str, generation: int, rev: int, stamp: Stamp, write: int, ack: int }
-  // serving: the replica serves the role. helpers: the generation each move helper acknowledged
-  // complete for.
-  type Replicas = { serving: bool, recovering: bool, expiry: Paused, scan: Scan, attempt: Run, helpers: int -> int }
+  // A move helper that acknowledged its generation's complete key: the serving stamp it puts, with
+  // its own attempt's nonce, and the object token it read.
+  type Helper = { stamp: Stamp, token: int }
+  // serving: the replica serves the role. helpers: each move helper's acknowledgement.
+  type Replicas = { serving: bool, recovering: bool, expiry: Paused, scan: Scan, attempt: Run, helpers: int -> Helper }
 
   var replicas: Replicas
 
@@ -98,6 +100,7 @@ module lease_replica {
       mailbox: m,
       world: {
         object: FIRST_OBJECT,
+        token: 1,
         objects: Set(FIRST_OBJECT),
         snapshot: { lease: l, bucket: b, decisions: Set() },
         attempts: Map(),

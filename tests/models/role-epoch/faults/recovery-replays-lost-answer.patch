@@ -1,10 +1,10 @@
 # recovery-replays-lost-answer: a retry whose record and copy recovery lost, answered from the sender's earlier answer, violates sendAnswerIsStored.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -193,6 +193,7 @@
-         outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: seqOf(mailbox, pub), pub: pub, generation: lease.pair.generation },
+@@ -335,6 +335,7 @@
+         ...now,
+         outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: previous.seq, pub: pub, generation: lease.pair.generation },
        })
-       else if (previous.project != "") commit({ ...now, outcome: { ...outcomeOf("retrySend", "lost", lease), project: p, pub: pub } })
 +      else if (ledger.answers.get(pub).seq > 0) commit({ ...now, outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: ledger.answers.get(pub).seq, pub: pub, generation: ledger.answers.get(pub).generation } })
        else all {
          s <= MAX_SEQ,

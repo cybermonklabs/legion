@@ -1,7 +1,7 @@
 # copy-before-moving-stamp: a move that copies before its moving stamp is acknowledged violates answeredWritesSurvive.
 --- a/tests/models/role-epoch/lease_generation.qnt
 +++ b/tests/models/role-epoch/lease_generation.qnt
-@@ -106,7 +106,6 @@
+@@ -125,7 +125,6 @@
      }
      all {
        o.state == "moving",

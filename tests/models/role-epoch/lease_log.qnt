@@ -7,6 +7,8 @@ module lease_log {
   // The role whose claims move to the lease.
   pure val LEASE_ROLE = "r1"
   pure val PROJECTS = Set("a", "b")
+  // The order of the projects' names, which the service's sorted reads follow.
+  pure val PROJECT_RANK: str -> int = Map("a" -> 1, "b" -> 2)
   pure val LEASE_SESSIONS = Set("s1", "s2")
   pure val LEASE_PROCESS = "p1"
   // The projects that each session's token sees.
@@ -85,12 +87,14 @@ module lease_log {
   type Delivery = { pub: int, project: str, kind: str }
   // What the holder's host received, in order, and the retention range identities it accepted.
   type Host = { position: str -> int, log: List[Delivery], ranges: Set[Range] }
-  // The parties outside the lease bucket: the generation object and every value it held, the
-  // bucket snapshot, native attempts, the legacy exposure gate and what legacy paths showed, the
-  // listener's legacy gate for the role, which outside event the trace had ("rollback" of the
-  // object or "loss" of the bucket, which the protocol excludes together), and the host.
+  // The parties outside the lease bucket: the generation object, its token (each write of the
+  // object takes a new one, never given twice) and every value it held, the bucket snapshot,
+  // native attempts, the legacy exposure gate and what legacy paths showed, the listener's legacy
+  // gate for the role, which outside event the trace had ("rollback" of the object or "loss" of
+  // the bucket, which the protocol excludes together), and the host.
   type World = {
     object: GenObject,
+    token: int,
     objects: Set[GenObject],
     snapshot: Snapshot,
     attempts: str -> Attempt,
@@ -179,6 +183,9 @@ module lease_log {
     rev: 1,
   }
   pure val ABSENT_LEASE: Lease = { ...activeLease("", NO_PAIR), state: "absent", rev: 0 }
+  // The vacant lease that a recovery rebuilds at generation g for a role whose mailbox retains a
+  // copy: count 0, on the listener side, legacy conservative, with zero project states.
+  pure def recoveredLease(g: int): Lease = { ...activeLease("", { generation: g, count: 0 }), side: "listener", conservative: true }
 
   pure def covers(d: Descriptor, s: int): bool = d.through > 0 and d.from < s and s <= d.through
   // Committed expiry covers s: the floor, the descriptor or a pending expiry or loss decision.
@@ -190,8 +197,10 @@ module lease_log {
   pure def presentData(m: Mailbox, p: str): Set[int] = dataOf(m, p).filter(s => m.entries.get(s).present)
   // The sequence of a publication's copy in the current history, or 0.
   pure def seqOf(m: Mailbox, pub: int): int = maxOf(m.entries.keys().filter(s => isData(m, s) and m.entries.get(s).pub == pub))
-  // The last stored record of the role's mailbox subject: the anchor that compaction keeps.
-  pure def anchor(m: Mailbox): int = maxOf(m.entries.keys().filter(s => m.entries.get(s).present))
+  // A marker of a publication is stored in the current history.
+  pure def hasMarker(m: Mailbox, pub: int): bool = m.entries.keys().exists(s => m.entries.get(s).present and m.entries.get(s).kind != "data" and m.entries.get(s).pub == pub)
+  // The last stored record of project p's role mailbox subject: the anchor that compaction keeps.
+  pure def anchor(m: Mailbox, p: str): int = maxOf(m.entries.keys().filter(s => m.entries.get(s).project == p and m.entries.get(s).present))
   pure def handledOf(l: Lease, p: str): int = if (PROJECTS.contains(p)) l.projects.get(p).handled else 0
   pure def setProject(l: Lease, p: str, pr: Project): Lease = { ...l, projects: l.projects.set(p, pr), rev: l.rev + 1 }
   pure def recordUncertain(b: Bucket, pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).uncertain

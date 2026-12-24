@@ -29,6 +29,7 @@ module lease_refusal {
     val pub = copyPub(mailbox, bucket, s)
     val installed = a.reason == "installed"
     all {
+      not(replicas.recovering),
       isData(mailbox, s),
       commit({
         ...now,
@@ -40,13 +41,15 @@ module lease_refusal {
     }
   }
 
-  // The second compare-and-set moves p's position past its refused copy.
+  // The second compare-and-set moves p's position past its refused copy, or, when the copy left
+  // the current history, past the lost marker that its slot records.
   action refusalMove(p: str): bool = {
     val pr = lease.projects.get(p)
     val sl = pr.slot
     all {
       sl.kind == "refused",
       sl.marker,
+      not(replicas.recovering),
       pr.handled < sl.seq,
       commit({
         ...now,

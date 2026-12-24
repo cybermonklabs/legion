@@ -19,22 +19,22 @@ The role `r1` moves to the lease `lease.<generation>.r1`, with two projects, `a`
 
 | Module | Named step | What it holds |
 | --- | --- | --- |
-| [`lease_log.qnt`](lease_log.qnt) | | The lease key, the rest of the lease bucket (admission records, the keys of each generation, the stamp and the bucket's stream sequence), the mailbox subject with its markers, notices and dead-letter records, the parties outside Envoy, the history the properties read, and each lease action's outcome. Later corpora add their keys and steps over these variables. |
-| [`lease_replica.qnt`](lease_replica.qnt) | | A replica's views: whether it serves, a paused expiry decision, a private prefix continuation, an attempt that started under an older generation, the move helpers, and whether recovery holds admission. |
-| [`lease_activation.qnt`](lease_activation.qnt) | `activationStep` | Prepare, quiescence as one predicate on the Activating record (no legacy write of the role after boundary `B`, which closing the listener's legacy gate establishes), commit with the first pair above every legacy epoch, the deadline and the abort, and legacy claims while the role has no lease. |
+| [`lease_log.qnt`](lease_log.qnt) | | The lease key, the rest of the lease bucket (admission records, the keys of each generation, the stamp and the bucket's stream sequence), the mailbox subject with its markers, notices and dead-letter records, the parties outside Envoy (the generation object with its token, which each write of the object replaces), the history the properties read, and each lease action's outcome. Later corpora add their keys and steps over these variables. |
+| [`lease_replica.qnt`](lease_replica.qnt) | | A replica's views: whether it serves, a paused expiry decision, a private prefix continuation, an attempt that started under an older generation, the move helpers (each with its serving stamp and the object token it read), and whether recovery holds admission. |
+| [`lease_activation.qnt`](lease_activation.qnt) | `activationStep` | Prepare, quiescence as one predicate on the Activating record (no legacy write of the role after boundary `B`, which closing the listener's legacy gate establishes), the commit, which takes the frozen legacy holder at count 0 of the current generation (no holder change, above every legacy epoch) and leaves the role on the listener side with legacy conservatism in force, the deadline and the abort, and legacy claims while the role has no lease. |
 | [`lease_claims.qnt`](lease_claims.qnt) | `claimStep`, `fenceStep` | Claims, releases, hand-back marks, reaps and adapter cuts, each one holder/epoch compare-and-set that keeps every project's evidence; the destinations' fence on the lease pair. |
-| [`lease_generation.qnt`](lease_generation.qnt) | `generationStep` | The start, which serves only when the object's and the bucket's stamps agree and otherwise raises the generation above every generation the bucket's keys name; the move (moving stamp, copy from the highest complete generation, complete key, a unique serving stamp per helper, the object's serving write), and a resumed move, which finds its generation's complete key, copies nothing and serves that generation's lease key; an outside writer's rollback of the object; the bucket recreated or restored; an attempt of an older generation that writes and answers only after a stamp read as new as its write. |
+| [`lease_generation.qnt`](lease_generation.qnt) | `generationStep` | The start, which serves only when the object's and the bucket's stamps agree and otherwise raises the generation above every generation the bucket's keys name; the move (moving stamp, copy from the highest complete generation, complete key, each helper's serving stamp under its own attempt's nonce, put by a compare-and-set on the moving stamp, and the object's serving write by a Replace of the copy the helper read, which an outside write turns into a conflict), a late helper's stamp under the same compare-and-set, and a resumed move, which finds its generation's complete key, copies nothing and serves that generation's lease key; after a recreation, a move with no complete source is a recovery, which rebuilds the vacant lease when the mailbox retains a copy and writes no lease otherwise; an outside writer's rollback of the object; the bucket recreated or restored; an attempt that compares with the stamp that won the object's compare-and-set and writes and answers only after a stamp read as new as its write. |
 | [`lease_receipts.qnt`](lease_receipts.qnt) | `sendStep`, `receiptStep` | Sends that store a copy before its index key, sends whose atomic publication answers a duplicate error, and handled receipts: holder and pair, the token's project, the leader-stored prefix, one compare-and-set. |
-| [`lease_expiry.qnt`](lease_expiry.qnt) | `expiryStep`, `settleStep` | Expiry of the first undecided copy past its deadline (at once, or paused before its compare-and-set), which raises only the floor and freezes the read state in the pending slot; the marker, the notice and the slot's clear; a crash; a file-store restart. |
-| [`lease_refusal.qnt`](lease_refusal.qnt) | `refusalStep` | The recipient refusal's install and its position move after the dead-letter record. |
-| [`lease_retention.qnt`](lease_retention.qnt) | `ageStep`, `retentionStep` | Ages past the deadline and the compaction lag, the sweep of handled copies, the purge of a settled admission record, compaction of the oldest contiguous eligible prefix under one descriptor before any delete, the anchor, and the host's report of a range identity. |
+| [`lease_expiry.qnt`](lease_expiry.qnt) | `expiryStep`, `settleStep` | Expiry of the first undecided copy past its deadline (at once, or paused before its compare-and-set), which raises only the floor and freezes the read state in the pending slot; the marker, the notice and the slot's clear, which the pending-notice pass makes while the role serves (a decision made again finds its publication's stored marker under its stable id and writes no second one); a crash; a file-store restart. |
+| [`lease_refusal.qnt`](lease_refusal.qnt) | `refusalStep` | The recipient refusal: its install, then its dead-letter record, its position move, its `recipient_refused` notice and the slot's clear, in that order, while the role serves. A handled receipt for the refused copy answers retry while the slot names it, after the move too, and canonical success with no write once the slot clears. |
+| [`lease_retention.qnt`](lease_retention.qnt) | `ageStep`, `retentionStep` | Ages past the deadline and the compaction lag, the sweep of handled copies, the purge of a settled admission record (a record that recovery ended lost stays until its notice is stored), compaction of the oldest contiguous eligible prefix of a project's copies and their markers under one descriptor before any delete (so a descriptor ends at the trailing marker of its last eligible copy), the anchor (the last stored record of each role mailbox subject), and the host's report of a range identity. |
 | [`lease_delivery.qnt`](lease_delivery.qnt) | `deliveryStep` | Delivery to the host in stored order: data, or a gap once its evidence is stored. |
-| [`lease_recovery.qnt`](lease_recovery.qnt) | `recoveryStep` | The stream restored below old messages, the lease bucket recreated empty or restored with the stream; while admission waits, one loss decision per unsettled record whose copy is gone, a committed pending decision kept, orphans rebuilt with unknown read state, missing markers repaired; a retry of a publication whose record and copy were both lost, decided fresh. |
-| [`lease_inputs.qnt`](lease_inputs.qnt) | `inputStep`, `exposureStep` | Native input claims with `E`, `K` and `O`, native admission, a join, a local stop, the owner clear, the authorized-cancellation receipt, legacy conservatism ended only after the gate closes and `L` is captured, and a rollback to a pre-claim lease. |
+| [`lease_recovery.qnt`](lease_recovery.qnt) | `recoveryStep` | The stream restored below old messages, the lease bucket recreated empty or restored with the stream (the host's positions clamped to the recovered tail); while admission waits, class by class and within a class in the service's order: a pending expiry or recipient refusal whose copy is gone keeps its reason and nonce and gets one current-history lost marker that its slot and its record name (so a refusal's move passes that marker), each unsettled record whose copy is gone gets its lost marker (or takes the nonce of the one the history already holds) and is ended lost, orphans are rebuilt with unknown read state, missing markers are repaired, and a pending loss gets its marker again; readiness waits for no notice, and after serving each lost record's notice is installed in its project's free slot; a retry answers from its record, lost for a record that recovery ended lost, and is decided fresh when recovery lost both record and copy. |
+| [`lease_inputs.qnt`](lease_inputs.qnt) | `inputStep`, `exposureStep` | Native input claims with `E`, `K` and `O`, native admission, a join, a local stop, the owner clear, the authorized-cancellation receipt, legacy conservatism ended only after the gate closes and `L` is captured, which raises `E` and `K` to at least `L`, and a rollback to a pre-claim lease. |
 | [`lease_scan.qnt`](lease_scan.qnt) | `scanStep` | A receipt's private prefix continuation, page by page, restarted only by its own project's change or a new stream history. |
 | [`role_epoch_lease.qnt`](role_epoch_lease.qnt) | `step` | The composing module `role_epoch_lease` and one module per focus (`role_epoch_lease_<focus>`). |
 
-Each trace keeps one focus, chosen at its start, so that its steps reach that concern's schedules within the 30 steps that the checks simulate: `legacy` (today's claims and the destinations), `migrate`, `generation`, `receipts`, `expiry`, `refusal`, `retain`, `recover`, `inputs`, `owner` (the input-claim owner steps alone), `exposure` and `scan`.
+Each trace keeps one focus, chosen at its start, so that its steps reach that concern's schedules within the 30 steps that the checks simulate: `legacy` (today's claims and the destinations), `migrate`, `generation`, `receipts`, `expiry`, `refusal`, `retain`, `recover` (with recipient refusals), `inputs`, `owner` (the input-claim owner steps alone), `exposure` and `scan`.
 A focus other than `legacy` and `migrate` starts from a lease state that activation reaches: an Active lease of holder `s1`, and for `retain`, `recover`, `generation`, `inputs` and `owner` some stored history (for `inputs` and `owner`, an attempt that holds `O`, or one that replaced a running attempt and joined).
 
 The state the Go replay compares after each step is the variable `lease` (holder, process, pair, each project's handled position, floor, `E`, `K`, `O`, pending slot and descriptor, the side, `SideSeq`, the hand-back mark, conservatism and `L`), and `outcome`, the last lease action's name and answer with the facts it decided on.
@@ -57,10 +57,10 @@ Of the lease:
 - `formerHolderNeverMovesProgress`: only the current holder at the current pair moves a handled position.
 - `progressOnlyForSeenProjects`: a receipt moves only a position of a project that the holder's token sees.
 - `oneDecisionPerMessage`: each publication gets one decision.
-- `everyDecisionReachesSender`: each expiry, loss and refusal has its notice stored or its slot pending.
+- `everyDecisionReachesSender`: each expiry, loss and refusal has its notice stored or its slot pending, or, for a loss that recovery decided, its admission record holds it while its notice waits to be installed.
 - `answeredWritesSurvive`: every write answered to its caller is in the generation a replica serves.
 - `staleWritesMissCurrentGeneration`: a write applied to the current generation's lease key comes from an attempt of that generation.
-- `servesOnlyACompleteGeneration`: a replica serves only under the serving stamp of a generation whose complete key and lease key the bucket holds.
+- `servesOnlyACompleteGeneration`: a replica serves only under the serving stamp of a generation whose complete key the bucket holds, and whose lease key it holds while an older generation still holds one.
 - `noCreditPastUndecidedCopy`: every copy at or below its project's handled position is decided.
 - `handledRisesOnlyByReceipt`: only receipts and a refusal's second compare-and-set raise a handled position.
 - `gapsKeepDurableEvidence`: a settled expiry or loss above handled progress keeps a stored marker or its descriptor.
@@ -72,7 +72,7 @@ Of the lease:
 - `hostSeesWidenedCoverage`: a host that accepted a descriptor's range identity has received every sequence it covers.
 - `retentionStaysBounded`: no eligible evidence outlives the compaction lag uncompacted.
 - `continuationCompletesWithinItsPages`: a prefix continuation with no own-project or stream-identity change completes within the pages its prefix spans.
-- `sendAnswerIsStored`: a send answered stored has its copy in the current stream history under the current generation.
+- `sendAnswerIsStored`: a send answered stored has its copy in the current stream history under the current generation, or the publication's current-history lost marker that stands in for that copy.
 - `refusalPassesOnlyAfterDeadLetter`: a refused copy's position passes it only after its dead-letter record.
 - `refusalEarnsNoCredit`: a refused copy earns no delivery credit.
 - `noAuthorityAfterExpiry`: no input claim is authorized for a sequence that committed expiry covers.
@@ -99,7 +99,7 @@ Witnesses:
 - `lossMarkerStored`: a current-history loss marker is stored.
 - `ownerReplaced`: an input claim replaced a different owner and kept the earlier exposure in `K`.
 
-The `run` definitions in `role_epoch.qnt` reach the witnesses of today's claims with a fixed sequence of actions, and those in [`lease_schedules.qnt`](lease_schedules.qnt) execute the six retention schedules (three runs of Schedule 5), ICV1 to ICV8, the migration from today's claims and a generation restore.
+The `run` definitions in `role_epoch.qnt` reach the witnesses of today's claims with a fixed sequence of actions, and those in [`lease_schedules.qnt`](lease_schedules.qnt) execute the six retention schedules (three runs of Schedule 5), ICV1 to ICV8, the migration from today's claims, a generation restore, the order of a recipient refusal, a descriptor over a trailing marker, the end of legacy conservatism, the serving stamps of the move (a nonce per attempt, the stamp that an attempt compares with, a Replace that an outside rollback turns into a conflict, a late stamp refused after a recreation), the move after a recreation with and without a retained copy, an expiry decided again that finds its marker, the anchor of each mailbox subject, and a pending refusal above the recovered tail.
 
 ## Planted faults
 
@@ -119,7 +119,7 @@ The 36 baseline faults:
 - `answer-without-stamp-read`: an attempt answers without its stamp read; `answeredWritesSurvive`.
 - `copy-before-moving-stamp`: the move copies before its moving stamp; `answeredWritesSurvive`.
 - `key-without-generation`: an attempt's write targets the current generation's key; `staleWritesMissCurrentGeneration`.
-- `shared-serving-stamp`: every helper of a move puts the same serving stamp; `servesOnlyACompleteGeneration`.
+- `shared-serving-stamp`: every helper of a move puts the same serving stamp, and a late helper's put is not conditioned on the moving stamp (the compare-and-set alone refuses every late put after a recreation, so both edits are needed); `servesOnlyACompleteGeneration`.
 - `source-by-key-presence`: the move's source is the highest generation with any key; `servesOnlyACompleteGeneration`.
 - `generation-from-object-alone`: the move's first step takes its generation from the object alone, without the bucket's keys, and resumes a rolled-back generation; `leaseEpochNeverRepeatsOrFalls`.
 - `receipt-passes-undecided-copy`: a receipt skips the stored-prefix check; `noCreditPastUndecidedCopy`.
@@ -128,8 +128,8 @@ The 36 baseline faults:
 - `gap-marker-omitted`: the notice and the slot's clear need no marker; `gapsKeepDurableEvidence`.
 - `copy-deleted-before-progress`: the purge of a replay admission deletes its original; `protectedOriginalsKept`.
 - `pending-notice-overwritten`: expiry does not wait for an empty slot; `everyDecisionReachesSender`.
-- `recovery-old-coordinate`: a loss marker names the old sequence; `lossMarkersUseCurrentCoordinates`.
-- `recovery-serves-before-loss-marker`: reconciliation ends before the loss markers are stored; `gapBeforeLaterMail`.
+- `recovery-old-coordinate`: a lost record's loss marker names the old sequence; `lossMarkersUseCurrentCoordinates`.
+- `recovery-serves-before-loss-marker`: reconciliation counts no evidence due for a pending expiry whose copy is gone, so it ends before that expiry's lost marker is stored; `gapBeforeLaterMail`.
 - `decided-copy-as-data`: delivery sends a decided copy as data; `decidedCopyNeverData`.
 - `restart-drops-protected-copy`: a copy is stored with a TTL that lapses at its deadline; `protectedOriginalsKept`.
 - `orphan-copy-skipped`: reconciliation ends with orphan copies unrecorded; `everyRetainedCopyHasRecord`.
@@ -155,7 +155,7 @@ The nine input-claim variants, as eleven planted faults:
 - `input-clear-without-quiescence-b`: a cancellation accepts proof for the current `O`'s attempt alone; `cancelledNeverAdmitted`.
 - `input-exclusive-slot-blocks-cancellation`: `O` is an exclusive slot while its call runs; `validClaimAuthorized`.
 - `input-notice-recomputes-read-state`: the notice recomputes its read state from the lease when it is stored; `noticeKeepsFrozenReadState`.
-- `input-legacy-exposure-unmarked`: conservatism ends without the captured `L` and without keeping `E` at least `L`; `knownUnreadIsTrue`.
+- `input-legacy-exposure-unmarked`: conservatism ends without the captured `L` and without keeping `E` and `K` at least `L`; `knownUnreadIsTrue`.
 - `input-recovery-forgets-exposure`: a rollback to a pre-claim lease leaves read states known; `knownUnreadIsTrue`.
 
 The four recipient-refusal faults:

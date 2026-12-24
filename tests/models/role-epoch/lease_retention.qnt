@@ -1,7 +1,7 @@
 // Time past a copy's fixed deadline, the deletion of handled copies, the purge of a settled
 // admission record, and bounded compaction: the oldest contiguous eligible prefix of a project's
 // expired copies gets one retention descriptor by a lease compare-and-set, and only then are its
-// copies and markers deleted, apart from the mailbox subject's last stored record.
+// copies and markers deleted, apart from the last stored record of each role mailbox subject.
 module lease_retention {
   import role_epoch.* from "./role_epoch"
   import lease_log.* from "./lease_log"
@@ -18,12 +18,20 @@ module lease_retention {
     }
   }
 
-  // The last sequence of the oldest contiguous eligible prefix of p's copies above its handled
-  // position and descriptor, or 0.
+  // A marker of p is eligible with its copy: that copy is covered by p's descriptor or eligible.
+  pure def markerEligible(l: Lease, m: Mailbox, p: str, s: int): bool = {
+    val c = seqOf(m, m.entries.get(s).pub)
+    c > 0 and (covers(l.projects.get(p).range, c) or eligible(l, m, p, c))
+  }
+
+  // The last sequence of the oldest contiguous eligible prefix of p's messages above its handled
+  // position and descriptor, or 0: its copies and their markers in stored order, so the prefix
+  // ends at the trailing marker of its last eligible copy when no other message of p is between.
   pure def compactablePrefix(l: Lease, m: Mailbox, p: str): int = {
     val pr = l.projects.get(p)
-    val copies = dataOf(m, p).filter(s => s > max2(pr.handled, pr.range.through))
-    maxOf(copies.filter(t => copies.forall(s => s > t or eligible(l, m, p, s))))
+    val messages = m.entries.keys().filter(s => m.entries.get(s).project == p and s > max2(pr.handled, pr.range.through))
+    val ready = messages.filter(s => if (isData(m, s)) eligible(l, m, p, s) else markerEligible(l, m, p, s))
+    maxOf(ready.filter(t => messages.forall(s => s > t or ready.contains(s))))
   }
 
   // The compaction decision for p, for a held or a vacant lease.
@@ -70,13 +78,13 @@ module lease_retention {
     }
   }
 
-  // A stored copy or marker of its project's descriptor is deleted, unless it is the anchor.
+  // A stored copy or marker of its project's descriptor is deleted, unless it is its subject's anchor.
   action compactDelete(s: int): bool = {
     val e = mailbox.entries.get(s)
     val pr = lease.projects.get(e.project)
     all {
       e.present,
-      s != anchor(mailbox),
+      s != anchor(mailbox, e.project),
       covers(pr.range, s),
       commit({
         ...now,
@@ -86,13 +94,13 @@ module lease_retention {
     }
   }
 
-  // A copy at or below its project's handled position is deleted, unless it is the anchor.
+  // A copy at or below its project's handled position is deleted, unless it is its subject's anchor.
   action sweep(s: int): bool = {
     val e = mailbox.entries.get(s)
     all {
       isData(mailbox, s),
       e.present,
-      s != anchor(mailbox),
+      s != anchor(mailbox, e.project),
       s <= lease.projects.get(e.project).handled,
       commit({
         ...now,
@@ -102,11 +110,13 @@ module lease_retention {
     }
   }
 
-  // The replay admission of a decided publication is purged; its recipient evidence stays.
+  // The replay admission of a decided publication is purged; its recipient evidence stays. A
+  // record that recovery ended lost stays until its notice is stored.
   action purgeAdmission(pub: int): bool = {
     val r = bucket.records.get(pub)
     all {
       r.state != "open",
+      r.state != "lost" or mailbox.notices.exists(n => n.pub == pub),
       PROJECTS.forall(p => lease.projects.get(p).slot.pub != pub),
       commit({
         ...now,

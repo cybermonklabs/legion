@@ -1,12 +1,12 @@
-# recovery-old-coordinate: a loss marker stored at the lost copy's old sequence instead of its current one violates lossMarkersUseCurrentCoordinates.
---- a/tests/models/role-epoch/lease_expiry.qnt
-+++ b/tests/models/role-epoch/lease_expiry.qnt
-@@ -102,7 +102,7 @@
+# recovery-old-coordinate: a lost record's loss marker stored with the lost copy's old sequence instead of its current one violates lossMarkersUseCurrentCoordinates.
+--- a/tests/models/role-epoch/lease_recovery.qnt
++++ b/tests/models/role-epoch/lease_recovery.qnt
+@@ -210,7 +210,7 @@
+       held > 0 or at <= MAX_SEQ,
        commit({
          ...now,
-         mailbox: if (sl.kind == "refused") { ...mailbox, deadLetters: mailbox.deadLetters.union(Set(sl.pub)) }
--        else { ...mailbox, tail: s, entries: mailbox.entries.put(s, markerEntry(p, sl.pub, kind, s)) },
-+        else { ...mailbox, tail: s, entries: mailbox.entries.put(s, markerEntry(p, sl.pub, kind, if (kind == "loss") sl.seq else s)) },
-         lease: setProject(lease, p, { ...pr, slot: { ...sl, marker: true } }),
-         outcome: { ...outcomeOf("storeMarker", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
-       }),
+-        mailbox: if (held > 0) mailbox else { ...mailbox, tail: at, entries: mailbox.entries.put(at, markerEntry(r.project, pub, "loss", at)) },
++        mailbox: if (held > 0) mailbox else { ...mailbox, tail: at, entries: mailbox.entries.put(at, markerEntry(r.project, pub, "loss", r.seq)) },
+         bucket: recordDecided({ ...bucket, nonce: max2(bucket.nonce, nonce) }, pub, "lost"),
+         ledger: decide(ledger, pub, r.project, "lost", "unknown", nonce),
+         outcome: { ...outcomeOf("reconcileRecord", "lost", lease), project: r.project, seq: r.seq, pub: pub },

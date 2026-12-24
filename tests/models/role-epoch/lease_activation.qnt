@@ -52,11 +52,12 @@ module lease_activation {
     }),
   }
 
-  // The commit turns quiesced Activating into the Active lease: the legacy holder, if any, holds
-  // it at the first pair of the current generation.
+  // The commit turns quiesced Activating into the Active lease: it takes the frozen legacy holder,
+  // if any, at count 0 of the current generation, which is no holder change. The role stays on
+  // the listener side and legacy conservatism holds until its own end.
   action commitActivation: bool = {
     val legacy = store.get(LEASE_ROLE)
-    val first = { generation: world.object.generation, count: 1 }
+    val first = { generation: world.object.generation, count: 0 }
     val holder = if (legacy.kind == "claim") legacy.session else ""
     all {
       lease.state == "activating",
@@ -64,7 +65,7 @@ module lease_activation {
       quiet(lease),
       grant({
         ...now,
-        lease: { ...activeLease(holder, first), process: if (holder == "") "" else legacy.process, rev: lease.rev + 1 },
+        lease: { ...activeLease(holder, first), process: if (holder == "") "" else legacy.process, side: "listener", conservative: true, rev: lease.rev + 1 },
         outcome: { ...outcomeOf("commitActivation", "active", lease), who: holder },
       }),
     }

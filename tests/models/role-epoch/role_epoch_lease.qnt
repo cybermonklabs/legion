@@ -225,7 +225,7 @@ module role_epoch_lease_steps {
     all { focus == "expiry", any { sendStep, ageStep, expiryStep, settleStep, receiptOnly } },
     all { focus == "refusal", any { sendStep, ageStep, refusalStep, settleStep, expireOnly, receiptOnly } },
     all { focus == "retain", any { retentionStep, ageStep, settleStep, deliveryStep, claimStep, receiptOnly } },
-    all { focus == "recover", any { recoveryStep, settleStep, sendStep, deliveryStep } },
+    all { focus == "recover", any { recoveryStep, settleStep, sendStep, deliveryStep, refusalStep } },
     all { focus == "inputs", any { inputStep, ageStep, expireOnly, settleStep, receiptOnly, claimOnly, restorePreClaim } },
     all { focus == "owner", inputStep },
     all { focus == "exposure", any { exposureStep, ageStep, expireOnly } },
@@ -279,10 +279,12 @@ module role_epoch_lease_steps {
   val oneDecisionPerMessage = liveDecisions(ledger).forall(d => liveDecisions(ledger).forall(e => e.pub != d.pub or e == d))
 
   // Each expiry, loss and refusal reaches its sender: its notice is stored or its slot still
-  // holds it.
+  // holds it, or, for a loss that recovery decided, its admission record holds it while its notice
+  // waits to be installed.
   val everyDecisionReachesSender = liveDecisions(ledger).forall(d => NOTICE_KINDS.contains(d.kind) implies (
     mailbox.notices.exists(n => n.pub == d.pub and n.nonce == d.nonce)
       or PROJECTS.exists(p => stateOf(p).slot.pub == d.pub and stateOf(p).slot.nonce == d.nonce)
+      or (d.kind == "lost" and bucket.records.keys().contains(d.pub) and bucket.records.get(d.pub).state == "lost")
   ))
 
   // Every write answered to its caller is in the generation whose serving stamp a replica serves
@@ -293,11 +295,16 @@ module role_epoch_lease_steps {
   val staleWritesMissCurrentGeneration =
     (outcome.name == "attemptWrite" and outcome.result == "current") implies outcome.generation == world.object.generation
 
-  // A replica serves only under the serving stamp of a generation whose complete key and lease key
-  // the bucket holds.
-  val servesOnlyACompleteGeneration = replicas.serving implies (
-    bucket.stamp.kind == "serving" and keysOf(bucket, bucket.stamp.gen).complete and keysOf(bucket, bucket.stamp.gen).lease
-  )
+  // A replica serves only under the serving stamp of a generation whose complete key the bucket
+  // holds, and whose lease key it holds while an older generation still holds one.
+  val servesOnlyACompleteGeneration = replicas.serving implies {
+    val g = bucket.stamp.gen
+    all {
+      bucket.stamp.kind == "serving",
+      keysOf(bucket, g).complete,
+      keysOf(bucket, g).lease or not(keyGenerations(bucket).exists(k => k < g and bucket.generations.get(k).lease)),
+    }
+  }
 
   // Every copy at or below its project's handled position is decided.
   val noCreditPastUndecidedCopy = PROJECTS.forall(p => dataOf(mailbox, p).forall(s =>
@@ -357,10 +364,14 @@ module role_epoch_lease_steps {
   // pages its prefix spans.
   val continuationCompletesWithinItsPages = ledger.pages <= ledger.span
 
-  // A send answered stored has its copy in the current stream history under the current generation.
-  val sendAnswerIsStored = (Set("publish", "retrySend").contains(outcome.name) and outcome.result == "stored") implies (
-    isData(mailbox, outcome.seq) and mailbox.entries.get(outcome.seq).pub == outcome.pub and outcome.generation == lease.pair.generation
-  )
+  // A send answered stored has its copy in the current stream history under the current
+  // generation, or the publication's current-history lost marker that stands in for that copy.
+  val sendAnswerIsStored = (Set("publish", "retrySend").contains(outcome.name) and outcome.result == "stored") implies all {
+    hasEntry(mailbox, outcome.seq),
+    mailbox.entries.get(outcome.seq).kind == "data" or mailbox.entries.get(outcome.seq).kind == "loss",
+    mailbox.entries.get(outcome.seq).pub == outcome.pub,
+    outcome.generation == lease.pair.generation,
+  }
 
   // A refused copy's position passes it only after its dead-letter record is stored.
   val refusalPassesOnlyAfterDeadLetter = liveDecisions(ledger).forall(d => d.kind != "refused" or seqOf(mailbox, d.pub) == 0

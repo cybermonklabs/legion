@@ -1,7 +1,7 @@
 # widened-descriptor-keeps-identity: a widened descriptor that keeps its old range identity violates hostSeesWidenedCoverage.
 --- a/tests/models/role-epoch/lease_retention.qnt
 +++ b/tests/models/role-epoch/lease_retention.qnt
-@@ -57,7 +57,7 @@
+@@ -65,7 +65,7 @@
      val widened = {
        ...pr,
        handled: pr.handled,

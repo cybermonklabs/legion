@@ -511,6 +511,7 @@ type host struct {
 
 type world struct {
 	Object   genObject          `json:"object"`
+	Token    int64              `json:"token"`
 	Objects  []genObject        `json:"objects"`
 	Snapshot snapshot           `json:"snapshot"`
 	Attempts map[string]attempt `json:"attempts"`
@@ -589,13 +590,18 @@ type attemptRun struct {
 	Ack        int64  `json:"ack"`
 }
 
+type helper struct {
+	Stamp stamp `json:"stamp"`
+	Token int64 `json:"token"`
+}
+
 type replicas struct {
-	Serving    bool            `json:"serving"`
-	Recovering bool            `json:"recovering"`
-	Expiry     paused          `json:"expiry"`
-	Scan       scan            `json:"scan"`
-	Attempt    attemptRun      `json:"attempt"`
-	Helpers    map[int64]int64 `json:"helpers"`
+	Serving    bool             `json:"serving"`
+	Recovering bool             `json:"recovering"`
+	Expiry     paused           `json:"expiry"`
+	Scan       scan             `json:"scan"`
+	Attempt    attemptRun       `json:"attempt"`
+	Helpers    map[int64]helper `json:"helpers"`
 }
 
 var stateVariables = []string{
@@ -899,8 +905,9 @@ func decisionMissesSender(s modelState) string {
 		for _, pr := range s.Lease.Projects {
 			pending = pending || (pr.Slot.Pub == d.Pub && pr.Slot.Nonce == d.Nonce)
 		}
-		if !noticed && !pending {
-			return fmt.Sprintf("the %s decision on publication %d has neither a stored notice nor a pending slot", d.Kind, d.Pub)
+		recorded := d.Kind == "lost" && s.Bucket.Records[d.Pub].State == "lost"
+		if !noticed && !pending && !recorded {
+			return fmt.Sprintf("the %s decision on publication %d has neither a stored notice, a pending slot nor a lost record awaiting its notice", d.Kind, d.Pub)
 		}
 	}
 	return ""
@@ -931,9 +938,18 @@ func servesIncompleteGeneration(s modelState) string {
 	if !s.Replicas.Serving {
 		return ""
 	}
-	k := keysOf(s, s.Bucket.Stamp.Gen)
-	if s.Bucket.Stamp.Kind != "serving" || !k.Complete || !k.Lease {
+	g := s.Bucket.Stamp.Gen
+	k := keysOf(s, g)
+	if s.Bucket.Stamp.Kind != "serving" || !k.Complete {
 		return fmt.Sprintf("a replica serves under the stamp %+v, whose generation's keys are %+v", s.Bucket.Stamp, k)
+	}
+	if k.Lease {
+		return ""
+	}
+	for _, older := range slices.Sorted(maps.Keys(s.Bucket.Generations)) {
+		if older < g && s.Bucket.Generations[older].Lease {
+			return fmt.Sprintf("a replica serves generation %d, which has no lease key, while generation %d holds one", g, older)
+		}
 	}
 	return ""
 }
@@ -1086,7 +1102,7 @@ func answerWithoutStoredCopy(s modelState) string {
 		return ""
 	}
 	e, ok := s.Mailbox.Entries[o.Seq]
-	if !ok || e.Kind != "data" || e.Pub != o.Pub || o.Generation != s.Lease.Pair.Generation {
+	if !ok || (e.Kind != "data" && e.Kind != "loss") || e.Pub != o.Pub || o.Generation != s.Lease.Pair.Generation {
 		return fmt.Sprintf("%s answered publication %d stored at %d under generation %d; the stream holds %+v and the lease is at generation %d",
 			o.Name, o.Pub, o.Seq, o.Generation, e, s.Lease.Pair.Generation)
 	}

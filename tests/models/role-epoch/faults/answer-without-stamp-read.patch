@@ -1,7 +1,7 @@
 # answer-without-stamp-read: an attempt that answers its caller without a stamp read violates answeredWritesSurvive.
 --- a/tests/models/role-epoch/lease_generation.qnt
 +++ b/tests/models/role-epoch/lease_generation.qnt
-@@ -268,7 +268,7 @@
+@@ -295,7 +295,7 @@
    // acknowledgement, that equals the stamp it started under.
    action attemptAnswer: bool = {
      val a = replicas.attempt

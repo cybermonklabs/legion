@@ -1,7 +1,7 @@
 # recovery-without-new-generation: a restore of the lease bucket with no operator advance, so the start serves the restored lease at its old generation, violates leaseEpochNeverRepeatsOrFalls.
 --- a/tests/models/role-epoch/lease_generation.qnt
 +++ b/tests/models/role-epoch/lease_generation.qnt
-@@ -215,7 +215,7 @@
+@@ -241,7 +241,7 @@
          ...now,
          lease: world.snapshot.lease,
          bucket: { ...back, nonce: bucket.nonce, pubs: bucket.pubs },

@@ -1,11 +1,12 @@
-# recovery-serves-before-loss-marker: a recovery that serves before the loss marker of a pending decision is stored violates gapBeforeLaterMail.
+# recovery-serves-before-loss-marker: a recovery that serves before the lost marker of a pending expiry whose copy is gone is stored, because it counts no evidence due for an expiry, violates gapBeforeLaterMail.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -172,7 +172,6 @@
-     replicas.recovering,
-     bucket.records.keys().forall(pub => seqOf(mailbox, pub) > 0 or not(needsLoss(bucket.records.get(pub), pub, lease.projects.get(bucket.records.get(pub).project)))),
-     mailbox.entries.keys().forall(s => not(isData(mailbox, s)) or not(mailbox.entries.get(s).present) or bucket.records.keys().contains(mailbox.entries.get(s).pub)),
--    PROJECTS.forall(p => not(copyGone(mailbox, lease.projects.get(p).slot)) or lease.projects.get(p).slot.marker),
-     bucket.records.keys().forall(pub => not(markerMissing(lease, mailbox, bucket, pub))),
-     commit({ ...now, replicas: { ...replicas, recovering: false }, outcome: outcomeOf("recoveryDone", "serving", lease) }),
+@@ -36,7 +36,7 @@
+   // A pending expiry or recipient refusal whose copy the current history lacks, and whose sequence
+   // names no current-history lost marker of its publication.
+   pure def slotNeedsEvidence(m: Mailbox, sl: Slot): bool = all {
+-    sl.kind == "expired" or sl.kind == "refused",
++    sl.kind == "refused",
+     seqOf(m, sl.pub) == 0,
+     not(hasEntry(m, sl.seq) and m.entries.get(sl.seq).kind == "loss" and m.entries.get(sl.seq).pub == sl.pub),
    }

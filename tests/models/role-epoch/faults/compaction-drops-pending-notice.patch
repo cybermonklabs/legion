@@ -9,7 +9,7 @@
      }
    }
  
-@@ -58,7 +57,7 @@
+@@ -66,7 +65,7 @@
        ...pr,
        handled: pr.handled,
        range: { from: start, through: t, identity: { from: start, through: t, history: mailbox.history } },

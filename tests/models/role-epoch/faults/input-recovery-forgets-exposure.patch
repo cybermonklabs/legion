@@ -1,7 +1,7 @@
 # input-recovery-forgets-exposure: a pre-claim rollback that reopens records without unknown read state violates knownUnreadIsTrue.
 --- a/tests/models/role-epoch/lease_inputs.qnt
 +++ b/tests/models/role-epoch/lease_inputs.qnt
-@@ -221,7 +221,7 @@
+@@ -224,7 +224,7 @@
          bucket: { ...bucket, records: bucket.records.keys().mapBy(pub => {
            val r = bucket.records.get(pub)
            val pr = back.projects.get(r.project)

@@ -1,7 +1,7 @@
 // Expiry of the first undecided copy of a project past its fixed deadline, by one lease
 // compare-and-set that raises only the floor and installs the pending notice with its frozen read
-// state; then the marker, the sender notice and the slot's clear, a crash of the service and a
-// file-store restart.
+// state; then the marker, the sender notice and the slot's clear, which the pending-notice pass
+// makes while the role serves; a crash of the service and a file-store restart.
 module lease_expiry {
   import role_epoch.* from "./role_epoch"
   import lease_log.* from "./lease_log"
@@ -89,19 +89,24 @@ module lease_expiry {
   }
 
   // The marker of p's pending decision: an expiry gap marker, a current-history loss marker when
-  // the copy left the current history, or a refusal's dead-letter record.
+  // the copy left the current history, or a refusal's dead-letter record. An expiry or loss decided
+  // again finds the marker its publication already has stored under its stable id, and writes
+  // nothing.
   action storeMarker(p: str): bool = {
     val pr = lease.projects.get(p)
     val sl = pr.slot
     val s = mailbox.tail + 1
     val kind = if (seqOf(mailbox, sl.pub) == 0) "loss" else "marker"
+    val found = sl.kind != "refused" and hasMarker(mailbox, sl.pub)
     all {
       sl.kind != "",
+      not(replicas.recovering),
       not(sl.marker),
-      sl.kind == "refused" or s <= MAX_SEQ,
+      sl.kind == "refused" or found or s <= MAX_SEQ,
       commit({
         ...now,
         mailbox: if (sl.kind == "refused") { ...mailbox, deadLetters: mailbox.deadLetters.union(Set(sl.pub)) }
+        else if (found) mailbox
         else { ...mailbox, tail: s, entries: mailbox.entries.put(s, markerEntry(p, sl.pub, kind, s)) },
         lease: setProject(lease, p, { ...pr, slot: { ...sl, marker: true } }),
         outcome: { ...outcomeOf("storeMarker", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
@@ -115,8 +120,10 @@ module lease_expiry {
     val sl = pr.slot
     all {
       sl.kind != "",
+      not(replicas.recovering),
       sl.marker,
       not(sl.notice),
+      sl.kind != "refused" or pr.handled >= sl.seq,
       commit({
         ...now,
         mailbox: { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState })) },
@@ -132,6 +139,7 @@ module lease_expiry {
     val sl = pr.slot
     all {
       sl.kind != "",
+      not(replicas.recovering),
       sl.marker,
       sl.notice,
       sl.kind != "refused" or pr.handled >= sl.seq,

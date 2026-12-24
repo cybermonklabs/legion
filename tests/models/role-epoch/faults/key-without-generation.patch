@@ -1,7 +1,7 @@
 # key-without-generation: an attempt whose conditional write targets the lease key of whatever generation is current violates staleWritesMissCurrentGeneration.
 --- a/tests/models/role-epoch/lease_generation.qnt
 +++ b/tests/models/role-epoch/lease_generation.qnt
-@@ -238,7 +238,7 @@
+@@ -265,7 +265,7 @@
    // The attempt's conditional write on the lease key of its own generation, at the revision it read.
    action attemptWrite: bool = {
      val a = replicas.attempt
