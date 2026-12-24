@@ -2,13 +2,6 @@ package api
 
 import "testing"
 
-// A delete event carries no text of another post (dispatch://INFRA-1523, the architect's ruling
-// of 2026-11-19 22:21Z), and a block reply's delete event still says which block of its parent
-// the reply names: message.deleted and comment.deleted of such a reply carry reply_block with its
-// node and its id and an empty text, beside the fields that route the reply, and message.deleted
-// carries no reply_body. The dashboard refreshes the read of the block that lists the reply from
-// that node (event-refresh.ts's appendRepliedBlock), so an event without it leaves that read
-// stale. Each routing field is read from the reply's creation first, so each check can fail.
 func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -27,9 +20,6 @@ func TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt(t *testing.T
 
 	events := decodedIssueEvents(t, handler, issue.Key)
 	for _, reply := range []struct {
-		// created is the event of the reply's creation: message.answered for a reply message,
-		// comment.created for a reply comment. routing is each field that routes the reply,
-		// which that event carries.
 		id, created, deleted string
 		routing              []string
 	}{

@@ -54,26 +54,16 @@ RAW = HERE / "raw"
 NARRATION = HERE / "narration"
 BUILD = HERE / "build"
 BUILT = BUILD / "walkthrough.mp4"
-# The video's captions and poster frame, as the site's other videos have them; each is published
-# beside OUT with the video.
 CAPTIONS, POSTER = BUILT.with_suffix(".vtt"), BUILT.with_suffix(".jpg")
 OUT = HERE.parents[2] / "public" / "media" / "broker" / "walkthrough.mp4"
 W, H, FPS = 1280, 720, 30
-BACKGROUND = "0x272822"  # agg's monokai background, so a terminal's padding is invisible
+BACKGROUND = "0x272822"
 AGG = ["agg", "--font-size", "30", "--theme", "monokai", "--idle-time-limit", "3600", "--last-frame-duration", "0"]
 CAPTURE_TOLERANCE = 0.05
-CAST_SLACK = 3.0  # how much shorter a cast may be than its section, which ends at the detach that
-# ends the cast: the recorder's start alone, which a loaded machine stretches to a second and a
-# half.
-# How far before a cast's farewell its `end` mark falls: a clip that ends at the farewell can show
-# its cleared screen on its last frame or two (0.067 s).
+CAST_SLACK = 3.0
 FAREWELL_GUARD = 0.2
 DEAD_AIR = 2.0
 SILENCE_DB, BLIP = -45, 0.3
-# Every docs video's narration loudness, as docs/site/media/walkthrough.ts sets it
-# (`loudnorm=I=-16:TP=-1.5`): -16 LUFS integrated, with a true peak of at most -1.5 dBTP. loudnorm
-# aims the peak AAC_HEADROOM dB lower, since encoding the AAC raises it again. A built video more
-# than LOUDNESS_SLACK LU off LUFS, or peaking over TRUE_PEAK, fails the build.
 LUFS, TRUE_PEAK, LOUDNESS_SLACK, AAC_HEADROOM = -16.0, -1.5, 0.5, 0.5
 LOUDNORM = f"loudnorm=I={LUFS}:TP={TRUE_PEAK - AAC_HEADROOM}:LRA=11"
 
@@ -95,7 +85,7 @@ def video_start(path: Path) -> float:
 def cast_duration(path: Path) -> float:
     last = 0.0
     with path.open() as cast:
-        next(cast)  # header
+        next(cast)
         for line in cast:
             last = json.loads(line)[0]
     return last
@@ -319,9 +309,6 @@ def main() -> int:
     rendered = [render(r, i) for i, r in enumerate(resolved)]
     listing = BUILD / "concat.txt"
     listing.write_text("".join(f"file '{path}'\n" for path in rendered))
-    # The video is copied. The audio is decoded and encoded once more, so no clip's encoder priming
-    # accumulates into drift across the joins, and brought to LOUDNORM on the way in loudnorm's two
-    # passes: the first measures the joined narration, the second normalizes it from that.
     concat = ("-f", "concat", "-safe", "0", "-i", str(listing))
     measured = loudness(*concat)
     second = (f"{LOUDNORM}:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
@@ -345,13 +332,9 @@ def main() -> int:
               f" it must be {LUFS} LUFS within {LOUDNESS_SLACK} LU, peaking at {TRUE_PEAK} dBTP or under", file=sys.stderr)
         print(unchanged, file=sys.stderr)
         return 1
-    # The concat starts each clip where the one before it ends, at the clips' rendered lengths (which
-    # a frame or an audio packet can take past their spans), and moves the whole video later by the
-    # first clip's AAC priming, a packet before its zero: its first frame moves by as much.
     shift = video_start(BUILT) - video_start(rendered[0])
     starts = [shift + start for start in itertools.accumulate(map(duration, rendered[:-1]), initial=0.0)]
     CAPTIONS.write_text(vtt(resolved, starts))
-    # The poster is the first frame: the opening payoff, the command's line once the key reached it.
     run("ffmpeg", "-y", "-v", "error", "-i", str(BUILT), "-frames:v", "1", "-q:v", "3", str(POSTER))
     for built in (BUILT, CAPTIONS, POSTER):
         shutil.copyfile(built, OUT.with_suffix(built.suffix))

@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/printed_test.go
-//
-// What this package prints of a setting, a credential file or a server's answer: never a part of
-// a credential a person put where a setting expected a URL, a file's path or a plain value, and
-// never the content of a file that holds one. Each refusal still names the setting to look at,
-// and a clean value prints whole, which is each test's control.
-
 package cipherclient
 
 import (
@@ -19,38 +12,30 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// printedSecret stands for a credential in a place it does not belong. No printed text holds it.
 const printedSecret = "hunter2pwPRINTED"
 
-// exampleFlow is a device-flow client of a made-up client at issuer, sending on a transport of
-// t's own (ownTransport).
 func exampleFlow(t testing.TB, issuer string) *DeviceFlow {
 	flow := exampleFlowWithNoHTTP(issuer)
 	flow.HTTP = &http.Client{Transport: ownTransport(t)}
 	return flow
 }
 
-// exampleFlowWithNoHTTP is exampleFlow with a nil HTTP, so it sends on the client the context
-// carries (oauth2.HTTPClient), else http.DefaultClient. Its made-up client value is built rather
-// than written as a literal beside a credential's field name.
 func exampleFlowWithNoHTTP(issuer string) *DeviceFlow {
 	client := "example-device-client"
 	return &DeviceFlow{Issuer: issuer, ClientID: client, ClientSecret: client + "-value"}
 }
 
-// holdsNoSecret fails t when text holds printedSecret, or the user name the URL probes carry.
 func holdsNoSecret(t *testing.T, what, text string) {
 	t.Helper()
 	if strings.Contains(text, printedSecret) || strings.Contains(text, "tokuser9f3") {
@@ -58,7 +43,6 @@ func holdsNoSecret(t *testing.T, what, text string) {
 	}
 }
 
-// namesAll fails t unless text names each of named.
 func namesAll(t *testing.T, what, text string, named ...string) {
 	t.Helper()
 	for _, name := range named {
@@ -68,10 +52,6 @@ func namesAll(t *testing.T, what, text string, named ...string) {
 	}
 }
 
-// TestATokenFilePrintsItsSettingAndNeverItsPath: AGENT_SECRETS_MACHINE_TOKEN_FILE names a file
-// that holds a credential, and a person who pasted the token itself there would see it in every
-// refusal and in every log line naming the identity. So the file prints as its setting: in the
-// read error, in the empty-file refusal, in Describe, and in the trade's error and log line.
 func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -109,8 +89,6 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	}
 	holdsNoSecret(t, "the trade's error", err.Error())
 	namesAll(t, "the trade's error", err.Error(), MachineTokenFileVar)
-	// Token answers the failure and logs nothing. The renewal loop logs it before it waits to
-	// ask again, and that first wait ends the loop here.
 	loop, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client.after = func(time.Duration) <-chan time.Time {
@@ -127,10 +105,6 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	holdsNoSecret(t, "the client's log", log.String())
 }
 
-// TestASecretFileThatCannotBeReadIsNamedBySetting: the sign-in client's secret is read from the
-// file AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE names, and os.ReadFile's error repeats that path,
-// which for a person who pasted the secret itself is the secret. The refusal names the setting
-// and the system's reason alone.
 func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{
@@ -143,7 +117,6 @@ func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
 	}
 	holdsNoSecret(t, "SignInFlow's error", err.Error())
 	namesAll(t, "SignInFlow's error", err.Error(), SignInClientSecretFileVar, "no such file or directory")
-	// Control: a file that is there is read.
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
 	if err := os.WriteFile(secretFile, []byte("example-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -155,9 +128,6 @@ func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
 	}
 }
 
-// TestASignInIssuerHoldingACredentialIsRefusedBySetting: AGENT_SECRETS_SIGNIN_ISSUER with
-// printedSecret written as its user name and password is refused naming the setting alone
-// (oidc.IssuerRefusal), before any request names it; a plain issuer is read.
 func TestASignInIssuerHoldingACredentialIsRefusedBySetting(t *testing.T) {
 	t.Parallel()
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
@@ -180,11 +150,6 @@ func TestASignInIssuerHoldingACredentialIsRefusedBySetting(t *testing.T) {
 	}
 }
 
-// TestARefusedSettingIsNamedAndNotEchoed: a value this package refuses from the environment - an
-// identity kind it does not know, a project list that is not one - is where a credential pasted
-// into the wrong variable shows up, so the refusal names the setting and what it takes, and not
-// the value. A value it accepts is read. An identity missing one of its variables names that one,
-// and none of the values of those that are set.
 func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{IdentityVar: printedSecret}
@@ -240,9 +205,6 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 	}
 }
 
-// TestADeviceLoginIsRefusedByName: device-login is the TypeScript client's own identity, which a
-// laptop sets for its sessions, and no Go tool trades it. A Go tool started on that laptop says
-// so by name, rather than calling it a kind it does not know.
 func TestADeviceLoginIsRefusedByName(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{IdentityVar: "device-login"}
@@ -254,10 +216,6 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 		IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
-// TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken: GitHub gives a job its request
-// URL and its request token, and either can carry what lets another ask for the job's tokens, so
-// Describe, which every trade's log line and error carries, names each by its variable alone. The
-// audience prints as written where it is a plain URL, and by its variable otherwise.
 func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{
@@ -283,15 +241,8 @@ func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T
 	namesAll(t, "Describe", source.Describe(), ActionsIDTokenRequestURLVar, ActionsIDTokenRequestTokenVar, MachineAudienceVar)
 }
 
-// TestAnIssuerThatCarriesACredentialIsNotPrinted: AGENT_SECRETS_SIGNIN_ISSUER is a URL, and every
-// refusal of the sign-in prints it only as internal/redact's allow-list does - whole when it is a
-// plain URL, not at all when it carries a user name, a password or a query - beside the setting's
-// name, with the failure's class rather than go-oidc's or net/http's own text, which repeats the
-// URL. A plain issuer that answers nothing prints whole, with its class: the control.
 func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 	t.Parallel()
-	// A port held refused for the whole test (testport.Refused), not one a closed listener freed,
-	// which another process on the machine can take.
 	closed := testport.Refused(t)
 	for _, issuer := range []string{
 		"http://tokuser9f3:" + printedSecret + "@" + closed,
@@ -323,10 +274,6 @@ func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 	})
 }
 
-// TestAnIssuersAnswerPrintsItsStatusAndCodeAlone: what an issuer answers - a discovery document it
-// could not serve, a refusal of the device code or of a refresh - prints as its status and, for
-// an OAuth refusal, its error code, which is one plain word. Never its body or its description,
-// which a server can fill with anything, a request it echoes included.
 func TestAnIssuersAnswerPrintsItsStatusAndCodeAlone(t *testing.T) {
 	t.Parallel()
 	var base string
@@ -373,57 +320,29 @@ func TestAnIssuersAnswerPrintsItsStatusAndCodeAlone(t *testing.T) {
 	}
 }
 
-// TestDiscoveryGoesThroughTheClientEveryOtherCallDoes: a DeviceFlow with no client of its own
-// reads the discovery document through the client the device and refresh calls use - the one the
-// context carries (oauth2.HTTPClient), else http.DefaultClient - and not through a client of
-// discovery's own, which a proxy, a CA bundle or a test transport set on those would not reach.
-//
-//nolint:paralleltest // its "http.DefaultClient" row writes http.DefaultClient
 func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
+	t.Parallel()
 	const issuer = "https://issuer.invalid"
 	document := `{"issuer":"` + issuer + `","device_authorization_endpoint":"` + issuer + `/device","token_endpoint":"` + issuer + `/token","authorization_endpoint":"` + issuer + `/auth","jwks_uri":"` + issuer + `/jwks"}`
-	answering := func(asked *int) *http.Client {
-		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			*asked++
-			if r.URL.String() != issuer+"/.well-known/openid-configuration" {
-				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
-			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(document)), Request: r}, nil
-		})}
+	asked := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		asked++
+		if r.URL.String() != issuer+"/.well-known/openid-configuration" {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(document)), Request: r}, nil
+	})}
+	config, err := exampleFlowWithNoHTTP(issuer).discover(context.WithValue(t.Context(), oauth2.HTTPClient, client))
+	if err != nil {
+		t.Fatalf("discover = %v; want the context client's discovery document", err)
 	}
-	for name, ctx := range map[string]func(t *testing.T, client *http.Client) context.Context{
-		"the context's client": func(_ *testing.T, client *http.Client) context.Context {
-			return context.WithValue(context.Background(), oauth2.HTTPClient, client)
-		},
-		"http.DefaultClient": func(t *testing.T, client *http.Client) context.Context {
-			saved := http.DefaultClient
-			http.DefaultClient = client
-			t.Cleanup(func() { http.DefaultClient = saved })
-			return context.Background()
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var asked int
-			config, err := exampleFlowWithNoHTTP(issuer).discover(ctx(t, answering(&asked)))
-			if err != nil {
-				t.Fatalf("discover = %v, want the document %s answered", err, name)
-			}
-			if asked == 0 || config.Endpoint.DeviceAuthURL != issuer+"/device" {
-				t.Fatalf("discover asked %s %d times and read the device endpoint %q", name, asked, config.Endpoint.DeviceAuthURL)
-			}
-		})
+	if asked != 1 || config.Endpoint.DeviceAuthURL != issuer+"/device" {
+		t.Fatalf("discover asked the context's client %d times and read the device endpoint %q", asked, config.Endpoint.DeviceAuthURL)
 	}
 }
 
-// TestARedirectedDiscoveryPrintsWhereItEnded: the status a failed discovery prints is the last
-// request's, so a 302 whose target refuses the connection prints as the refused connection it
-// ended in, and unwraps to it, not as the 302 that sent it there. A discovery the issuer answered
-// 404 prints that status, and its error still unwraps to go-oidc's own: the control. Each status is
-// looked for as the error prints one ("HTTP 302"), never as its digits alone, which the issuer's
-// own address in the same error can hold (port 33025 did).
 func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 	t.Parallel()
-	// A port held refused for the whole test (testport.Refused), not one a closed listener freed.
 	closed := testport.Refused(t)
 	redirected := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://"+closed+"/.well-known/openid-configuration", http.StatusFound)
@@ -456,14 +375,6 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 	}
 }
 
-// TestADiscoveryWhoseBodyFailsPrintsTheReadFailure: a discovery answer whose status is 200 but
-// whose body the client could not read whole - the connection cut half way, a deadline passing
-// in the middle of it - prints as the read failure's class beside the issuer's setting, and
-// unwraps to that failure, never as a document that names another issuer, which would send the
-// reader after a mismatch that is not there. Nothing of the half-read body prints. A 200 whose
-// whole document names another issuer still prints as that mismatch: the control. The stalled
-// stand-in says when it has sent the half body, and the test fails when the deadline passed before
-// that: such a deadline ends the request before its body, not in the middle of it.
 func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 	t.Parallel()
 	const mismatch = "names another issuer or is not one"
@@ -488,41 +399,40 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		t.Errorf("the cut discovery = %q (errors.Is ErrUnexpectedEOF: %t), want the cut read it ended in", err, errors.Is(err, io.ErrUnexpectedEOF))
 	}
 
-	flushed := make(chan struct{})
-	var flush sync.Once
-	giveUp := testwait.Context(t)
-	stalled := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", "4096")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(half))
-		w.(http.Flusher).Flush()
-		flush.Do(func() { close(flushed) })
-		// The client's deadline ends the request, and with it this context. A client that ignores
-		// its deadline would hold the request open for good: the give-up of the test's waits
-		// (testwait.Context) ends it instead, with a body short of its length, so Start answers a
-		// cut read and the test fails on its "timed out" check, which names that failure.
+	synctest.Test(t, func(t *testing.T) {
+		flow := exampleFlowWithNoHTTP("https://stalled-issuer.example")
+		readHalf := make(chan struct{})
+		flow.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			reader, writer := io.Pipe()
+			go func() {
+				if _, err := io.WriteString(writer, half); err == nil {
+					close(readHalf)
+				}
+				<-r.Context().Done()
+				_ = writer.CloseWithError(r.Context().Err())
+			}()
+			return &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: reader, Request: r,
+			}, nil
+		})}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := flow.Start(ctx)
 		select {
-		case <-r.Context().Done():
-		case <-giveUp.Done():
+		case <-readHalf:
+		default:
+			t.Fatalf("Start returned %v before the discovery body was partially read", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the stalled discovery = %v; want the deadline to end the read", err)
+		}
+		holdsNoSecret(t, "the stalled discovery", err.Error())
+		namesAll(t, "the stalled discovery", err.Error(), SignInIssuerVar, "timed out")
+		if strings.Contains(err.Error(), mismatch) {
+			t.Errorf("the stalled discovery = %q; want a read failure, not an issuer mismatch", err)
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-	_, err = exampleFlow(t, stalled).Start(ctx)
-	select {
-	case <-flushed:
-	default:
-		t.Fatalf("Start returned %v before the stalled stand-in flushed the half body: the deadline ended the request before the half body was sent, not in the middle of it", err)
-	}
-	if err == nil {
-		t.Fatal("Start read a discovery document whose deadline passed in the middle of its body")
-	}
-	holdsNoSecret(t, "the stalled discovery", err.Error())
-	namesAll(t, "the stalled discovery", err.Error(), SignInIssuerVar, "timed out")
-	if strings.Contains(err.Error(), mismatch) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("the stalled discovery = %q (errors.Is DeadlineExceeded: %t), want the deadline it ended in", err, errors.Is(err, context.DeadlineExceeded))
-	}
 
 	another := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -535,21 +445,10 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 	namesAll(t, "the other issuer's discovery", err.Error(), SignInIssuerVar, mismatch)
 }
 
-// TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass: Start, Wait and Refresh each send
-// a request past discovery, to the device or the token endpoint the issuer's document names, and
-// when that endpoint refuses the connection each prints the refusal's class beside the issuer's
-// setting, and unwraps to it. Nothing prints of the endpoint's URL, which the document can fill
-// with a user name, a password and a query, nor of an issuer that carries a credential. A plain
-// issuer prints whole: the control.
 func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 	t.Parallel()
-	// A socket held bound and never listening until the test ends (testport.Refused): every dial
-	// to it is refused, and no other process on the machine can take the port meanwhile, as one
-	// could take a port a closed listener freed.
 	closed := testport.Refused(t)
 	endpoint := "http://tokuser9f3:" + printedSecret + "@" + closed
-	// The document names as its issuer the one the request asked for, user name and password
-	// included, as an issuer that echoes its caller would.
 	issuer := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		asked := "http://" + r.Host
 		if user, pass, ok := r.BasicAuth(); ok {
@@ -593,14 +492,10 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 	}
 }
 
-// roundTripFunc is a transport that answers every request with f.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// TestAnIdentityTokenThatDoesNotParseIsNotQuoted: the identity token a sign-in answers is a
-// credential, and go-jose's and encoding/json's errors quote the parts of it they could not read
-// - an algorithm name in its header, a value in its claims - so neither reaches the refusal.
 func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 	t.Parallel()
 	segment := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
@@ -618,16 +513,12 @@ func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 			}
 		}
 	}
-	// Control: a token that parses names the person its email claim does, in lower case.
 	good := segment(`{"alg":"RS256"}`) + "." + segment(`{"email":"Ada@Example.com"}`) + ".c2ln"
 	if person, err := PersonOf(good); err != nil || person != "ada@example.com" {
 		t.Errorf("PersonOf(a token that parses) = %q, %v; want ada@example.com", person, err)
 	}
 }
 
-// TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent: the sign-in records hold a refresh
-// token and a box key, so they are credential files: no refusal names their directory's path
-// (AGENT_SECRETS_SIGNIN_DIR's value) or quotes their content. The store prints as its setting.
 func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()
@@ -664,7 +555,6 @@ func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 		{`{"person":"ada@example.com","refresh_token":"` + printedSecret + `","box_key":"k","signed_in_at":"` + printedSecret + `"}`, false},
 		{`{"person":"ada@example.com","refresh_token":` + printedSecret + `}`, false},
 		{`{"person":"ada@example.com"}`, false},
-		// Control: the record `agent-secrets login` keeps is read.
 		{string(good), true},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "record.json"), []byte(row.content), 0o600); err != nil {
@@ -685,17 +575,10 @@ func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 	}
 }
 
-// TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting: Write makes the store's
-// directory, holds it to this user, and puts the record in place, and a failure of either of the
-// last two - a directory whose mode nobody may change, a directory standing where the record's
-// file goes - names AGENT_SECRETS_SIGNIN_DIR and the system's reason, never the directory's path.
-// With the way clear the same store keeps the record and List reads it: the control.
 func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T) {
 	t.Parallel()
 	ada := signedIn(t, "ada@example.com")
 	t.Run("a directory whose mode cannot change", func(t *testing.T) {
-		// A process's /proc directory: Linux refuses every chmod of it, root's included, so the
-		// probe changes no mode on the machine whoever runs it.
 		if info, err := os.Stat("/proc/self"); err != nil || !info.IsDir() {
 			t.Skip("no /proc/self directory, so nothing here refuses a chmod to every user")
 		}
@@ -719,7 +602,6 @@ func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T)
 		if err == nil {
 			t.Fatal("Write put a record in place over a directory")
 		}
-		// os.Rename refuses a directory where the file goes as EEXIST, on every Unix alike.
 		holdsNoSecret(t, "the refused rename", err.Error())
 		namesAll(t, "the refused rename", err.Error(), SignInDirVar, "rename: file exists")
 

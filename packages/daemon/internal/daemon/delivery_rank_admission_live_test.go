@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The admission steps of this change's checks. Each place a check names is a position in the one
-// board order across projects, a smaller number higher; a step sets the order of its issues
-// through Dispatch's moves and reads it back (places) before it reads the daemon's line.
-
-// oneOrderAdmission is c-one-order's admission paragraph: A holds new roots N1 (P1, place 20) and
-// N2 (P3, place 10) and no free slot. `legion state` shows N2 first, says board rank alone and
-// names no priority band in any reason; when one slot frees, N2 takes it, `legion state` lists it
-// under admission.active, and Dispatch shows it in_progress.
 func (p *deliveryRankProof) oneOrderAdmission() {
 	board := p.board()
 	r := board.project("A", 1)
@@ -36,9 +28,6 @@ func (p *deliveryRankProof) oneOrderAdmission() {
 	p.cliActive(r, n2)
 }
 
-// returnedNewWork is c-returned's first paragraph: returned R3 (P3, place 90) and new root N1
-// (P1, place 10) wait for one free slot, and R3 takes it. R3 returns through its architect's own
-// request_backward_move from accepting, so it owes its worker a start and holds no slot.
 func (p *deliveryRankProof) returnedNewWork() {
 	board := p.board()
 	r := board.project("A", 1)
@@ -59,8 +48,6 @@ func (p *deliveryRankProof) returnedNewWork() {
 	p.cliActive(r, r3)
 }
 
-// returnedOldestFirst is c-returned's second paragraph: R90 (place 90) returns first and R10
-// (place 10) returns after it, and R90 takes the one free slot.
 func (p *deliveryRankProof) returnedOldestFirst() {
 	board := p.board()
 	r := board.project("A", 1)
@@ -79,9 +66,6 @@ func (p *deliveryRankProof) returnedOldestFirst() {
 	p.cliActive(r, r90)
 }
 
-// ownPlaceAdmission is c-own-place's admission paragraph: root T1 has place 10, its released child
-// C has place 90 and can start its first phase, and root T2 has place 50 and has not started. With
-// one free slot, T2 takes it and C waits.
 func (p *deliveryRankProof) ownPlaceAdmission() {
 	board := p.board()
 	r := board.project("A", 1)
@@ -102,9 +86,6 @@ func (p *deliveryRankProof) ownPlaceAdmission() {
 	}
 	p.note("architect of %s released %s: HTTP %d", t1.Key, c.Key, code)
 	r.todo(t2)
-	// A decision Dispatch read before T2 joined the line ranks C alone, and a decision whose line
-	// changed still starts the issues it ranks (record.RankReasonLineChanged), so the holder is
-	// freed only once the current decision ranks T2 above C.
 	r.line(t2, c)
 	r.free(holder, "backlog")
 	state := r.takesSlot(t2, []scratchIssue{c})
@@ -114,9 +95,6 @@ func (p *deliveryRankProof) ownPlaceAdmission() {
 	p.note("%s still waits: waiting %v", c.Key, state.Admission.Waiting)
 }
 
-// chain is c-dependencies' chain paragraph: new root D (place 10) is blocked by B (place 90), and
-// B by C (place 95); new root X has place 50. With one free slot C takes it while D and B stay
-// held; when C is done B takes the next free slot ahead of X; when B is done D takes the next.
 func (p *deliveryRankProof) chain() {
 	board := p.board()
 	r := board.project("A", 1)
@@ -145,9 +123,6 @@ func (p *deliveryRankProof) chain() {
 	r.takesSlot(d, []scratchIssue{x})
 }
 
-// prerequisiteInOtherProject is c-dependencies' paragraph "Prerequisite in another project": D2 of
-// project P (place 15) is blocked by B2 of project Q (place 90), and X2 of Q has place 50. With
-// one free slot in Q, B2 takes it ahead of X2.
 func (p *deliveryRankProof) prerequisiteInOtherProject() {
 	board := p.board()
 	pp, q := board.project("P", 1), board.project("Q", 1)
@@ -171,9 +146,6 @@ func (p *deliveryRankProof) prerequisiteInOtherProject() {
 	}
 }
 
-// p0 is a start prerequisite of a P0 issue: B inherits P0 issue Q's place, which puts it first in
-// the line, yet waits for a slot of the cap, since the P0 exception is each issue's own resolved
-// priority; Q2, P0 of its own, starts outside the cap.
 func (p *deliveryRankProof) p0() {
 	board := p.board()
 	r := board.project("A", 1)

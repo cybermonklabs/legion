@@ -12,18 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// A migration added after the numbered series is named for the UTC moment its
-// author created it, so two branches open at once cannot claim one identifier.
-// t1 was created first and t2 a day later; whichever merges first, both run
-// exactly once on every database.
 const (
 	t1Version = 20261030120000
 	t2Version = 20261031120000
 )
 
-// craftedMigration is a timestamped migration that leaves a mark a second run
-// cannot hide: it creates its table, which a rerun would fail on, and inserts
-// one row, so the row count says how many times it ran.
 func craftedMigration(version int, slug, table string) migrations.Migration {
 	return migrations.Migration{
 		Version: version,
@@ -33,15 +26,6 @@ insert into %s default values;`, table, table),
 	}
 }
 
-// numberedWith is the set these tests migrate: the daemon's numbered
-// migrations — the embedded ones at or below the number migrationid says its
-// series closed at — and the extras, in version order, as migrations.Load
-// returns. The daemon's own timestamped migrations are left out, and the
-// closing number is read rather than written down here so that adding one
-// changes neither: a shipped timestamp would otherwise stand above t2 as the
-// set's highest version, or widen schema_version.version before any crafted
-// migration reached it, and these tests would be reading the daemon's
-// migrations rather than the ones they applied.
 func numberedWith(t *testing.T, extra ...migrations.Migration) []migrations.Migration {
 	t.Helper()
 	all, err := migrations.All()
@@ -76,9 +60,6 @@ func countRows(t *testing.T, store *Store, table string) int {
 	return count
 }
 
-// timesRecorded is how many schema_version rows name a version: a migration
-// that ran twice would have two, and the primary key would have refused the
-// second.
 func timesRecorded(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	var count int
@@ -99,9 +80,6 @@ func schemaVersionColumnType(t *testing.T, store *Store) string {
 	return dataType
 }
 
-// The proof the identifiers are worth their width: a database migrated by a
-// daemon carrying only t2 — the later timestamp, merged first — takes t1 when
-// the daemon that carries it arrives, and t2 does not run a second time.
 func TestMigrateAppliesATimestampedMigrationMergedAfterALaterOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -189,10 +167,6 @@ func TestMigrateAppliesEveryTimestampedMigrationOnceOnAFreshDatabase(t *testing.
 	}
 }
 
-// 0001_init made schema_version.version an integer, which a 14-digit timestamp
-// is past. The first timestamped migration a database takes widens the column
-// inside its own transaction, and a database that already took one widens
-// nothing.
 func TestTheFirstTimestampedMigrationWidensTheVersionColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

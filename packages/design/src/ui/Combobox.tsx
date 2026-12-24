@@ -118,8 +118,6 @@ export function ComboboxTextarea({ ref, className, onKeyDown, ...props }: Combob
 
   useLayoutEffect(() => {
     if (!textarea || !open) return;
-    // Base UI's input owns list navigation; this native listener gives open-picker Escape to it
-    // before the containing editor gets the key, without taking Escape away from an IME.
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || isInputMethodKey(event)) return;
       event.preventDefault();

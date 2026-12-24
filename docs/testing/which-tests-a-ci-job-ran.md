@@ -18,8 +18,8 @@ Without `-v`, a package that passes prints only its `ok` line, so the job's log 
 
 The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record the job's own container (a container job's image and options; a host leg records none) in the frozen runtime rc file.
 The job's services are no input of it: a test that reads one is `external`, so it executes whatever its key holds.
-The ordinary test invocation and the daily pair's run from nothing read its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
-No runtime identity carries a hash of `.github/ci-images.yaml`, `.github/ci-tools.yaml` or `.bazelrc`: Bazel keys what an option line changes in a test's action, and a pinned tool reaches only the tests that run it (through a declared tool, the runner's tool hash, or a `LEGION_TEST_*` path, which only its readers inherit).
+Both ordinary and fresh tests read their explicit `test:ci --test_env` values and their declared inputs.
+Cacheable tests use a fixed `PATH`; their declared tools enter the result key through their runfiles, not through the runner's installed copy.
 The caller's whole workflow file is not a runtime identity either, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
 Such a file keys a test only as declared data: a test that reads `.github/ci-tools.yaml` whole holds the file, as the manifest's own checks, the tree walks and the airlock's formal model (which runs the model tools' install in a copy of its declared files) do.
 A test that reads a few rows holds an excerpt of those rows alone (`ci_tools_excerpt` in `bazel/ci_tools_excerpt.bzl`), as fixturegit's jj rows and modelreplay's Quint rows are, so an edit to another row or to a comment line leaves its key as it was.

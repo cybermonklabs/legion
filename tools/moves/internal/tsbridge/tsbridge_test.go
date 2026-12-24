@@ -166,8 +166,6 @@ var parseCases = []struct {
 	},
 }
 
-// The bridge gives each relative specifier of a file as TypeScript's parser reads it: its byte
-// range in the file, its form, its source text, its quote and its decoded value.
 func TestParseForms(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	for _, tc := range parseCases {
@@ -210,7 +208,6 @@ func TestParseForms(t *testing.T) {
 	})
 }
 
-// A file TypeScript cannot parse gives its parse diagnostics, each at its 1-based line.
 func TestParseDiagnostics(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	for _, tc := range []struct {
@@ -239,8 +236,6 @@ func TestParseDiagnostics(t *testing.T) {
 	}
 }
 
-// A file nested too deep for TypeScript's parser, which runs out of stack on it, fails alone: it
-// is TooDeep with no specifier, and the file after it in the same call gets its specifiers.
 func TestParseFailsAFileTooDeepAlone(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	tooDeep := "export const a = " + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + ";\nimport \"./b\";\n"
@@ -376,8 +371,6 @@ exec "$LEGION_TEST_TSBRIDGE_BINARY" '-test.run=^TestActiveParseCancellationStops
 	}
 }
 
-// A cache whose install lost the typescript.js the bridge loads is installed again: the next
-// bridge removes the broken directory, installs it anew and parses.
 func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	testrepo.RequireBun(t)
 	cache := t.TempDir()
@@ -429,9 +422,6 @@ func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	}
 }
 
-// Every Acquire under a context made by With gets the one bridge, whose release does nothing, and
-// the stop With returns ends it; an Acquire under any other context gets a bridge of its own,
-// which its release stops.
 func TestWithSharesOneBridge(t *testing.T) {
 	testrepo.RequireBun(t)
 	ctx, stop := With(context.Background())
@@ -475,8 +465,6 @@ func TestWithSharesOneBridge(t *testing.T) {
 	}
 }
 
-// A bridge that exits instead of answering fails the call with how it ended and the end of its
-// standard error, and every later call with the same error.
 func TestBridgeThatExitsFails(t *testing.T) {
 	testrepo.RequireBun(t)
 	bun, err := exec.LookPath("bun")
@@ -498,7 +486,6 @@ func TestBridgeThatExitsFails(t *testing.T) {
 	}
 }
 
-// With no bun on PATH, a bridge cannot start, and Acquire refuses naming Bun.
 func TestNoBun(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	_, _, err := Acquire(context.Background())

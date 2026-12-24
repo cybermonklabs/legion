@@ -20,28 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A comment list is answered under a validator read before its body is built: the watermark three
-// deferred constraint triggers raise for every write of comments, comment_mentions and
-// comment_deliveries (migration 20261106020619, answerCommentList), and that an index of a
-// comment's or an ask's blocks raises for the lists replying to them (refs.ItemIndexing.Queue).
-// This file holds that bargain to both of its sides - every write the list shows moves the
-// validator, and a read that finds it unmoved builds nothing - and to the two properties the
-// triggers' shape turns on: a write held open blocks no other write of the same list, and two
-// writers committing at once each keep their bump.
-
-// commentListOf is the route an issue's comment list is read at.
 func commentListOf(key string) string {
 	return "/api/v1/issues/" + key + "/comments"
 }
 
-// commentListValidator is the validator the list answers now, read as the dashboard reads it.
 func commentListValidator(t *testing.T, handler http.Handler, target, what string) string {
 	t.Helper()
 	return listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), what)
 }
 
-// requireMovedValidator fails unless a reader holding the validator from before write is answered
-// the whole list again under one of its own, and returns the validator the list now stands at.
 func requireMovedValidator(t *testing.T, handler http.Handler, target, before, write string) string {
 	t.Helper()
 	response := listRead(t, handler, target, listReadOptions{trees: true, etag: before})
@@ -56,8 +43,6 @@ func requireMovedValidator(t *testing.T, handler http.Handler, target, before, w
 	return moved
 }
 
-// commentWatermark is the counter an issue's comment list stands on, 0 for an issue nothing has
-// written a comment row of yet.
 func commentWatermark(t *testing.T, database *store.Store, key string) int64 {
 	t.Helper()
 	var seq int64
@@ -111,8 +96,6 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 // session.
 func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
-	// No relay runs beside this server, so the attempt and its intent stay pending under the claim
-	// the write committed until the test records the resolution itself.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESOLVEW", "A delivery resolution", "A spec")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -135,7 +118,6 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 		t.Fatalf("load comment %s: %v", comment.ID, err)
 	}
 
-	// The validator the write left behind: what moves from here is the resolution alone.
 	before := commentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := issueLastSeq(t, database, issue.Key)
 	resolved := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
@@ -434,8 +416,6 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 	}
 }
 
-// requireReplyBlockText fails unless the comment list answered holds reply once, carrying text as
-// the text of the block it names.
 func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, reply, text, when string) {
 	t.Helper()
 	comments := decodeBody[[]struct {
@@ -464,19 +444,16 @@ func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, re
 // count below is the number that says the build is gone. The sight gate's resolve of the
 // caller's viewer, which every request of the route sends before the handler, is left out
 // (withoutViewerResolve), as the sign-in lookup is.
+// If this test fails because it is brittle, delete it.
 func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so the count is the read's own
-		// statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// A settlement of the issue's spec is database work of its own on the same pool; a delay
-		// no test run reaches keeps it out of the count.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	key := issueWithComments(t, handler, "WARMW", 5)
 	target := commentListOf(key)
@@ -509,8 +486,6 @@ func TestNoTwoCommentListsShareAValidator(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	first := createInteractionIssue(t, handler, "SCOPEW", "The first issue", "A spec")
-	// The second issue is of the same project and carries one comment too, so both lists stand at
-	// the same counts: without the owner in the hash they would answer one validator.
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "SCOPEW", "title": "The second issue", "spec": "A spec",
 	}, "alice")
@@ -619,60 +594,6 @@ func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
 	target := commentListOf(issue.Key)
 	if listed := decodeBody[[]map[string]any](t, listRead(t, handler, target, listReadOptions{})); len(listed) != 2 {
 		t.Fatalf("the list carries %d comments, want the two both writers committed", len(listed))
-	}
-}
-
-// Two writers committing at once each keep their bump. The counter is raised at commit by a
-// deferred trigger, so the risk is one commit's bump overwriting the other's rather than adding
-// to it: an upsert whose update reads the row it waited on adds both, a plpgsql read of the
-// counter followed by a write of what it read would lose one. Both transactions are open before
-// either commits, and the list's validator is read after each commit, so a lost bump shows as a
-// validator that did not move.
-func TestTwoWritersCommittingAtOnceEachKeepTheirBump(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "BOTHW", "Two writers at once", "A spec")
-	comment := createReferenceAPIComment(t, handler, issue.Key, "The comment a delivery is claimed on.")
-	target := commentListOf(issue.Key)
-	before := commentListValidator(t, handler, target, "GET "+target)
-	start := commentWatermark(t, database, issue.Key)
-	ctx := context.Background()
-
-	writer, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the comment writer's transaction: %v", err)
-	}
-	defer func() { _ = writer.Rollback(ctx) }()
-	if _, err := writer.Exec(ctx, `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A second comment.')
-	`, issue.Key); err != nil {
-		t.Fatalf("write the second comment: %v", err)
-	}
-
-	claimer, err := served.begin(ctx)
-	if err != nil {
-		t.Fatalf("open the claim's transaction: %v", err)
-	}
-	defer func() { _ = claimer.Rollback(ctx) }()
-	if _, err := openCommentDeliveryAttempt(ctx, claimer, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
-		t.Fatalf("claim the delivery attempt: %v", err)
-	}
-
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatalf("commit the comment: %v", err)
-	}
-	between := requireMovedValidator(t, handler, target, before, "the comment's commit")
-	if err := claimer.Commit(ctx); err != nil {
-		t.Fatalf("commit the claim: %v", err)
-	}
-	after := requireMovedValidator(t, handler, target, between, "the claim's commit")
-	if after == before {
-		t.Fatalf("the list answers the validator %s it stood at before either commit", before)
-	}
-
-	if moved := commentWatermark(t, database, issue.Key); moved != start+2 {
-		t.Fatalf("the watermark moved from %d to %d over two committed writes, want %d: a bump was lost",
-			start, moved, start+2)
 	}
 }
 

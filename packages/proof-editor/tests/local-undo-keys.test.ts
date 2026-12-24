@@ -7,10 +7,6 @@ import { press, withMarksEditor } from "./marks-editor";
 
 const SENTENCE = "The quick brown fox";
 
-// With local undo, Undo and Redo are ProseMirror history's alone. Each Redo key redoes, and,
-// pressed again with nothing left to redo, changes nothing: prosemirror-keymap reads a declined
-// Mod-Shift-z whose key is "z", as Caps Lock makes it, again as Mod-z, which would take the edit
-// back, and the next press would redo it again.
 test("with local undo, each Redo key redoes the edit Mod-z took back, and pressed again leaves it in", async () => {
   await withMarksEditor(
     SENTENCE,
@@ -29,18 +25,12 @@ test("with local undo, each Redo key redoes the edit Mod-z took back, and presse
   );
 });
 
-// On a Cyrillic layout a browser reports Ctrl+Z as key "я" with Z's key code, 90, Ctrl+Shift+Z as
-// key "Я" with the same key code, and Ctrl+Y as key "н" with Y's, 89. prosemirror-keymap reads
-// such a key again by its key code, as Mod-z, Mod-Shift-z or Mod-y, and so do the editor's own
-// Undo and Redo keys, which take it before any keymap.
 const UNDO_KEY = ["я", { ctrlKey: true, keyCode: 90 }] as const;
 const REDO_KEYS = [
   ["Ctrl+Shift+Z read as Я", "Я", { ctrlKey: true, keyCode: 90, shiftKey: true }],
   ["Ctrl+Y read as н", "н", { ctrlKey: true, keyCode: 89 }],
 ] as const;
 
-/** Offers `key` to `view`'s `handleDOMEvents` keydown handlers alone, to which ProseMirror offers
- *  a key before any keymap: true where one of them took the key and prevented it. */
 function takenBeforeTheKeymaps(view: EditorView, key: string, held: KeyboardEventInit): boolean {
   const event = new window.KeyboardEvent("keydown", {
     bubbles: true,
@@ -58,8 +48,6 @@ for (const undo of ["shared", "local"] as const) {
       SENTENCE,
       ({ depths, view }) => {
         view.dispatch(view.state.tr.insertText("!", 20, 20));
-        // The history the editor's Undo and Redo are: Yjs's with shared undo, ProseMirror's with
-        // local undo.
         const steps = () => (undo === "shared" ? depths().yjs : depths().history);
         expect(steps()).toBe(1);
         for (const [name, key, held] of REDO_KEYS) {
@@ -77,11 +65,6 @@ for (const undo of ["shared", "local"] as const) {
   });
 }
 
-// A shared editor puts the collaboration's keymap before Milkdown's history keymap
-// (`connectWithSharedUndo`), so even a key that reached the keymaps would undo the move through
-// Yjs while Yjs has a step to undo. With Milkdown's history keymap first, such a key would reach
-// ProseMirror's history, which holds the typing and no move, and take the typing back in the
-// move's place. The editor's own key handler takes the key before either keymap, in either order.
 for (const [order, historyFirst] of [
   ["as the editor orders its keymaps", false],
   ["with Milkdown's history keymap before the collaboration's", true],

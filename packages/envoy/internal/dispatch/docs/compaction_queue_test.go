@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Writes through a room and joined writes leave, once the queue has checked their document, the
-// fold-point row and every row younger than the tail: the queue folds a document with at least
-// compactMinRows rows older than the tail after its first, and leaves each younger row as written,
-// byte for byte and under the transaction that wrote it. Each way of writing notes the document
-// itself, so a document written only one way is compacted too.
 func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T) {
 	t.Parallel()
 	agent := model.Actor{Kind: "session", ID: "agent"}
@@ -93,10 +88,6 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 	}
 }
 
-// A load notes the document it read, through a room's load or a cold read, and the queue compacts
-// it exactly when it is due: at least compactMinRows rows older than the tail after its first row,
-// or any row after its first older than compactMaxTailAge. A document that is not due keeps its
-// rows as stored, and is checked again when it will be.
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
@@ -159,21 +150,6 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 	}
 }
 
-// The decisions step's dry runs, restore-answered-asks' and convert-decisions' (RunByHand with
-// dryRun), leave every row of the documents' storage as stored (storetest.DocumentStorage),
-// through the moment the compaction of what they read comes due and through their document
-// service's Shutdown. Each dry run loads DOC-1's spec (newConversionIssue), whose rows are an hour
-// old on the database's clock, and a load notes its document to its service's compaction queue
-// (PgVersioned.loadStored), whose compaction commits on a transaction of its own, which no rollback
-// of the dry run's reaches. A service built as the dry run builds it (Deps.NoCompactionQueue)
-// schedules none; a service whose queue runs is refused the dry run before it reads anything
-// (ErrDryRunSchedulesCompaction). In each case the fake clock the service runs on is moved past
-// the queue's first check of every document the case noted, the test waits until the queue has
-// run each one's steps to their end, and the service is then shut down. The last case is the
-// control: a load of the spec, as a dry run's cold fork makes it (coldFork), through a service
-// whose queue runs, folds the spec into its head once the fake reaches that check, so the first
-// two cases' rows standing as stored are their services scheduling nothing, not a drive that
-// missed a compaction.
 func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 	t.Parallel()
 	dryRuns := func(t *testing.T, _ *restoreIssue, step *DecisionStep, _ *Service) {
@@ -260,9 +236,6 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 	}
 }
 
-// A document whose rows are all younger than the tail is checked again when they come of age: the
-// queue schedules it for when its oldest row after the first passes compactMaxTailAge, and that
-// check compacts it.
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionQueueComesBackToADocumentWhenItsRowsComeOfAge(t *testing.T) {
 	t.Parallel()
@@ -297,8 +270,6 @@ func TestTheCompactionQueueComesBackToADocumentWhenItsRowsComeOfAge(t *testing.T
 	}
 }
 
-// A compaction another writer drops - a prune between its read and its write - is retried after the
-// queue's backoff, and the retry folds the rows the prune left.
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	t.Parallel()
@@ -344,8 +315,6 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	}
 }
 
-// A document whose lock another holder has is retried, the backoff doubling to its cap, and
-// compacts on the first retry after the lock is free.
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) {
 	t.Parallel()
@@ -381,9 +350,6 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 	}
 }
 
-// A retry finds the document has no row older than the tail after its first, and the queue stops
-// retrying it but does not drop it: the young rows stay as stored, and the queue checks the
-// document again for when they come due, which compacts it.
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t *testing.T) {
 	t.Parallel()
@@ -427,9 +393,6 @@ func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t 
 	}
 }
 
-// A note that comes while its document's step runs is kept even when that step drops the document:
-// an append that commits as the check after a compaction finds no row after the first has the
-// queue check the document again, and once the appended row is due that check compacts it.
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testing.T) {
 	t.Parallel()
@@ -491,11 +454,6 @@ func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testi
 	}
 }
 
-// A burst of appends that starts after a quiet check brings the document's check forward: the
-// document waits out its oldest row's compactMaxTailAge after a check that found it not due, and
-// every append of the burst notes it, so once compactMinRows of the burst's rows are older than the
-// tail the next note's check folds them, rather than leaving them all for the 15-minute check. The
-// document then holds its fold point, the rows younger than the tail and no older row.
 // If this test fails because it is brittle, delete it.
 func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 	t.Parallel()
@@ -537,9 +495,6 @@ func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 	}
 }
 
-// The queue's compaction never runs on a request: a joined write and a browser's edit of the
-// document each return while the queue's compaction of it is held inside its fold, and the
-// compaction then folds the rows it read beneath theirs.
 func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -585,12 +540,6 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 	}
 }
 
-// Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
-// once it has begun, and returns only once the queue's worker has. While the compaction is held
-// inside its fold, Shutdown has not returned and its goroutine is parked at a select below
-// compactionQueue.awaitStopped. The trace identifies that goroutine and wait frame, not the
-// select's cases. Nothing of the queue reports that wait, so the test reads it from the
-// goroutine's trace (goroutinetest).
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -661,8 +610,6 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	requireRowsAsStored(t, database, later, untouched)
 }
 
-// Quiesce waits for the queue's compaction in flight, takes no note while it runs and drops what the
-// queue held, and the queue takes notes again once it returns.
 func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -731,8 +678,6 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	})
 }
 
-// The rooms Shutdown closes compact as they close, and leave every row younger than the tail as
-// written, byte for byte and under the transaction that wrote it.
 // If this test fails because it is brittle, delete it.
 func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 	t.Parallel()

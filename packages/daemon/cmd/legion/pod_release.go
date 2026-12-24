@@ -14,31 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// The operator's hand on an issue pod that no path can read (internal/api/pod_release.go): the
-// daemon keeps such a pod, tells the issue's architect and the project's controller once, and lets
-// it go only once a person confirms that its workspace may go. confirm-pod-release records that
-// confirmation under the operator's bearer, and pod-release-records reads what the daemon holds of
-// the issue's pods: each observation with the record of its two notices, and each confirmation.
-
-// podReleaseConfirmationRoute and podReleaseRecordsRoute are the daemon's operator routes of the
-// two commands.
 const (
 	podReleaseConfirmationRoute = "/legion/v1/operator/issues/pod-release-confirmation"
 	podReleaseRecordsRoute      = "/legion/v1/operator/issues/pod-release-records"
 )
 
-// newIssueConfirmPodReleaseCommand is `legion issue confirm-pod-release <issue> --pod-uid <uid>
-// --reason <text> [--confirmed-by <person>] [--source <reference>] --operator-token-file <file>`:
-// the daemon records that a person confirmed that the workspace of the issue's pod may go, as the
-// operator's, at its own clock, and prints the issue's records. --confirmed-by names the person,
-// `operator` where it is left out; --source names the reference to that person's word, such as the
-// answered Dispatch ask. The daemon refuses a pod that is not the issue's pod now, and a pod it does
-// not keep because no path can read it; a read that found work keeps its pod whatever a person
-// says. A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds
-// a warning, not a refusal. The warning reaches stderr, including with --json; stdout keeps the
-// normal records. Owed-only stops add no warning. Neither kind lets idle release, an update round
-// or a launch use the confirmation; only a later left-pod close may use it once the issue has left
-// the workflow and no retro holds the pod. The record stops no role and ends no turn.
 func newIssueConfirmPodReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "confirm-pod-release <issue> --pod-uid <uid> --reason <text> --operator-token-file <file>",
@@ -58,10 +38,6 @@ func newIssueConfirmPodReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// newIssuePodReleaseRecordsCommand is `legion issue pod-release-records <issue>
-// --operator-token-file <file>`: what the daemon holds of the issue's pods that no path could read,
-// each observation with the record of its two notices and each confirmation, newest first. The
-// records outlive the pod and its decline.
 func newIssuePodReleaseRecordsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pod-release-records <issue> --operator-token-file <file>",
@@ -75,10 +51,6 @@ func newIssuePodReleaseRecordsCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// podReleaseRun is the body of both commands: their --json, which prints the daemon's answer as it
-// served it in place of podReleaseRecordsPrinter's lines; the refusal of each flag of required
-// left blank (operatorCall.check); and the call of the daemon, which sends request's method, path
-// and body for the issue the command names.
 func podReleaseRun(c *operatorCall, request func(issue string) (method, path string, body any), required ...string) func(*cobra.Command, []string) error {
 	asJSON := c.flags.Bool("json", false, "print the daemon's answer as it served it")
 	return runs(func(ctx context.Context, args []string) int {
@@ -105,12 +77,6 @@ func podReleaseRun(c *operatorCall, request func(issue string) (method, path str
 	})
 }
 
-// podReleaseRecordsPrinter prints the records issue's answer carries (api.PodReleaseRecordsView):
-// one line that counts them, then a line for each observation with a line for its evidence, a line
-// for its newest read that found no reader again where one was made, with that read's evidence, and
-// one for each notice, then a line for each confirmation. Every word a person or another program
-// wrote reaches the terminal as terminalText: the evidence, a notice's error and outcome, and a
-// confirmation's person, reference, reason and session.
 func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 	return func(w io.Writer, answer []byte) error {
 		var records api.PodReleaseRecordsView
@@ -152,9 +118,6 @@ func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 	}
 }
 
-// noticeWords is the record of one notice as podReleaseRecordsPrinter writes it: its outbox row,
-// then delivered and when, the reason it ended undelivered, or that it is still queued with its
-// attempts, its last error and its next attempt.
 func noticeWords(n api.NoReaderNoticeView) string {
 	words := fmt.Sprintf("(row %d): ", n.OutboxID)
 	switch {

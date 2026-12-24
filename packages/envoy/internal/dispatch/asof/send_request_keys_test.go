@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A read at a cut reaches a direct Send's request key through the messages shadow, joined to
-// message_send_request_keys by the message's id (asof.CutReadTables). At a cut at or after the
-// message's created_at it gives the key, and at a cut before it no row, since the shadow gives no
-// message then. That holds on a new database, where the writer stores the message and its key row,
-// and on one that a release that ran the first text of 20261204090404 left
-// (storetest.OpenAtSendRequestKeyColumn), where that release stored the key in the column of
-// messages and the next release's Migrate carries it into the table (20261206082611).
 func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 	const (
 		id  = "0b6c1b0e-7c55-4b8e-9d3a-6f1e2a4c5d70"
@@ -25,11 +18,9 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 	made := when(t, "2026-11-10T09:00:00Z")
 	for _, row := range []struct {
 		name string
-		// open answers a world holding alice's direct Send id to s1, made at made, under key.
 		open func(t *testing.T) world
 	}{
 		{"on a new database", func(t *testing.T) world {
-			// api's createStoredMessage: the message's insert, then its key's, in its transaction.
 			w := newWorld(t)
 			w.exec(`
 				insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
@@ -39,8 +30,6 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 			return w
 		}},
 		{"on a database that ran the column", func(t *testing.T) world {
-			// The insert of createStoredMessage in the release holding the column
-			// (storetest.SendRequestKeyColumnInsert), then the next release's boot.
 			w := world{t: t, database: storetest.OpenAtSendRequestKeyColumn(t)}
 			w.exec(storetest.SendRequestKeyColumnInsert,
 				id, nil, w.encode(alice), "Where is the dashboard?", "session:s1", nil, nil, nil, nil, made, key)

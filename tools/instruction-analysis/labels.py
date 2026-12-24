@@ -1,13 +1,13 @@
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 from random import Random
 import subprocess
 
 from kinds import OUTSIDE_CODEBOOK
-from sources import SourceError, instant, read_rows
+from sources import SourceError, gcloud_cat_missing, instant, read_rows
 
 
 @dataclass(frozen=True)
@@ -25,11 +25,10 @@ class Label:
 
 def _records(store, what='page labels'):
     if str(store).startswith('gs://'):
-        result = subprocess.run(['gcloud', 'storage', 'cat', str(store).rstrip('/') + '/**.json'],
-                                capture_output=True, text=True)
+        uri = str(store).rstrip('/') + '/**.json'
+        result = subprocess.run(['gcloud', 'storage', 'cat', uri], capture_output=True, text=True)
         if result.returncode:
-            if (not result.stdout and result.stderr.strip() ==
-                    'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.'):
+            if gcloud_cat_missing(result, uri):
                 return
             raise SourceError(f'{what}: gcloud storage cat exited {result.returncode}')
         decoder = json.JSONDecoder()
@@ -50,17 +49,27 @@ def _records(store, what='page labels'):
             yield from read_rows(store)
 
 
+def label_time(value):
+    try:
+        time = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+    return time if time.tzinfo is not None else None
+
+
 def read_labels(store, counted_identity=None) -> list[Label]:
     if not store:
         return []
     latest = {}
     for r in _records(store):
+        if (at := label_time(r.get('at'))) is None:
+            continue
         label = Label(r['case_id'], r['labeler'], r['identity_source'], r['verdict'], r['at'],
                       r.get('notes', ''), r.get('sample_commit'), r.get('dataset') or '')
         key = label.dataset, label.case_id, label.author, label.identity_source, label.sample_commit
-        if key not in latest or instant(latest[key].at) < instant(label.at):
-            latest[key] = label
-    labels = list(latest.values())
+        if key not in latest or latest[key][0] < at:
+            latest[key] = at, label
+    labels = [label for _, label in latest.values()]
     return labels if counted_identity is None else owner_labels(labels, counted_identity)
 
 

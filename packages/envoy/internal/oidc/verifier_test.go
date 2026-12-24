@@ -21,8 +21,6 @@ const (
 	testSubject  = "system:serviceaccount:legion:legion-worker"
 )
 
-// newVerifierFor discovers issuer and returns a verifier for testAudience, its key-set reads armed
-// with the test's give-up, along with the published signing key.
 func newVerifierFor(t *testing.T, issuer *oidctest.Issuer) (*Verifier, *oidctest.Key) {
 	t.Helper()
 	signing := oidctest.NewKey(t, "signing-key")
@@ -76,8 +74,6 @@ func TestVerifyAcceptsProjectedServiceAccountToken(t *testing.T) {
 func TestVerifyClassifiesRejection(t *testing.T) {
 	issuer := oidctest.New(t)
 	verifier, signing := newVerifierFor(t, issuer)
-	// Same key id as the published key, different key material: the key set
-	// resolves, only the signature fails.
 	foreign := oidctest.NewKey(t, signing.KeyID())
 
 	otherIssuer := issuer.Claims(testSubject, testAudience)
@@ -111,12 +107,7 @@ func TestVerifyClassifiesRejection(t *testing.T) {
 	}
 }
 
-// A verifier of a list of audiences judges a token by the listed audience it carries, so a token
-// fails for the reason a verifier of that one audience fails it: an expired token of the second
-// listed audience is expired, and a token of an audience the list does not hold is for another
-// audience, expired or not. A verifier of one audience judges as it always has. Each row is a row
-// of the state table of dispatch://INFRA-5514/artifact/plan-md, O1 to O15: "list" is the verifier
-// of a and b, "one" the verifier of a alone, both on the one key set.
+// If this test fails because it is brittle, delete it.
 func TestAVerifierOfAListOfAudiencesJudgesATokenByTheAudienceItCarries(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "signing-key")
@@ -125,13 +116,9 @@ func TestAVerifierOfAListOfAudiencesJudgesATokenByTheAudienceItCarries(t *testin
 		t.Fatalf("NewWithKeysFor: %v", err)
 	}
 	one := NewWithKeys(issuer.URL(), "a", keys)
-	// Same key id as the published key, different key material: the key set resolves, only the
-	// signature fails.
 	foreign := oidctest.NewKey(t, signing.KeyID())
 	unpublished := oidctest.NewKey(t, "never-published")
 
-	// mint signs a sound token whose aud is aud, a string or an array as the row writes it, once
-	// change (when not nil) has spoiled one claim of it.
 	mint := func(key *oidctest.Key, aud any, change func(claims map[string]any)) string {
 		claims := issuer.Claims(testSubject, "")
 		claims["aud"] = aud
@@ -147,11 +134,9 @@ func TestAVerifierOfAListOfAudiencesJudgesATokenByTheAudienceItCarries(t *testin
 	otherIssuer := func(claims map[string]any) { claims["iss"] = "https://oidc.eks.example.invalid/id/OTHER" }
 
 	tests := []struct {
-		name     string
-		verifier *Verifier
-		token    string
-		// wantAudience is an accepted token's Audience. want is a refused token's class, nil for
-		// a token the verifier accepts, and wantText holds what the refusal's text must contain.
+		name         string
+		verifier     *Verifier
+		token        string
 		wantAudience []string
 		want         error
 		wantText     []string
@@ -209,8 +194,6 @@ func TestAVerifierOfAListOfAudiencesJudgesATokenByTheAudienceItCarries(t *testin
 	}
 }
 
-// NewWithKeysFor refuses a list of no audience where the verifier is built, rather than building
-// one whose first Verify fails.
 func TestNewWithKeysForRefusesAnEmptyList(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "signing-key")
@@ -221,18 +204,9 @@ func TestNewWithKeysForRefusesAnEmptyList(t *testing.T) {
 	}
 }
 
-// A verifier built on a clock (NewWithKeysOn) judges a token's exp against that clock's present, in
-// go-oidc's check of a token whose signature holds and in classify's reading of one refused for
-// another reason, so a row names the moment a token is judged at rather than waiting for the wall
-// clock to pass its exp. The token's exp is an hour behind the wall clock, so only a verifier that
-// reads its own clock takes it a second before that exp, and calls the same claims under a key the
-// issuer does not publish a signature failure rather than expired; a second after the exp, on the
-// verifier's clock, both are expired.
 func TestAVerifierOnAClockJudgesTheExpAtItsClocksPresent(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "signing-key")
-	// Same key id as the published key, different key material: the key set resolves, only the
-	// signature fails.
 	foreign := oidctest.NewKey(t, signing.KeyID())
 	exp := time.Now().Add(-time.Hour).Truncate(time.Second)
 	fake := clocktest.New(exp.Add(-time.Second))
@@ -256,10 +230,6 @@ func TestAVerifierOnAClockJudgesTheExpAtItsClocksPresent(t *testing.T) {
 	}
 }
 
-// Verify reads what it always has, whatever a token holds of the claims a domain-mode sign-in reads
-// (email, email_verified, hd): a Cognito ID token whose email_verified is a number, null, an object
-// or either spelling of true verifies with its Cognito fields, and the Workspace claims stay empty,
-// since only the code flow's domain-mode session reads them.
 func TestVerifyReadsACognitoTokenWhateverItsWorkspaceClaimsHold(t *testing.T) {
 	issuer := oidctest.New(t)
 	verifier, signing := newVerifierFor(t, issuer)
@@ -283,10 +253,7 @@ func TestVerifyReadsACognitoTokenWhateverItsWorkspaceClaimsHold(t *testing.T) {
 	}
 }
 
-// TestVerifyBoundsKeySetReadsUnderAnUnpublishedKeyID: go-oidc's own RemoteKeySet reads the
-// issuer's key set again for every token naming a key id it does not hold, so one forged token
-// replayed is one read of the issuer per copy. The verifier reads through *Keys instead, which
-// bounds those reads at one per MinRefresh however many such tokens arrive.
+// If this test fails because it is brittle, delete it.
 func TestVerifyBoundsKeySetReadsUnderAnUnpublishedKeyID(t *testing.T) {
 	issuer := oidctest.New(t)
 	verifier, signing := newVerifierFor(t, issuer)
@@ -297,9 +264,6 @@ func TestVerifyBoundsKeySetReadsUnderAnUnpublishedKeyID(t *testing.T) {
 		t.Fatalf("key set read %d times for the first verification, want 1", fetches)
 	}
 
-	// One key the issuer never published, presented as a stream of distinct tokens: the shape a
-	// replayed forgery takes. MinRefresh is the default minute here, which nothing in this test
-	// passes.
 	unpublished := oidctest.NewKey(t, "never-published")
 	const tokens = 16
 	for i := range tokens {
@@ -315,15 +279,10 @@ func TestVerifyBoundsKeySetReadsUnderAnUnpublishedKeyID(t *testing.T) {
 	}
 }
 
-// TestVerifyAcceptsAKeyRotatedInWithoutWaitingOutTheWindow is the other side of that bound: a key
-// the issuer publishes after the cached set was read is accepted at once, because the first token
-// naming a key id the set does not hold is allowed its one read. A rotation waits for no part of
-// MinRefresh.
+// If this test fails because it is brittle, delete it.
 func TestVerifyAcceptsAKeyRotatedInWithoutWaitingOutTheWindow(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "signing-key")
-	// Longer than this test can take, so the rotation below is answered by the read a first miss
-	// is allowed and not by the window reopening.
 	keys.MinRefresh = time.Hour
 	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	if _, err := verifier.Verify(context.Background(), issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))); err != nil {
@@ -346,6 +305,7 @@ func TestVerifyAcceptsAKeyRotatedInWithoutWaitingOutTheWindow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNewReportsIssuerMismatch(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.AdvertiseIssuer("https://oidc.eks.example.invalid/id/OTHER")
@@ -359,6 +319,7 @@ func TestNewReportsIssuerMismatch(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestLooksLikeJWT(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")

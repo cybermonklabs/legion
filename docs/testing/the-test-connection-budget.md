@@ -40,7 +40,7 @@ At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gav
 Either way the binary exits 1 and runs no test.
 The exception is a server that nothing listens at: where each attempt of the take's connect is refused at its dial (`ECONNREFUSED`) or finds no route there (`EHOSTUNREACH`, `ENETUNREACH`), the binary writes `testdb: nothing listens at <host:port> (<dial error>), …`, takes no slot and runs its tests.
 Every other failure of the connect still ends the binary: a dial that times out, whether the connect's deadline or the system's own connect timeout ends it, as at a server whose listen queue drops connections because it is busy; a dial that is reset; a connection that fails after its dial; and a server that answers the connect and refuses it, a full one (SQLSTATE 53300) among them.
-A server URL that does not parse (`testdb.Server`'s error) ends the binary before the take in the four packages that call `testdb.MainSlots` themselves: it writes `testdb: <variable> does not parse`, exits 1 and runs no test.
+A server URL that does not parse (`testdb.Server`'s error) ends the binary before the take in `internal/dispatch/store`, `internal/pgmigrate` and `consumernames/pgstore`, whose `TestMain`s hand that error to `testdb.MainSlots`: it writes `testdb: <variable> does not parse`, exits 1 and runs no test.
 A binary under `storetest`'s `Main` or `Run`, or any of their forms, takes nothing on such a URL, and each test that opens a database fails on it.
 A run under `go test -list`, whatever the URL, or with no server set (neither `DISPATCH_TEST_DATABASE_URL` nor the variable `DISPATCH_TEST_DATABASE_URL_FROM` names), takes nothing.
 
@@ -53,6 +53,8 @@ A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taki
 The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, the daemon's tests on `legion-testpg` (`LEGION_TEST_PG_DSN`) in a pod, or the Dispatch server that `packages/envoy-client`'s `dispatch-stack.ts` starts.
 
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
-From `testlimits.FullSizeServerConnections` plus the superuser reserve (1063 at this writing, below the 1255 CI's Postgres allows), `PoolBudget` keeps production pool sizes plus the test hooks' listener.
-On a pod's `legion-testpg` at `testlimits.ServerConnections` plus reserve (1063), it scales each process down by one connection.
+At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
+With the default reserve, this takes 8 processes × 131 connections + 20 connections for the suite + 3 reserved for superusers = 1071, below the 1255 connections CI's Postgres allows.
+A pod's `legion-testpg` allows 1063 connections (`testlimits.ServerConnections` plus the default reserve).
+At this limit, `PoolBudget` gives each process 130 connections, one fewer than it can open at production pool sizes with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down: `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.

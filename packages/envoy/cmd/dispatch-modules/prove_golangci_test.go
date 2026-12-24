@@ -226,7 +226,7 @@ done
 		if err != nil {
 			t.Fatal(err)
 		}
-		call := regexp.MustCompile(`^dir=\S+/run([12])/packages/envoy GOWORK=off args=run -c \.golangci-boundaries\.yml --enable-only depguard --output\.json\.path /\S+\.json --output\.text\.path stderr( \./\S+)+$`)
+		call := regexp.MustCompile(`^dir=\S+/run([12])/packages/envoy GOWORK=off args=run -c \.dispatch-dependency-order\.yml --enable-only depguard --output\.json\.path /\S+\.json --output\.text\.path stderr( \./\S+)+$`)
 		var runs []string
 		for line := range strings.Lines(strings.TrimSpace(string(data))) {
 			m := call.FindStringSubmatch(strings.TrimSpace(line))

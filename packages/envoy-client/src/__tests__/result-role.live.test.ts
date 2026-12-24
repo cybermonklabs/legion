@@ -119,6 +119,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await stack?.stop();
     }, 60_000);
 
+    // If this test fails because it is brittle, delete it.
     test("a session that holds no role records with no --role, and the command sends no role", async () => {
       const issue = await issueWithCheck("Record a result with no role flag, holding no role");
       const named = await rolesNamed();
@@ -150,6 +151,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("--role is taken for one release: the command does not send it, and warns", async () => {
       const issue = await issueWithCheck("Record a result with the old role flag as the tester");
       await holdRoles(issue, { tester: TESTER });

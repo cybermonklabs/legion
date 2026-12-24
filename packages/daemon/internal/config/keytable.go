@@ -15,50 +15,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// keyDescriptor is one row of the loader's key table: a top-level key of `legion.yaml`, what the
-// daemon does without it, whether it is required, one line saying what it does, and the reader
-// that reads its value. The table is the only way the loader dispatches a top-level key — readKeys
-// looks each key up in it and calls its Read, and a key the table does not list falls through to
-// the warned, migration and tossed classification — so a new key is a new row here, never a new
-// case. `legion config reference --json` prints the table, the documentation site's configuration
-// reference is generated from that output, and TestNoKeyBypassesTheKeyTable holds internal/config
-// to it: a key the loader dispatches with no row, and a row with no description, each fail the
-// build.
 type keyDescriptor struct {
-	// Name is the top-level key as it is written in legion.yaml.
-	Name string
-	// Default is what the daemon does when the key is absent, in an operator's words, with
-	// backticks around a literal value; empty where there is nothing in its place.
-	Default string
-	// RequiredBy is "yes", "no", or "when " followed by the condition that makes it required. The
-	// vocabulary is the Dispatch settings table's (packages/envoy/cmd/dispatch/settings.go), whose
-	// generator already holds it to ^(yes|no|when .+)$, and this table's generator does the same.
-	RequiredBy string
-	// Description is one line saying what the key does.
+	Name        string
+	Default     string
+	RequiredBy  string
 	Description string
-	// Read reads the key's value into the file being loaded, answering the refusal the key's own
-	// reader makes of a value it cannot take.
-	Read func(value *yaml.Node, key string, file *fileConfig) error
-	// Positive is the row of a positive-integer key: the number the key defaults to and the
-	// field it resolves into, nil for every other key. Such a row writes no Default and no Read
-	// of its own — the table below renders the number into Default and takes the reader from
-	// Positive — so the number, the field and the line an operator reads are one row.
-	Positive *positiveKey
+	Read        func(value *yaml.Node, key string, file *fileConfig) error
+	Positive    *positiveKey
 }
 
-// positiveKey is what a positive-integer key resolves to: Value is the number the daemon takes
-// where the file names none, and exactly one of Duration and Count is the Config field the key
-// fills — Duration for a key written in seconds, which is held to the timer bound as well, and
-// Count for one with no unit.
 type positiveKey struct {
 	Value    int
 	Duration func(*Config) *time.Duration
 	Count    func(*Config) *int
 }
 
-// read is such a key's reader: a positive integer and, for a duration, at most the timer bound
-// (config.ts readPositiveInteger, and loadConfigFromFile's lifecycle keys). It keeps what it read
-// in the file's own map, which resolve then reads back.
 func (p *positiveKey) read(value *yaml.Node, key string, file *fileConfig) error {
 	read, err := readInt(value, key)
 	if err != nil || read == nil {
@@ -78,8 +49,6 @@ func (p *positiveKey) read(value *yaml.Node, key string, file *fileConfig) error
 	return nil
 }
 
-// resolve writes key's value onto cfg: the number the file named, or this row's own default where
-// it named none. A duration's number is seconds.
 func (p *positiveKey) resolve(key string, file fileConfig, cfg *Config) {
 	if p.Duration == nil {
 		count, named := file.Counts[key]
@@ -96,8 +65,6 @@ func (p *positiveKey) resolve(key string, file fileConfig, cfg *Config) {
 	*p.Duration(cfg) = time.Duration(seconds) * time.Second
 }
 
-// reads is the Read of a key whose reader answers one value that the file keeps in one field: the
-// reader runs, and the field takes its answer, nothing being kept from a refusal.
 func reads[T any](read func(*yaml.Node, string) (T, error), keep func(*fileConfig, T)) func(*yaml.Node, string, *fileConfig) error {
 	return func(value *yaml.Node, key string, file *fileConfig) error {
 		got, err := read(value, key)
@@ -109,25 +76,8 @@ func reads[T any](read func(*yaml.Node, string) (T, error), keep func(*fileConfi
 	}
 }
 
-// roundCap reads one of the two pod-update round caps: a positive integer
-// with no upper bound, whose absent key is no limit rather than a number nobody chose.
 func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveInteger(value, key, 0) }
 
-// topLevelKeys is every top-level key of legion.yaml, grouped by what the keys settle, which is the
-// order `legion config reference --json` prints them in: the project and where the daemon keeps
-// its state and listens, how many issues run at once, the controller, the deployment's
-// instructions and its owners' plan guidance, the agents' Oh My Pi and its credentials, the
-// endpoints and token files, the projects, the repository renames, the repositories the push step
-// runs for, the hooks, the design gate and the GitHub Apps, the runtime block and the answer loop,
-// which reads the conversations where the runtime keeps them, the per-role overrides and the
-// capability decisions, the wake pacing and the quiet-worker timers, the workflow limits, and the
-// supervision budgets and timers. It is not the order of `deploy/kubernetes/daemon/legion.yaml.example`,
-// which names fewer keys in an order of its own.
-//
-// A row that names a Positive is finished here rather than written out: its Default is that row's
-// number as an operator reads it, and its Read is that row's own reader, so a positive-integer
-// key's number is written once and the line the configuration reference prints can never name
-// another.
 var topLevelKeys = func() []keyDescriptor {
 	table := []keyDescriptor{
 		{
@@ -247,12 +197,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_token_file", Default: "none: a configured `dispatch_url` is refused without it unless `dispatch_token_broker` is true under `runtime: kubernetes`", RequiredBy: "when `dispatch_url` is configured, unless `dispatch_token_broker` is true under `runtime: kubernetes`",
-			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the panes' bearer alone, and `runtime: kubernetes` refuses it.",
+			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod that presents it its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the bearer each Claude Code pane presents, where each Oh My Pi pane trades a Dispatch session of its own at the secrets broker, and `runtime: kubernetes` refuses it.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenFile = v }),
 		},
 		{
 			Name: "dispatch_token_broker", Default: "`false`: the daemon's boot refuses a configured `dispatch_url`, since Dispatch takes a step's handoff record only from the issue project's own proven daemon", RequiredBy: "when `dispatch_url` is configured",
-			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` it needs `dispatch_token_file`, the bearer every pane presents, which the daemon's own calls never present.",
+			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` each Oh My Pi pane trades a Dispatch session of its own, which the daemon registers at the secrets broker before the pane opens, and the setting needs `dispatch_token_file`, the bearer each Claude Code pane presents, which the daemon's own calls never present.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.DispatchTokenBroker = v }),
 		},
 		{
@@ -294,8 +244,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "projects", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `github_apps` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod works one issue of one of the projects it names",
 			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries what only that project does — its Slack channels, its watched workflows, its production check, its default steps, its memory group, its experiments and the repositories whose commits carry their issue key.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				// The projects' own warnings join whatever a warned key above them raised, in file
-				// order: one list carries both, so neither producer may write over the other.
 				projects, raised, err := readProjects(value, key)
 				if err != nil {
 					return err
@@ -377,11 +325,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
 		},
 		{
-			Name: rolePromptFilesKey, Default: "each step role uses Legion's job text", RequiredBy: "no",
-			Description: "Replace the job text of a built-in step role with a nonblank file. Each key is one of " + codeWords(rolePromptFileRoles) + ". Each value is one path, relative to `legion.yaml` if not absolute. The role keeps Legion's headless mechanics and worker protocol.",
-			Read:        reads(readRolePromptFiles, func(f *fileConfig, v map[claim.Role]string) { f.RolePromptFiles = v }),
-		},
-		{
 			Name: "models", Default: "no model is listed", RequiredBy: "no",
 			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once; `legion config check`, the served settings and the owner read this one list.",
 			Read:        reads(readModels, func(f *fileConfig, v []string) { f.Models = v }),
@@ -392,8 +335,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
-			Name: "worker_wakes_per_minute", Default: "`8`", RequiredBy: "no",
-			Description: "How many wakes a minute the daemon lets out — the role processes it starts, and the tasks and notices it queues to wake a session that already runs — so that a restart or a plugin wave does not push a provider organization over its per-minute uncached-input cap; `0` turns the pacing off, and a value below 0 is refused.",
+			Name: "worker_wakes_per_minute", Default: "`0`", RequiredBy: "no",
+			Description: "The daemon paces role starts and work that wakes running sessions only if this key sets a positive rate in wakes per minute.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerWakesPerMinute = v }),
 		},
 		{
@@ -403,12 +346,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_silence_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the daemon sends it its phase's task again; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
+			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the controller's tick lists it as silent; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.WorkerSilence = v }),
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began. A report that nothing runs ends that count. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the controller's tick lists as silent a worker whose session has reported background work running in every report since it began. A report that nothing runs ends that count. Decimals are allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -423,7 +366,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "pod_update_grace_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a pod's update round waits for its roles after it opens: the round ends at that bound whatever the roles answered and whatever still runs, and an answer from every role the round asks ends it sooner once no turn runs and each role's report since its last turn names no running background work; decimals allowed.",
+			Description: "How many minutes a pod's update round waits for its roles after it opens; decimals allowed. After that bound their answers, turns and background work do not hold the replacement. A suspension that holds or a repository cache that is not ready can still keep the pod.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.PodUpdateGrace = v }),
 		},
 		{
@@ -533,7 +476,6 @@ var topLevelKeys = func() []keyDescriptor {
 	return table
 }()
 
-// topLevelByName is topLevelKeys by key name, which readKeys dispatches through.
 var topLevelByName = func() map[string]*keyDescriptor {
 	byName := make(map[string]*keyDescriptor, len(topLevelKeys))
 	for i := range topLevelKeys {
@@ -542,7 +484,6 @@ var topLevelByName = func() map[string]*keyDescriptor {
 	return byName
 }()
 
-// member is one nested key a mapping may carry, with the same four columns a top-level key has.
 type member struct {
 	Name        string
 	Default     string
@@ -550,16 +491,11 @@ type member struct {
 	Description string
 }
 
-// memberGroup is one mapping of nested keys: the dotted path an operator writes them under, with
-// `<KEY>` for a project key and `[]` for a sequence entry, and the keys the mapping may carry. A
-// group's path begins with the top-level key it belongs to, which is how `legion config reference
-// --json` prints each nested key under its own top-level key.
 type memberGroup struct {
 	Path    string
 	Members []member
 }
 
-// topLevel is the top-level key a group's path begins with.
 func (g memberGroup) topLevel() string {
 	if cut := strings.IndexAny(g.Path, ".["); cut >= 0 {
 		return g.Path[:cut]
@@ -567,16 +503,10 @@ func (g memberGroup) topLevel() string {
 	return g.Path
 }
 
-// podDefault is the Default text of a `resources.<POD>` key the daemon fills itself: its own limit
-// or request for an issue pod and for the controller's, given from defaultResources so the table
-// holds no copy of the default.
 func podDefault(side, issue, controller string) string {
 	return "the daemon's own " + side + " for that pod: `" + issue + "` for an issue pod, `" + controller + "` for the controller's"
 }
 
-// codeWords is words as a description lists them: each in backticks, comma-separated, in order.
-// The description of `role_types` lists from the list its reader reads (builtinTypes), so the
-// table holds no copy of it.
 func codeWords[W ~string](words []W) string {
 	quoted := make([]string, len(words))
 	for i, word := range words {
@@ -585,9 +515,6 @@ func codeWords[W ~string](words []W) string {
 	return strings.Join(quoted, ", ")
 }
 
-// nestedKeys is every mapping whose nested keys carry a description, by the path an operator
-// writes them under. describedMembers looks a group up by that path, so a reader that passes a
-// path this list does not hold is a bug TestNoKeyBypassesTheKeyTable catches, never a value.
 var nestedKeys = []memberGroup{
 	{Path: "gates", Members: []member{
 		{Name: "design", Default: "`[spec]`, the root issue's primary document, which the word `root-issues` also means", RequiredBy: "no",
@@ -603,7 +530,7 @@ var nestedKeys = []memberGroup{
 		{Name: "repository", Default: "`LEGION_LEAK_CHECK_REPOSITORY` in the daemon's environment", RequiredBy: "when `manifest_sha256` is set: the two are set together or not at all",
 			Description: "The repository the shared public leak check is published from, as `owner/name`: its `leak-check` directory at the tag the worker image pins (`LEGION_LEAK_CHECK_TAG`) is what the daemon reads, with a read-only token of its implement App, and pushes to every pod."},
 		{Name: "manifest_sha256", Default: "`LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment", RequiredBy: "when `repository` is set: the two are set together or not at all",
-			Description: "The check's manifest digest at that tag, 64 lowercase hex digits: the sha256 of the `sha256sum` lines of `public-leak-check.sh`, `public_leak_check.py`, `README.md` and `must-pass-lines.txt`, in that order, which `(cd leak-check && sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt) | sha256sum` prints. Every role is told it, a role pod starts no agent unless its install's manifest digest is it, and a role refuses every write for want of a check or under a check whose manifest digest is anything else, so a launcher script edited beside an unchanged program is refused. It does not decide which `legion gh` calls the check alone reads: a call that writes nothing is read so only where the check's program hashes to the digest the release's read rule was proven against, which the release compiles in."},
+			Description: "The check's manifest digest at that tag, 64 lowercase hex digits: the SHA-256 of the `sha256sum` output for the tag's home files in `shared/leakcheck/install-files.txt` order. For `leak-check-v69` and later, run `(cd leak-check && sha256sum public-leak-check.sh public_leak_check.py README.md must-pass-lines.txt gitleaks.toml) | sha256sum`. For earlier tags, omit `gitleaks.toml`. Every role is told it, a role pod starts no agent unless its install's manifest digest is it, and a role refuses every write for want of a check or under a check whose manifest digest is anything else, so a launcher script edited beside an unchanged program is refused. It does not decide which `legion gh` calls the check alone reads: a call that writes nothing is read so only where the check's program hashes to the digest the release's read rule was proven against, which the release compiles in."},
 	}},
 	{Path: hooksKey + "[]", Members: []member{
 		{Name: "name", Default: "none: a hook that names no `name` is refused", RequiredBy: "yes",
@@ -655,7 +582,7 @@ var nestedKeys = []memberGroup{
 		{Name: "commit_issue_trailer_repos", Default: "a pane stamps no commit with its issue key", RequiredBy: "no",
 			Description: "The repositories whose commits carry their issue key, as the `Dispatch: <KEY>` trailer the pane's jj appends, so a squash landing the branch carries the key; the load checks each name's shape and refuses two names of one repository, and a pane working any other repository stamps nothing."},
 		{Name: "default_steps", Default: "`[" + strings.Join(plan.DefaultStepWords, ", ") + "]`, today's line up to the owner's acceptance, the tester before the reviewer", RequiredBy: "no",
-			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps whatever the plan in force, with the reason. A list that leaves the task's work with no step that attests it, such as `[implementer]`, loads, and boot and `legion config check` warn of it with the reason; a later release refuses it. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
+			Description: "The steps a task runs when its plan block names neither steps nor a sub-owner, and the steps of the one task of an issue whose owner gives no plan or whose experiment's group takes none, each entry one step: a role, or a role and the key of its agent, as `acceptance:owner`; Legion's merge, with its retro beside it, follows them, and the loader refuses an empty list and each list this release would refuse as a task's steps, with the reason. Joins written with `+` remain in the grammar but this release refuses them through the same plan check. A key keeps its agent's name on each issue that runs these steps, as a plan's key does. A later plan's unkeyed step of that name's role gets a separate agent name, the role's first free numbered name (`<role>-2`), and leaves the key its name. The agent runs on its own claim and in its own session. Legion does not refuse the plan for this collision of agent names. Name it only once every daemon that reads the file runs this release: an earlier daemon refuses the whole file (`Unknown key \"projects.<KEY>.default_steps\"`), and a daemon of the release before the one that takes keys refuses a key on a step but `acceptance:owner`, so remove each such key before a rollback past it."},
 		{Name: "deploys", Default: "", RequiredBy: "no",
 			Description: "Removed: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; a project that still sets it is warned about once at boot and the key is read for nothing."},
 		{Name: "experiments", Default: "every tree and issue of the project runs on the deployment's own settings", RequiredBy: "no",
@@ -1093,7 +1020,7 @@ var nestedKeys = []memberGroup{
 		{Name: "microvm", Default: "none: a block that an issue pod in a microVM needs and the file leaves out is refused", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "Where a microVM pod runs: its ComputeClass, its RuntimeClass and guest memory, a microVM issue pod's workspace volume's StorageClass and the pod-local metadata endpoint; a block while no issue pod runs in a microVM is read and does nothing."},
 		{Name: "virtual", Default: "no issue pod mounts a virtual workspace", RequiredBy: "no",
-			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a raw block device, in place of a checkout on the pod's volume; an issue named here whose pod runs in gVisor is refused, and a change applies to each issue's next pod."},
+			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a pod-owned raw block device instead of a checkout. An issue named here whose pod runs in gVisor is refused. A change applies to the next pod, but an existing kept checkout volume stays in use while `microvm.keep_volume` is true."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm", Members: []member{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
@@ -1105,7 +1032,7 @@ var nestedKeys = []memberGroup{
 		{Name: "storage_class", Default: "`runtime.kubernetes.storage_class`", RequiredBy: "no",
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
-			Description: "Whether each microVM issue pod's workspace volume is a claim that its issue's Sandbox owns, which stays through the pod's ends and the issue's idle releases and is deleted with the Sandbox; a gVisor issue pod's volume ends with its pod whatever this says."},
+			Description: "Whether a non-virtual microVM issue pod's workspace volume outlives the pod. The issue's Sandbox owns the claim through pod ends and idle releases; deleting the Sandbox deletes the claim. Virtual and gVisor issue pods do not keep a volume under this setting."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
 	}},
@@ -1114,6 +1041,8 @@ var nestedKeys = []memberGroup{
 			Description: "The cluster's Workload Identity pool, `<PROJECT_ID>.svc.id.goog`: the projected token's audience, and the account and project the endpoint answers."},
 		{Name: "identity_provider", Default: "none: a block that names no provider is refused", RequiredBy: "yes",
 			Description: "The cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`, which with the pool makes the token exchange's audience."},
+		{Name: "service_account", Default: "the endpoint serves the federated token", RequiredBy: "no",
+			Description: "Google service account email. The launcher uses the exchanged token to mint an access token for this account. Its policy must authorize the pod's workload identity."},
 	}},
 	{Path: kubernetesKey + ".sandbox.virtual", Members: []member{
 		{Name: "issues", Default: "`[]`", RequiredBy: "no",
@@ -1129,7 +1058,6 @@ var nestedKeys = []memberGroup{
 	}},
 }
 
-// nestedByPath is nestedKeys by path, which describedMembers looks a group up in.
 var nestedByPath = func() map[string]*memberGroup {
 	byPath := make(map[string]*memberGroup, len(nestedKeys))
 	for i := range nestedKeys {
@@ -1138,10 +1066,6 @@ var nestedByPath = func() map[string]*memberGroup {
 	return byPath
 }()
 
-// ConfigKey is one top-level key as `legion config reference --json` prints it: the key table's
-// own four columns, and beneath them the nested keys that belong to this key, so a generator of
-// the documentation site renders one section per top-level key and one table of the nested keys
-// under it. Nested is never null.
 type ConfigKey struct {
 	Name        string            `json:"name"`
 	Default     string            `json:"default"`
@@ -1150,9 +1074,6 @@ type ConfigKey struct {
 	Nested      []ConfigNestedKey `json:"nested"`
 }
 
-// ConfigNestedKey is one nested key of that entry: Path is the mapping an operator writes it
-// under, with `<KEY>` for a project key and `[]` for a sequence entry, so Path and Name joined
-// with a dot are the key as it is written.
 type ConfigNestedKey struct {
 	Path        string `json:"path"`
 	Name        string `json:"name"`
@@ -1161,9 +1082,6 @@ type ConfigNestedKey struct {
 	Description string `json:"description"`
 }
 
-// ConfigReference is the key table as `legion config reference --json` prints it: every top-level
-// key in table order, each with its described nested keys in nestedKeys order. It reads no file
-// and no daemon.
 func ConfigReference() []ConfigKey {
 	entries := make([]ConfigKey, len(topLevelKeys))
 	for index, row := range topLevelKeys {

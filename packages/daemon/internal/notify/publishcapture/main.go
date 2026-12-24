@@ -1,18 +1,3 @@
-// Command publishcapture makes one publish of an owner-step notice to an Envoy listener through
-// notify.HTTPPublisher.Publish, the daemon's own client at the commit this program is built at, and
-// saves the listener's answer beside the request that publish sent, as one fixture of the publish
-// route's answers, which publishfixture.Write writes in the one format publishfixture.Read reads
-// (../testdata/publish/README.md says the layout, ../testdata/publish/capture.sh, which builds and
-// runs this program, how each answer is made).
-//
-// The request is recorded by an http.RoundTripper of this program's own, which Publish reaches as
-// http.DefaultTransport, so the bytes saved are the bytes Publish sent and the listener read. The
-// program writes the fixture whatever the listener answered, and exits 1 only where no answer came
-// back at all; capture.sh judges whether the answer is the one the fixture is named for.
-//
-// With -print-role it publishes nothing and prints the role token of the owner of -issue's
-// acceptance, the topic its publish names after notify.RoleTopicPrefix, which capture.sh claims
-// for the session that is to hold it.
 package main
 
 import (
@@ -36,12 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// project is the Dispatch project of every issue the program publishes for. Its claim project
-// token, acme, is the project capture.sh's registry calls name.
 const project = "ACME"
 
-// redactedAuthorization is the Authorization header as a fixture saves it: the scheme alone. The
-// tokens capture.sh uses are its own and grant nothing, but one is JWT-shaped, so none is saved.
 const redactedAuthorization = "Bearer <redacted>"
 
 func main() {
@@ -107,18 +88,10 @@ func main() {
 	fmt.Printf("%s: %d %s\n", *answer, fixture.Response.Status, oneLine(fixture.Response.Body))
 }
 
-// ownerRole is the role of the owner of issue's acceptance by rule (record.OwnerClaim): the
-// architect claim of issue itself.
 func ownerRole(issue string) (claim.Token, error) {
 	return record.OwnerClaim(record.Issue{Key: issue, Project: project})
 }
 
-// ownerStep is the owner-step notice of issue's acceptance as the daemon's outbox publishes it
-// (deliverNotice in internal/daemon/outbox.go): its topic is the role of the issue's owner
-// (ownerRole), its message the notice's summary, its payload the notice as Published gives it,
-// and its key the outbox row's in the form of a release before (record.OutboxKey): the tool runs
-// no store whose row has a created_at, and the listener reads a dedupe key whole, whatever its
-// form, so the answers it captures hold for the key the daemon publishes now too.
 func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, key string, err error) {
 	owner, err := ownerRole(issue)
 	if err != nil {
@@ -137,9 +110,6 @@ func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (top
 	}.Published(row)
 	payload = notice
 	if deliveryMode != "" {
-		// The payload of a targeted delivery names its mode at the top level, where the
-		// listener reads it before it forwards (deliveryModeVerdict in
-		// packages/envoy/cmd/listener/api.go); a notice carries none of its own.
 		encoded, err := json.Marshal(notice)
 		if err != nil {
 			return "", "", nil, "", err
@@ -157,22 +127,14 @@ func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (top
 	return notify.RoleTopicPrefix + string(owner), string(notice.Kind) + " on " + issue, payload, key, nil
 }
 
-// recorder is the program's own http.RoundTripper: it hands each request to next, with the Host
-// host names where it names one and otherwise unchanged, and keeps the bytes of the request's
-// body and of the answer's.
 type recorder struct {
 	next http.RoundTripper
-	// host is the Host every request is sent with in place of its URL's host, "" for that host.
-	// The connection still goes to the URL's address, so a listener on loopback is reached with a
-	// Host that is not loopback.
 	host string
 
 	mu   sync.Mutex
 	seen []exchange
 }
 
-// exchange is one request the recorder passed on and what came back: the answer, or err where
-// none did.
 type exchange struct {
 	sent     publishfixture.Request
 	body     []byte
@@ -222,7 +184,6 @@ func (r *recorder) RoundTrip(request *http.Request) (*http.Response, error) {
 	return response, nil
 }
 
-// one is the one exchange a publish makes, or why there is none to save.
 func (r *recorder) one() (exchange, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -235,7 +196,6 @@ func (r *recorder) one() (exchange, error) {
 	return r.seen[0], nil
 }
 
-// flatten is header with each name's values joined by ", ", leaving out the header skip names.
 func flatten(header http.Header, skip string) map[string]string {
 	flat := make(map[string]string, len(header))
 	for name, values := range header {
@@ -246,7 +206,6 @@ func flatten(header http.Header, skip string) map[string]string {
 	return flat
 }
 
-// oneLine is body cut to one line of at most 200 bytes, for the program's log line.
 func oneLine(body string) string {
 	line := strings.Join(strings.Fields(body), " ")
 	if len(line) > 200 {

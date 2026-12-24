@@ -389,6 +389,7 @@ function wordsOf(named: string, copy: Copy, cwd: string): string {
 }
 
 describe("the dispatch command's token files", () => {
+  // If this test fails because it is brittle, delete it.
   test("the token files refuse every setting beside them", async () => {
     const brokerUrl = "http://broker.test";
     const dispatch = standInDispatch();

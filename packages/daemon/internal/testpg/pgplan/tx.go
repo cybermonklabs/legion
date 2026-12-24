@@ -7,11 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Tx is tx measured by m: each statement a store method sends through it, by Exec, Query or
-// QueryRow, that reads the relation is measured before it is forwarded, as the tracer measures a
-// pool's (the package comment), and a nested transaction (Begin) is measured the same way. A
-// Meter given as the tracer of the pool tx came from must not also be handed here, or each
-// statement is measured twice.
 func (m *Meter) Tx(tx pgx.Tx) pgx.Tx {
 	return &meteredTx{Tx: tx, meter: m}
 }
@@ -61,8 +56,6 @@ func (t *meteredTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	return t.Tx.SendBatch(ctx, batch)
 }
 
-// meteredRows tells the Meter a forwarded query ended once its rows close, so the HOT count of a
-// write that returns rows is read after the write.
 type meteredRows struct {
 	pgx.Rows
 	done   func(error)
@@ -85,7 +78,6 @@ func (r *meteredRows) Next() bool {
 	return false
 }
 
-// meteredRow is QueryRow's answer over meteredRows, as pgx's own row is over its rows.
 type meteredRow struct {
 	rows pgx.Rows
 	err  error

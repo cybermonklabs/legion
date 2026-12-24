@@ -30,8 +30,6 @@ import (
 // constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
 
-// imageEnv names the tag a requires-docker target's Docker holds the image under: a loaded tarball
-// records no registry digest, so Image would make that Docker pull, which it cannot.
 const imageEnv = "LEGION_TEST_PG_IMAGE"
 
 // ImageFor is the image a start runs where loaded is LEGION_TEST_PG_IMAGE's value: Image when it
@@ -49,7 +47,6 @@ func ImageFor(loaded string) (string, error) {
 	return loaded, nil
 }
 
-// image is ImageFor of LEGION_TEST_PG_IMAGE, failing t where it refuses the tag.
 func image(t testing.TB) string {
 	t.Helper()
 	ref, err := ImageFor(os.Getenv(imageEnv))
@@ -112,12 +109,7 @@ func StartContainer(ctx context.Context, image string, command ...string) (Serve
 			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
-			// The data directory's parent on tmpfs leaves no anonymous volume behind (the image
-			// declares one at /var/lib/postgresql, and its PostgreSQL 18 entrypoint refuses a mount at
-			// the old /var/lib/postgresql/data), and with it the server fits in two CPUs and 2 GiB, as
-			// every container the repository's tests start is capped on a shared host; tmpfs counts
-			// against that memory.
-			Tmpfs: map[string]string{"/var/lib/postgresql": "rw"},
+			Tmpfs:        map[string]string{"/var/lib/postgresql": "rw"},
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
 				hostConfig.NanoCPUs = 2_000_000_000
 				hostConfig.Memory = 2 << 30
@@ -138,8 +130,6 @@ func StartContainer(ctx context.Context, image string, command ...string) (Serve
 	return Server{ID: ctr.GetContainerID(), URL: "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable", Remove: remove}, nil
 }
 
-// containerURL starts image(t) (StartContainer) and returns its postgres database's loopback
-// connection URL. The container ends with t.
 func containerURL(t testing.TB) string {
 	t.Helper()
 	server, err := StartContainer(context.Background(), image(t))

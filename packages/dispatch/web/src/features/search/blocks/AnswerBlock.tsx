@@ -11,8 +11,6 @@ import { ProgressBlock } from "./ProgressBlock";
 import { TableBlock } from "./TableBlock";
 import { TimelineBlock } from "./TimelineBlock";
 
-/** The drawing of one block, by its kind; a kind outside the seven is no block this page draws.
- *  A table shows its first rows and "Show all" (`onShowAll`), or every row where it is `whole`. */
 function blockBody(
   block: GoingBlockData,
   onShowAll: (() => void) | undefined,
@@ -38,22 +36,12 @@ function blockBody(
   }
 }
 
-/** A block's caption (design v2, state 5): what it counts, its title, and when, "DEMO issues by
- *  status · as of 16:40", where `asOf` is given; "" for neither. */
 export function blockCaption(title: string, asOf: number | undefined): string {
   if (asOf === undefined) return title;
   const when = `as of ${clockWords(asOf)}`;
   return title === "" ? `${when.charAt(0).toUpperCase()}${when.slice(1)}` : `${title} · ${when}`;
 }
 
-/**
- * The one typed block an answer draws beside its text, from the block frame alone, as a card as
- * wide as the answer (design v2, state 5): its caption - its title and, where `asOf` is given,
- * the time its read was made - and its rows drawn as its kind draws them. Every number it shows is
- * a value of those rows, which the server's own read returned; the spec names fields and never a
- * number. A frame of a kind this page does not know draws nothing, and the answer stays prose and
- * links. A table past its first rows offers "Show all" (`onShowAll`); `whole` draws it whole.
- */
 export function AnswerBlock({
   asOf,
   block,
