@@ -171,6 +171,7 @@ import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-
 import {
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
+  registrationTopics,
   registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
@@ -351,6 +352,7 @@ import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
+import { type CarriedFates, createSubjectFates, type SubjectFates } from "../src/subject-fates";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
@@ -1047,7 +1049,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       current = recordOf(sessionID);
       clearSubagentTopics();
       hasRelayedSubagentTopics = false;
-      parentFollowSince.clear();
     }
     const resetTurn =
       starting || (previousSessionID !== sessionID && agentStreamTurn?.session !== sessionID);
@@ -2908,30 +2909,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const directSubagents = new Map<string, DirectSubagent>();
   let stopDirectRosterWatch: (() => void) | undefined;
   let hasRelayedSubagentTopics = false;
-  const parentFollowSince = new Map<string, number>();
   const pendingSubagentRemovals = new Set<string>();
   interface PendingSubscription {
     readonly record: SessionRecord;
     readonly dropped: string[];
   }
   const pendingSubscriptions = new Set<PendingSubscription>();
-  interface PendingFollow {
-    readonly subjects: Set<string>;
-    readonly claimed: Set<string>;
+  interface CarriedSend {
+    readonly topics: readonly string[];
+    readonly fates: CarriedFates;
+    readonly children: readonly (readonly [SubagentTopicTarget, string, number])[];
+    readonly directs: readonly (readonly [string, DirectSubagent])[];
   }
-  type SubjectFate =
-    | { readonly kind: "undecided"; readonly clock: number }
-    | { readonly kind: "followed"; readonly clock: number | undefined }
-    | { readonly kind: "excluded"; readonly reason: "unsubscribed" | "refused" | "child-only" };
   interface UnwrittenFollows {
     readonly unfollowed: Set<string>;
     readonly shortKeys: Set<string>;
   }
   interface SessionRecord extends RoleRecord {
     readonly sessionID: string;
-    readonly fates: Map<string, SubjectFate>;
-    readonly pending: Set<PendingFollow>;
-    relayed: boolean;
+    readonly fates: SubjectFates;
     unwritten: UnwrittenFollows | undefined;
   }
   const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
@@ -2943,26 +2939,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const follow = (topic: string) => followNew(record, topic);
     const record: SessionRecord = {
       sessionID: id,
-      fates: new Map(),
-      pending: new Set(),
+      fates: createSubjectFates(),
       roleTopics: createRoleTopicFollows({ roleTopics, follow }),
       notices: new Set(),
       follow,
       drop: (subject) => {
-        dropFollow(record, subject);
+        record.fates.drop(subject);
       },
-      relayed: false,
       unwritten: undefined,
     };
     records.set(id, record);
     return record;
   };
-  const subjectsIn = (record: SessionRecord, kind: SubjectFate["kind"]): string[] =>
-    [...record.fates].flatMap(([subject, fate]) => (fate.kind === kind ? [subject] : []));
-  const isFollowed = (record: SessionRecord, subject: string): boolean =>
-    record.fates.get(subject)?.kind === "followed";
-  const isExcluded = (record: SessionRecord, subject: string): boolean =>
-    record.fates.get(subject)?.kind === "excluded";
   let current = recordOf("");
   const childRemovalsOnWire = new Map<string, Promise<void>>();
   const childTopicHeld = (topic: string): boolean => {
@@ -2976,15 +2964,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return false;
   };
   const parentTopicHeld = (topic: string, topics?: Iterable<string>): boolean => {
-    if (topics === undefined && isFollowed(current, topic)) return true;
+    if (topics === undefined && current.fates.isFollowed(topic)) return true;
     const interest = legacyTwin(topic) ?? topic;
-    for (const candidate of topics ?? subjectsIn(current, "followed")) {
+    for (const candidate of topics ?? current.fates.followed()) {
       if ((legacyTwin(candidate) ?? candidate) === interest) return true;
     }
     return false;
   };
   function* registrationFollows(record: SessionRecord): Iterable<string> {
-    yield* subjectsIn(record, "followed");
+    yield* record.fates.followed();
     if (record !== current) return;
     for (const target of subagentTargets) {
       if (target.open()) yield* target.topics.keys();
@@ -3002,58 +2990,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const shortRegistryKeysFor = (id: string) =>
     shortRegistry?.sessionID === id ? shortRegistry.keys : undefined;
 
-  const followSubjects = (
-    record: SessionRecord,
-    subjects: readonly string[],
-    by: "session" | "recovery"
-  ): string[] => {
-    const added: string[] = [];
-    for (const subject of subjects) {
-      const fate = record.fates.get(subject);
-      if (fate?.kind === "followed" || (fate?.kind === "excluded" && by === "recovery")) continue;
-      const clock = fate?.kind === "undecided" ? fate.clock : undefined;
-      record.fates.set(subject, { kind: "followed", clock });
-      if (hasRelayedSubagentTopics && record === current) {
-        parentFollowSince.set(subject, clock ?? Date.now());
-      }
-      added.push(subject);
-    }
-    return added;
-  };
   const followNew = (record: SessionRecord, topic: string): string[] =>
-    followSubjects(record, expandSubscriptionTopics([topic]), "session");
-  const leaveSubject = (record: SessionRecord, subject: string): boolean => {
-    if (record === current) parentFollowSince.delete(subject);
-    for (const pending of record.pending) pending.subjects.delete(subject);
-    return isFollowed(record, subject);
-  };
-  const dropFollow = (record: SessionRecord, subject: string): boolean => {
-    const followed = leaveSubject(record, subject);
-    if (!isExcluded(record, subject)) record.fates.delete(subject);
-    return followed;
-  };
-  const exclude = (
-    record: SessionRecord,
-    subject: string,
-    reason: "unsubscribed" | "refused" | "child-only"
-  ): boolean => {
-    const followed = leaveSubject(record, subject);
-    record.fates.set(subject, { kind: "excluded", reason });
-    return followed;
-  };
+    record.fates.follow(expandSubscriptionTopics([topic]), Date.now());
   const owedWrite = (record: SessionRecord): UnwrittenFollows =>
     (record.unwritten ??= { unfollowed: new Set(), shortKeys: new Set() });
-  const settlePendingFollows = (record: SessionRecord, carried: readonly string[]): void => {
-    let ended = false;
-    for (const pending of record.pending) {
-      for (const subject of carried) {
-        if (pending.subjects.delete(subject)) ended = true;
-        if (pending.claimed.delete(subject)) ended = true;
-      }
-      if (pending.subjects.size === 0 && pending.claimed.size === 0) record.pending.delete(pending);
-    }
-    if (!ended) return;
-    if (record === current) writeFollows();
+  const writeDecided = (record: SessionRecord, active: boolean): void => {
+    if (active) writeFollows();
     else owedWrite(record);
   };
   const writeFollows = (unfollowed?: readonly string[], shortKeys?: readonly string[]): void => {
@@ -3067,13 +3009,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const takesFollowedBase = (subjects: readonly string[]): boolean =>
     expandSubscriptionTopics(subjects).some(
-      (subject) => isFollowed(current, subject) || childTopicHeld(subject)
+      (subject) => current.fates.isFollowed(subject) || childTopicHeld(subject)
     );
 
   const unfollow = (record: SessionRecord, topic: string): boolean => {
     let dropped = false;
     for (const subject of expandSubscriptionTopics([topic])) {
-      if (dropFollow(record, subject)) dropped = true;
+      if (record.fates.drop(subject)) dropped = true;
     }
     return dropped;
   };
@@ -3145,25 +3087,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const record = current;
     return replayFollowedSubjects(
       legacyAgentSubject(sessionID),
-      subjectsIn(record, "followed"),
+      record.fates.followed(),
       (subject) =>
-        registrationState.isRoleBound(record.sessionID, subject) ||
-        [...record.pending].some(
-          (pending) => pending.subjects.has(subject) || pending.claimed.has(subject)
-        )
+        registrationState.isRoleBound(record.sessionID, subject) || record.fates.isPending(subject)
     );
   };
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
     const id = sessionID;
     const record = current;
+    const visit = registrations.visit();
     const closed = await closeReplayedRemoval(frame, {
       sessionID,
       relay:
         relay?.sessionID === sessionID
           ? {
               followedBefore: (topic, storedAtMs) => {
-                const since = parentFollowSince.get(topic);
+                const since = record.fates.followedSince(topic);
                 return since === undefined
                   ? (relay?.delivery.followedBefore(topic, storedAtMs) ?? false)
                   : storedAtMs >= since - FOLLOW_CLOCK_ALLOWANCE_MS;
@@ -3173,7 +3113,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       close: (topic) => {
         let dropped = false;
         for (const subject of expandSubscriptionTopics([topic])) {
-          if (exclude(record, subject, "unsubscribed")) dropped = true;
+          if (record.fates.exclude(subject, "unsubscribed")) dropped = true;
         }
         return dropped;
       },
@@ -3195,7 +3135,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 shortRegistryKeys: shortRegistryKeysFor(id),
               })
               .then(
-                () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
+                () =>
+                  sessionOpen(id) && registrations.visit() === visit
+                    ? ledger?.released(removed)
+                    : undefined,
                 (error: unknown) =>
                   logger.warn(
                     isBusUnanswered(error)
@@ -3269,7 +3212,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const ledgerOpen = (): boolean =>
     !shuttingDown &&
-    sessionID !== "" &&
+    sessionOpen(sessionID) &&
     registrationState.inboundOpenVisit() === registrations.visit();
   const ledgerFollowedChanged = async (
     unfollowed?: readonly string[],
@@ -3282,6 +3225,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       for (const key of exactShortKeys ?? []) owed.shortKeys.add(key);
       return;
     }
+    const owed = current.unwritten;
+    current.unwritten = undefined;
+    if (owed !== undefined) {
+      unfollowed = [...(unfollowed ?? []), ...owed.unfollowed];
+      exactShortKeys = [...(exactShortKeys ?? []), ...owed.shortKeys];
+    }
     if (subagentTargets.size === 0 && directSubagents.size === 0) {
       await ledger.followedChanged(unfollowed, exactShortKeys);
       return;
@@ -3289,7 +3238,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const pending = new Set([...directSubagents.keys(), ...(unfollowed ?? [])]);
     for (const target of subagentTargets) {
       for (const topic of target.topics.keys()) {
-        if (!isFollowed(current, topic)) pending.add(topic);
+        if (!current.fates.isFollowed(topic)) pending.add(topic);
       }
     }
     await ledger.followedChanged([...pending], exactShortKeys);
@@ -3371,24 +3320,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         owner.delivery.persist();
         return;
       }
+      const record = recordOf(owner.sessionID);
+      const forms = topicForms(frame.subject);
+      const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
+      const reaches = (topic: string): boolean =>
+        (namedOnly === undefined || topicNamesGithubKind(topic, namedOnly)) &&
+        topicForms(topic).some((pattern) =>
+          forms.some((subject) => subjectsOverlap(pattern, subject))
+        );
       if (hasRelayedSubagentTopics) {
-        const forms = topicForms(frame.subject);
-        const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
         const sinceLimit = frame.storedAtMs + FOLLOW_CLOCK_ALLOWANCE_MS;
-        const reaches = (topic: string): boolean =>
-          (namedOnly === undefined || topicNamesGithubKind(topic, namedOnly)) &&
-          topicForms(topic).some((pattern) =>
-            forms.some((subject) => subjectsOverlap(pattern, subject))
+        const forParent =
+          forms.includes(legacyAgentSubject(owner.sessionID)) ||
+          Object.entries(record.fates.followedClocks()).some(
+            ([topic, since]) => since <= sinceLimit && reaches(topic)
           );
-        let forParent = forms.includes(legacyAgentSubject(owner.sessionID));
-        if (!forParent) {
-          for (const topic of subjectsIn(recordOf(owner.sessionID), "followed")) {
-            if ((parentFollowSince.get(topic) ?? 0) <= sinceLimit && reaches(topic)) {
-              forParent = true;
-              break;
-            }
-          }
-        }
         let pending: Promise<void>[] | undefined;
         if (!reachesPrivateStreamSubject("", frame.subject)) {
           for (const target of subagentTargets) {
@@ -3435,13 +3381,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
       }
-      const record = recordOf(owner.sessionID);
-      const forms = topicForms(frame.subject);
       if (
-        forms.some((form) => isExcluded(record, form)) &&
-        !subjectsIn(record, "followed").some((topic) =>
-          topicForms(topic).some((pattern) => forms.some((form) => subjectsOverlap(pattern, form)))
-        )
+        forms.some((form) => record.fates.isExcluded(form)) &&
+        !record.fates.followed().some(reaches)
       ) {
         frame.done();
         owner.delivery.persist();
@@ -3494,19 +3436,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     const restored = consumerSnapshot(entries, id);
     const record = recordOf(id);
-    if (!record.relayed) {
-      for (const [subject, at] of Object.entries(restored?.follows ?? {})) {
-        const fate = record.fates.get(subject);
-        if (fate === undefined) record.fates.set(subject, { kind: "undecided", clock: at });
-        else if (fate.kind === "followed" && fate.clock === undefined) {
-          record.fates.set(subject, { kind: "followed", clock: at });
-        }
-      }
-    }
-    const follows: Record<string, number> = {};
-    for (const [subject, fate] of record.fates) {
-      if (fate.kind !== "excluded" && fate.clock !== undefined) follows[subject] = fate.clock;
-    }
+    record.fates.keepFileClocks(restored?.follows ?? {});
+    const own = legacyAgentSubject(id);
+    const held = registrationState.heldRole();
+    const clocks = record.fates.liveClocks();
+    const relayed = new Set(
+      registrationTopics(own, Object.keys(clocks), held === undefined ? [] : [held])
+    );
+    const follows = Object.fromEntries(
+      Object.entries(clocks).filter(([subject]) => subject !== own && relayed.has(subject))
+    );
     if (restored !== undefined || Object.keys(follows).length > 0) {
       delivery.restore({ ...restored, follows });
     }
@@ -3573,19 +3512,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const owner = relay;
     if (owner === undefined) return;
     relay = undefined;
-    const record = recordOf(owner.sessionID);
-    for (const [subject, at] of Object.entries(owner.delivery.snapshot().follows)) {
-      const fate = record.fates.get(subject);
-      if (fate?.kind === "followed") {
-        const own = record === current ? parentFollowSince.get(subject) : undefined;
-        record.fates.set(subject, { kind: "followed", clock: own ?? at });
-      } else if (fate?.kind === "undecided") {
-        record.fates.set(subject, { kind: "undecided", clock: at });
-      } else if (fate === undefined && record === current && childTopicHeld(subject)) {
-        record.fates.set(subject, { kind: "excluded", reason: "child-only" });
-      }
-    }
-    record.relayed = true;
+    recordOf(owner.sessionID).fates.keepRelayClocks(owner.delivery.snapshot().follows);
     if (shuttingDown) stoppedRelay = owner;
     for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
@@ -4912,10 +4839,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     dial: dialInbound,
     connect: ensureConnection,
     subscribeTopic: async (topic) =>
-      followSubjects(current, expandSubscriptionTopics([topic]), "recovery").length > 0,
+      current.fates.adopt(expandSubscriptionTopics([topic]), Date.now()).length > 0,
     closeSubjects: (held, subjects) => {
       const record = recordOf(held);
-      for (const subject of subjects) dropFollow(record, subject);
+      for (const subject of subjects) record.fates.drop(subject);
       if (subjects.length === 0 || held === "") return;
       void inTopicTurns(
         expandSubscriptionTopics(subjects),
@@ -5024,7 +4951,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const place = tmuxPlaces.place();
     const registeringFor = sessionID;
     const record = current;
-    let carried: readonly string[] = [];
+    const visit = registrations.visit();
+    const sentIn = (): boolean => sessionOpen(registeringFor) && registrations.visit() === visit;
+    let carried: CarriedSend = {
+      topics: [],
+      fates: record.fates.carry([]),
+      children: [],
+      directs: [],
+    };
     let proof: string | undefined;
     try {
       proof = registrationProof.current(registeringFor);
@@ -5035,20 +4969,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
     const role = registrationState.heldRole();
     const dropRefused = (topics: readonly string[], reason: string): void => {
+      const decided = record.fates.refused(carried.fates, topics);
       for (const pending of pendingSubscriptions) {
-        if (pending.record === record) pending.dropped.push(...topics);
+        if (pending.record === record) pending.dropped.push(...decided.excluded);
       }
-      const stillFollowed = topics.filter((topic) => exclude(record, topic, "refused"));
-      record.roleTopics.refuse(topics);
-      if (record !== current) {
-        if (stillFollowed.length > 0) owedWrite(record);
+      record.roleTopics.refuse(decided.excluded);
+      const interests = new Set(topics.map((topic) => legacyTwin(topic) ?? topic));
+      for (const [interest, route] of carried.directs) {
+        if (interests.has(interest) && directSubagents.get(interest) === route) {
+          directSubagents.delete(interest);
+        }
+      }
+      for (const [target, topic, since] of carried.children) {
+        if (topics.includes(topic) && target.topics.get(topic) === since)
+          target.topics.delete(topic);
+      }
+      if (decided.held.length === 0) return;
+      if (!sentIn()) {
+        owedWrite(record);
         return;
       }
-      for (const topic of topics) directSubagents.delete(legacyTwin(topic) ?? topic);
-      for (const target of subagentTargets) {
-        for (const topic of topics) target.topics.delete(topic);
-      }
-      if (stillFollowed.length === 0) return;
       ledgerFollowedChanged().catch((error: unknown) => {
         logger.warn(
           "envoy: the topics the listener refused stay in the ledger until it is written next",
@@ -5059,10 +4999,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       notify(
         activeSessionContext,
-        `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
+        `envoy: the listener refused ${decided.held.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
         "warning"
       );
-      sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
+      sendNotice(refusedTopicsNoticeText(decided.held, reason));
     };
     return registerWithRelay({
       relay:
@@ -5070,7 +5010,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? undefined
           : {
               setFollowed: (topics) =>
-                asking.delivery.setFollowed([...topics, ...subjectsIn(record, "undecided")]),
+                asking.delivery.setFollowed([...topics, ...record.fates.undecided()]),
               unfollow: (topics) => asking.delivery.unfollow(topics),
               registration: () => asking.delivery.registration(),
             },
@@ -5090,10 +5030,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       outage: inboundOutage,
       counts: sent.counts,
       send: (topics, delivery) => {
-        carried = topics;
         const expanded = hasRelayedSubagentTopics ? topics : expandSubscriptionTopics(topics);
+        carried = {
+          topics,
+          fates: record.fates.carry(expanded),
+          children:
+            record === current
+              ? [...subagentTargets].flatMap((target) =>
+                  [...target.topics].map(([topic, since]) => [target, topic, since] as const)
+                )
+              : [],
+          directs: [...directSubagents],
+        };
         const wire = expanded.filter(
-          (subject) => !isExcluded(record, subject) || childTopicHeld(subject)
+          (subject) => !record.fates.isExcluded(subject) || childTopicHeld(subject)
         );
         const exact = hasRelayedSubagentTopics || wire.length < expanded.length;
         return send({
@@ -5135,14 +5085,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         }
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
-        settlePendingFollows(record, carried);
+        if (record.fates.accepted(carried.fates)) writeDecided(record, sentIn());
       },
       drop: dropRefused,
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => shuttingDown || sent.fenced(),
     }).catch((error: unknown) => {
       if (!shuttingDown) {
-        const refused = projectRefusedTopics(error, carried, legacyAgentSubject(registeringFor));
+        const refused = projectRefusedTopics(
+          error,
+          carried.topics,
+          legacyAgentSubject(registeringFor)
+        );
         if (refused !== undefined) dropRefused(refused.topics, refused.reason);
       }
       throw error;
@@ -5262,7 +5216,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (pendingSubagentRemovals.size === 0) return;
             const parentID = sessionID;
             const topics = [...pendingSubagentRemovals];
-            await releaseSubagentInterests(parentID, topics).catch((error: unknown) =>
+            await inTopicTurns(
+              topics,
+              () => releaseSubagentInterests(parentID, topics),
+              sharedInterestTurns
+            ).catch((error: unknown) =>
               logger.warn("envoy: could not release stopped subagent interests", {
                 error: messageFor(error),
               })
@@ -5316,9 +5274,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     });
 
-  const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
-    const registry = await handle.readInterest(sessionID);
+  const readOwnInterest = async (handle: TaskHandle, host: string) => {
+    const record = recordOf(host);
+    const before = record.fates.pendingFollows();
+    const read = await handle.readInterest(host);
     handle.check();
+    if (
+      read.known &&
+      record.fates.stored(before, registrySubscriptionTopics(read.row?.topics).topics)
+    ) {
+      writeFollows();
+    }
+    return read;
+  };
+
+  const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
+    const registry = await readOwnInterest(handle, sessionID);
     const record = current;
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
@@ -5327,7 +5298,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
     if (registry.known) {
       shortRegistry = shortKeys === undefined ? undefined : { sessionID, keys: shortKeys };
-      settlePendingFollows(record, registered);
     }
     const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
     const remembered = followableTopics(
@@ -5335,22 +5305,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(sessionID);
-    const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
-      topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
-        ? "lane"
-        : own.has(topic)
-          ? "follow"
-          : roleTopics.names(topic)
-            ? "role"
-            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
-              ? "retired"
-              : "follow";
-    const fates = new Map(
-      [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
+    const notRememberedAsOwn = new Set(state?.unfollowed);
+    const decide = (topic: string): "lane" | "role" | "retired" | "follow" | "pass" => {
+      if (topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)) return "lane";
+      if (!own.has(topic)) {
+        if (roleTopics.names(topic)) return "role";
+        if (
+          (slackRetired && slackTopicChannel(topic) !== undefined) ||
+          (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
+        ) {
+          return "retired";
+        }
+        if (notRememberedAsOwn.has(topic)) return "pass";
+      }
+      return "follow";
+    };
+    const decisions = new Map(
+      [...new Set([...registered, ...remembered])].map((topic) => [topic, decide(topic)] as const)
     );
     const retired = registered.filter(
-      (topic) => fates.get(topic) === "retired" && !childTopicHeld(topic)
+      (topic) => decisions.get(topic) === "retired" && !childTopicHeld(topic)
     );
     if (retired.length > 0) {
       const id = sessionID;
@@ -5421,20 +5395,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sharedInterestTurns
       );
     }
-    const notRememberedAsOwn = new Set(state?.unfollowed);
-    for (const [topic, decided] of fates) {
-      if (decided !== "follow" || released.includes(topic)) continue;
-      if (notRememberedAsOwn.has(topic) && !own.has(topic)) continue;
-      if (childTopicHeld(topic) && !parentTopicHeld(topic, own) && !parentTopicHeld(topic))
-        continue;
-      if (expandSubscriptionTopics([topic]).every((subject) => isExcluded(record, subject))) {
+    for (const [topic, decided] of decisions) {
+      if (
+        decided !== "follow" ||
+        released.includes(topic) ||
+        (childTopicHeld(topic) && !parentTopicHeld(topic, own) && !parentTopicHeld(topic)) ||
+        expandSubscriptionTopics([topic]).every((subject) => record.fates.isExcluded(subject))
+      ) {
         continue;
       }
       await handle.subscribe(topic);
       handle.check();
       record.roleTopics.claimOwn(topic);
     }
-    for (const subject of subjectsIn(record, "undecided")) record.fates.delete(subject);
     const wanted = await desiredRole(
       handle,
       sessionID,
@@ -5450,6 +5423,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     handle.check();
+    record.fates.forgetUndecided();
     roleRowCheck = sessionID;
   };
   let roleRowCheck = "";
@@ -5459,7 +5433,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     host: string,
     subjects: readonly string[]
   ): Promise<boolean> => {
-    for (const subject of subjects) dropFollow(recordOf(host), subject);
+    for (const subject of subjects) recordOf(host).fates.drop(subject);
     return await inTopicTurns(
       expandSubscriptionTopics(subjects),
       async () => {
@@ -5494,7 +5468,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     host: string,
     wanted: string | undefined
   ): Promise<void> => {
-    const row = roleRowCheck === host ? await handle.readInterest(host) : undefined;
+    const row = roleRowCheck === host ? await readOwnInterest(handle, host) : undefined;
     handle.check();
     const record = recordOf(host);
     const opened = record.roleTopics.role();
@@ -5508,9 +5482,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     if (row?.known === true) {
       roleRowCheck = "";
-      settlePendingFollows(record, registrySubscriptionTopics(row.row?.topics).topics);
       for (const topic of row.row?.topics ?? []) {
-        if (roleTopics.names(topic) && !isFollowed(record, topic)) unregister.add(topic);
+        if (roleTopics.names(topic) && !record.fates.isFollowed(topic)) unregister.add(topic);
       }
     }
     const baseLeft = await dropRoleSubjects(handle, host, [...unregister]);
@@ -5573,7 +5546,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     let readFailed = false;
     for (const source of lineage) {
-      const read = await handle.readInterest(source);
+      const read =
+        source === id ? await readOwnInterest(handle, id) : await handle.readInterest(source);
       if (!read.known) {
         readFailed = true;
         continue;
@@ -5711,17 +5685,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             await recoverRegisteredInterests(handle);
           }
           handle.markInboundOpen(visit);
-          const owed = current.unwritten;
-          if (owed !== undefined) {
-            current.unwritten = undefined;
-            writeFollows([...owed.unfollowed], [...owed.shortKeys]);
-          }
         }
       } catch (error) {
         inboundFailure = error;
       }
     }
     handle.check();
+    if (current.unwritten !== undefined && ledgerOpen()) writeFollows();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     passFailure = failureText === undefined ? undefined : { sessionID: host, text: failureText };
@@ -6006,7 +5976,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       await registerSession();
     } catch (error) {
       if (registrationState.roleEndCount() === endsBefore) {
-        for (const subject of followedHere) dropFollow(record, subject);
+        for (const subject of followedHere) record.fates.drop(subject);
         registrationState.unmarkRoleBoundSubjects(targetSessionID, marked);
       }
       refuseClaimWhileStopping(whileHolding);
@@ -6051,24 +6021,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const isSubagent = subagentSessionCheck();
 
-  const releaseDirectSubagent = async (
-    parentID: string,
-    topic: string,
-    route: DirectSubagent,
-    still: () => boolean = () => true
-  ): Promise<void> => {
-    const staged = await inTopicTurns(
-      [topic],
-      async () => {
-        if (!still() || directSubagents.get(topic) !== route) return false;
-        if (!sessionOpen(parentID) || shuttingDown) return false;
-        directSubagents.delete(topic);
-        pendingSubagentRemovals.add(topic);
-        return true;
-      },
-      sharedInterestTurns
-    );
-    if (staged) await releaseSubagentInterests(parentID, [topic]);
+  const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
+    if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || shuttingDown) return;
+    directSubagents.delete(topic);
+    pendingSubagentRemovals.add(topic);
+    await releaseSubagentInterests(parentID, [topic]);
   };
 
   const subagentRef = (childID: string) =>
@@ -6087,7 +6044,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           child.target = undefined;
           continue;
         }
-        void releaseDirectSubagent(parentID, topic, child).catch((error: unknown) =>
+        void inTopicTurns(
+          [topic],
+          () => releaseDirectSubagent(parentID, topic, child),
+          sharedInterestTurns
+        ).catch((error: unknown) =>
           logger.warn("envoy: could not release a removed subagent's reply address", {
             error: messageFor(error),
           })
@@ -6098,17 +6059,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
-  const childSubscriptions = new WeakMap<SubagentTopicTarget, Map<string, symbol>>();
-
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
     directAddress: async (target, childID) => {
       const parentID = sessionID;
-      const visit = registrations.visit();
-      const parentOpen = () =>
-        !shuttingDown &&
-        parentID !== "" &&
-        sessionOpen(parentID) &&
-        registrations.visit() === visit;
+      const parentOpen = () => !shuttingDown && parentID !== "" && sessionOpen(parentID);
       if (!parentOpen()) return undefined;
       if (!target.open()) throw new Error(directAddressError);
       if (relay?.subagentDirect === false) return parentID;
@@ -6133,34 +6087,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       };
       directSubagents.set(topic, child);
       if (ref !== undefined) watchDirectSubagents(parentID);
-      const open = async (): Promise<string> => {
-        let accepted = false;
-        try {
-          await inTopicTurns([topic], () => ledgerFollowedChanged(), sharedInterestTurns);
-          if (parentOpen() && target.open()) {
-            const answer = await registerSession();
-            accepted = Boolean(
-              parentOpen() &&
-                target.open() &&
-                directSubagents.get(topic) === child &&
-                answer.subagentDirect &&
-                answer.topics.includes(topic)
-            );
+      child.opening = inTopicTurns(
+        [topic],
+        async () => {
+          try {
+            await ledgerFollowedChanged();
+            if (parentOpen() && target.open()) {
+              const answer = await registerSession();
+              if (parentOpen() && target.open() && directSubagents.get(topic) === child) {
+                if (answer.subagentDirect && answer.topics.includes(topic)) return address;
+              }
+            }
+          } catch (error) {
+            logger.warn("envoy: could not register the task subagent's reply address", {
+              error: messageFor(error),
+            });
           }
-        } catch (error) {
-          logger.warn("envoy: could not register the task subagent's reply address", {
-            error: messageFor(error),
-          });
-        }
-        if (accepted) return address;
-        await releaseDirectSubagent(parentID, topic, child).catch((error: unknown) =>
-          logger.warn("envoy: could not release the task subagent's reply address", {
-            error: messageFor(error),
-          })
-        );
-        throw new Error(directAddressError);
-      };
-      child.opening = open().finally(() => {
+          await releaseDirectSubagent(parentID, topic, child).catch((error: unknown) =>
+            logger.warn("envoy: could not release the task subagent's reply address", {
+              error: messageFor(error),
+            })
+          );
+          throw new Error(directAddressError);
+        },
+        sharedInterestTurns
+      ).finally(() => {
         child.opening = undefined;
       });
       return child.opening;
@@ -6189,16 +6140,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         child.target = undefined;
         return;
       }
-      await releaseDirectSubagent(parentID, topic, child, () => child.target === target);
+      await inTopicTurns(
+        [topic],
+        async () => {
+          if (child.target === target) await releaseDirectSubagent(parentID, topic, child);
+        },
+        sharedInterestTurns
+      );
     },
-    subscribe: async (target, topics) => {
-      const operation = Symbol("a task subagent's subscription");
-      const visit = registrations.visit();
-      const stillOpen = () =>
-        target.open() && sessionOpen(parentID) && registrations.visit() === visit;
-      const owners = childSubscriptions.get(target) ?? new Map<string, symbol>();
-      childSubscriptions.set(target, owners);
-      const staged = await inTopicTurns(
+    subscribe: (target, topics) =>
+      inTopicTurns(
         topics,
         async () => {
           if (topics.length === 0) throw new Error("no topics were given");
@@ -6217,112 +6168,88 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const already = topics.filter((topic) => target.topics.has(topic));
           const now = Date.now();
           for (const topic of added) target.topics.set(topic, now);
-          for (const topic of topics) {
-            if (added.includes(topic) || owners.has(topic)) owners.set(topic, operation);
+          for (const subject of expandSubscriptionTopics(added)) {
+            recordOf(parentID).fates.childOnly(subject);
           }
           subagentTargets.add(target);
           hasRelayedSubagentTopics = true;
-          return { added, already };
+          try {
+            await ledgerFollowedChanged();
+            if (!target.open() || !sessionOpen(parentID))
+              throw new Error("the subscribing session closed");
+            const answer = await registerSession();
+            if (!target.open() || !sessionOpen(parentID))
+              throw new Error("the subscribing session closed");
+            return {
+              answer,
+              added: added.filter((topic) => target.topics.has(topic)),
+              already: already.filter((topic) => target.topics.has(topic)),
+              refused: topics.filter((topic) => !target.topics.has(topic)),
+            };
+          } catch (error) {
+            await removeSubagentTopics(target, added).catch((failure: unknown) => {
+              logger.warn("envoy: could not release a failed subagent subscription", {
+                error: messageFor(failure),
+              });
+            });
+            throw error;
+          }
         },
         sharedInterestTurns
-      );
-      const ownTopics = () => topics.filter((topic) => owners.get(topic) === operation);
-      try {
-        await ledgerFollowedChanged();
-        if (!stillOpen()) throw new Error("the subscribing session closed");
-        const answer = await registerSession();
-        if (!stillOpen()) throw new Error("the subscribing session closed");
-        for (const topic of ownTopics()) owners.delete(topic);
-        return {
-          answer,
-          added: staged.added.filter((topic) => target.topics.has(topic)),
-          already: staged.already.filter((topic) => target.topics.has(topic)),
-          refused: topics.filter((topic) => !target.topics.has(topic)),
-        };
-      } catch (error) {
-        const mine = ownTopics();
-        for (const topic of mine) owners.delete(topic);
-        await removeSubagentTopics(target, mine).catch((failure: unknown) => {
-          logger.warn("envoy: could not release a failed subagent subscription", {
-            error: messageFor(failure),
-          });
-        });
-        throw error;
-      }
-    },
-    unsubscribe: (target, topics) => removeSubagentTopics(target, topics),
+      ),
+    unsubscribe: (target, topics) =>
+      inTopicTurns(
+        expandSubscriptionTopics(topics),
+        () => removeSubagentTopics(target, topics),
+        sharedInterestTurns
+      ),
   });
 
   const removeSubagentTopics = async (
     target: SubagentTopicTarget,
     topics: readonly string[]
   ): Promise<string[]> => {
-    const staged = await inTopicTurns(
-      expandSubscriptionTopics(topics),
-      async () => {
-        if (!subagentTargets.has(target))
-          return { parentID: sessionID, removed: [], release: false };
-        const parentID = sessionID;
-        const removed = topics.filter((topic) => target.topics.delete(topic));
-        if (target.topics.size === 0) subagentTargets.delete(target);
-        if (removed.length === 0 || shuttingDown || !sessionOpen(parentID)) {
-          return { parentID, removed, release: false };
-        }
-        const record = recordOf(parentID);
-        for (const subject of expandSubscriptionTopics(removed)) {
-          if (record.fates.get(subject) === undefined && !childTopicHeld(subject)) {
-            record.fates.set(subject, { kind: "excluded", reason: "child-only" });
-          }
-        }
-        for (const topic of removed) pendingSubagentRemovals.add(topic);
-        return { parentID, removed, release: true };
-      },
-      sharedInterestTurns
-    );
-    if (staged.release) await releaseSubagentInterests(staged.parentID, staged.removed);
-    return staged.removed;
+    if (!subagentTargets.has(target)) return [];
+    const parentID = sessionID;
+    const removed = topics.filter((topic) => target.topics.delete(topic));
+    if (target.topics.size === 0) subagentTargets.delete(target);
+    if (removed.length === 0 || shuttingDown || !sessionOpen(parentID)) return removed;
+    for (const topic of removed) pendingSubagentRemovals.add(topic);
+    await releaseSubagentInterests(parentID, removed);
+    return removed;
   };
 
   const releaseSubagentInterests = async (
     parentID: string,
     topics: readonly string[]
   ): Promise<void> => {
-    const visit = registrations.visit();
-    const parentOpen = () =>
-      !shuttingDown && sessionOpen(parentID) && registrations.visit() === visit;
     await registrations.onWire(parentID);
-    await inTopicTurns(
-      expandSubscriptionTopics(topics),
-      async () => {
-        if (!parentOpen() || active === undefined) return;
-        const release = topics.filter(
-          (topic) =>
-            pendingSubagentRemovals.has(topic) && !parentTopicHeld(topic) && !childTopicHeld(topic)
-        );
-        if (release.length > 0) {
-          const previous = childRemovalsOnWire.get(parentID);
-          const removing = active.client.unsubscribe({
-            sessionID: parentID,
-            topics: release,
-            exactTopics: true,
-            shortRegistryKeys: shortRegistryKeysFor(parentID),
-          });
-          recordLatest(
-            childRemovalsOnWire,
-            parentID,
-            previous === undefined ? removing : Promise.allSettled([previous, removing])
-          );
-          await removing;
-        }
-        if (!parentOpen()) return;
-        for (const topic of topics) pendingSubagentRemovals.delete(topic);
-        if (release.length > 0) {
-          relay?.delivery.unfollow(release);
-          await ledger?.released(release);
-        }
-      },
-      sharedInterestTurns
+    if (shuttingDown || !sessionOpen(parentID) || active === undefined) return;
+    const release = topics.filter(
+      (topic) =>
+        pendingSubagentRemovals.has(topic) && !parentTopicHeld(topic) && !childTopicHeld(topic)
     );
+    if (release.length > 0) {
+      const previous = childRemovalsOnWire.get(parentID);
+      const removing = active.client.unsubscribe({
+        sessionID: parentID,
+        topics: release,
+        exactTopics: true,
+        shortRegistryKeys: shortRegistryKeysFor(parentID),
+      });
+      recordLatest(
+        childRemovalsOnWire,
+        parentID,
+        previous === undefined ? removing : Promise.allSettled([previous, removing])
+      );
+      await removing;
+    }
+    if (shuttingDown || !sessionOpen(parentID)) return;
+    for (const topic of topics) pendingSubagentRemovals.delete(topic);
+    if (release.length > 0) {
+      relay?.delivery.unfollow(release);
+      await ledger?.released(release);
+    }
   };
 
   let parentTopicRelay: SubagentTopicRelay | undefined;
@@ -6628,7 +6555,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       connection = undefined;
       activeSessionContext = undefined;
       current.fates.clear();
-      parentFollowSince.clear();
       unanswered.clear();
       agentStreamControl = undefined;
       agentStreamControlSession = "";
@@ -7018,15 +6944,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             const record = current;
             const added: string[] = [];
             const already: string[] = [];
-            const pending: PendingFollow = { subjects: new Set(), claimed: new Set() };
+            const subjects: string[] = [];
+            const claimedSubjects: string[] = [];
             for (const topic of requested) {
-              const subjects = followNew(record, topic);
-              (subjects.length > 0 ? added : already).push(topic);
-              for (const subject of subjects) pending.subjects.add(subject);
-              for (const subject of record.roleTopics.claimOwn(topic)) pending.claimed.add(subject);
+              const followed = followNew(record, topic);
+              (followed.length > 0 ? added : already).push(topic);
+              subjects.push(...followed);
+              claimedSubjects.push(...record.roleTopics.claimOwn(topic));
             }
-            const claimed = pending.claimed.size > 0;
-            if (pending.subjects.size > 0 || claimed) record.pending.add(pending);
+            const claimed = claimedSubjects.length > 0;
+            const pending = record.fates.pend(subjects, claimedSubjects);
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
             const dropped: string[] = [];
@@ -7037,7 +6964,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
               });
               if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
-              record.pending.delete(pending);
+              if (pending !== undefined) record.fates.settle(pending);
               warnings = warningsForNamedTopics(answer, named);
             } catch (error) {
               registrationError = messageFor(error);
@@ -7068,10 +6995,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           const target = sessionID;
           const record = current;
+          const visit = registrations.visit();
           const inbox = legacyAgentSubject(target);
           const named = namedTopicsFor(parameters);
           const candidates = (
-            named === undefined ? subjectsIn(record, "followed") : expandSubscriptionTopics(named)
+            named === undefined ? record.fates.followed() : expandSubscriptionTopics(named)
           ).filter((subject) => subject !== inbox);
           const unsubscribing = await inTopicTurns(
             candidates,
@@ -7085,7 +7013,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               const kept = candidates.filter(keeps);
               const released = kept.filter((subject) => record.roleTopics.releaseOwn(subject));
               const unkept = candidates.filter((subject) => !keeps(subject));
-              const removed = unkept.filter((subject) => exclude(record, subject, "unsubscribed"));
+              const removed = unkept.filter((subject) =>
+                record.fates.exclude(subject, "unsubscribed")
+              );
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
               const registryRemoved = publicRemoved.filter((topic) => !childTopicHeld(topic));
               const observed = shortRegistryKeysFor(target);
@@ -7120,7 +7050,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                     for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
                   }
                   if (registryOnly !== undefined) removed.push(...registryOnly.keys());
-                  if (target === sessionID) {
+                  if (sessionOpen(target) && registrations.visit() === visit) {
                     await ledger?.released(registryRemoved, exactShortKeys);
                     registers = registryRemoved.length > 0;
                   }
@@ -7182,7 +7112,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                     (!childTopicHeld(topic) && !parentTopicHeld(topic, pendingSubagentRemovals))
                 )
               : registryTopics,
-            subjectsIn(current, "followed")
+            current.fates.followed()
           );
           return toolSuccess(
             JSON.stringify({ ...registry, topics: [...interests.keys()] }, null, 2),
@@ -7340,7 +7270,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               sessionID: address,
               topics: inSubagent
                 ? [...subagentTopicTarget.topics.keys()]
-                : subjectsIn(current, "followed"),
+                : current.fates.followed(),
               ...(subagent === undefined ? {} : { subagent }),
             }
           );

@@ -8,27 +8,30 @@ body: |-
   to follows again exactly what it followed, starting from the follow times its relay had when it
   closed: a frame stored on one of its topics while the host was away is delivered, even when its
   record write was lost, its session file holds nothing, its row read fails, or its first recovery
-  was still reading its row when the host left or when a registration went out; a topic it
-  unsubscribed stays unsubscribed, including a wildcard unsubscribed while its return was still
-  reading its row, a wildcard's base unsubscribed while the wildcard stays, which is neither
-  registered nor shown, and a topic a replayed subscription removal closed; and a topic only its
-  task subagent followed, even one the listener's row still holds or the subagent was still
-  leaving, is not followed by the session itself, nor is a frame stored before the parent itself
-  followed a topic its subagent followed first handed to it. A subscribe tool's topic stays with
-  its session until an acceptance, a refusal that names it or a row read that holds it decides it:
-  a 503 decides nothing, whenever it comes, since the listener may have stored the topic before it
-  answered, so a return carries the topic with its follow time until it is decided; a refusal that
-  comes after the host left drops only the topics it names, keeps them out of the session's next
-  recovery and tells nothing, and a topic a row read settled is written to the session file once
-  its ledger opens. A held role's topics and notices move with a hold that continues into the next
-  session, from that session's first registration even when the host moved with no session event,
-  and a role move answered after the host left a session, or left it and came back, no longer
-  closes or takes back the hold the session has now; the role it claimed is handed back. A pass
-  the host left writes nothing after its listener reads, the relay still opens before those reads,
-  a recorded topic that cannot be followed is passed over rather than failing the pass's inbound
-  opening, a task subagent's subscription, reply address or departure no longer holds other topic
-  changes back while a registration waits for the listener, and a failed subscription of a task
-  subagent takes back only the topics it added, not one a later subscription of it asked for.
+  was still reading its row or its role's holder when the host left or when a registration went
+  out; a topic it unsubscribed stays unsubscribed, including a wildcard unsubscribed while its
+  return was still reading its row, a wildcard's base unsubscribed while the wildcard stays, which
+  is neither registered nor shown, a topic a replayed subscription removal closed, and a topic its
+  first recovery had not yet decided, which also leaves the listener's row and the session file;
+  and a topic only its task subagent followed, even one the listener's row still holds or the
+  subagent was still leaving, is not followed by the session itself, nor is a frame stored before
+  the parent itself followed a topic its subagent followed first handed to it. A subscribe tool's
+  topic stays with its session until an acceptance, a refusal that names it or any read of the
+  session's row that holds it decides it: a 503 or a lost answer decides nothing, whenever it
+  comes, since the listener may have stored the topic before it answered, so a return carries the
+  topic with its follow time until it is decided. An answer decides only what its own registration
+  carried, as it was sent: a refusal of a topic the session has since unsubscribed and followed
+  again leaves the new follow, and an acceptance settles no later subscribe of it. An answer that
+  comes after the host left the session, even with no session event yet, drops only the topics it
+  names, keeps them out of the session's next recovery and tells nothing, and a topic it settled is
+  written to the session file once the host is back on that session. A held role's topics and
+  notices move with a hold that continues into the next session, from that session's first
+  registration even when the host moved with no session event, and a role move answered after the
+  host left a session, or left it and came back, no longer closes or takes back the hold the
+  session has now; the role it claimed is handed back, even a first claim made while the session
+  held no role. A pass the host left writes nothing after its listener reads, the relay still
+  opens before those reads, and a recorded topic that cannot be followed is passed over rather than
+  failing the pass's inbound opening.
 time: 2026-12-23T22:48:08Z
 custom:
     Issue: INFRA-9352

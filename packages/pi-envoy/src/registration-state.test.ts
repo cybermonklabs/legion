@@ -1413,6 +1413,39 @@ describe("adoptClaimAfterSessionMoved", () => {
     expect(refusals).toEqual([true]);
   });
 
+  test.each([
+    ["after the host left its session and came back to it", ["ses_b", "ses_a"], undefined],
+    ["while the host is in another session (control)", ["ses_b"], "alpha"],
+  ] as const)(
+    "a first claim answered %s lands only outside the session's later visit, and is handed back from it",
+    async (_case, moves, held) => {
+      const { state, control, handBacks } = createHarness();
+      control.open = "ses_a";
+      const claiming = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      control.setRole = async () => {
+        claiming.resolve();
+        await release.promise;
+        return grantFor("ses_a");
+      };
+      const running = state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.claimRole("alpha", { soft: true });
+      });
+      await claiming.promise;
+      for (const host of moves) control.open = host;
+      release.resolve();
+      expect(await running).toBeUndefined();
+      expect(state.heldRole()).toBe(held);
+      if (held !== undefined) return;
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(undefined);
+      });
+      expect(handBacks).toEqual([`${ALPHA}@ses_a`]);
+    }
+  );
+
   test("a claim the listener refused while the session moved carries no adoption", async () => {
     const { state, control } = createHarness();
     control.open = "ses_a";
