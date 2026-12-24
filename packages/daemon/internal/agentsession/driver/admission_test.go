@@ -363,17 +363,7 @@ func TestAWindowsBytesRaiseItsReservation(t *testing.T) {
 		c.MemoryBudget += turnMemory(window)
 	})
 	s1, s2 := r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"})
-	noise := image.NewNRGBA(image.Rect(0, 0, 600, 600))
-	if _, err := rand.NewChaCha8([32]byte{1}).Read(noise.Pix); err != nil {
-		t.Fatal(err)
-	}
-	var png bytes.Buffer
-	if err := imagepng.Encode(&png, noise); err != nil {
-		t.Fatal(err)
-	}
-	pic := event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{{Type: "input_image",
-		ImageURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png.Bytes())}}}
-	big := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "big", Source: event.SourceACP, Items: []event.Item{pic}})
+	big := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "big", Source: event.SourceACP, Items: []event.Item{noiseImage(t)}})
 	if _, _, err := r.log.AppendInput(testwait.Context(t), s1, testOwner, big, sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -389,4 +379,57 @@ func TestAWindowsBytesRaiseItsReservation(t *testing.T) {
 	g.release("s2")
 	r.await(s1, "s1's turn", turnEnded(1))
 	r.await(s2, "s2's turn", turnEnded(1))
+}
+
+// A running session's reservation grows when an event it feeds holds more bytes than its window
+// reserves: an input with a 600×600 image appended to a session whose model call is held keeps a
+// second session waiting under a budget that holds two small turns.
+func TestAFedImageGrowsARunningSessionsReservation(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1")
+	g := newGatedModel("s1", "s1-image", "s2")
+	r.model.script = g.script
+	const window = 10_000
+	d, _ := r.start("driver", func(c *Config) {
+		oneTurnBudget(window)(c)
+		c.Deployment.Providers["fake"].Models["m1"] = agentdef.ModelEntry{ContextWindow: window, Vision: true}
+		c.MemoryBudget += turnMemory(window)
+	})
+	s1, s2 := r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(s1, "s1", "s1")
+	testwait.Receive(t, "s1's first call", g.called)
+	big := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "big", Source: event.SourceACP, Wake: true,
+		Items: []event.Item{noiseImage(t), event.Text(event.RoleUser, "s1-image")}})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), s1, testOwner, big, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	g.release("s1")
+	if got := testwait.Receive(t, "s1's call with the image", g.called); got != "s1-image" {
+		t.Fatalf("s1's next call was sent %q", got)
+	}
+	r.send(s2, "s2", "s2")
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "s2 to wait for room", func() bool { return waitsFor(d, s2) })
+	if owner := r.head(s2).LeaseOwner; owner != "" || len(g.called) != 0 {
+		t.Fatalf("s2 is leased to %q beside a running session fed a %d-byte image; %d more calls started", owner, len(big.Body), len(g.called))
+	}
+	g.release("s1-image")
+	g.release("s2")
+	r.await(s2, "s2's turn", turnEnded(1))
+	r.awaitRelease(s1)
+	r.awaitRelease(s2)
+}
+
+// noiseImage is a user message holding a 600×600 PNG of noise: few tokens, about 1.9 MB encoded.
+func noiseImage(t *testing.T) event.Item {
+	t.Helper()
+	noise := image.NewNRGBA(image.Rect(0, 0, 600, 600))
+	if _, err := rand.NewChaCha8([32]byte{1}).Read(noise.Pix); err != nil {
+		t.Fatal(err)
+	}
+	var png bytes.Buffer
+	if err := imagepng.Encode(&png, noise); err != nil {
+		t.Fatal(err)
+	}
+	return event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{{Type: "input_image",
+		ImageURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png.Bytes())}}}
 }
