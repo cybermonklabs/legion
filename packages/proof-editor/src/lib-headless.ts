@@ -113,7 +113,9 @@ export async function createHeadlessProof(
     try {
       const parsed = parse(markdown);
       return withoutLeafMarks(
-        withoutRefusedMarks(options.readOnly ? parsed : withBlockIds(parsed, mint))
+        withoutRefusedMarks(
+          options.readOnly && options.blockId === undefined ? parsed : withBlockIds(parsed, mint)
+        )
       );
     } catch (error) {
       parsers.delete(policy);

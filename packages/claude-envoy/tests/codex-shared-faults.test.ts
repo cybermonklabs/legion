@@ -985,7 +985,7 @@ describe("a shared owner's standby startup failures", () => {
     test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable${holdStandby ? " through a standby that publishes only after the owner left" : ""}`, async () => {
       useRowGuard(30_000)
       const run = await ownerFixture(`shutdown-backoff-${inFlight}-${holdStandby}`, "throw", {
-        freezeShutdownClock: true,
+        freezeShutdownClock: !holdStandby,
         holdStandby,
         ...(holdStandby ? { shutdownStandbyStartMs: DEADLINE_RUN_MS } : {}),
       })
