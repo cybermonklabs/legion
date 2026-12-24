@@ -29,6 +29,8 @@ jobs:
     cache-mode: read
     timeout-minutes: 45
     steps: &affected-checks
+      - name: Measure empty runner filesystems
+        run: df -h / /mnt
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.event.after }}
@@ -238,11 +240,39 @@ jobs:
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
+      - name: Prepare disk measurements
+        run: |
+          bazel info --config=ci output_base > "$RUNNER_TEMP/ci-disk-output-base"
+          cat > "$RUNNER_TEMP/ci-disk-sample" <<'BASH'
+          #!/usr/bin/env bash
+          printf 'CI_DISK_SAMPLE %s\n' "$(date -u +%FT%TZ)"
+          df -BM / /mnt
+          output=$(<"$RUNNER_TEMP/ci-disk-output-base")
+          shopt -s nullglob
+          paths=("$GITHUB_WORKSPACE" "$output"/{external,execroot,sandbox}
+            /tmp/legion-bazel/repository-cache "$RUNNER_TEMP/bazel-remote"
+            "$RUNNER_TEMP/legion-test-docker" "$RUNNER_TEMP/change-base"
+            "$RUNNER_TEMP"/bazel-diff.*/{base,base-output})
+          present=()
+          for path in "${paths[@]}"; do
+            if [[ -e "$path" ]]; then present+=("$path"); else printf 'CI_DISK_ABSENT %s\n' "$path"; fi
+          done
+          sudo du -xsm -- "${present[@]}" || true
+          BASH
+          bash "$RUNNER_TEMP/ci-disk-sample"
+
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
         run: |
           set -euo pipefail
+          (
+            while sleep 15; do
+              bash "$RUNNER_TEMP/ci-disk-sample"
+            done
+          ) &
+          disk_sampler=$!
+          trap 'kill "$disk_sampler" 2>/dev/null || true; bash "$RUNNER_TEMP/ci-disk-sample"' EXIT
           mkdir -p "$BEP_DIR"
           .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
           bazel_flags=(--config=ci --remote_download_minimal
