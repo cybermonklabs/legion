@@ -1,4 +1,4 @@
-import Engine.Proofs.R9ADelivery.LiveDelivery
+import Engine.Proofs.R9ADelivery.ParentClock
 import Engine.Proofs.R9ADelivery.ParentFinalFrame
 import Engine.Proofs.R9ADelivery.ParentCurrencyControl
 
@@ -34,7 +34,7 @@ theorem frozenParentSettlesFromAlreadyDraining (r : Runner Original) (boot : Boo
   have noFinal := parentOpenAtConclusionExcludesEarlyFinal r boot configured fenced ordered during snapshots sameKey
     (fun k lo hi => noReplace k lo (Nat.le_of_lt hi)) openAtConclusion
   have noSuccessor := freshFenceHasNoEarlySuccessor r boot configured fenced ordered during (.parent parent)
-  have sameClock := (dutyClockPersists r boot fence n parent.parent (.parent parent) priorOpen
+  have sameClock := (parentDutyClockPersists r fence n parent.parent parent priorOpen
     (Nat.le_of_lt beforeQuery)).trans clock
   exact coveredOpenDutyInstallsCarry r boot configured named ordered beforeInstall
     (fun k lo hi => ⟨R9BSilent.bootedTypedCutIsFrozen r boot k parent.parent.issue old, snapshots k lo hi⟩)
@@ -359,7 +359,9 @@ theorem frozenParentCarryWitness (merge : OpaqueMerge.State) :
     let r := frozenRun merge
     Boots r ∧ (r.state 0).native.limits = some {} ∧
     IssueFenceAt r 0 0 24 .a2 .a1 ∧ DutyOpen (r.state 24) parentDuty.parent (.parent parentDuty) ∧
-    DutyModeDispositionAt r 25 parentDuty.parent (.parent parentDuty) 0 24 := by
+    DutyModeDispositionAt r 25 parentDuty.parent (.parent parentDuty) 0 24 ∧
+    DutyOpen (r.state 34) parentDuty.parent (.parent parentDuty) ∧
+    (r.state 33).native.dutyDrain.dispositions (0, 0, .parent parentDuty) = none := by
   let r := frozenRun merge
   have boot : Boots r := by
     refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
@@ -383,8 +385,22 @@ theorem frozenParentCarryWitness (merge : OpaqueMerge.State) :
   let res : Admission.Reservation := ⟨3, parentDuty.parent, ⟨1, 0⟩, .needsGrant⟩
   have installed : CutoverRunAt (r.state 34) parentDuty.parent 1 res :=
     ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩
-  exact ⟨boot, rfl, fence, prior, frozenParentSettlesFromAlreadyDraining r boot rfl (by decide : 24 < 25)
-    (by decide : 25 ≤ 33) fence prior ⟨_, rfl, rfl, Or.inl rfl⟩ inside unreplaced (heldParentOpen merge) cutover installed⟩
+  have current : (timed (r.state 24)).current parentDuty.parent := ⟨_, rfl, rfl, Or.inl rfl⟩
+  have carried := frozenParentSettlesFromAlreadyDraining r boot rfl (by decide : 24 < 25)
+    (by decide : 25 ≤ 33) fence prior current inside unreplaced (heldParentOpen merge) cutover installed
+  have observed : DutyOpen (r.state 34) parentDuty.parent (.parent parentDuty) :=
+    ⟨rfl, ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h with
+      | tail _ impossible => cases impossible)⟩, ⟨_, rfl⟩, rfl, rfl⟩
+  have named : DutyFenceAt r parentDuty.parent.issue 0 24 := ⟨fence.1, fence.2.1, .a1, fence.2.2⟩
+  obtain ⟨snapshot, belongs, _, captured⟩ := nativeFenceSnapshotsExactDuty r rfl named current prior
+  have snapshots (k : Nat) (lo : 24 < k) (hi : k ≤ 33) :
+      (r.state k).native.dutyDrain.snapshots (0, 0, .parent parentDuty) = some snapshot :=
+    (typedSnapshotStaysInBoundedDrain r (rfl : (r.state 0).native.limits = some {}) 25 k 0 0 .a2 .a1
+      (.parent parentDuty) (by omega) (fun j lower upper => inside j (by omega) (by omega))).trans captured
+  refine ⟨boot, rfl, fence, prior, carried, observed, ?_⟩
+  exact parentOpenLaterExcludesEarlyFinal r boot (rfl : (r.state 0).native.limits = some {}) fence
+    (by decide : 24 < 33) inside snapshots belongs (fun k lo hi => unreplaced k lo (Nat.le_of_lt hi))
+    (by decide : 33 ≤ 34) observed
 
 #print axioms frozenParentCarryWitness
 

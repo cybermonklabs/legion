@@ -156,16 +156,18 @@ private theorem noParentCancellationForCurrentRun {rules : Rules} (r : Runner ru
 /-- A fenced parent duty may be temporarily ineligible before it reopens.
 That does not permit early typed finalization: the exact recorded parent
 decision or cancellation, unlike eligibility, could not later disappear. -/
-theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : Boots r)
+theorem parentOpenLaterExcludesEarlyFinal (r : Runner Original) (boot : Boots r)
     {limits : Limits} (configured : (r.state 0).native.limits = some limits)
-    {fence last old : Nat} {parent : ParentDutyKey} {snapshot : NativeDutyDrain.Debt} {target : OpaqueModeDrain.Mode}
+    {fence last observation old : Nat} {parent : ParentDutyKey} {snapshot : NativeDutyDrain.Debt}
+    {target : OpaqueModeDrain.Mode}
     (fenced : IssueFenceAt r parent.parent.issue old fence .a2 target) (later : fence < last)
     (draining : ∀ k, fence < k → k ≤ last → IssueDrainPhase (r.state k) parent.parent.issue .a2 target)
     (same : ∀ k, fence < k → k ≤ last →
       (r.state k).native.dutyDrain.snapshots (parent.parent.issue, old, .parent parent) = some snapshot)
     (sameKey : snapshot.key = parent.parent)
     (noReplace : ∀ k, fence < k → k < last → ¬ IssueReplaced r k parent.parent)
-    (openAtConclusion : DutyOpen (r.state last) parent.parent (.parent parent)) :
+    (beforeObservation : last ≤ observation)
+    (openAtObservation : DutyOpen (r.state observation) parent.parent (.parent parent)) :
     (r.state last).native.dutyDrain.dispositions (parent.parent.issue, old, .parent parent) = none := by
   cases saved : (r.state last).native.dutyDrain.dispositions (parent.parent.issue, old, .parent parent) with
   | none => rfl
@@ -173,7 +175,8 @@ theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : B
     exfalso
     obtain ⟨k, after, before, _, noncarry, allowed, final⟩ :=
       exactA2DrainFinalHasFirstWriter r boot configured fenced later draining (.parent parent) record saved
-    obtain ⟨undecided, uncancelled⟩ := parentOpenExcludesEarlierFinals r (Nat.le_of_lt before) openAtConclusion
+    obtain ⟨undecided, uncancelled⟩ := parentOpenExcludesEarlierFinals r
+      (Nat.le_trans (Nat.le_of_lt before) beforeObservation) openAtObservation
     have captured : (r.state k).native.dutyDrain.cut (timed (r.state k)) parent.parent.issue .a2 old
         (.parent parent) = some snapshot :=
       (NativeDutyDrain.State.frozenCut (R9BSilent.bootedTypedCutIsFrozen r boot k parent.parent.issue old)).trans
@@ -213,5 +216,20 @@ theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : B
               exact noncarry (congrArg NativeDutyDrain.Disposition.conclusion sameRecord).symm
             · cases resolved
 
+theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {fence last old : Nat} {parent : ParentDutyKey} {snapshot : NativeDutyDrain.Debt} {target : OpaqueModeDrain.Mode}
+    (fenced : IssueFenceAt r parent.parent.issue old fence .a2 target) (later : fence < last)
+    (draining : ∀ k, fence < k → k ≤ last → IssueDrainPhase (r.state k) parent.parent.issue .a2 target)
+    (same : ∀ k, fence < k → k ≤ last →
+      (r.state k).native.dutyDrain.snapshots (parent.parent.issue, old, .parent parent) = some snapshot)
+    (sameKey : snapshot.key = parent.parent)
+    (noReplace : ∀ k, fence < k → k < last → ¬ IssueReplaced r k parent.parent)
+    (openAtConclusion : DutyOpen (r.state last) parent.parent (.parent parent)) :
+    (r.state last).native.dutyDrain.dispositions (parent.parent.issue, old, .parent parent) = none :=
+  parentOpenLaterExcludesEarlyFinal r boot configured fenced later draining same sameKey noReplace
+    (Nat.le_refl _) openAtConclusion
+
+#print axioms parentOpenLaterExcludesEarlyFinal
 #print axioms parentOpenAtConclusionExcludesEarlyFinal
 end Engine.V7.Contracts.Proofs.R9ADelivery
