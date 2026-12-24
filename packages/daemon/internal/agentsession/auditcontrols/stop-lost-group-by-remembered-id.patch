@@ -1,14 +1,14 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -189,6 +189,7 @@
- }
- 
+@@ -206,6 +206,7 @@
+ // last release forgets the entry, so the executor's memory follows the sessions in use, not every
+ // session it ever served.
  type session struct {
 +	remembered map[string]toolwrap.Record
  	mu     sync.Mutex
- 	loaded bool
- 	newest int64
-@@ -495,6 +496,12 @@
+ 	e      *Executor
+ 	sid    uuid.UUID
+@@ -562,6 +563,12 @@
  		}
  		e.cfg.Logf("executor: release %s: %v", r.Call, err)
  	}
@@ -21,9 +21,9 @@
  	e.follow(r.Session, r.Call, sup.exited)
  	return nil
  }
-@@ -674,6 +681,9 @@
+@@ -745,6 +752,9 @@
  	s := e.session(k.Session)
- 	defer s.mu.Unlock()
+ 	defer s.unlock()
  	if err := e.checkIdentity(); err != nil {
 +		if rec, ok := s.remembered[k.Call]; ok && toolwrap.Alive(rec.PID, rec.Start) {
 +			toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)

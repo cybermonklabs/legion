@@ -39,6 +39,9 @@ type renewer struct {
 	// left wakes the renewer when a lease ends, so a driver that let go of every lease stops
 	// renewing at once rather than at its next interval.
 	left chan struct{}
+	// cancel ends the renewal under way, nil when none is: the end of the last held lease calls
+	// it, so a renewal to a database that stopped answering keeps no driver waiting.
+	cancel context.CancelFunc
 }
 
 // hold registers the lease of epoch, whose Acquire was sent at taken, with the driver's renewer,
@@ -132,9 +135,19 @@ func (d *Driver) renewBatch(batch []*lease) {
 		deadline = earliest(deadline, l.last.Add(d.cfg.Stop))
 	}
 	ctx, cancel := c.WithDeadline(context.Background(), deadline)
+	r := &d.renewer
+	r.mu.Lock()
+	r.cancel = cancel
+	if len(r.held) == 0 {
+		cancel()
+	}
+	r.mu.Unlock()
 	// The database runs each renewed lease from when the statement ran, at or after this.
 	sent := c.Now()
 	fenced, err := d.cfg.Log.Renew(ctx, held...)
+	r.mu.Lock()
+	r.cancel = nil
+	r.mu.Unlock()
 	cancel()
 	if err != nil {
 		d.cfg.Logger.Warn("driver: renewal failed; trying again", "leases", len(batch), "error", err)
@@ -144,7 +157,6 @@ func (d *Driver) renewBatch(batch []*lease) {
 	for _, sid := range fenced {
 		refused[sid] = true
 	}
-	r := &d.renewer
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, l := range batch {
@@ -192,6 +204,9 @@ func (l *lease) end() {
 	l.stop()
 	l.r.mu.Lock()
 	delete(l.r.held, l)
+	if len(l.r.held) == 0 && l.r.cancel != nil {
+		l.r.cancel()
+	}
 	l.r.mu.Unlock()
 	select {
 	case l.r.left <- struct{}{}:

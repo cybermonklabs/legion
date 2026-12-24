@@ -346,6 +346,41 @@ func TestARenewalCountsFromItsSend(t *testing.T) {
 	}
 }
 
+// hungRenewLog is a renewLog whose Renew answers only when its context ends, as a database that
+// stopped answering.
+type hungRenewLog struct{ renewLog }
+
+func (l hungRenewLog) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
+	l.calls <- held
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The end of a driver's last lease ends the renewal under way, so a renewal to a database that
+// stopped answering keeps no Wait waiting. Control: a renewal bounded only by Stop keeps the
+// renewer, and Wait, until the clock passes Stop, which this test's clock never does.
+func TestEndingTheLastLeaseEndsItsRenewal(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(time.Now())
+	log := hungRenewLog{renewLog{lease: 30 * time.Second, calls: make(chan []sessionlog.Held, 16)}}
+	d, err := unitDriver(Config{Log: log, Clock: clk, Renew: 5 * time.Second, Stop: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := clk.Now()
+	l := d.hold(t.Context(), uuid.New(), 1, start)
+	awaitWake(t, clk, start.Add(5*time.Second))
+	clk.Advance(5 * time.Second)
+	testwait.Receive(t, "the renewal", log.calls)
+	l.end()
+	waited := make(chan struct{})
+	go func() {
+		d.Wait()
+		close(waited)
+	}()
+	testwait.Receive(t, "Wait to return once the driver's last lease ended", waited)
+}
+
 // New refuses a Stop at or past the log's lease: a driver that stops after its lease ran out
 // would act under a lease another driver can take.
 func TestNewRefusesAStopPastTheLease(t *testing.T) {
@@ -483,5 +518,31 @@ func TestLateNoticesOfASessionsOwnCommitsStartNoLoop(t *testing.T) {
 	r.await(sid, "turn 2 to end", turnEnded(2))
 	if n := log.acquires.Load(); n != 2 {
 		t.Fatalf("the driver acquired %d times; want a second Acquire for the new input", n)
+	}
+}
+
+// Folding a tool result into facts leaves every earlier facts value's changed files as they were,
+// even two results folded into one earlier value, and lists a file once. Control: a fold that
+// appends to the list in place gives the first branch the second branch's file.
+func TestFactsKeepEarlierChangedFiles(t *testing.T) {
+	t.Parallel()
+	planned := map[core.CallID]event.ToolPlanned{}
+	result := func(call, path string) event.Event {
+		planned[core.CallID(call)] = event.ToolPlanned{CallID: call, Name: tools.Write, Args: json.RawMessage(`{"path":"` + path + `"}`)}
+		return mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: call, Status: event.StatusOK, Result: event.TextResult("ok", false)})
+	}
+	var f facts
+	for i, path := range []string{"a", "b", "c", "a"} {
+		f = f.add(result(fmt.Sprint("w", i), path), planned)
+	}
+	d := f.add(result("d", "d"), planned)
+	e := f.add(result("e", "e"), planned)
+	for _, c := range []struct {
+		got  facts
+		want []string
+	}{{f, []string{"a", "b", "c"}}, {d, []string{"a", "b", "c", "d"}}, {e, []string{"a", "b", "c", "e"}}} {
+		if !slices.Equal(c.got.totals.ChangedFiles, c.want) {
+			t.Errorf("changed files %v, want %v", c.got.totals.ChangedFiles, c.want)
+		}
 	}
 }

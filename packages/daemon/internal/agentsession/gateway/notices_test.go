@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/legionacp"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -36,6 +38,48 @@ func TestIdleStreamsHoldNoLiveBuffer(t *testing.T) {
 		t.Fatalf("1,000 idle streams hold %d KiB, want under 8 MiB", grew>>10)
 	}
 	runtime.KeepAlive(streams)
+}
+
+// A connection that streamed a session that then ended holds no stream of it, in the gateway or
+// in the connection, and its pump ends; a prompt on the session afterwards still answers that it
+// ended. Control: a stream that stays until its connection closes is still in both.
+func TestAnEndedSessionsStreamRetires(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+	r.g.mu.Lock()
+	var s *stream
+	for s = range r.g.streams[sid] {
+	}
+	r.g.mu.Unlock()
+	if s == nil {
+		t.Fatal("the connection holds no stream of the session it made")
+	}
+	r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r.g.mu.Lock()
+		inGateway := len(r.g.streams[sid])
+		r.g.mu.Unlock()
+		s.c.mu.Lock()
+		_, inConn := s.c.streams[sid]
+		s.c.mu.Unlock()
+		if inGateway == 0 && !inConn {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("10 s after the session ended the gateway holds %d streams of it and the connection holds one: %v", inGateway, inConn)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	bounded, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	_, err := c.conn.Prompt(bounded, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
+	if _, data := errorData(t, err); data.Code != legionacp.ErrSessionEnded {
+		t.Fatalf("a prompt on the ended session answered %v; want %s", err, legionacp.ErrSessionEnded)
+	}
 }
 
 // stoppingLog is a log whose commit notices the test stops.

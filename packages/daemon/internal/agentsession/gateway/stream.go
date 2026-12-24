@@ -53,6 +53,8 @@ type stream struct {
 	// streamed holds the replies whose deltas reached the client; dropped, those it lost some of.
 	streamed map[step]bool
 	dropped  map[step]bool
+	// ended is set once the pump sent the session's end; the pump then retires the stream.
+	ended bool
 }
 
 type step struct{ turn, step int }
@@ -104,7 +106,7 @@ func (s *stream) takeLive() []live {
 }
 
 // pump reads the log from next on each kick and sends the client what each event shows, until
-// the connection ends.
+// the connection ends or the pump sent the session's end.
 func (s *stream) pump() {
 	ctx := s.c.ctx
 	for {
@@ -119,8 +121,30 @@ func (s *stream) pump() {
 			if err := s.drain(ctx); err != nil && ctx.Err() == nil {
 				s.c.g.opts.Logger.Error("gateway: stream a session", "session", s.sid, "error", err)
 			}
+			s.mu.Lock()
+			ended := s.ended
+			s.mu.Unlock()
+			if ended {
+				s.retire()
+				return
+			}
 		}
 	}
+}
+
+// retire lets the stream of an ended session go, so a long connection holds no stream and no
+// pump of the sessions it streamed that ended, only their ids (conn.ended): the connection and
+// the gateway forget the stream. A prompt that waits on it later still meets the end, which
+// waitTurn reads from the log below next; one that waits on the session through the connection
+// reads the log for it (conn.waitTurn).
+func (s *stream) retire() {
+	s.c.mu.Lock()
+	if s.c.streams[s.sid] == s {
+		delete(s.c.streams, s.sid)
+		s.c.ended[s.sid] = true
+	}
+	s.c.mu.Unlock()
+	s.c.g.detach(s)
 }
 
 // drain sends every committed event from next to the log's head.
@@ -313,6 +337,7 @@ func (s *stream) endSession(seq int64) {
 		delete(s.waiters, in)
 	}
 	s.next = seq + 1
+	s.ended = true
 	s.mu.Unlock()
 	for _, w := range done {
 		w.resolve(turnEnd{seq: seq, ended: true})

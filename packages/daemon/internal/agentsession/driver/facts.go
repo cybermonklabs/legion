@@ -87,10 +87,18 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 		if r.Status != event.StatusOK {
 			break
 		}
+		// One copy per result that changed a new file, never one per path: an earlier facts
+		// value, which a failed write keeps, may still hold the list as it was. The list is the
+		// session's set of changed files, which checkpoints and the end summary carry; a lookup
+		// is a scan of it, bounded by the files the session changed.
+		var added []string
 		for _, path := range changedPaths(p) {
-			if !slices.Contains(f.totals.ChangedFiles, path) {
-				f.totals.ChangedFiles = append(slices.Clone(f.totals.ChangedFiles), path)
+			if !slices.Contains(f.totals.ChangedFiles, path) && !slices.Contains(added, path) {
+				added = append(added, path)
 			}
+		}
+		if len(added) > 0 {
+			f.totals.ChangedFiles = append(slices.Clip(f.totals.ChangedFiles), added...)
 		}
 	}
 	return f
