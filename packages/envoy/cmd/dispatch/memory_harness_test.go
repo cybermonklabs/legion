@@ -567,6 +567,10 @@ func (p *memoryServer) tryEnd(t *testing.T, kill bool) error {
 	signalAt := time.Now()
 	_ = p.command.Process.Signal(signal)
 	if _, err := testwait.ReceiveInHelper(p.testName, "the Dispatch server to exit on "+signalName, p.exited); err != nil {
+		// Snapshot builders close the database pool before testing runs their cleanups.
+		// Reap the child here so its block-index lease cannot keep that pool open.
+		_ = p.command.Process.Kill()
+		<-p.exited
 		return err
 	}
 	endDur := time.Since(signalAt)
@@ -903,15 +907,25 @@ func (p *memoryServer) tryUploadNamed(mode, issue, name, markdown string) (uploa
 	}
 	result := uploadResult{status: answer.status, body: answer.body, elapsed: time.Since(started).Round(time.Millisecond)}
 	if answer.status == http.StatusCreated {
-		var created struct {
-			Artifact struct{ ID string } `json:"artifact"`
+		result.artifactID, err = memoryUploadID(answer.body)
+		if err != nil {
+			return uploadResult{}, err
 		}
-		if err := json.Unmarshal(answer.body, &created); err != nil {
-			return uploadResult{}, fmt.Errorf("decode the upload's answer: %w", err)
-		}
-		result.artifactID = created.Artifact.ID
 	}
 	return result, nil
+}
+
+func memoryUploadID(body []byte) (string, error) {
+	var created struct {
+		Artifact struct{ ID string } `json:"artifact"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		return "", fmt.Errorf("decode the upload's answer: %w", err)
+	}
+	if created.Artifact.ID == "" {
+		return "", errors.New("the upload's answer has no artifact ID")
+	}
+	return created.Artifact.ID, nil
 }
 
 func (p *memoryServer) uploadBase(issue, name string) (map[string]string, error) {

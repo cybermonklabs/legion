@@ -3,12 +3,16 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var storedMemoryRun atomic.Int64
@@ -18,17 +22,13 @@ type storedReading struct {
 	peak int64
 }
 
-func storedCopy(t *testing.T, shape admittedShape, deferBlockIndex bool, onBuilt func(storedReading)) memoryTemplate[string] {
+func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
 	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
-	if deferBlockIndex {
-		key += " with block index deferred"
-	}
 	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
-		h.deferBlockIndex = deferBlockIndex
 		writer := h.start(t)
 		defer writer.stop(t)
 		var upload uploadResult
@@ -48,15 +48,49 @@ func storedCopy(t *testing.T, shape admittedShape, deferBlockIndex bool, onBuilt
 
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
-	return storedCopy(t, shape, false, logStoredCopy(t, shape.name))
+	return storedCopy(t, shape, func(reading storedReading) {
+		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound asserts it)",
+			shape.name, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
+	})
 }
 
-func logStoredCopy(t *testing.T, shape string) func(storedReading) {
+func storedCopyForFullMargin(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
-	return func(reading storedReading) {
-		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound asserts it)",
-			shape, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
-	}
+	requireMemoryLinux(t)
+	return memorySnapshotFromSeed(t, "full-margin source "+shape.name+" "+memorySnapshotRunKey(t), func(t *testing.T, h *memoryHarness) string {
+		markdown := withSentinelWord(t, shape.markdown)
+		requireStoredCopyWeight(t, shape, markdown)
+		body, err := json.Marshal(map[string]any{
+			"name":    "full-margin.md",
+			"content": markdown,
+			"actor":   map[string]string{"kind": "session", "id": "memory-test"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var artifactID string
+		err = withMemorySeedRouter(h.database, func(handler http.Handler) error {
+			req := httptest.NewRequestWithContext(testwait.Context(t), http.MethodPost, "/api/v1/issues/"+h.issue+"/artifacts", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+memoryTestToken)
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, req)
+			if answer.Code != http.StatusCreated {
+				return fmt.Errorf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, answer.Code, answer.Body.Bytes())
+			}
+			var err error
+			artifactID, err = memoryUploadID(answer.Body.Bytes())
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.deferBlockIndex = true
+		h.drainAfterSnapshotBuild(t, "")
+		h.waitForSettled(t, artifactID)
+		t.Logf("%s: fixture upload answered 201 and settled", shape.name)
+		return artifactID
+	})
 }
 
 func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string) {
@@ -92,7 +126,7 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 			t.Parallel()
 			var reading storedReading
 			var built bool
-			stored := storedCopy(t, shape, false, func(measured storedReading) {
+			stored := storedCopy(t, shape, func(measured storedReading) {
 				reading, built = measured, true
 			})
 			textDB, artifactID := stored.open(t)

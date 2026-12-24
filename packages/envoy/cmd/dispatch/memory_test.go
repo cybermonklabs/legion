@@ -784,7 +784,7 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := storedCopy(t, shape, true, logStoredCopy(t, shape.name))
+			stored := storedCopyForFullMargin(t, shape)
 			noMarginDB, artifactID := stored.open(t)
 			noMarginDB.deferBlockIndex = true
 			dispatchSlots.reserve(t, 2)
