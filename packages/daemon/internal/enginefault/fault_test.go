@@ -20,7 +20,7 @@ func TestFaultProcess(t *testing.T) {
 	case "after-request-commit":
 		Crash(AfterRequestCommit)
 	case "controls":
-		fmt.Printf("snapshot=%t receipt=%t\n", SkipSnapshotAfterGap(), SkipReceiptEpoch())
+		fmt.Printf("receipt=%t\n", SkipReceiptEpoch())
 	case "answer":
 		fmt.Printf("other=%t first=%t retry=%t\n", HoldAnswer("session_fact"), HoldAnswer("architect_authority"), HoldAnswer("architect_authority"))
 	default:

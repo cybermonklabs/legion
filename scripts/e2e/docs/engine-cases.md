@@ -32,9 +32,7 @@ the daemon's NATS user and the monitor receive the same event ID, while the equi
 
 The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential:
 
-- `v-engine-replay` checks boot recovery, forced Dispatch exit after authority commit, and a dropped stop and return followed by another issue's event.
-  A later applied event is the barrier for reading the pre-watermark snapshot.
-  `--control skip-snapshot-after-gap` leaves the daemon on the old run;
+- `v-engine-replay` checks boot recovery and forced Dispatch exit after authority commit.
   `--control omit-retained-publication` leaves the committed authority fact readable but removes the publisher's obligation.
 
 - `feed-burst` requires the server to acknowledge all 35,256 check changes on each subject.
@@ -88,15 +86,9 @@ Set `LEGION_ENGINEFAULT_POINT` in the daemon's environment to select one point i
 - `after-intent`, `after-receipt`, `after-request-commit`: the daemon prints the point and exits with status 86 without running its deferred cleanup.
   Restart without the setting to test recovery.
 
-- `skip-snapshot-after-gap`: the daemon applies the next event without reconciling its missing predecessors.
-
 - `skip-receipt-epoch`: the late process passes the receipt fence.
 
 - `park-old-cursor`: returned A1 work keeps the task cursor's old epoch.
-
-To simulate a lost event, set `LEGION_ENGINEFAULT_DROP_EVENTS` to a type and count, such as `issue.status_changed:1`.
-That daemon acknowledges the specified number of matching deliveries without applying them.
-Pair this with `skip-snapshot-after-gap` to test that the replay check detects stale state.
 
 Set `LEGION_ENGINEFAULT_HOLD_ANSWER` to a request kind, such as `architect_authority`, to withhold the first matching answer in that daemon process.
 Other kinds and later answers are not held.

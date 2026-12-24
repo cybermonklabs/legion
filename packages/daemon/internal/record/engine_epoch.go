@@ -34,7 +34,6 @@ const a1CloseKeepsClaim = `coalesce(
 
 // RetireEngineRuns uses the committed projection in this transaction. It writes process stops
 // with the ending attempts so a restart cannot lose a stop between recording it and acting on it.
-// An empty issue applies the boot snapshot to the project; an event names just its own issue.
 func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, project, issue string, at time.Time, wake ...func(string)) error {
 	if _, err := tx.Exec(ctx, `with bound as (
 		update issues d set run_epoch = i.run_epoch from engine_issues i

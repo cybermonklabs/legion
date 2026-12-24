@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -41,11 +39,26 @@ func openEngineFeed(ctx context.Context, js jetstream.JetStream, project string)
 }
 
 func (w *workflowRuntime) runEngineFeed(ctx context.Context, replayed chan<- struct{}) error {
-	watermark := w.recoverEngineFeed(ctx)
+	for failures := 1; ctx.Err() == nil; failures++ {
+		work, cancel := context.WithTimeout(ctx, engineFeedApplyTimeout)
+		err := w.replayEngineJournal(work, 0)
+		cancel()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		w.log.Error("could not replay Dispatch engine journal on startup", "error", err)
+		if backoff.Sleep(ctx, backoff.Wait(time.Second, failures)) != nil {
+			return nil
+		}
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
 	close(replayed)
+
 	messages, err := w.engineFeed.Messages(jetstream.PullMaxMessages(1))
 	if err != nil {
 		return fmt.Errorf("start engine feed: %w", err)
@@ -62,7 +75,7 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context, replayed chan<- str
 			return fmt.Errorf("read engine feed: %w", err)
 		}
 		work, cancel := context.WithTimeout(ctx, engineFeedApplyTimeout)
-		err = w.consumeEngineDelivery(work, &watermark, message.Subject(), message.Data())
+		err = w.applyEngineDelivery(work, message.Data())
 		cancel()
 		var deliveryErr error
 		if err != nil {
@@ -78,187 +91,52 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context, replayed chan<- str
 	return nil
 }
 
-type engineFeedPosition struct {
-	Type     string `json:"type"`
-	EventID  string `json:"event_id"`
-	EventSeq int64  `json:"event_seq"`
-	Project  string `json:"project"`
-}
-
-func (w *workflowRuntime) recoverEngineFeed(ctx context.Context) int64 {
-	for failures := 1; ctx.Err() == nil; failures++ {
-		attempt, cancel := context.WithTimeout(ctx, engineFeedApplyTimeout)
-		watermark, err := w.readEngineSnapshotAtBoot(attempt)
-		cancel()
-		if err == nil {
-			return watermark
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		w.log.Error("could not recover Dispatch engine feed", "error", err)
-		if backoff.Sleep(ctx, backoff.Wait(time.Second, failures)) != nil {
-			break
-		}
+func (w *workflowRuntime) applyEngineDelivery(ctx context.Context, wire []byte) error {
+	var hint struct {
+		EventSeq int64  `json:"event_seq"`
+		Project  string `json:"project"`
 	}
-	return 0
-}
-
-func (w *workflowRuntime) readEngineSnapshotAtBoot(ctx context.Context) (int64, error) {
-	minimum, err := record.EngineFeedCursor(ctx, w.pool, w.dispatchProject)
-	if err != nil {
-		return 0, fmt.Errorf("read saved engine watermark: %w", err)
-	}
-	watermark, err := w.loadEngineSnapshot(ctx, minimum)
-	if err != nil {
-		return 0, err
-	}
-	err = w.replayEngineJournal(ctx, &watermark, 0)
-	return watermark, err
-}
-
-type engineSnapshotReader interface {
-	Snapshot(context.Context, string) (engineevent.EngineSnapshot, error)
-}
-
-func (w *workflowRuntime) loadEngineSnapshot(ctx context.Context, minimum int64) (int64, error) {
-	snapshot, err := w.projectEngineSnapshot(ctx, minimum)
-	if err != nil {
-		return 0, err
-	}
-	if err := w.wantSnapshotSessions(ctx, snapshot); err != nil {
-		return 0, fmt.Errorf("recover engine session requests: %w", err)
-	}
-	return snapshot.Watermark, nil
-}
-
-func (w *workflowRuntime) wantSnapshotSessions(ctx context.Context, snapshot engineevent.EngineSnapshot) error {
-	for _, request := range snapshot.SessionRequests {
-		if err := w.wantA2Session(ctx, request); err != nil {
-			return err
-		}
-	}
-	w.signalEngineWait()
-	return nil
-}
-
-func (w *workflowRuntime) projectEngineSnapshot(ctx context.Context, minimum int64) (engineevent.EngineSnapshot, error) {
-	reader, ok := w.dispatch.(engineSnapshotReader)
-	if !ok {
-		return engineevent.EngineSnapshot{}, errors.New("Dispatch client does not read engine snapshots")
-	}
-	snapshot, err := reader.Snapshot(ctx, w.dispatchProject)
-	if err != nil {
-		return engineevent.EngineSnapshot{}, err
-	}
-	if snapshot.Watermark < minimum {
-		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch snapshot watermark %d does not cover sequence %d", snapshot.Watermark, minimum)
-	}
-	sessionEnds, err := w.readSnapshotSessionEnds(ctx, snapshot)
-	if err != nil {
-		return engineevent.EngineSnapshot{}, err
-	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.ReplaceEngineSnapshot(ctx, tx, snapshot); err != nil {
-			return err
-		}
-		for _, event := range sessionEnds {
-			if err := projectEngineEvent(ctx, tx, event); err != nil {
-				return err
-			}
-		}
-		return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, "", w.clockNow(), w.wakeEngineStop)
-	}); err != nil {
-		return engineevent.EngineSnapshot{}, err
-	}
-	return snapshot, nil
-}
-
-func (w *workflowRuntime) consumeEngineDelivery(ctx context.Context, watermark *int64, subject string, wire []byte) error {
-	if strings.HasSuffix(subject, "."+engineevent.EngineEventCheckStateChanged) {
-		return nil
-	}
-	var hint engineFeedPosition
 	if payload, err := engineEventPayload(wire); err == nil {
 		_ = json.Unmarshal(payload, &hint)
-	}
-	if hint.Type == engineevent.EngineEventCheckStateChanged {
-		return nil
 	}
 	target := int64(0)
 	if hint.Project == w.dispatchProject {
 		target = hint.EventSeq
 	}
-	if err := w.replayEngineJournal(ctx, watermark, target); err != nil {
-		return err
-	}
-	return nil
+	return w.replayEngineJournal(ctx, target)
 }
 
-func (w *workflowRuntime) replayEngineJournal(ctx context.Context, watermark *int64, target int64) error {
+func (w *workflowRuntime) replayEngineJournal(ctx context.Context, target int64) error {
 	if w.engineEvents == nil {
 		return errors.New("Dispatch engine replay has no reader")
 	}
-	if w.engineRecoveryThrough != 0 {
-		if err := w.recoverEngineGap(ctx, watermark, *watermark, target); err != nil {
-			return err
-		}
+	after, err := record.EngineFeedCursor(ctx, w.pool, w.dispatchProject)
+	if err != nil {
+		return err
 	}
-pages:
-	for target <= 0 || *watermark < target {
-		page, err := w.engineEvents.EngineEventsAfter(ctx, w.dispatchProject, *watermark)
+	for target <= 0 || after < target {
+		page, err := w.engineEvents.EngineEventsAfter(ctx, w.dispatchProject, after)
 		if err != nil {
 			return err
 		}
 		if len(page.Events) == 0 {
 			return nil
 		}
-		if page.NextAfter <= *watermark {
-			return fmt.Errorf("Dispatch replay page did not advance: cursor %d, next %d", *watermark, page.NextAfter)
+		if page.NextAfter <= after {
+			return fmt.Errorf("Dispatch replay page did not advance: cursor %d, next %d", after, page.NextAfter)
 		}
-		through := *watermark
-		for _, wire := range page.Events {
-			var fact engineFeedPosition
-			if err := json.Unmarshal(wire, &fact); err != nil {
+		for _, fact := range page.Events {
+			if err := w.applySequencedEngineEvent(ctx, fact); err != nil {
 				return err
 			}
-			if enginefault.DropEngineEvents(fact.Type, fact.EventID) {
-				continue
-			}
-			if fact.EventSeq > through+1 && !enginefault.SkipSnapshotAfterGap() {
-				if err := w.recoverEngineGap(ctx, watermark, through, max(page.NextAfter, target)); err != nil {
-					return err
-				}
-				continue pages
-			}
-			if err := w.applySequencedEngineEvent(ctx, wire); err != nil {
-				return err
-			}
-			through = fact.EventSeq
 		}
-		if through > *watermark {
-			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return record.AdvanceEngineFeedCursor(ctx, tx, w.dispatchProject, through)
-			}); err != nil {
-				return err
-			}
-			*watermark = through
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.AdvanceEngineFeedCursor(ctx, tx, w.dispatchProject, page.NextAfter)
+		}); err != nil {
+			return err
 		}
-		if through < page.NextAfter {
-			return nil
-		}
+		after = page.NextAfter
 	}
-	return nil
-}
-
-func (w *workflowRuntime) recoverEngineGap(ctx context.Context, watermark *int64, through, target int64) error {
-	w.engineRecoveryThrough = max(w.engineRecoveryThrough, target)
-	sequence, err := w.loadEngineSnapshot(ctx, w.engineRecoveryThrough)
-	if err != nil {
-		return fmt.Errorf("recover engine sequence after %d: %w", through, err)
-	}
-	w.engineRecoveryThrough = 0
-	*watermark = sequence
 	return nil
 }
 
@@ -270,8 +148,7 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 	if err != nil {
 		return err
 	}
-	if event.Project != w.dispatchProject ||
-		(event.Type != engineevent.EngineEventRankCommitted && claim.ProjectOfKey(event.IssueKey) != w.dispatchProject) {
+	if event.Project != w.dispatchProject || claim.ProjectOfKey(event.IssueKey) != w.dispatchProject {
 		return nil
 	}
 	switch fact := event.Value.(type) {
@@ -357,25 +234,9 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 		issue.Legion = fact.Payload.Legion
 		_, err := record.ApplyEngineIssueLabels(ctx, tx, issue)
 		return err
-	case *engineevent.IssueModeChangedEngine:
-		issue.ModeState = fact.Payload.ModeState
-		_, err := record.ApplyEngineIssueMode(ctx, tx, issue)
-		return err
-	case *engineevent.IssueParentChangedEngine:
+	case *engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine:
 		_, err := record.ApplyEngineIssueIdentity(ctx, tx, issue)
 		return err
-	case *engineevent.IssueEligibilityChangedEngine:
-		issue.Eligible, issue.EligibilityRevision = fact.Payload.Eligible, fact.Payload.EligibilityRevision
-		_, err := record.ApplyEngineIssueEligibility(ctx, tx, issue)
-		return err
-	case *engineevent.IssueCloseBasisEngine:
-		issue.CloseBasisHolds, issue.BasisRevision = fact.Payload.Holds, fact.Payload.BasisRevision
-		_, err := record.ApplyEngineIssueCloseBasis(ctx, tx, issue)
-		return err
-	case *engineevent.RankCommittedEngine:
-		return record.PutEngineRank(ctx, tx, event.Project, engineevent.EngineSnapshotRank{
-			RankRevision: fact.Payload.RankRevision, OrderedKeys: fact.Payload.OrderedKeys,
-		})
 	case *engineevent.WorkReportRecordedEngine:
 		if event.Mode != "a2" || fact.Payload.Late {
 			return nil

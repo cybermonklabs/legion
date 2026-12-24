@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -22,18 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-type engineJournalReaderFunc func(context.Context, string, int64) (engineevent.EngineEventsPage, error)
-
-func (f engineJournalReaderFunc) EngineEventsAfter(ctx context.Context, project string, after int64) (engineevent.EngineEventsPage, error) {
-	return f(ctx, project, after)
-}
-
 type engineTestJournal []json.RawMessage
 
 func (j *engineTestJournal) EngineEventsAfter(_ context.Context, _ string, after int64) (engineevent.EngineEventsPage, error) {
 	page := engineevent.EngineEventsPage{NextAfter: after}
 	for _, wire := range *j {
-		var fact engineFeedPosition
+		var fact struct {
+			EventSeq int64 `json:"event_seq"`
+		}
 		if err := json.Unmarshal(wire, &fact); err != nil {
 			return page, err
 		}
@@ -50,24 +45,22 @@ func TestEngineFeedProjectsTheCurrentStatus(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	const project = "TEST"
-	const subject = "notifications.dispatch.engine.TEST.TEST-215.issue.status_changed"
 	var journal engineTestJournal
 	w := &workflowRuntime{pool: pool, dispatchProject: project, engineEvents: &journal}
-	var watermark int64
 	status := func(event, revision, epoch int, mode, status string) []byte {
 		return fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":"issue.status_changed","issue_key":"TEST-215","project":"TEST","revision":%d,"run_epoch":%d,"mode":%q,"mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"old_status":"backlog","new_status":%q,"writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":1}}`, event, event, revision, epoch, mode, status)
 	}
 	apply := func(ctx context.Context, wire []byte) {
 		t.Helper()
 		journal = append(journal, wire)
-		if err := w.consumeEngineDelivery(ctx, &watermark, subject, wire); err != nil {
+		if err := w.applyEngineDelivery(ctx, wire); err != nil {
 			t.Fatal(err)
 		}
 	}
 	apply(ctx, status(1, 6, 2, "a2", "todo"))
 	apply(ctx, status(2, 5, 1, "a1", "backlog"))
 	got, found, err := record.ReadEngineIssue(ctx, pool, "TEST-215")
-	if err != nil || !found || got.Mode != "a2" || got.Status != "todo" || got.RunEpoch != 2 || got.AppliedEventSeq != 1 || watermark != 2 {
+	if err != nil || !found || got.Mode != "a2" || got.Status != "todo" || got.RunEpoch != 2 || got.AppliedEventSeq != 1 {
 		t.Fatalf("typed status projection = %+v, found %t, error %v", got, found, err)
 	}
 }
@@ -89,9 +82,8 @@ func TestEngineFeedOrdersEqualRevisionFactsBeforeProjecting(t *testing.T) {
 	}))
 	defer journal.Close()
 	w := &workflowRuntime{pool: pool, dispatchProject: "TEST", engineEvents: dispatch.New(journal.URL, 1, nil)}
-	var watermark int64
 	for _, notify := range []string{labels, status} {
-		if err := w.consumeEngineDelivery(ctx, &watermark, "", []byte(notify)); err != nil {
+		if err := w.applyEngineDelivery(ctx, []byte(notify)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -125,9 +117,6 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	if _, err := reader.Snapshot(ctx, project); err != nil {
-		t.Fatalf("read the scratch Dispatch engine snapshot as the daemon: %v", err)
-	}
 	var logs syncBuffer
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -141,7 +130,7 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: project, engineFeed: consumer,
-			engineEvents: reader, dispatch: reader, log: slog.New(slog.NewTextHandler(&logs, nil))}
+			engineEvents: reader, log: slog.New(slog.NewTextHandler(&logs, nil))}
 		running, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		replayed := make(chan struct{})
@@ -194,7 +183,7 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 	}
 	stop()
 	changeStatus("backlog")
-	if row, found, err := record.ReadEngineIssue(ctx, pool, key); err != nil || !found || !reflect.DeepEqual(row, original) {
+	if row, found, err := record.ReadEngineIssue(ctx, pool, key); err != nil || !found || row != original {
 		t.Fatalf("the stopped feed projected a later fact: %+v, found %v, error %v", row, found, err)
 	}
 

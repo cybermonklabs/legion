@@ -40,14 +40,6 @@ for name in a2-mode-probe backlog-freeze backlog-return feed-burst v-engine-repl
   fi
 done
 
-status=0
-output=$(env -u LEGION_E2E_SUBREAPER -u LEGION_TEST_PG_DSN bash "$runner" \
-  v-engine-replay --control skip-snapshot-after-gap 2>&1) || status=$?
-if [[ $status != 2 || $output != *'LEGION_TEST_PG_DSN is required'* ]]; then
-  printf 'wanted the missing database refusal (exit 2); got exit %s:\n%s\n' "$status" "$output" >&2
-  exit 1
-fi
-
 # shellcheck source=scripts/e2e/lib/backlog-freeze.sh
 . "$root/scripts/e2e/lib/backlog-freeze.sh"
 run_dir=$work

@@ -12,9 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/engineevent"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -62,7 +60,7 @@ func TestEngineJournalEmptyCursorPreservesExistingRequestAttempts(t *testing.T) 
 	}
 	requireEngineJournalProjection(t, ctx, w, 0, 1, "in_progress", false)
 
-	if err := deliverEngineJournalHint(ctx, w, wanted); err != nil {
+	if err := w.applyEngineDelivery(ctx, wanted); err != nil {
 		t.Fatal(err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 3, 1, "in_progress", false)
@@ -89,7 +87,7 @@ func TestEngineJournalEmptyCursorDoesNotRecreateReportedWork(t *testing.T) {
 	if before := readEngineJournalAttempts(t, ctx, w); len(before) != 0 {
 		t.Fatalf("fresh local projection had attempt rows: %+v", before)
 	}
-	if err := deliverEngineJournalHint(ctx, w, engineJournalReportFact(5, engineJournalWantedRequest, true)); err != nil {
+	if err := w.applyEngineDelivery(ctx, engineJournalReportFact(5, engineJournalWantedRequest, true)); err != nil {
 		t.Fatal(err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 5, 1, "in_progress", false)
@@ -171,7 +169,7 @@ func TestEngineJournalBootResumesInterruptedReplayBeforeReadingNotifications(t *
 	)
 	pool := isolatedOutboxPool(t)
 	before := &workflowRuntime{pool: pool, dispatchProject: "TEST", engineEvents: reader}
-	if err := deliverEngineJournalHint(ctx, before, requested); err != nil {
+	if err := before.applyEngineDelivery(ctx, requested); err != nil {
 		t.Fatal(err)
 	}
 	requireEngineJournalProjection(t, ctx, before, 2, 1, "in_progress", false)
@@ -182,53 +180,16 @@ func TestEngineJournalBootResumesInterruptedReplayBeforeReadingNotifications(t *
 
 	bus := errors.New("stop before reading broker notifications")
 	restarted := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: "TEST", engineEvents: reader,
-		dispatch: bootJournalSnapshot{watermark: 2}, engineFeed: engineJournalNoNotifications{err: bus, replayed: replayed}, log: quietLogger()}
+		engineFeed: engineJournalNoNotifications{err: bus, replayed: replayed}, log: quietLogger()}
 	if err := restarted.runEngineFeed(running, replayed); !errors.Is(err, bus) {
 		t.Fatalf("read notification feed: %v, want %v", err, bus)
 	}
-	requireEngineJournalProjection(t, ctx, restarted, 4, 2, "in_progress", false)
+	requireEngineJournalProjection(t, ctx, restarted, 4, 1, "in_progress", false)
 	after := readEngineJournalAttempts(t, ctx, restarted)
 	if old := after[engineJournalReportedRequest]; old.AttemptID != oldAttempt || old.State != record.SessionEnded {
 		t.Fatalf("cancelled original attempt = %+v, want ended attempt %s", old, oldAttempt)
 	}
 	requireEngineJournalOnlyWanted(t, ctx, restarted, after[engineJournalWantedRequest].AttemptID)
-}
-
-type bootJournalSnapshot struct {
-	dispatch.Client
-	watermark int64
-}
-
-func (s bootJournalSnapshot) Snapshot(context.Context, string) (engineevent.EngineSnapshot, error) {
-	return engineevent.EngineSnapshot{Project: "TEST", Watermark: s.watermark,
-		Issues: []engineevent.EngineSnapshotIssue{{IssueKey: "TEST-215", Status: "in_progress", Revision: 10,
-			RunEpoch: 2, Mode: "a2", ModeEpoch: 1, ModeState: "active", CreatedAt: "2026-01-01T00:00:00Z"}},
-	}, nil
-}
-
-func TestEngineSnapshotSettlesCancelledWorkBeforeAdvancingTheCursor(t *testing.T) {
-	t.Parallel()
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	request := engineJournalRequestFact(2, engineJournalReportedRequest)
-	cancel := engineJournalFact(3, "work.session_cancelled", fmt.Sprintf(`{"request_id":%q,"record_revision":2}`, engineJournalReportedRequest))
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatchProject: "TEST",
-		dispatch: bootJournalSnapshot{watermark: 3}, engineEvents: engineJournalReader(t,
-			engineJournalStep{next: 2, events: []json.RawMessage{engineJournalStatusFact(), request}},
-			engineJournalStep{after: 2, next: 3, events: []json.RawMessage{cancel}},
-		)}
-	if err := deliverEngineJournalHint(ctx, w, request); err != nil {
-		t.Fatal(err)
-	}
-	before := readEngineJournalAttempts(t, ctx, w)[engineJournalReportedRequest]
-	requireEngineJournalOnlyWanted(t, ctx, w, before.AttemptID)
-	if _, err := w.loadEngineSnapshot(ctx, 3); err != nil {
-		t.Fatal(err)
-	}
-	requireEngineJournalProjection(t, ctx, w, 3, 3, "in_progress", false)
-	got := readEngineJournalAttempts(t, ctx, w)[engineJournalReportedRequest]
-	if got.AttemptID != before.AttemptID || got.State != record.SessionEnded || got.Cause != "cancelled" {
-		t.Fatalf("covered cancellation left attempt %+v; want %s ended as cancelled", got, before.AttemptID)
-	}
 }
 
 func TestEngineWorkersRunOnlyAfterTheStartupReplay(t *testing.T) {

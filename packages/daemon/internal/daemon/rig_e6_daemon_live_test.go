@@ -114,14 +114,6 @@ func newE6DaemonFeed(t *testing.T, r *engineContractRig) *e6DaemonFeed {
 	return &e6DaemonFeed{r: r, client: client, w: w, config: cfg, store: st}
 }
 
-func (f *e6DaemonFeed) snapshotAtSavedWatermark(ctx context.Context) (int64, error) {
-	watermark, err := record.EngineFeedCursor(ctx, f.w.pool, f.w.dispatchProject)
-	if err != nil {
-		return 0, err
-	}
-	return f.w.loadEngineSnapshot(ctx, watermark)
-}
-
 func (f *e6DaemonFeed) start() func() {
 	t := f.r.t
 	t.Helper()
@@ -185,17 +177,12 @@ func e6DaemonReplay(t *testing.T) {
 	case "omit-retained-publication":
 		e6ReplayRetainedAuthority(t)
 		return
-	case "skip-snapshot-after-gap":
 	default:
 		t.Run("retained-authority", e6ReplayRetainedAuthority)
 	}
 	r := startEngineContract(t)
 	d := r.startDispatch()
 	key := createScratchDispatchIssue(t, d.base)
-	other := createE6CompanionIssue(t, d.base)
-	if other == key {
-		t.Fatal("the replay fixture needs two distinct issues")
-	}
 	tap := r.startTap(true)
 	move := func(key, status string) {
 		t.Helper()
@@ -205,15 +192,6 @@ func e6DaemonReplay(t *testing.T) {
 		}
 	}
 	f := newE6DaemonFeed(t, r)
-	var snapshots atomic.Int64
-	identify := e6IdentityTransport(r.token("daemon", "LEGION"))
-	metered := dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/api/v2/engine/snapshot" {
-			snapshots.Add(1)
-		}
-		return identify.RoundTrip(req)
-	}))
-	f.w.dispatch, f.w.engineEvents = metered, metered
 	move(key, "todo")
 	stop := f.start()
 	f.await(key, "todo", 1)
@@ -255,66 +233,7 @@ func e6DaemonReplay(t *testing.T) {
 			t.Fatalf("ENGINE_CASE_FAIL retained-publication: held publication %s appeared %d times, want one", event.EventID, count)
 		}
 	}
-	move(other, "todo")
-	barrier, err := f.client.Snapshot(t.Context(), "LEGION")
-	if err != nil || barrier.Watermark <= resumed.AppliedEventSeq {
-		t.Fatalf("UNKNOWN: the pre-watermark replay has no later Dispatch barrier: %+v, %v", barrier, err)
-	}
-	f.await(other, "todo", barrier.Watermark)
-	for _, wire := range beforeRestart.Events {
-		var event engineevent.IssueStatusChangedEngine
-		if err := json.Unmarshal(wire, &event); err != nil {
-			t.Fatal(err)
-		}
-		if count := tap.count(subject, event.EventID); count != 1 {
-			t.Fatalf("ENGINE_CASE_FAIL retained-publication: held publication %s appeared %d times by the later applied event, want one", event.EventID, count)
-		}
-	}
-	if row := f.view(key); row.RunEpoch != resumed.RunEpoch || row.Revision != resumed.Revision {
-		t.Fatalf("ENGINE_CASE_FAIL pre-watermark-replay: delivery changed the snapshot: before %+v, after %+v", resumed, row)
-	}
 	stop()
-
-	t.Setenv("LEGION_ENGINEFAULT_DROP_EVENTS", "issue.status_changed:2")
-	if os.Getenv(rigLeaveOutEnv) == "skip-snapshot-after-gap" {
-		t.Setenv("LEGION_ENGINEFAULT_POINT", "skip-snapshot-after-gap")
-		if !enginefault.SkipSnapshotAfterGap() {
-			t.Fatal("UNKNOWN: the replay control requires a driver built with enginefault")
-		}
-	}
-	f.start()
-	f.await(key, "todo", resumed.AppliedEventSeq)
-	beforeGap := snapshots.Load()
-	move(key, "backlog")
-	move(key, "todo")
-	dropped, err := f.client.EngineEventsAfter(t.Context(), "LEGION", barrier.Watermark)
-	if err != nil || len(dropped.Events) != 2 {
-		t.Fatalf("UNKNOWN: expected precisely the stop and return before the gap barrier: %+v, %v", dropped, err)
-	}
-	for _, wire := range dropped.Events {
-		var event engineevent.IssueStatusChangedEngine
-		if err := json.Unmarshal(wire, &event); err != nil {
-			t.Fatal(err)
-		}
-		tap.await(subject, event.EventID)
-	}
-	move(other, "in_progress")
-	final, err := f.client.Snapshot(t.Context(), "LEGION")
-	if err != nil || final.Watermark != barrier.Watermark+3 {
-		t.Fatalf("UNKNOWN: the planted gap did not create the two edges and one later fact: %+v, %v", final, err)
-	}
-	f.await(other, "in_progress", final.Watermark)
-	if row := f.view(key); row.Status != "todo" || row.RunEpoch != resumed.RunEpoch+1 || row.AppliedEventSeq != final.Watermark {
-		t.Fatalf("ENGINE_CASE_FAIL skip-snapshot-after-gap: after a dropped stop, the daemon read %s epoch %d at %d; want todo epoch %d at %d", row.Status, row.RunEpoch, row.AppliedEventSeq, resumed.RunEpoch+1, final.Watermark)
-	}
-	if n := snapshots.Load() - beforeGap; n != 1 {
-		t.Fatalf("ENGINE_CASE_FAIL gap-snapshot-count: gap recovery read %d snapshots, want one", n)
-	}
-	move(other, "todo")
-	f.await(other, "todo", final.Watermark+1)
-	if n := snapshots.Load() - beforeGap; n != 1 {
-		t.Fatalf("ENGINE_CASE_FAIL gap-snapshot-count: applying a later event read additional snapshots: %d since gap, want one", n)
-	}
 }
 
 func e6ReplayRetainedAuthority(t *testing.T) {
@@ -801,9 +720,6 @@ func e6AuthorityAnswer(t *testing.T) {
 	}
 	f := newE6DaemonFeed(t, r)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	if _, err := f.snapshotAtSavedWatermark(ctx); err != nil {
-		t.Fatal(err)
-	}
 	current := f.view(issue)
 	architectClaim := mustClaimToken(t, issue, claim.RoleArchitect)
 	if err := f.store.PutClaim(ctx, supervise.Claim{Token: architectClaim, Project: "legion", Tree: issue, Issue: issue,

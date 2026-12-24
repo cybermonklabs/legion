@@ -31,13 +31,13 @@ func TestEngineJournalReadErrorKeepsLastCompletedPage(t *testing.T) {
 	)
 	w := &workflowRuntime{pool: pool, dispatchProject: "TEST", engineEvents: reader}
 	var readErr *dispatch.Error
-	if err := deliverEngineJournalHint(ctx, w, labels); !errors.As(err, &readErr) || readErr.Status != http.StatusServiceUnavailable {
+	if err := w.applyEngineDelivery(ctx, labels); !errors.As(err, &readErr) || readErr.Status != http.StatusServiceUnavailable {
 		t.Fatalf("journal read failure = %v, want Dispatch HTTP 503", err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 1, 1, "in_progress", false)
 
 	restarted := &workflowRuntime{pool: pool, dispatchProject: "TEST", engineEvents: reader}
-	if err := deliverEngineJournalHint(ctx, restarted, labels); err != nil {
+	if err := restarted.applyEngineDelivery(ctx, labels); err != nil {
 		t.Fatal(err)
 	}
 	requireEngineJournalProjection(t, ctx, restarted, 2, 2, "in_progress", true)
@@ -54,12 +54,12 @@ func TestEngineJournalMidPageErrorReplaysUncheckpointedPage(t *testing.T) {
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), dispatchProject: "TEST", engineEvents: reader}
 	trigger := engineJournalStatusAt(3, "in_review")
 	var badLabel *json.UnmarshalTypeError
-	if err := deliverEngineJournalHint(ctx, w, trigger); !errors.As(err, &badLabel) || badLabel.Field != "payload.legion" {
+	if err := w.applyEngineDelivery(ctx, trigger); !errors.As(err, &badLabel) || badLabel.Field != "payload.legion" {
 		t.Fatalf("mid-page error = %v, want invalid label payload", err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 0, 1, "in_progress", false)
 
-	if err := deliverEngineJournalHint(ctx, w, trigger); err != nil {
+	if err := w.applyEngineDelivery(ctx, trigger); err != nil {
 		t.Fatal(err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 3, 3, "in_review", true)
@@ -74,11 +74,11 @@ func TestEngineJournalReadsAllPagesThroughDelivery(t *testing.T) {
 		engineJournalStep{after: 1, next: 2, events: []json.RawMessage{labels}},
 	)
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), dispatchProject: "TEST", engineEvents: reader}
-	if err := deliverEngineJournalHint(ctx, w, labels); err != nil {
+	if err := w.applyEngineDelivery(ctx, labels); err != nil {
 		t.Fatal(err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 2, 2, "in_progress", true)
-	if err := deliverEngineJournalHint(ctx, w, labels); err != nil {
+	if err := w.applyEngineDelivery(ctx, labels); err != nil {
 		t.Fatalf("redelivering the checkpointed hint: %v", err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 2, 2, "in_progress", true)
@@ -94,22 +94,14 @@ func TestEngineJournalRejectsANonAdvancingNonemptyPage(t *testing.T) {
 		engineJournalStep{after: 1, next: 2, events: []json.RawMessage{labels}},
 	)
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), dispatchProject: "TEST", engineEvents: reader}
-	if err := deliverEngineJournalHint(ctx, w, labels); err == nil || !strings.Contains(err.Error(), "page did not advance") {
+	if err := w.applyEngineDelivery(ctx, labels); err == nil || !strings.Contains(err.Error(), "page did not advance") {
 		t.Fatalf("non-advancing journal page error = %v", err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 1, 1, "in_progress", false)
-	if err := deliverEngineJournalHint(ctx, w, labels); err != nil {
+	if err := w.applyEngineDelivery(ctx, labels); err != nil {
 		t.Fatal(err)
 	}
 	requireEngineJournalProjection(t, ctx, w, 2, 2, "in_progress", true)
-}
-
-func deliverEngineJournalHint(ctx context.Context, w *workflowRuntime, wire []byte) error {
-	cursor, err := record.EngineFeedCursor(ctx, w.pool, w.dispatchProject)
-	if err != nil {
-		return err
-	}
-	return w.consumeEngineDelivery(ctx, &cursor, "", wire)
 }
 
 type engineJournalStep struct {

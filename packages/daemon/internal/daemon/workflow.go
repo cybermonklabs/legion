@@ -52,7 +52,6 @@ type workflowRuntime struct {
 	dispatch                                                           dispatch.Client
 	engineEvents                                                       engineEventReader
 	engineFeed                                                         jetstream.Consumer
-	engineRecoveryThrough                                              int64
 	engineWaitChanged                                                  chan struct{}
 	engineStartChanged                                                 chan struct{}
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]

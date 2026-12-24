@@ -62,10 +62,9 @@ func TestEngineStopRetiresOnlyWorkFromTheOldRun(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cursor := int64(9)
 	status := func(seq, epoch int64, before, after string) error {
 		wire := fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":"issue.status_changed","issue_key":%q,"project":"TEST","revision":%d,"run_epoch":%d,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"old_status":%q,"new_status":%q,"writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":2}}`, seq, seq, issue, seq+1, epoch, before, after)
-		return w.consumeEngineDelivery(ctx, &cursor, "notifications.dispatch.engine.TEST.TEST-215.issue.status_changed", wire)
+		return w.applyEngineDelivery(ctx, wire)
 	}
 	if err := status(10, 3, "in_progress", "backlog"); err != nil {
 		t.Fatal(err)
