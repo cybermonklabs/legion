@@ -97,7 +97,69 @@ func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string,
 	return state, true
 }
 
-func attemptsDropRunsMembers(t *testing.T, records natsgo.KeyValue, number int, head string) {
+type preRunsRecord struct {
+	Owner            string                               `json:"owner"`
+	Repo             string                               `json:"repo"`
+	Number           string                               `json:"number"`
+	SHA              string                               `json:"sha"`
+	Checks           map[string]preRunsCheck              `json:"checks"`
+	Suites           map[string]preRunsSuite              `json:"suites"`
+	ChecksByApp      map[string]map[string]cistore.AppRun `json:"checks_by_app,omitempty"`
+	Statuses         map[string]preRunsStatus             `json:"statuses,omitempty"`
+	LastEventAt      int64                                `json:"last_event_at"`
+	Generation       uint64                               `json:"generation"`
+	EmittedCount     uint64                               `json:"emitted_count"`
+	SettledEmitted   bool                                 `json:"settled_emitted"`
+	Claim            *cistore.SettlementClaim             `json:"claim,omitempty"`
+	Overflowed       bool                                 `json:"overflowed,omitempty"`
+	Webhook          bool                                 `json:"webhook,omitempty"`
+	WebhookAt        int64                                `json:"webhook_at,omitempty"`
+	Schema           int                                  `json:"schema,omitempty"`
+	VerifiedRev      uint64                               `json:"verified_rev,omitempty"`
+	VerifiedStream   int64                                `json:"verified_stream,omitempty"`
+	VerifyHeldRev    uint64                               `json:"verify_held_rev,omitempty"`
+	VerifyHeldStream int64                                `json:"verify_held_stream,omitempty"`
+	VerifyHeldAt     int64                                `json:"verify_held_at,omitempty"`
+	VerifyStopped    string                               `json:"verify_stopped,omitempty"`
+	VerifyStops      int                                  `json:"verify_stops,omitempty"`
+	VerifyRetryAt    int64                                `json:"verify_retry_at,omitempty"`
+	SettledHash      string                               `json:"settled_hash,omitempty"`
+}
+
+type preRunsCheck struct {
+	Name          string               `json:"name,omitempty"`
+	CheckRunID    uint64               `json:"check_run_id,omitempty"`
+	URL           string               `json:"url"`
+	Status        string               `json:"status"`
+	Conclusion    string               `json:"conclusion"`
+	ObservedAt    string               `json:"observed_at"`
+	StartedAt     string               `json:"started_at,omitempty"`
+	AppID         string               `json:"app_id,omitempty"`
+	MergeWindow   bool                 `json:"merge_window,omitempty"`
+	MergeBot      bool                 `json:"merge_bot,omitempty"`
+	Concluded     cistore.ConcludedRun `json:"concluded,omitzero"`
+	BeforeCIOKEnd cistore.CIOKRun      `json:"before_ci_ok_end,omitzero"`
+}
+
+type preRunsSuite struct {
+	ID            string `json:"id"`
+	AppID         string `json:"app_id"`
+	Status        string `json:"status"`
+	Conclusion    string `json:"conclusion"`
+	ObservedAt    string `json:"observed_at"`
+	NoPullRequest bool   `json:"no_pull_request,omitempty"`
+}
+
+type preRunsStatus struct {
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	CreatedAt   string `json:"created_at"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	ObservedAt  int64  `json:"observed_at"`
+}
+
+func attemptsRewriteBeforeRuns(t *testing.T, records natsgo.KeyValue, number int, head string) {
 	t.Helper()
 	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head)
 	for try := 1; ; try++ {
@@ -105,12 +167,9 @@ func attemptsDropRunsMembers(t *testing.T, records natsgo.KeyValue, number int, 
 		if err != nil {
 			t.Fatalf("read the CI record %s: %v", key, err)
 		}
-		var record map[string]json.RawMessage
+		var record preRunsRecord
 		if err := json.Unmarshal(entry.Value(), &record); err != nil {
-			t.Fatalf("decode the CI record %s: %v", key, err)
-		}
-		for _, member := range []string{"runs", "runs_whole", "suite_facts", "job_attempts", "dropped_runs"} {
-			delete(record, member)
+			t.Fatalf("decode the CI record %s in the record's shape before its runs member: %v", key, err)
 		}
 		value, err := json.Marshal(record)
 		if err != nil {
@@ -119,7 +178,7 @@ func attemptsDropRunsMembers(t *testing.T, records natsgo.KeyValue, number int, 
 		if _, err := records.Update(key, value, entry.Revision()); err == nil {
 			return
 		} else if try == 5 {
-			t.Fatalf("write the CI record %s without its runs members: %v", key, err)
+			t.Fatalf("write the CI record %s in the record's shape before its runs member: %v", key, err)
 		}
 	}
 }
@@ -482,7 +541,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.github.setWorkflowRuns(rulesRepo, firstHead, firstSuite)
 		server.github.setRuns(rulesRepo, unheldHead, unheldLint, unheldBuild)
 		server.github.setWorkflowRuns(rulesRepo, unheldHead, unheldLintSuite, unheldPushSuite)
-		stampedIssue = server.attemptsIssue(t, "A head a base listener rewrites", attemptsCICheck("c-build", attemptsBuild)+attemptsCICheck("c-scan", attemptsCodeQL))
+		stampedIssue = server.attemptsIssue(t, "A head an older listener rewrites", attemptsCICheck("c-build", attemptsBuild)+attemptsCICheck("c-scan", attemptsCodeQL))
 		firstIssue = server.attemptsIssue(t, "A head settled from its first record", attemptsCICheck("c-build", attemptsBuild))
 		unheldIssue = server.attemptsIssue(t, "A head whose record holds no run of a listed suite", attemptsCICheck("c-build", attemptsBuild))
 		server.openPullRequestAt(t, stampedIssue, rulesRepo, stamped, stampedHead, datedBack)
@@ -558,10 +617,11 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.requireWholeRead(t, late, "")
 	})
 
-	t.Run("after the stamped head's record loses the members that a listener with no runs member drops, and the head's listener writes it once more, its stored states read unread, and the settler asks a whole read", func(t *testing.T) {
+	t.Run("after a listener built before the record's runs member writes the stamped head's record, and the head's listener writes the suite's workflow_run once more, its stored states read unread, and the settler asks a whole read", func(t *testing.T) {
 		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedLint)
-		attemptsDropRunsMembers(t, records, stamped, stampedHead)
-		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedDocs)
+		attemptsRewriteBeforeRuns(t, records, stamped, stampedHead)
+		server.listener.postWorkflowRun(t, rulesRepo, stampedHead, stamped, "completed", stampedSuite)
+		requireSuiteFacts(t, records, stamped, stampedHead, stampedSuite, cistore.Attempt{Number: 1, StartedAt: attemptsAt("09:00:00")})
 		if again, _ := attemptsRecord(t, records, stamped, stampedHead); again.RunsWhole {
 			t.Errorf("after the head's listener wrote the record of #%d again it reads runs_whole, want not: the earlier write left the runs member holding none of the runs before it", stamped)
 		}
@@ -690,7 +750,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 	})
 
-	t.Run("the stamped head whose record lost its runs members stores what dispatch results reads", func(t *testing.T) {
+	t.Run("the stamped head that a listener built before the runs member wrote stores what dispatch results reads", func(t *testing.T) {
 		server.requireStoredAsResults(t, stampedIssue, "c-build", stampedHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(stamped, 1), 10))
 		server.requireStoredAsResults(t, stampedIssue, "c-scan", stampedHead, "no_result", "absent", "")
 		if state, _ := attemptsRecord(t, records, stamped, stampedHead); !state.RunsWhole {
