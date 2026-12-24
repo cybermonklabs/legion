@@ -833,14 +833,19 @@ test("New token expiry choice keeps keyboard focus while minting", async ({ page
   await checkPress(choice, "Expiry choice", /Creating token/, "POST", mints, {
     busyIn: button(dialog, "Creating token…"),
     inspect: async () => {
-      for (const key of ["Space", "ArrowRight"]) {
-        await page.keyboard.press(key);
-        await afterPress(page);
-        await expect(
-          dialog.getByRole("radio", { checked: true }),
-          `Expiry choice: ${key} while minting changes no choice`
-        ).toHaveAccessibleName("90 days");
-      }
+      await page.keyboard.press("ArrowRight");
+      await afterPress(page);
+      await expect(
+        dialog.getByRole("radio", { checked: true }),
+        "Expiry choice: ArrowRight while minting changes no choice"
+      ).toHaveAccessibleName("90 days");
+      await dialog.getByRole("radio", { exact: true, name: "366 days" }).focus();
+      await page.keyboard.press("Space");
+      await afterPress(page);
+      await expect(
+        dialog.getByRole("radio", { checked: true }),
+        "Expiry choice: Space on another choice while minting changes no choice"
+      ).toHaveAccessibleName("90 days");
     },
   });
 });

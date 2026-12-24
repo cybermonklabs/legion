@@ -2589,9 +2589,11 @@ test("an expiry choice of a new token keeps the focus while the token is made", 
       name: "90 days",
       sent: () => createAgentToken.mock.calls.length,
     });
-    await user.keyboard(" ");
-    expect(choice).toBeChecked();
     await user.keyboard("{ArrowRight}");
+    expect(within(dialog).getByRole("radio", { checked: true })).toBe(choice);
+    const other = within(dialog).getByRole("radio", { name: "366 days" });
+    act(() => other.focus());
+    await user.keyboard(" ");
     expect(within(dialog).getByRole("radio", { checked: true })).toBe(choice);
     expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveTextContent(
       "Creating token…"

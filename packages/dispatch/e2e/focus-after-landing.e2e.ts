@@ -234,6 +234,50 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
   }
 });
 
+test("Board Load more reached from the keyboard hands the focus on once its last page lands", async ({
+  page,
+}) => {
+  await createProject({ key: "PAGE", name: "Board pages" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
+           lpad(n::text, 7, '0')
+      from generate_series(1, 52) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.goto("/projects/PAGE/issues");
+  const todo = page
+    .getByRole("region", { name: "Project board", exact: true })
+    .getByRole("region", { name: "Todo", exact: true });
+  await expect(todo.getByRole("article"), "the Board draws its first page").toHaveCount(50);
+  const more = todo.getByRole("button", { name: /Load(?:ing)? more Todo cards/ });
+  const held = await holdRequests(
+    page,
+    "GET",
+    /\/api\/v2\/projects\/PAGE\/issues\?/,
+    (request) => new URL(request.url()).searchParams.get("offset") === "50"
+  );
+  try {
+    await more.focus();
+    await expect
+      .poll(held.count, { message: "the button in view reads the next page once" })
+      .toBe(1);
+    await afterPress(page);
+    await expect(more, "Load more keeps the focus while its read runs").toBeFocused();
+  } finally {
+    await held.release();
+  }
+  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(52);
+  await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
+  await afterPress(page);
+  await expect(
+    todo.getByRole("article").locator(":focus"),
+    "the focus Load more had goes to a card's control in its column, not BODY"
+  ).toHaveCount(1);
+});
+
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
