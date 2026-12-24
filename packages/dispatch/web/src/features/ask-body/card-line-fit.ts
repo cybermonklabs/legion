@@ -31,27 +31,37 @@ const pendingRefits = new Set<() => void>();
 let refitFrame: number | undefined;
 let refitBudgetEnd: number | undefined;
 
+function refitBudget(): number {
+  if (refitBudgetEnd === undefined) {
+    refitBudgetEnd = performance.now() + REFIT_BUDGET_MS;
+    setTimeout(() => {
+      refitBudgetEnd = undefined;
+    }, 0);
+  }
+  return refitBudgetEnd;
+}
+
 function requestRefitFrame(): void {
-  if (refitFrame !== undefined) return;
+  if (refitFrame !== undefined || pendingRefits.size === 0) return;
   refitFrame = window.requestAnimationFrame(() => {
     refitFrame = undefined;
-    refitBudgetEnd = undefined;
-    if (pendingRefits.size === 0) return;
-    refitBudgetEnd = performance.now() + REFIT_BUDGET_MS;
+    const stopAt = refitBudget();
     for (const refit of pendingRefits) {
       pendingRefits.delete(refit);
       refit();
-      if (performance.now() >= refitBudgetEnd) break;
+      if (performance.now() >= stopAt) break;
     }
     requestRefitFrame();
   });
 }
 
 function refitInBudget(refit: () => void): void {
-  refitBudgetEnd ??= performance.now() + REFIT_BUDGET_MS;
+  if (pendingRefits.size === 0 && performance.now() < refitBudget()) {
+    flushSync(refit);
+    return;
+  }
+  pendingRefits.add(refit);
   requestRefitFrame();
-  if (pendingRefits.size === 0 && performance.now() < refitBudgetEnd) flushSync(refit);
-  else pendingRefits.add(refit);
 }
 
 function px(length: string): number {
