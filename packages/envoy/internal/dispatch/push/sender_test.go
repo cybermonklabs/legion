@@ -12,11 +12,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -967,6 +969,103 @@ func TestASenderThatWaitedOnAClaimLeavesItStanding(t *testing.T) {
 	f.requests(1)
 	if n := f.number(`select count(*) from push_deliveries where sent_at is not null`); n != 1 {
 		t.Fatalf("sent deliveries = %d, want the first sender's push recorded", n)
+	}
+}
+
+type lateClaimReply struct {
+	clock   *clocktest.Fake
+	by      time.Duration
+	claimed atomic.Bool
+}
+
+type lateClaimReplyKey struct{}
+
+func (l *lateClaimReply) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(data.SQL, "returning next_attempt_at"):
+		l.claimed.Store(true)
+	case strings.EqualFold(strings.TrimSpace(data.SQL), "commit") && l.claimed.CompareAndSwap(true, false):
+		return context.WithValue(ctx, lateClaimReplyKey{}, true)
+	}
+	return ctx
+}
+
+func (l *lateClaimReply) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if late, _ := ctx.Value(lateClaimReplyKey{}).(bool); late {
+		l.clock.Advance(l.by)
+	}
+}
+
+func TestAClaimWhoseCommitAnswersPastTheSendsWindowSendsNothing(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	f.pass()
+	f.ask("Claimed too late to send?")
+	f.reconcile()
+	cfg := f.config()
+	cfg.DB = storetest.Traced(t, f.db, &lateClaimReply{clock: f.clock, by: requestTimeout + time.Second}, nil)
+	claimedAt := f.clock.Now()
+	_, err := NewSender(cfg).sendDue(f.ctx, f.waiting)
+	checkTest(t, err)
+	f.requests(0)
+	if n := f.number(`select count(*) from push_deliveries where sent_at is null`); n != 1 {
+		t.Fatalf("unsent deliveries after the late claim = %d, want 1", n)
+	}
+	var attempts int
+	var failed bool
+	var due time.Time
+	checkTest(t, f.db.QueryRow(f.ctx, `
+		select d.attempts, s.last_failure_at is not null, d.next_attempt_at
+		from push_deliveries d join push_subscriptions s on s.endpoint = d.endpoint and s.login = d.login`).Scan(&attempts, &failed, &due))
+	if until := claimedAt.Add(claimLapse); attempts != 0 || failed || !due.Equal(until) {
+		t.Fatalf("after the skipped send: attempts=%d, failure recorded=%t, due at %s; want the claim alone: 0, false, %s", attempts, failed, due, until)
+	}
+	f.clock.Advance(claimLapse - requestTimeout - time.Second - time.Microsecond)
+	f.send()
+	f.requests(0)
+	f.clock.Advance(time.Microsecond)
+	f.send()
+	f.requests(1)
+}
+
+func TestAGonePushLeavesASubscriptionRegisteredAgainDuringItsSend(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		again func(f *senderTest, device pushstore.Subscription) pushstore.Subscription
+	}{
+		{"with new keys", func(f *senderTest, device pushstore.Subscription) pushstore.Subscription {
+			again := f.newSubscription(canonical, 0)
+			again.Endpoint, again.DeviceLabel = device.Endpoint, device.DeviceLabel
+			return again
+		}},
+		{"in a newer session", func(_ *senderTest, device pushstore.Subscription) pushstore.Subscription {
+			device.SessionGeneration++
+			return device
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSenderTest(t)
+			device := f.device(canonical, 0)
+			f.pass()
+			f.ask("Gone after the device registered again?")
+			f.reconcile()
+			cfg := f.config()
+			sending, release := blockedSends(&cfg)
+			sent, sendErr := f.sendDueIn(cfg, f.waiting, release)
+			testwait.Receive(t, "the push reached the push service", sending)
+			again := row.again(f, device)
+			f.put(again)
+			f.service.SetStatus(http.StatusGone)
+			release()
+			testwait.Receive(t, "the sender's pass ended", sent)
+			checkTest(t, *sendErr)
+			if n := f.number(`select count(*) from push_subscriptions where endpoint = $1 and p256dh = $2 and session_generation = $3`, again.Endpoint, again.P256dh, again.SessionGeneration); n != 1 {
+				t.Fatalf("subscriptions registered again after the gone push = %d, want the new registration kept", n)
+			}
+		})
 	}
 }
 

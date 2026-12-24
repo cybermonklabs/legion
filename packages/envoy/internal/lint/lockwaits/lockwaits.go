@@ -418,7 +418,7 @@ var Exemptions = map[string]map[string][]exemption{
 			{"and next_attempt_at <= $4 for no key update", rowLockReadsItsAnswer},
 			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}},
 		"record": {
-			{"select true from push_subscriptions where endpoint = $1 and login = $2 for no key update", rowLockReadsWhetherARowAnswered},
+			{"select session_generation, p256dh, auth from push_subscriptions where endpoint = $1 and login = $2 for no key update", rowLockReadsItsAnswer},
 			{"and next_attempt_at = $4 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
