@@ -34,6 +34,16 @@ tool_harness_test(
 )
 
 bun_test(
+    name = "bun_test_github_read_standin",
+    size = "small",
+    srcs = ["github-read-standin.test.ts"],
+    bun_args = ["scripts/e2e/lib/github-read-standin.test.ts"],
+    data = ["github-read-standin.ts"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_daemon_go_job_patch",
     size = "small",
     srcs = ["daemon-go-job-patch.test.ts"],

@@ -27,6 +27,10 @@ const report = (role: string) => ({
 });
 const event = (type: string, seq: number, payload: object) => ({
   type,
+  issue_key: issue,
+  run_epoch: 1,
+  mode: "a2",
+  mode_epoch: 2,
   seq,
   event_seq: seq,
   payload,
@@ -100,7 +104,11 @@ function judge(
     omitTerminal = false,
     taskId = "build",
     terminal = event("work.task_terminal", 14, { task_id: taskId, outcome: "done" }),
-    overlaySummary = overlayMarker,
+    overlaySummary = "Implemented the requested change.",
+    evidenceLink = null,
+    actions = [{ action_id: "one" }],
+    laterBasis,
+    architectStarts = 1,
   }: {
     finalAttempts?: typeof stateAttempts;
     engineEvents?: typeof workerEvents;
@@ -110,6 +118,10 @@ function judge(
     taskId?: string;
     terminal?: (typeof workerEvents)[number];
     overlaySummary?: string;
+    evidenceLink?: string | null;
+    actions?: { action_id?: string }[];
+    laterBasis?: (typeof workerEvents)[number];
+    architectStarts?: number;
   } = {}
 ) {
   const fixtures = {
@@ -118,9 +130,9 @@ function judge(
         mode: "a2",
         session_requests: requests.map((request) => ({ ...request, task_id: taskId })),
         session_facts: sessionFacts,
-        decisions: [{ actions: [{ action_id: "one" }] }],
+        decisions: [{ actions }],
         reports: [
-          { request_id: "implementer", summary: overlaySummary },
+          { request_id: "implementer", summary: overlaySummary, evidence: { link: evidenceLink } },
           { request_id: "merger", evidence: { end_commit: commit } },
         ],
         finalized: [merged],
@@ -137,10 +149,12 @@ function judge(
         event("work.obligation_opened", 12, { obligation_id: "owed" }),
         event("work.obligation_decided", 13, { obligation_id: "owed" }),
         event("issue.close_basis", 14, { holds: true }),
-        event("issue.status_changed", 15, {
+        ...(laterBasis ? [laterBasis] : []),
+        event("issue.status_changed", 16, {
           new_status: "done",
           writer_kind: "architect",
           reason: "close",
+          previous_run_epoch: 1,
         }),
       ],
     ],
@@ -185,7 +199,7 @@ function judge(
       },
     ],
     final_state: [{ engineAttempts: finalAttempts }],
-    a1_audit: [{ attempts, legacy }],
+    a1_audit: [{ attempts, legacy, architect_starts: architectStarts }],
   };
   return Bun.spawnSync([
     "jq",
@@ -239,11 +253,33 @@ test("the A2 judge rejects each legacy effect on the otherwise successful issue"
   expect(missing.exitCode).not.toBe(0);
 });
 
-test("the A2 judge rejects an overlay report from another run", () => {
+test("the A2 audit intent cannot stand in for an observed architect process start", () => {
   expect(judge([]).exitCode).toBe(0);
-  const stale = judge([], undefined, true, { overlaySummary: "e1-implementer-base-overlay-old" });
-  expect(stale.stderr.toString()).toContain("the implementer did not receive the checkout base");
-  expect(stale.exitCode).not.toBe(0);
+  const result = judge([], undefined, true, { architectStarts: 0 });
+  expect(result.stderr.toString()).toContain("A1 audit did not observe an A2 architect process start");
+  expect(result.exitCode).not.toBe(0);
+});
+
+test("the A2 judge rejects a report that received the untrusted non-default overlay", () => {
+  const result = judge([], undefined, true, { overlaySummary: overlayMarker });
+  expect(result.stderr.toString()).toContain("the implementer received the non-default role overlay");
+  expect(result.exitCode).not.toBe(0);
+});
+
+test("the A2 judge rejects the non-default marker anywhere in the implementer report", () => {
+  expect(judge([]).exitCode).toBe(0);
+  const result = judge([], undefined, true, {
+    evidenceLink: `https://example.invalid/evidence/${overlayMarker}`,
+  });
+  expect(result.stderr.toString()).toContain("the implementer received the non-default role overlay");
+  expect(result.exitCode).not.toBe(0);
+});
+
+test("the A2 judge accepts a report without the current non-default overlay marker", () => {
+  const result = judge([], undefined, true, {
+    overlaySummary: "The main role text had e1-implementer-base-overlay-old but not this run's marker.",
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
 });
 
 test("the held after-merge check succeeds only after the merger wakes at its deadline", () => {
@@ -336,6 +372,75 @@ test("the A2 judge rejects running facts for a second attempt of the same reques
     ],
   });
   expect(result.stderr.toString()).toContain("report identity or running handshake");
+  expect(result.exitCode).not.toBe(0);
+});
+
+test("PA:193 requires a distinct ID on every action", () => {
+  expect(judge([]).exitCode).toBe(0);
+  for (const actions of [[{}], [{ action_id: "one" }, { action_id: "one" }]]) {
+    const result = judge([], undefined, true, { actions });
+    expect(result.stderr.toString()).toContain("missing or repeated action IDs");
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("PA:193 requires each opened obligation to be decided exactly once", () => {
+  expect(judge([]).exitCode).toBe(0);
+  for (const extra of [
+    event("work.obligation_opened", 12, { obligation_id: "unsettled" }),
+    event("work.obligation_decided", 13, { obligation_id: "owed" }),
+  ]) {
+    const result = judge([], undefined, true, { engineEvents: [...engineWorkerEvents, extra] });
+    expect(result.stderr.toString()).toContain("the opened obligations were not each decided once");
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("PA:193 forbids requesting either closing role before the planned step passed", () => {
+  expect(judge([]).exitCode).toBe(0);
+  for (const role of ["retro", "merger"]) {
+    const result = judge([], undefined, true, {
+      engineEvents: engineWorkerEvents.map((row) =>
+        row.type === "work.session_requested" && "request_id" in row.payload &&
+        row.payload.request_id === role ? { ...row, event_seq: 2 } : row
+      ),
+    });
+    expect(result.stderr.toString()).toContain("retro or merger was requested before the last planned step passed");
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("PA:193 requires binding after both closing-role requests and before the merge", () => {
+  expect(judge([]).exitCode).toBe(0);
+  for (const seq of [4, 9]) {
+    const result = judge([], undefined, true, {
+      issueEvents: workerEvents.map((row) =>
+        row.type === "request.answered" && row.seq === 6 ? { ...row, seq } : row
+      ),
+    });
+    expect(result.stderr.toString()).toContain("delivery was not bound after both role requests and before the merge");
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("PA:193 requires close refusals both before the merge and while its check is pending", () => {
+  expect(judge([]).exitCode).toBe(0);
+  for (const seq of [7, 9]) {
+    const result = judge([], undefined, true, {
+      issueEvents: workerEvents.filter((row) => row.seq !== seq),
+    });
+    expect(result.stderr.toString()).toContain("verified close was not refused before and after merge while its check was pending");
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("PA:193 rejects a close when the authoritative basis stopped holding before done", () => {
+  expect(judge([]).exitCode).toBe(0);
+  const result = judge([], undefined, true, {
+    laterBasis: event("issue.close_basis", 15, { holds: false }),
+    engineEvents: engineWorkerEvents,
+  });
+  expect(result.stderr.toString()).toContain("issue closed before the basis held");
   expect(result.exitCode).not.toBe(0);
 });
 

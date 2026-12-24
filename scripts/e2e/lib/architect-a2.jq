@@ -8,7 +8,7 @@ $record[0] as $work
 | (events("work.session_requested")) as $starts
 | (events("work.report_recorded")) as $reports
 | (events("pull_request.finalized")) as $finalized
-| (events("issue.close_basis") | map(select(.payload.holds))) as $passing_basis
+| (events("issue.close_basis")) as $bases
 | (events("issue.status_changed") | map(select(.payload.new_status == "done"))) as $closed
 | (events("work.obligation_decided") | map(.payload.obligation_id)) as $decided
 | (events("work.obligation_opened") | map(.payload.obligation_id) | unique) as $opened
@@ -30,6 +30,8 @@ $record[0] as $work
     "the worker requests do not name the same task")
 | require($a1_audit[0].attempts == ["architect", "implementer", "merger", "retro"];
     "A1 audit did not observe the four A2 session intents")
+| require($a1_audit[0].architect_starts | type == "number" and . > 0;
+    "A1 audit did not observe an A2 architect process start")
 | require($a1_audit[0].legacy | type == "array"; "A1 audit did not report legacy effects")
 | require($a1_audit[0].legacy == []; "A1 effects reached the A2 issue: \($a1_audit[0].legacy | join(", "))")
 | $before[0].custodian as $custodian
@@ -66,9 +68,11 @@ $record[0] as $work
       ([$state_attempts[] | select(.requestId == $request.request_id) | [.attemptId, .role]] ==
         [[$request.current_attempt, $request.role]]));
     "legion state did not show exactly one matching attempt for every worker request")
-| require(($overlay_marker | length) > 0 and
-    any($work.reports[]; .request_id == $implementer[0].request_id and (.summary | contains($overlay_marker)));
-    "the implementer did not receive the checkout base's role overlay")
+| [$work.reports[] | select(.request_id == $implementer[0].request_id)] as $implementer_reports
+| require(($overlay_marker | length) > 0 and ($implementer_reports | length) == 1 and
+    ($implementer_reports[0].summary | type == "string") and
+    ($implementer_reports[0] | tostring | contains($overlay_marker) | not);
+    "the implementer received the non-default role overlay or has no unique report")
 | require(any($waits[0][]; . as $w | .declared_event_seq < $implementation[0].event_seq and
     .state == "woken" and .delivered_at != null and .delivered_at < .deadline and
     any(.ends_on[]; .type == "work.obligation_opened") and
@@ -110,7 +114,11 @@ $record[0] as $work
 | require(($terminal | length) == 1 and $terminal[0].payload.task_id == $task_id and $terminal[0].payload.outcome == "done" and
     ($work.tasks | length) == 1 and $work.tasks[0].task_id == $task_id and $work.tasks[0].state == "done";
     "the fixture task did not record exactly one done transition")
-| require(($closed | length) == 1 and any($passing_basis[]; .event_seq < $closed[0].event_seq) and
+| $closed[0] as $close
+| ($bases | map(select(.issue_key == $issue and .run_epoch == $close.payload.previous_run_epoch and
+    .mode == $close.mode and .mode_epoch == $close.mode_epoch and .event_seq < $close.event_seq)) |
+    max_by(.event_seq)) as $basis
+| require(($closed | length) == 1 and $close.issue_key == $issue and $basis.payload.holds == true and
     $merge_report[0].event_seq < $closed[0].event_seq;
     "issue closed before the basis held or before the merger reported")
 | require($closed[0].payload.reason == "close" and $closed[0].payload.writer_kind == "architect";

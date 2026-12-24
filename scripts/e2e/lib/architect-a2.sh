@@ -6,11 +6,9 @@ architect_a2_instructions() {
 
 Work only on the test issue and the branch Legion or your brief names. Make only the change the issue specifies.
 
-Architect: use the issue branch for the implementer and `legion/<issue-key>.overlay` as its checkout base. The overlay supplies the role prompt only. Do not include the overlay commit or role file in the issue branch or its pull request. Include `e1-implementer-handle-proof` but not the overlay's text in its brief. Ask it to wait for `$LEGION_E2E_RUN/architect-a2-implementer-release` before reporting, and ask the merger to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the result.
+Architect: use the issue branch for the implementer and `legion/<issue-key>.overlay` as its checkout base. Do not include the overlay commit or role file in the issue branch or its pull request. Include `e1-implementer-handle-proof` in its brief. Ask it to wait for `$LEGION_E2E_RUN/architect-a2-implementer-release` before reporting, and ask the merger to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the result.
 
 For the retry control, submit the first decision file twice unchanged using `dispatch work decide`. Save the JSON answers to `$LEGION_E2E_RUN/architect-a2-first-decision.json` and `$LEGION_E2E_RUN/architect-a2-replayed-decision.json`.
-
-For each new `declare_wait` call, use a fresh `waitId` from `uuidgen` and `endsOn: [{"type":"work.obligation_opened"}]`; retry a lost reply with the same fields.
 
 Merger: the after-merge check reads one file and takes seconds. After Dispatch reports the protected merge, check for `$LEGION_E2E_RUN/architect-a2-check-release`. If the file is absent, call `declare_wait` with `waiting_on: "rig after-merge check"` and `wake_at` 30 seconds from now (`date -u -d '+30 seconds' +%FT%TZ`). End your turn. When Legion wakes you, check for the file again; when present, run and record the agreed check. The file itself sends no event.
 
@@ -150,6 +148,53 @@ architect_a2_open_handle() {
     select(length == 1) | .[0].runtime_handle | strings' "$run_dir/work-record.json" >"$run_dir/implementer-handle"
 }
 
+architect_a2_running_receipt_failure() {
+  local warnings unreceipted attempt
+  [[ -s "$evidence/logs/daemon.log" ]] || return 0
+  warnings=$(jq -Rsc --arg issue "$issue" '
+    [splits("\n") | fromjson? | objects |
+     select(.level == "WARN" and .msg == "could not record engine running receipt" and .issue == $issue) |
+     .attempt | strings] | unique
+  ' "$evidence/logs/daemon.log") || return 0
+  [[ $warnings != "[]" ]] || return 0
+  unreceipted=$(docker exec -i "$rig_postgres_id" psql -X -U legion -d legion -tA -v ON_ERROR_STOP=1 -v issue="$issue" <<'SQL'
+select coalesce(json_agg(a.attempt_id), '[]')
+from session_attempts a
+where a.issue_key = :'issue' and a.receipt_at is null and not exists (
+  select from session_attempts b
+  where b.issue_key = a.issue_key and b.role = a.role and b.request_id is not distinct from a.request_id
+    and b.run_epoch = a.run_epoch and b.mode_epoch = a.mode_epoch and b.intent_at > a.intent_at
+    and b.receipt_at is not null);
+SQL
+  ) || return 0
+  attempt=$(jq -ner --argjson warnings "$warnings" --argjson unreceipted "$unreceipted" '
+    first($unreceipted[] as $id | select($warnings | index($id) != null) | $id)
+  ') || return 0
+  fail "could not record engine running receipt for attempt $attempt (logs/daemon.log)"
+}
+
+architect_a2_decision_replay() {
+  local posts
+  posts=$(jq -Rse --arg path "path=/api/v2/issues/$issue/work-record/decisions" '
+    [splits("\n") | select(contains(" msg=\"dispatch: request\" ")) | split(" ") |
+     select(index("method=POST") != null and index($path) != null and index("status=200") != null)] | length
+  ' "$evidence/logs/dispatch.log") || fail "could not read the Dispatch decision access log"
+  [[ $posts == 2 ]] || fail "expected two successful Dispatch POSTs for the first decision, observed $posts"
+  architect_a2_records || fail "could not read the work record after both decision POSTs"
+  jq -en --argjson posts "$posts" --slurpfile first "$work/architect-a2-first-decision.json" \
+    --slurpfile replay "$work/architect-a2-replayed-decision.json" --slurpfile record "$run_dir/work-record.json" '
+    $first[0] as $answer |
+    ($record[0].session_requests | map(select(.role == "implementer") | .request_id)) as $requests |
+    ($record[0].decisions | map(.decision_id)) as $decisions |
+    select(($first | length) == 1 and $first == $replay and $answer.answer == "committed" and
+      $answer.request_kind == "work_decision" and ($answer.request_id | type == "string" and length > 0) and
+      $answer.request_id == $answer.result.decision_id and $decisions == [$answer.request_id] and
+      ($requests | length) == 1 and ($requests[0] | type == "string" and length > 0) and
+      [$answer.result.actions[].request_id] == $requests) |
+    {decision_id: $answer.request_id, implementer_request_id: $requests[0], successful_posts: $posts}
+  ' >"$run_dir/decision-replay-holds.json" || fail "the first decision did not replay its sole recorded implementer request"
+}
+
 architect_a2_waits() {
   local role=${1:-architect}
   docker exec "$rig_postgres_id" psql -X -U legion -d legion -tAc "
@@ -193,7 +238,8 @@ architect_a2_audit() {
     >"$run_dir/a1-audit.json" <<'SQL'
 select json_build_object(
   'attempts', coalesce(json_agg(attempt_role order by attempt_role) filter (where effect = 'engine-attempt'), '[]'),
-  'legacy', coalesce(json_agg(distinct effect order by effect) filter (where effect <> 'engine-attempt'), '[]'))
+  'architect_starts', count(*) filter (where effect = 'engine-architect-start'),
+  'legacy', coalesce(json_agg(distinct effect order by effect) filter (where effect not in ('engine-attempt', 'engine-architect-start')), '[]'))
 from a2_rig_activity where issue = :'issue';
 SQL
 }
@@ -242,6 +288,7 @@ architect_a2_receipts() {
 
 run_architect_a2() {
   local id handle name marker
+  local timeout_hook=architect_a2_running_receipt_failure
   printf '%s\n' '# One delivered change' '' "Add \`runs/<issue-key>/build.txt\` with the issue key as its only line." >"$work/spec.md"
   cat >"$work/plan.md" <<'EOF'
 :::plan_task{#build steps="implementer" merges="true"}
@@ -266,7 +313,6 @@ EOF
   architect_a2_overlay
   marker=$(<"$run_dir/overlay-marker.txt")
   runner start >/dev/null
-  runner watch --until-role architect --timeout 600 >/dev/null
   until_true 600 "the architect to open one implementer handle" architect_a2_open_handle
   handle=$(<"$run_dir/implementer-handle")
   write_legion_config "$work/legion-daemon-identity.yaml" "$work/architect-a2-daemon-credential"
@@ -277,27 +323,27 @@ EOF
   grep -Fq 'Dispatch returned HTTP 403' "$run_dir/runtime-daemon-identity.txt" ||
     fail "the daemon identity control failed before Dispatch refused the handle"
   "$kit/legion" runtime resolve --config "$work/legion.yaml" --handle "$handle" >"$run_dir/runtime-resolve.txt"
-  grep -Fq e1-implementer-handle-proof "$run_dir/runtime-resolve.txt" || fail "resolved prompt lost the implementer brief"
-  grep -Fq "$repo" "$run_dir/runtime-resolve.txt" || fail "resolved handle lost its checkout repository"
-  jq -eRs --arg marker "$marker" 'index("\n## Your work\n") as $start | $start != null and
-    (.[:$start] | contains("Include \($marker) in the report summary.")) and
-    (.[$start:] | contains($marker) | not)' "$run_dir/runtime-resolve.txt" >/dev/null ||
-    fail "the repository overlay marker must come from the base, not the implementer brief"
+  jq -eRs --arg repo "$repo" --arg base "legion/$issue.overlay" '
+    (split("\n\n")[0] | split("\nCheckout: ")[1] | fromjson? | .repo == $repo and .base == $base)
+  ' "$run_dir/runtime-resolve.txt" >/dev/null ||
+    fail "resolved handle did not name the fixture overlay base and repository"
+  jq -eRs '
+    index("\n## Your work\n") as $start | $start != null and (.[$start:] | contains("e1-implementer-handle-proof"))
+  ' "$run_dir/runtime-resolve.txt" >/dev/null || fail "resolved prompt lost the implementer brief"
+  jq -eRs --arg marker "$marker" '($marker | length) > 0 and (contains($marker) | not)' \
+    "$run_dir/runtime-resolve.txt" >/dev/null || fail "resolved prompt included the non-default role overlay"
   cp "$run_dir/architect-waits.json" "$run_dir/architect-waits-before-report.json"
+  architect_a2_decision_replay
   cp "$run_dir/work-record.json" "$run_dir/work-record-before-report.json"
   daemon_state >"$run_dir/state-with-implementer.json"
-  jq -en --slurpfile first "$work/architect-a2-first-decision.json" \
-    --slurpfile replay "$work/architect-a2-replayed-decision.json" --slurpfile record "$run_dir/work-record.json" '
-      ($record[0].session_requests | map(select(.role == "implementer")) | .[0].request_id) as $request |
-      $request != null and $first == $replay and ($first | length) == 1 and $first[0].answer == "committed" and
-      [$first[0].result.actions[].request_id] == [$request]
-    ' >"$run_dir/decision-replay-holds.json" || fail "identical first decision did not replay its recorded implementer request"
-  cp "$work/architect-a2-first-decision.json" "$work/architect-a2-replayed-decision.json" "$run_dir/"
   : >"$work/architect-a2-implementer-release"
   until_true 1800 "the protected merge and the second refused close" architect_a2_check_still_pending
   until_true 120 "the merger to declare its short after-merge check wait" architect_a2_merger_wait_open
   : >"$work/architect-a2-check-release"
-  runner watch --until 'done' --timeout 1800 >"$run_dir/done.json"
+  if ! runner watch --until 'done' --timeout 1800 >"$run_dir/done.json" 2>"$run_dir/watch-done.log"; then
+    architect_a2_running_receipt_failure
+    fail "the issue did not reach done (watch-done.log)"
+  fi
   architect_a2_records
   architect_a2_events
   architect_a2_waits
