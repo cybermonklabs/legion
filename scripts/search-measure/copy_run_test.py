@@ -83,6 +83,16 @@ def reference_set():
         *(quality_set_test.agent(f"A{i:03d}", context=quality_set_test.context()) for i in range(300)),
         meta=quality_set_test.header(2)))
 
+def snapshot_record(name, night):
+    start = (datetime.fromisoformat(night).replace(tzinfo=timezone.utc) - timedelta(hours=1)).isoformat()
+    return {"version": 1, "snapshot": name, "export_night": night, "main_commit": MAIN,
+            "restore_seconds": 400, "restore": [{"kind": "night", "status": "selected", "night": night}],
+            "restored_coverage": {"items": 1, "current": 1, "not_current": 0},
+            "restored_search_items": {"fill": [True], "items": {"issue": 1}, "sources": {
+                "issue": 1, "document": 0, "ask": 0, "comment": 0, "message": 0}},
+            "skewed_items": {"items": [], "count": 0, "window_start": start}}
+
+
 
 class Runner:
     """Stand in for git, the seed binary, and both clusters' Kubernetes calls."""
@@ -126,11 +136,8 @@ class Runner:
             records.extend(restore_records())
         if snapshot := plan["source"].get("snapshot"):
             night = snapshot.removeprefix("dispatch-eval-copy-")[:10]
-            reports = [row["report"] for row in records if row["kind"] == "restore"]
-            reports[0]["night"] = night
-            records = [row for row in records if row["kind"] != "copy_ready"]
-            records.append({"kind": "snapshot_record", "record": {
-                "version": 1, "snapshot": snapshot, "export_night": night, "restore": reports}})
+            records = [row for row in records if row["kind"] not in ("copy_ready", "restore")]
+            records.append({"kind": "snapshot_record", "record": snapshot_record(snapshot, night)})
         if plan["set"]:
             header, *queries = map(json.loads, gzip.decompress(manifest_set(manifest)).splitlines())
             records.extend(saved_record(build, mode, header["meta"]["version"], [query["id"] for query in queries])
@@ -432,12 +439,7 @@ class SnapshotCommandTest(CommandTest):
 
     def test_refresh_log_can_be_published_without_running_a_copy(self):
         name = self.snapshot("2026-01-02", 1)
-        record = {"version": 1, "snapshot": name, "export_night": "2026-01-02", "main_commit": MAIN,
-                  "restore_seconds": 400, "restore": [{"kind": "night", "status": "selected", "night": "2026-01-02"}],
-                  "restored_coverage": {"items": 1, "current": 1, "not_current": 0},
-                  "restored_search_items": {"fill": [True], "items": {"issue": 1}, "sources": {
-                      "issue": 1, "document": 0, "ask": 0, "comment": 0, "message": 0}},
-                  "skewed_items": {"items": [], "count": 0, "window_start": "2026-01-01T23:00:00+00:00"}}
+        record = snapshot_record(name, "2026-01-02")
         evidence = {"restore_size": "500Gi", "ready_at": "2026-01-02T12:00:00Z", "deleted": []}
         path = self.directory / "refresh.log"
         frames = io.StringIO()
@@ -452,6 +454,16 @@ class SnapshotCommandTest(CommandTest):
         self.assertEqual((issue, artifact), ("INFRA-5535", f"copy-refresh-{name}.json"))
         self.assertEqual(json.loads(data)["snapshot_evidence"], evidence)
         self.assertFalse(self.runner.kube)
+
+    def test_malformed_copy_refresh_record_is_not_uploaded(self):
+        name = self.snapshot("2026-01-02", 1)
+        record = snapshot_record(name, "2026-01-02")
+        record["restore"][0]["body"] = "private item marker"
+        self.runner.frames = self.runner.frame_log({"kind": "snapshot_record", "record": record})
+        self.assertEqual(self.invoke(spec("export")), 1)
+        self.assertIn("Invalid snapshot refresh record", self.error)
+        self.assertNotIn("private item marker", self.error)
+        self.assertFalse(self.uploads)
 
     def test_estimate_with_snapshot_does_not_use_old_export_restore_time(self):
         self.snapshot("2026-01-02", 1)

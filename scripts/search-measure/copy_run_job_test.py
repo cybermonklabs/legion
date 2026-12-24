@@ -1056,9 +1056,15 @@ class SnapshotJobTest(JobFixture):
     def test_clone_starts_durable_postgres_without_restoring_or_initializing(self):
         (self.corpus / "copy-refresh.json").write_text(json.dumps(self.record))
         run = self.job()
-        with patch.object(run, "command", return_value=(0, "")) as command:
+        def command_result(args, **kwargs):
+            if Path(args[0]).name == "pg_ctl":
+                return 0, ""
+            key = "restored_coverage" if kwargs["sql"] == job.RESTORED_COVERAGE_SQL else "restored_search_items"
+            return 0, json.dumps(self.record[key])
+
+        with patch.object(run, "command", side_effect=command_result) as command:
             run.start_snapshot(self.corpus)
-        [start] = [call.args[0] for call in command.call_args_list]
+        [start] = [call.args[0] for call in command.call_args_list if Path(call.args[0][0]).name == "pg_ctl"]
         self.assertEqual(Path(start[0]).name, "pg_ctl")
         self.assertIn("start", start)
         self.assertNotIn("fsync=off", " ".join(map(str, start)))
@@ -1132,9 +1138,13 @@ class SnapshotJobTest(JobFixture):
         def command(arguments, **_options):
             calls.append(list(map(str, arguments)))
             if "get" in arguments and self.name in arguments:
-                return 0, json.dumps({"status": {"readyToUse": len(calls) == 4}})
+                return 0, json.dumps({"metadata": {"name": self.name, "creationTimestamp": "2026-01-02T00:00:00Z"},
+                                      "status": {"readyToUse": len(calls) == 4, "restoreSize": "500Gi"}})
             if "get" in arguments:
-                return 0, json.dumps({"items": [{"metadata": {"name": old, "creationTimestamp": "2026-01-01T00:00:00Z"}}]})
+                return 0, json.dumps({"items": [{
+                    "metadata": {"name": old, "creationTimestamp": "2026-01-01T00:00:00Z"},
+                    "status": {"readyToUse": True},
+                }]})
             return 0, ""
 
         with (patch.object(run, "command", side_effect=command),
@@ -1147,6 +1157,30 @@ class SnapshotJobTest(JobFixture):
         self.assertEqual(operations, [("pg_ctl", "stop"), ("kubectl", "create"), ("kubectl", "get"),
                                      ("kubectl", "get"), ("kubectl", "get"), ("kubectl", "delete")])
         self.assertEqual(json.loads((pg.parent / "copy-refresh.json").read_text()), self.record)
+        [frame] = [row for row in self.records() if row["kind"] == "snapshot_record"]
+        self.assertEqual(frame["evidence"]["deleted"], [old])
+        self.assertEqual(frame["evidence"]["restore_size"], "500Gi")
+
+    def test_timed_out_create_recovers_the_ready_snapshot_by_name(self):
+        run = self.job()
+
+        def api(args, **options):
+            if "create" in args:
+                raise subprocess.TimeoutExpired(args, 30)
+            if self.name in args:
+                self.assertIn("--ignore-not-found", args)
+                result = {"spec": {"volumeSnapshotClassName": "example-copy",
+                                   "source": {"persistentVolumeClaimName": "example-pod-scratch"}},
+                          "metadata": {"name": self.name, "creationTimestamp": "2026-01-02T00:00:00Z"},
+                          "status": {"readyToUse": True, "restoreSize": "500Gi"}}
+            else:
+                result = {"items": []}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(result))
+
+        with patch.object(run, "command"), patch.object(job.subprocess, "run", side_effect=api):
+            run.snapshot_disk(self.corpus / "pg", self.record, "example-pod", "example-copy", "builds")
+        [frame] = [row for row in self.records() if row["kind"] == "snapshot_record"]
+        self.assertEqual(frame["record"]["snapshot"], self.name)
 
     def test_rotation_keeps_newer_and_pending_snapshots(self):
         run = self.job()

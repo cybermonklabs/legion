@@ -377,7 +377,7 @@ def _open_private(path, flags):
 def follow(namespace, job, container, raw_log_path, logging_project, *,
            run=subprocess.run, popen=subprocess.Popen, sleep=time.sleep, now=_utc_now,
            logging_page=None, job_finished=None, job_failure=None, job_placed=None, worker_cluster=None,
-           pod_started=None):
+           pod_started=None, pod_pending=None):
     """Follow one pod, resume at the last timestamp, and validate any Cloud Logging tail."""
     label = _JOB_LABEL + job
     reader = _FrameReader()
@@ -450,6 +450,8 @@ def follow(namespace, job, container, raw_log_path, logging_project, *,
                         last_timestamp = timestamp
                 followed = True
             else:
+                if pod_pending is not None:
+                    pod_pending(pod_name)
                 sleep(1)
             pod = _run_json(run, cmd + ["get", "pod", pod_name, "-o", "json", "--ignore-not-found"],
                             "pod status", allow_empty=True)

@@ -21,7 +21,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, datetime, time, timezone
 from pathlib import Path, PurePosixPath
-from time import sleep as _sleep
+from time import monotonic, sleep as _sleep
 from urllib.error import URLError
 from urllib.parse import quote
 
@@ -819,6 +819,20 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
         return placement is not None
 
     seconds = None
+    next_event_read = 0
+
+    def check_pending_disk(pod):
+        nonlocal next_event_read
+        now = monotonic()
+        if now < next_event_read:
+            return
+        next_event_read = now + 5
+        try:
+            lost = copy_snapshot.lost_snapshot(namespace, pod, snapshot, run=runner.run)
+        except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+            return
+        if lost:
+            raise Refused(lost)
 
     def read_provision_time(pod):
         nonlocal seconds
@@ -837,7 +851,8 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
                                      popen=runner.popen, job_finished=job_finished, job_failure=job_failure,
                                      job_placed=job_placed, worker_cluster=profile["cluster"],
-                                     pod_started=read_provision_time if snapshot else None)
+                                     pod_started=read_provision_time if snapshot else None,
+                                     pod_pending=check_pending_disk if snapshot else None)
         if snapshot and seconds is not None:
             records.append({"kind": "snapshot_provision", "seconds": seconds})
         if any(record["kind"] == "error" for record in records):
@@ -1073,8 +1088,15 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     builds = {build["name"]: {key: build[key] for key in (
         "commit", "rows", "mark", "production_model", "identity", "sentinel_identity", "vector_set")}
         for build in plan["builds"]}
-    restore = [row["report"] for row in records if row["kind"] == "restore"]
-    night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
+    snapshot = spec["source"].get("snapshot")
+    refresh = None
+    if snapshot:
+        refresh = _refresh_frame(records, snapshot=snapshot)["record"]
+        restore = refresh["restore"]
+        night = refresh["export_night"]
+    else:
+        restore = [row["report"] for row in records if row["kind"] == "restore"]
+        night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
     record = {"version": 1, "job": job, "placement": placement, "manifest": _record_manifest(manifest, job),
               "profile": profile_source, "source": spec["source"]["kind"], "estimate": asdict(estimate),
               "tool_commit": plan["tool_commit"], "main_commit": plan["main_commit"], "finished_at": quality_run._now(),
@@ -1098,12 +1120,10 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
         if kind in kinds:
             target = builds[row["build"]] if row.get("build") in builds else record
             target.setdefault(kind, []).append(row)
-    if snapshot := spec["source"].get("snapshot"):
+    if snapshot:
         record["snapshot"] = snapshot
-        refresh = [row["record"] for row in records if row["kind"] == "snapshot_record"]
-        if len(refresh) != 1 or refresh[0]["snapshot"] != snapshot or refresh[0]["export_night"] != night:
-            raise Refused("copy Job did not return the selected snapshot's refresh record")
-        record["refresh"] = refresh[0]
+        record["refresh"] = refresh
+        record["skewed_items"] = [{"kind": "skewed_items", **refresh["skewed_items"]}]
     if spec["source"]["kind"] == "export" and paths:
         main = plan["main_build"]
         if main is not None:
@@ -1142,6 +1162,31 @@ def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, qu
         for path in paths.values():
             publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
         return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out)
+
+
+def _refresh_frame(records, *, snapshot=None):
+    frames = [row for row in records if row["kind"] == "snapshot_record"]
+    if len(frames) != 1:
+        raise Refused("Expected exactly one snapshot refresh record")
+    copy_snapshot.validate_record(frames[0].get("record"), snapshot=snapshot)
+    return frames[0]
+
+
+def publish_refresh(log, issue, *, publish=write_artifact, out=print):
+    if not re.fullmatch(copy_snapshot.ISSUE_KEY, issue):
+        raise Refused("Expected an issue key for the refresh record")
+    records = copy_frames.check_log(log)
+    if ([row.get("source") for row in records if row["kind"] == "start"] != ["refresh"]
+            or any(row["kind"] == "error" for row in records)):
+        raise Refused("Expected a successful refresh Job log")
+    frame = _refresh_frame(records)
+    evidence = copy_snapshot.validate_evidence(frame.get("evidence"))
+    record = frame["record"]
+    artifact = f"copy-refresh-{record['snapshot']}.json"
+    with tempfile.TemporaryDirectory(prefix="copy-refresh-", dir=os.environ["TMPDIR"]) as directory:
+        _write_json(publish, issue, artifact, record | {"snapshot_evidence": evidence}, Path(directory))
+    out(f"Refresh record: {issue} / {artifact}")
+    return 0
 
 
 _SEARCH_ROWS = {"issue": ("issues", "key"), "document": ("artifacts", "id"),
@@ -1332,11 +1377,17 @@ def main(argv=None, **options):
     run.add_argument("--title")
     check = commands.add_parser("check-log", help="verify a raw log's frames")
     check.add_argument("--log", required=True)
+    refresh = commands.add_parser("publish-refresh", help="publish a successful nightly refresh log")
+    refresh.add_argument("--log", required=True, type=Path)
+    refresh.add_argument("--record-issue", required=True)
     keywords = commands.add_parser("keyword-agreement", help="compare copy and production keyword-only top 10")
     keywords.add_argument("--record", type=Path, required=True)
     keywords.add_argument("--production-run", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "publish-refresh":
+            return publish_refresh(args.log, args.record_issue, publish=options.get("publish", write_artifact),
+                                   out=options.get("out", print))
         if args.command == "check-log":
             records = copy_frames.check_log(args.log)
             out = options.get("out", print)

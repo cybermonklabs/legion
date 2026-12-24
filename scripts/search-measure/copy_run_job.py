@@ -11,7 +11,6 @@ import gzip
 import hashlib
 import io
 import json
-import math
 import os
 import platform
 import re
@@ -27,7 +26,7 @@ import time
 import zlib
 from collections import deque
 from contextlib import closing, contextmanager, suppress
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -604,9 +603,9 @@ class RunClock:
 
 
 class CopyJob:
-    def __init__(self, plan, writer, scratch, *, tool_tree=TOOL_TREE):
+    def __init__(self, plan, writer, scratch, *, tool_tree=TOOL_TREE, work_root=None):
         self.plan, self.writer = plan, writer
-        self.work = Path(tempfile.mkdtemp(prefix="copy-run-", dir=scratch))
+        self.work = Path(tempfile.mkdtemp(prefix="copy-run-", dir=work_root or scratch))
         self.tool_tree = tool_tree
         self.source = plan["source"]
         self.seeded = self.source["kind"] == "seeded"
@@ -622,9 +621,10 @@ class CopyJob:
         self.bearer, self.signing_key = secrets.token_hex(32), secrets.token_hex(32)
         self.token_file = self.work / "bearer"
         self.token_file.write_text(self.bearer + "\n", encoding="ascii")
+        cache_root = work_root or scratch
         self.env = {key: os.environ[key] for key in INHERITED_JOB_ENV if key in os.environ}
         self.env.update(HOME=str(tool_tree.parent / "home"), TMPDIR=str(self.work),
-                        GOCACHE=str(scratch / "go-cache"), GOPATH=str(scratch / "go"), GOTOOLCHAIN="auto")
+                        GOCACHE=str(cache_root / "go-cache"), GOPATH=str(cache_root / "go"), GOTOOLCHAIN="auto")
         self.scratch = scratch
         self.skew_file = None
         self.log = self.work / "commands.log"
@@ -851,44 +851,28 @@ class CopyJob:
     def start_snapshot(self, disk):
         snapshot = self.source["snapshot"]
         try:
-            record = json.loads((disk / copy_snapshot.RECORD).read_bytes())
-            night = copy_snapshot.export_night(snapshot)
-            if (record["version"] != 1 or record["snapshot"] != snapshot or night is None
-                    or record["export_night"] != night or self.source.get("night") not in (None, night)):
-                raise ValueError
-            seconds = record["restore_seconds"]
-            if (type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0
-                    or not re.fullmatch(r"[0-9a-f]{40}", record["main_commit"])):
-                raise ValueError
-            counts, coverage, restore, skew = (record[k] for k in (
-                "restored_search_items", "restored_coverage", "restore", "skewed_items"))
-            if [row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"] != [night]:
-                raise ValueError
-            expected_start = datetime.fromisoformat(night).replace(tzinfo=timezone.utc) - timedelta(hours=1)
-            if (datetime.fromisoformat(skew["window_start"]) != expected_start
-                    or not isinstance(skew["items"], list) or skew["count"] != len(skew["items"])
-                    or not all(isinstance(key, str) and key.partition(":")[2] for key in skew["items"])
-                    or sorted(set(skew["items"])) != skew["items"]):
-                raise ValueError
-        except (OSError, ValueError, TypeError, KeyError):
-            raise JobError(f"Missing or invalid refresh record for snapshot {snapshot}") from None
-        self.check_restored_search_items(counts)
-        self.emit("restored_search_items", **counts)
-        self.emit("restored_coverage", **coverage)
-        for row in restore:
-            self.emit("restore", report=row)
-        self.write_skew(skew)
-        self.emit("snapshot_record", record=record)
+            record = copy_snapshot.validate_record(json.loads((disk / copy_snapshot.RECORD).read_bytes()),
+                                                   snapshot=snapshot, night=self.source.get("night"))
+        except (OSError, ValueError):
+            raise JobError("Missing or invalid snapshot refresh record") from None
         data = disk / "pg"
         self.pg_data.append(data)
         self.database = local_database(PG_PORT, "dispatch_corpus")
         with self.stage("snapshot-postgres"):
             self.command([PG_BIN / "pg_ctl", "-D", data, "-l", self.work / "postgres.log",
                           "-o", PG_COPY_OPTIONS, "-w", "start"])
+        with self.stage("restored-coverage"):
+            self.emit("restored_coverage", **json.loads(self.psql(RESTORED_COVERAGE_SQL)))
+        self.restored_search_items()
+        for row in record["restore"]:
+            self.emit("restore", report=row)
+        self.write_skew(record["skewed_items"])
+        self.emit("snapshot_record", record=record)
 
     def snapshot_disk(self, data, record, pod, snapshot_class, namespace):
         self.command([PG_BIN / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
         snapshot = record["snapshot"]
+        record = copy_snapshot.validate_record(record)
         with (data.parent / copy_snapshot.RECORD).open("x", encoding="utf-8") as file:
             json.dump(record, file, allow_nan=False)
             file.flush()
@@ -898,47 +882,91 @@ class CopyJob:
             os.fsync(directory)
         finally:
             os.close(directory)
-        shutil.rmtree(self.work)
         manifest = {"apiVersion": copy_snapshot.API_GROUP + "/v1", "kind": "VolumeSnapshot",
                     "metadata": {"name": snapshot}, "spec": {"volumeSnapshotClassName": snapshot_class,
                                                            "source": {"persistentVolumeClaimName": pod + "-scratch"}}}
         kubectl = ["kubectl", "-n", namespace]
-        subprocess.run(kubectl + ["create", "-f", "-"], input=json.dumps(manifest), text=True,
-                       capture_output=True, check=True, timeout=30)
+
+        def read_snapshot(*, allow_absent=False):
+            command = kubectl + ["get", copy_snapshot.RESOURCE, snapshot, "-o", "json"]
+            if allow_absent:
+                command.append("--ignore-not-found")
+            result = subprocess.run(command, text=True, capture_output=True, check=True, timeout=30)
+            return json.loads(result.stdout) if result.stdout.strip() else None
+
+        created = False
+        replacement = None
         try:
+            try:
+                subprocess.run(kubectl + ["create", "-f", "-"], input=json.dumps(manifest), text=True,
+                               capture_output=True, check=True, timeout=30)
+                created = True
+            except subprocess.TimeoutExpired:
+                replacement = read_snapshot(allow_absent=True)
+                if replacement is None:
+                    raise
+                if replacement.get("spec") != manifest["spec"]:
+                    raise JobError("Timed-out snapshot create found another source for the same name") from None
+                created = True
             while True:
                 self.check()
-                result = subprocess.run(kubectl + ["get", copy_snapshot.RESOURCE, snapshot, "-o", "json"],
-                                        text=True, capture_output=True, check=True, timeout=30)
-                status = json.loads(result.stdout).get("status", {})
+                if replacement is None:
+                    replacement = read_snapshot()
+                status = replacement.get("status", {})
                 if status.get("readyToUse") is True:
+                    evidence = {"restore_size": status.get("restoreSize"),
+                                "ready_at": datetime.now(timezone.utc).isoformat(), "deleted": []}
+                    copy_snapshot.validate_evidence(evidence)
                     break
                 if status.get("error"):
                     raise JobError(f"Snapshot controller could not prepare {snapshot}")
+                replacement = None
                 time.sleep(5)
         except BaseException:
+            if not created:
+                raise
             with suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(kubectl + ["delete", copy_snapshot.RESOURCE, snapshot,
                                           "--ignore-not-found", "--wait=false"],
                                capture_output=True, check=False, timeout=30)
             raise
-        self.emit("snapshot_record", record=record)
-        self.prune_snapshots(namespace, keep=snapshot)
+        evidence["deleted"] = self.prune_snapshots(namespace, replacement=replacement)
+        if evidence["deleted"]:
+            self.emit("snapshot_rotation", deleted=evidence["deleted"], observed_at=datetime.now(timezone.utc).isoformat())
+        self.emit("snapshot_record", record=record, evidence=evidence)
 
     @staticmethod
-    def prune_snapshots(namespace, *, keep=None):
+    def prune_snapshots(namespace, *, replacement=None):
         now = datetime.now(timezone.utc)
+        removed = []
+        if replacement is not None:
+            keep = replacement["metadata"]["name"]
+            keep_night = copy_snapshot.export_night(keep)
+            keep_at = copy_snapshot.timestamp(replacement["metadata"]["creationTimestamp"])
         for row in copy_snapshot.snapshots(namespace, run=subprocess.run):
             meta = row["metadata"]
             name = meta["name"]
-            if (copy_snapshot.export_night(name) is None or name == keep or meta.get("deletionTimestamp")):
+            night = copy_snapshot.export_night(name)
+            if night is None or meta.get("deletionTimestamp"):
                 continue
-            if keep is not None or now - copy_snapshot.timestamp(meta["creationTimestamp"]) >= copy_snapshot.MAX_AGE:
+            at = copy_snapshot.timestamp(meta["creationTimestamp"])
+            if replacement is None:
+                remove = now - at >= copy_snapshot.MAX_AGE
+            else:
+                remove = (name != keep and night <= keep_night and at <= keep_at
+                          and (night, at, name) < (keep_night, keep_at, keep)
+                          and row.get("status", {}).get("readyToUse") is True)
+            if remove:
                 subprocess.run(["kubectl", "-n", namespace, "delete", copy_snapshot.RESOURCE, name,
-                                "--ignore-not-found", "--wait=false"], capture_output=True, check=True, timeout=30)
+                                "--ignore-not-found", "--timeout=5m"], capture_output=True, check=True, timeout=310)
+                removed.append(name)
+        return sorted(removed)
 
     def refresh(self, name, pod, snapshot_class, namespace):
-        self.prune_snapshots(namespace)
+        ready = copy_snapshot.newest(copy_snapshot.snapshots(namespace, run=subprocess.run), snapshot_class, None,
+                                     now=datetime.now(timezone.utc))
+        if ready is not None and copy_snapshot.export_night(ready) > self.source["night"]:
+            raise JobError("A newer export night already has a ready snapshot")
         commit = self.plan["main_commit"]
         home = self.work / "home"
         home.mkdir()
@@ -946,10 +974,12 @@ class CopyJob:
         binary = self.build(commit, "dispatch", "envoy-dispatch")
         data = self.scratch / "pg"
         record = self.restore_export(self.build(commit, "dispatch-migrate"), None, data=data) | {"snapshot": name}
+        record["restore"] = copy_snapshot.restore_summary(record["restore"])
         build = {"name": "main", "commit": commit,
                  "rows": {"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EMBEDDER_OFF": "1"}}
         directory = self.work / "index"
         directory.mkdir()
+        self.emit("refresh_main_boot", started_at=datetime.now(timezone.utc).isoformat())
         try:
             url = self.boot(build, directory, self.trees[commit], binary, directory / "server.log")
             self.wait_for_search_indexes(build, url)
@@ -1320,9 +1350,9 @@ class CopyJob:
 
     @staticmethod
     def check_restored_search_items(restored):
-        if restored["fill"] != [True]:
-            raise JobError(f"search_items_fill holds {restored['fill']}, not one row with done: "
-                           "every search of the copy would refuse with 503")
+        fill = restored["fill"]
+        if not isinstance(fill, list) or len(fill) != 1 or fill[0] is not True:
+            raise JobError("search_items_fill holds no single row with done: every search of the copy would refuse with 503")
         if any(type(n) is not int or n < 0 for counts in (restored["items"], restored["sources"])
                for n in counts.values()):
             raise JobError("restored_search_items contains an invalid count")
@@ -1386,7 +1416,7 @@ class CopyJob:
                                    stdout=log, stderr=log, env=self.env, timeout=20, check=False)
 
 
-def refresh_plan(argv, tool_tree):
+def refresh_plan(argv, tool_tree, *, on_namespace=lambda _: None):
     from copy_run import load_profile
 
     parser = argparse.ArgumentParser(prog="copy_run_job.py refresh")
@@ -1394,6 +1424,7 @@ def refresh_plan(argv, tool_tree):
     parser.add_argument("--night", required=True)
     args = parser.parse_args(argv)
     profile = load_profile(args.profile)
+    on_namespace(profile["namespace"])
     if "snapshot_class" not in profile:
         raise JobError("profile.snapshot_class is required for refresh")
     pod = os.environ.get("POD_NAME", "")
@@ -1421,10 +1452,17 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
     stop_heartbeat = None
     job = None
     step = "run-plan"
+    refresh_namespace = None
+    status = 0
+
+    def remember_namespace(namespace):
+        nonlocal refresh_namespace
+        refresh_namespace = namespace
+
     try:
         refresh = None
         if argv[:1] == ["refresh"]:
-            plan, refresh = refresh_plan(argv[1:], TOOL_TREE)
+            plan, refresh = refresh_plan(argv[1:], TOOL_TREE, on_namespace=remember_namespace)
         else:
             from copy_run import decode_run_plan
 
@@ -1439,7 +1477,11 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
         versions = installed_versions(plan)
         if kind != "probe":
             step = "source"
-            job = CopyJob(plan, writer, scratch)
+            work_root = Path("/work") if refresh else None
+            if work_root is not None and (work_root.stat().st_dev == scratch.stat().st_dev
+                                          or TOOL_TREE.is_relative_to(scratch.resolve())):
+                raise JobError("Refresh work storage and tool checkout must be separate from the snapshot claim")
+            job = CopyJob(plan, writer, scratch, work_root=work_root)
         try:
             if job is not None and refresh is None:
                 bun = job.prepare_scripts()
@@ -1459,15 +1501,21 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
                 job.close()
     except JobError as error:
         writer.error(str(error), step=job.failed_step if job else step)
-        return 1
+        status = 1
     except (Exception, KeyboardInterrupt) as error:
         writer.error(type(error).__name__, step=job.failed_step if job else step)
-        return 1
+        status = 1
     finally:
+        if refresh_namespace is not None:
+            try:
+                CopyJob.prune_snapshots(refresh_namespace)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                writer.error("Could not sweep expired snapshots", step="snapshot-expiry")
+                status = 1
         if stop_heartbeat is not None:
             stop_heartbeat()
         writer.end()
-    return 0
+    return status
 
 
 def interrupt(_signal, _frame):
