@@ -35,30 +35,56 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 	runTheWaysBack(t, conn, 0, 0, "ACME")
 }
 
-func TestSessionFactLedgerSurvivesRollingBackThroughSessionAttempts(t *testing.T) {
+func TestE4MigrationsRestoreE1SchemaAndRows(t *testing.T) {
 	t.Parallel()
-	const attempts = 20261223075633
-	const revisions = 20261223214605
+	const e1 = 20261223075814
+	const e4 = 20261223214605
 	st := emptyStore(t)
-	migrateThrough(t, st, revisions)
+	migrateThrough(t, st, e1)
+	before := schemaShape(t, st)
 	execAll(t, st,
-		`insert into session_attempts (attempt_id, issue_key, revision, run_epoch, mode_epoch, role, claim_token, state, intent_at)
-		 values ('00000000-0000-4000-8000-000000000001', 'ACME-1', 19, 1, 1, 'implementer', 'worker', 'wanted', now())`,
+		`insert into session_attempts (attempt_id, issue_key, revision, run_epoch, mode_epoch, role, claim_token, launch_generation, session_id, state, intent_at, receipt_at, first_turn_sent_at)
+		 values ('00000000-0000-4000-8000-000000000001', 'ACME-1', 19, 1, 1, 'architect', 'root', 1, 'session-1', 'waiting', now(), now(), now())`,
+		`insert into declared_waits (attempt_id, wait_id, issue_key, run_epoch, mode_epoch, session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq, fact_recorded_at)
+		 values ('00000000-0000-4000-8000-000000000001', 'answer', 'ACME-1', 1, 1, 'session-1', 'a decision', '[]', now() + interval '1 hour', 'open', now(), 12, now())`)
+	checkE1Rows := func() {
+		t.Helper()
+		if got := rowsAsText(t, st, `select issue_key || ':' || claim_token || ':' || session_id || ':' || state
+			from session_attempts where receipt_at is not null and first_turn_sent_at is not null`); !slices.Equal(got, []string{"ACME-1:root:session-1:waiting"}) {
+			t.Fatalf("E1 attempt or receipts changed: %v", got)
+		}
+		if got := rowsAsText(t, st, `select wait_id || ':' || session_id || ':' || waiting_on || ':' || state
+			from declared_waits where fact_recorded_at is not null`); !slices.Equal(got, []string{"answer:session-1:a decision:open"}) {
+			t.Fatalf("E1 wait or receipt changed: %v", got)
+		}
+	}
+	if got := migrateThrough(t, st, e4); got != 6 {
+		t.Fatalf("applied %d E4 migrations, want six", got)
+	}
+	after := schemaShape(t, st)
+	execAll(t, st,
+		`update session_attempts set keyed_loss_generation = 1, keyed_loss_recorded = true`,
 		`insert into engine_session_fact_revisions (request_id, attempt_id, expected_revision)
 		 values ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', 19)`)
-	runTheWaysBack(t, openWayBackConn(t, st), attempts-1, revisions, "ACME")
-	if got := rowsAsText(t, st, `select coalesce(to_regclass('session_attempts')::text, 'dropped')`); !slices.Equal(got, []string{"dropped"}) {
-		t.Fatalf("rolling back E1 did not drop its session attempts: %v", got)
+	runTheWaysBack(t, openWayBackConn(t, st), e1, e4, "ACME")
+	if got := schemaShape(t, st); !slices.Equal(got, before) {
+		extra, missing := shapeDiff(got, before)
+		t.Fatalf("the E4 way back did not restore the E1 schema: extra %q; missing %q", extra, missing)
 	}
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatalf("upgrade again: %v", err)
+	checkE1Rows()
+	if got := migrateThrough(t, st, e4); got != 6 {
+		t.Fatalf("reapplied %d E4 migrations, want six", got)
 	}
-	if got := rowsAsText(t, st, `select expected_revision::text from engine_session_fact_revisions`); !slices.Equal(got, []string{"19"}) {
-		t.Fatalf("rolling forward lost the first-send revision: %v", got)
+	if got := schemaShape(t, st); !slices.Equal(got, after) {
+		extra, missing := shapeDiff(got, after)
+		t.Fatalf("reapplying E4 did not restore its schema: extra %q; missing %q", extra, missing)
 	}
-	if got := rowsAsText(t, st, `select count(*)::text from pg_constraint
-		where conrelid = 'engine_session_fact_revisions'::regclass and confrelid = 'session_attempts'::regclass and contype = 'f'`); !slices.Equal(got, []string{"1"}) {
-		t.Fatalf("rolling forward did not restore the attempt foreign key: %v", got)
+	checkE1Rows()
+	if got := rowsAsText(t, st, `select expected_revision::text from engine_session_fact_revisions`); len(got) != 0 {
+		t.Fatalf("reapplying E4 restored discarded revisions: %v", got)
+	}
+	if got := rowsAsText(t, st, `select issue_key from session_attempts where keyed_loss_recorded or keyed_loss_generation is not null`); len(got) != 0 {
+		t.Fatalf("reapplying E4 restored discarded loss acknowledgments: %v", got)
 	}
 }
 

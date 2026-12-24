@@ -1,23 +1,22 @@
--- Way back, with every daemon sharing the database stopped: keep the
--- first-send revisions and loss acknowledgments. Detach the revisions so an
--- earlier rollback can drop the attempt table without erasing the ledger.
--- A later upgrade reuses that ledger even if the earlier attempts are gone.
+-- Way back, with every daemon sharing this database stopped: drop E4's
+-- session-fact retry revisions and keyed-loss acknowledgments. Settle
+-- outstanding session-fact sends and back up the database before rolling back.
+-- Run this way back before dropping E1's session attempts.
 --
 -- begin;
--- alter table if exists engine_session_fact_revisions drop constraint if exists engine_session_fact_revisions_attempt_id_fkey;
+-- drop table if exists engine_session_fact_revisions;
+-- alter table if exists session_attempts
+--     drop column if exists keyed_loss_generation,
+--     drop column if exists keyed_loss_recorded;
 -- delete from schema_version where version = 20261223214605;
 -- commit;
 
 alter table session_attempts
-    add column if not exists keyed_loss_generation bigint,
-    add column if not exists keyed_loss_recorded boolean not null default false;
+    add column keyed_loss_generation bigint,
+    add column keyed_loss_recorded boolean not null default false;
 
-create table if not exists engine_session_fact_revisions (
+create table engine_session_fact_revisions (
     request_id uuid primary key,
-    attempt_id uuid not null,
+    attempt_id uuid not null references session_attempts (attempt_id) on delete cascade,
     expected_revision bigint not null
 );
-
-alter table engine_session_fact_revisions
-    add constraint engine_session_fact_revisions_attempt_id_fkey
-    foreign key (attempt_id) references session_attempts (attempt_id) on delete cascade not valid;
