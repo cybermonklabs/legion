@@ -32,31 +32,15 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.RunProcesses(2, 1, func(int) int { return testwait.Run(m) }, false))
 }
 
-// program is one of the programs the test runs, and how a run of it starts, provisions and drives
-// it.
 type program struct {
-	// name is the program's name in its event lines' stamp, and its binary's unless binary names
-	// the binary.
 	name, binary string
-	// module is the directory of its Go module in the checkout, and pkg its main package there.
 	module, pkg string
 	siblings    []string
-	// sessions are the session ids its traffic registers, which its observations replace by
-	// their kind.
 	sessions []string
-	// setup, where set, builds what every run of the program shares from the checkout at root,
-	// once for the subtest.
 	setup func(t *testing.T, root string)
-	// closed says the program refuses to start with a setting it does not read, at the base and at
-	// the head alike, so no run gives it censusSetting, which only the listener reads.
 	closed bool
-	// provision sets up the run's server as a deployment's is before the program starts.
 	provision func(t *testing.T, r *run)
-	// drive starts the program at binary on the run's server, through its proxy, drives the run's
-	// traffic and answers the process and the URL of its /metrics, "" for a program that serves
-	// none.
 	drive func(t *testing.T, r *run, binary string) (*process, string)
-	// check holds the three runs to what the check asks of this program alone, beside compare.
 	check func(t *testing.T, first, second, head observation)
 }
 
@@ -67,7 +51,6 @@ func (p program) file() string {
 	return p.name
 }
 
-// programs are the four programs the check runs.
 func programs() []program {
 	return []program{listenerProgram(), dispatchProgram(), receiverProgram(), daemonProgram()}
 }
@@ -115,8 +98,6 @@ func TestTheHeadAddsNoSeriesStateOrRequests(t *testing.T) {
 	}
 }
 
-// observe makes one run of kind of p's binary: the run's server and proxy, its fixtures, the
-// program and its traffic, and then what the run shows.
 func (p program) observe(t *testing.T, kind runKind, binary string) observation {
 	t.Helper()
 	started := time.Now()
@@ -135,8 +116,6 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	return o
 }
 
-// compare holds the head's run of program to the base's two, as the check's pass says for every
-// program.
 func compare(t *testing.T, program string, first, second, head observation) {
 	t.Helper()
 	if head.served != first.served {
@@ -183,5 +162,4 @@ func compare(t *testing.T, program string, first, second, head observation) {
 	}
 }
 
-// absenceSeries reports whether name is one of the absence census's series.
 func absenceSeries(name string) bool { return strings.HasPrefix(name, "envoy_absence_census_") }

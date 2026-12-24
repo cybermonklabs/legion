@@ -287,8 +287,6 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	return nil
 }
 
-// nakRunnerEvent sends msg back to the durable at once, and writes the nak's line once NATS took
-// it.
 func nakRunnerEvent(msg *natsgo.Msg) {
 	if msg.Nak() == nil {
 		metadata, _ := msg.Metadata()
@@ -335,7 +333,6 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 	c.parked.Inc()
 	slog.Error("merge bot runner events: an event failed its apply too often and is parked; the events behind it are read on",
 		"subject", msg.Subject, "stream_id", streamID, "stream_sequence", sequence, "failures", failures, "deliveries", metadata.NumDelivered, "error", applyErr)
-	// The acknowledgement that parks the event gives it up: its line is a give_up and no ack.
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}

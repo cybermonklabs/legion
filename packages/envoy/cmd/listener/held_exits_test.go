@@ -18,24 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The build TestEachExitWithItsEventLogHeldEndsByItsBound runs: the observation build, whose
-// control server holds the event Log's writer and the ordered stop's exit and closes the socket /v1
-// is served on, heldExitsStopGrace for the stop's first part (stopHTTPGraceBuild), and a process
-// record and a mark every heldExitsEntryEvery, so lines and records wait in the Log's queue at each
-// exit.
 const (
 	heldExitsStopGrace  = 3 * time.Second
 	heldExitsEntryEvery = 50 * time.Millisecond
-	// heldExitsStopBudget is the build's whole stop, stopBudget with heldExitsStopGrace for its
-	// first part.
 	heldExitsStopBudget = stopBudget - stopHTTPGrace + heldExitsStopGrace
-	// heldExitsStepsLeft is the least the stop's own steps leave of the budget: a write for a bound
-	// of eventline.Stop's 5 s from their end exits before the budget ends.
 	heldExitsStepsLeft = 6 * time.Second
-	// heldExitsLate is how long after its bound an exit may come.
 	heldExitsLate = time.Second
-	// heldExitsHoldLimit is how long the test holds the ordered stop's exit to read the NATS
-	// server's connections.
 	heldExitsHoldLimit = 500 * time.Millisecond
 )
 
@@ -111,8 +99,6 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 	})
 }
 
-// startHeldExitsListener starts a listener of binary as machine on the server at uri, its event
-// Log's writer held from the Log's start, and, where serves, waits for it to serve /v1.
 func startHeldExitsListener(t *testing.T, binary, uri, machine string, serves bool) *listenertest.Listener {
 	t.Helper()
 	l := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machine, Token: listenerTestToken,
@@ -128,10 +114,6 @@ func startHeldExitsListener(t *testing.T, binary, uri, machine string, serves bo
 	return l
 }
 
-// holdRequest sends l a registration's head, which asks to be told to send its body
-// (Expect: 100-continue), and waits for l's 100 Continue, which net/http sends once the handler
-// reads the body; the test never sends it, so the request stays in flight in its handler on a
-// connection the test's end closes.
 func holdRequest(t *testing.T, l *listenertest.Listener) {
 	t.Helper()
 	conn, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(l.Port))
@@ -152,8 +134,6 @@ func holdRequest(t *testing.T, l *listenertest.Listener) {
 	}
 }
 
-// createSelectionBucket creates the selection bucket on the server at uri with its sentinel's
-// cutover marker cutover, and answers the connection it made it on, which the test's end closes.
 func createSelectionBucket(t *testing.T, uri, cutover string) *natsgo.Conn {
 	t.Helper()
 	admin := testnats.Connect(t, uri)
@@ -164,8 +144,6 @@ func createSelectionBucket(t *testing.T, uri, cutover string) *natsgo.Conn {
 	return admin
 }
 
-// convertedStoreAt is when the listener logged the converted store its consumer naming found,
-// which ends it: its ERROR line naming consumernames.ModeEnvVar (bus.ErrConvertedStore).
 func convertedStoreAt(t *testing.T, output string) time.Time {
 	t.Helper()
 	for line := range strings.Lines(output) {
@@ -181,8 +159,6 @@ func convertedStoreAt(t *testing.T, output string) time.Time {
 	return time.Time{}
 }
 
-// listenerConnections are the names of the listener's connections srv lists: every one the
-// listener opens is named envoy-<what it is for>.
 func listenerConnections(t *testing.T, srv *testnats.Server) []string {
 	t.Helper()
 	connz, err := srv.Connz()
@@ -198,8 +174,6 @@ func listenerConnections(t *testing.T, srv *testnats.Server) []string {
 	return names
 }
 
-// awaitHeldExit waits for l's exit after cause and fails t unless l exited 1 with nothing its event
-// Log took written.
 func awaitHeldExit(t *testing.T, l *listenertest.Listener, cause string) (exited time.Time, output string) {
 	t.Helper()
 	testwait.Receive(t, "the listener's exit after "+cause, l.Exited)
@@ -214,11 +188,6 @@ func awaitHeldExit(t *testing.T, l *listenertest.Listener, cause string) (exited
 	return exited, output
 }
 
-// requireOrderedStop fails t unless l's ordered stop after cause, begun at from with a request held
-// in flight and the census records' exit hook armed, ends its own steps at least heldExitsStopGrace
-// after from and at least heldExitsStepsLeft before its budget ends, holds at the start of the
-// event Log's last write with none of l's connections listed by srv, and exits within
-// heldExitsLate after heldExitsStopBudget from from and no sooner.
 func requireOrderedStop(t *testing.T, l *listenertest.Listener, srv *testnats.Server, cause string, from time.Time) {
 	t.Helper()
 	exitHeld := `"hook":"` + listenertest.CensusHookExit + `","step":"held"`
@@ -256,15 +225,12 @@ func requireOrderedStop(t *testing.T, l *listenertest.Listener, srv *testnats.Se
 	requireWindow(t, cause, exited.Sub(from), heldExitsStopBudget, heldExitsStopBudget+heldExitsLate)
 }
 
-// requireExitListenerEnd fails t unless l's exit through exitListener after cause comes within
-// heldExitsLate of the listener's own line of the error.
 func requireExitListenerEnd(t *testing.T, l *listenertest.Listener, cause string) {
 	t.Helper()
 	exited, output := awaitHeldExit(t, l, cause)
 	requireWindow(t, cause, exited.Sub(convertedStoreAt(t, output)), 0, heldExitsLate)
 }
 
-// requireWindow fails t unless took, an exit's time after cause, is from least to most.
 func requireWindow(t *testing.T, cause string, took, least, most time.Duration) {
 	t.Helper()
 	if took < least || took > most {

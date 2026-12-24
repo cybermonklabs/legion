@@ -35,7 +35,6 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 	}
 	bucket := kv.Bucket()
 	message, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
-	// Both callers send this read as a direct get unless the client reads by stream message gets.
 	family := "DIRECT.GET"
 	if kv.owner != nil && kv.owner.streamMessageReads {
 		family = "STREAM.MSG.GET"

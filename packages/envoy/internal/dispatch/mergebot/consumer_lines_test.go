@@ -50,7 +50,6 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 	read := func() error {
 		t.Helper()
-		// A failed apply comes back after its 10 s delay.
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		defer cancel()
 		return c.ReadOne(ctx)

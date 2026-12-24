@@ -1564,8 +1564,6 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 	return len(heads), err
 }
 
-// recordHeld is recordHeldRecords for a write that decides nothing of what it folds, and answers
-// the heads of the records it changed.
 func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string, write func(head contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
 	records, err := s.recordHeldRecords(ctx, owner, repo, sha, status, func(head contracts.CIHead) func(*State) (bool, Decision) {
 		mutate := write(head)
@@ -1607,8 +1605,6 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 		if err != nil {
 			return records, err
 		}
-		// A new or transition decision with no change is an earlier read's, of a record the
-		// write's last read found gone (batch.apply), so only a repeat is answered unchanged.
 		if changed || decision == DecisionRepeat {
 			records = append(records, HeldRecord{CIHead: head, Decision: decision, Changed: changed})
 		}
@@ -1793,9 +1789,6 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	return true, decision
 }
 
-// keptRun is what applyCheckRun decided of an observation that leaves the check's own run as it
-// was: a transition where the record took it into the runs it keeps beside that run (State.Runs),
-// and a repeat where it held the run already.
 func keptRun(kept bool) (bool, Decision) {
 	if kept {
 		return true, DecisionTransition

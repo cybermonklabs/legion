@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The listener run's sessions and roles: a session a message is stored for, the holder of a role
-// that is sent to, and the session that claims the kept role once its send was kept.
 const (
 	listenerSession    = "ses_headadds_session"
 	listenerHolder     = "ses_headadds_holder"
@@ -37,18 +35,10 @@ const (
 	listenerToken      = "headadds-listener-token"
 )
 
-// listenerRunAtLeast is how long each listener run holds the listener once its traffic has started,
-// so the work it does on timers of its own (the absence producer's clock among it, which steps once
-// at its start and every 18 s after) falls into each run alike.
 const listenerRunAtLeast = 40 * time.Second
 
-// relayPaused is the listener's line, at the base and at the head, for a relay that took a session
-// for unreachable because it answered no frame within the receipt wait: the relay then probes it
-// again, and the check fails such a run.
 const relayPaused = "session relay paused: the session answered no frame within the receipt wait"
 
-// keptSweepPasses is the listener's count of completed kept-lane sweep passes, at the base and at
-// the head, served once the first pass completes.
 const keptSweepPasses = "envoy_role_kept_sweep_passes_total"
 
 func listenerProgram() program {
@@ -63,11 +53,6 @@ func listenerProgram() program {
 	}
 }
 
-// driveListener starts the listener on a loopback port the test holds and drives the run's
-// traffic: a message stored for a session, a send to a role its holder confirms, a send to a role
-// no session holds, which is kept, and its holder's claim, which the kept lane forwards, and the
-// first session's clean stop. Every stand-in answers each frame done at once, well within the
-// relay's receipt wait, and a run in which a relay paused fails.
 func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -127,9 +112,6 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	listenerCall(t, url, http.MethodDelete, "/v1/sessions/"+listenerSession, nil, http.StatusOK)
 
 	p.holdUntil(t, started.Add(listenerRunAtLeast))
-	// The kept-lane sweep passes at a fixed phase of a five-minute interval of the wall clock, so
-	// a run as long as the others may hold one pass or none: each run waits for its first, which
-	// serves its counters and sends its reads, so every run holds the same work of it.
 	testwait.Until(t, "the listener's first kept-lane sweep pass", func() (string, bool) {
 		p.running(t)
 		names, _ := seriesNames(t, url+"/metrics")
@@ -146,9 +128,6 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	return p, url + "/metrics"
 }
 
-// checkListener holds the listener's runs to what the check asks of it alone: the base with the
-// census on writes the producer's records, and the head, given the same setting, starts, and no
-// absence producer runs there or writes anything.
 func checkListener(t *testing.T, first, _, head observation) {
 	t.Helper()
 	if len(first.censusKeys) == 0 {
@@ -162,7 +141,6 @@ func checkListener(t *testing.T, first, _, head observation) {
 	}
 }
 
-// envelope is a message on topic carrying text, as a session's message is stored.
 func envelope(topic, text string) contracts.Envelope {
 	eventID := "evt-" + id.New()
 	return contracts.Envelope{
@@ -171,7 +149,6 @@ func envelope(topic, text string) contracts.Envelope {
 	}
 }
 
-// awaitFrame waits for stand to receive a frame that carries text.
 func awaitFrame(t *testing.T, stand *listenertest.StandIn, text string) {
 	t.Helper()
 	for {
@@ -182,8 +159,6 @@ func awaitFrame(t *testing.T, stand *listenertest.StandIn, text string) {
 	}
 }
 
-// listenerCall makes one call of the listener's /v1 under the shared token and fails the test
-// unless it answers want; it answers the body.
 func listenerCall(t *testing.T, base, method, path string, body any, want int) string {
 	t.Helper()
 	var data []byte

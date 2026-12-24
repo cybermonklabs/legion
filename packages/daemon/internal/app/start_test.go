@@ -64,8 +64,6 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 				t.Fatal(err)
 			}
 			command := exec.Command(legiond, "start", "--config", config)
-			// Its own state home, so that no row reads or writes the box's record of running
-			// legions or another row's.
 			command.Env = append(os.Environ(), "XDG_STATE_HOME="+t.TempDir(), testHeldLinesEnv+"="+row.grace.String())
 			var logs testlog.Buffer
 			command.Stdout, command.Stderr = &logs, &logs
@@ -91,7 +89,6 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			}
 			var writer *os.File
 			if row.held {
-				// A FIFO opened to write without blocking opens only once a reader has it open.
 				writer = testwait.Until(t, "legiond start to open its configuration's FIFO", func() (*os.File, bool) {
 					file, err := os.OpenFile(config, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 					return file, running() && err == nil
@@ -129,8 +126,6 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			if code := command.ProcessState.ExitCode(); code != want {
 				t.Fatalf("legiond start exited %d after its %s, want %d: %s", code, row.signal, want, logs.String())
 			}
-			// From the child's own lines, not from the sends above, which a signal's arrival and the
-			// stand-in's stop follow by however long the machine takes to deliver them.
 			began := loggedTime(t, logs.String(), standInStopBegins)
 			arrived := loggedTime(t, logs.String(), signalArrived)
 			end := began.Add(failedWrite)
@@ -147,9 +142,6 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 	}
 }
 
-// legiondBesideALegion copies this test binary into a directory of its own as legiond, beside an
-// executable legion: a start on the tmux runtime, which every configuration here runs, is refused
-// where it finds no legion beside itself for its panes.
 func legiondBesideALegion(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -172,7 +164,6 @@ func legiondBesideALegion(t *testing.T) string {
 	return legiond
 }
 
-// loggedTime is the time, in RFC 3339, that the line of logs that begins with marker names after it.
 func loggedTime(t *testing.T, logs, marker string) time.Time {
 	t.Helper()
 	for line := range strings.Lines(logs) {
@@ -191,9 +182,6 @@ func loggedTime(t *testing.T, logs, marker string) time.Time {
 const (
 	standInServes = "legion daemon stand-in serves until its stop"
 	standInStop   = 3 * time.Second
-	// standInStopBegins and signalArrived begin the lines the held-lines start writes, each with a
-	// time after it: when the stand-in's stop began, just before it opens the stop window, and
-	// when a signal that the window took arrived.
 	standInStopBegins = "legion daemon stand-in's stop begins at "
 	signalArrived     = "legiond start's stop window took a signal that arrived at "
 )

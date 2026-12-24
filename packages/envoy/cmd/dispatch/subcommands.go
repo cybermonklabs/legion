@@ -36,9 +36,6 @@ import (
 type subcommand struct {
 	name string
 	run  func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
-	// writesLines is set on each subcommand that connects to NATS, which envoy-dispatch runs inside
-	// the process's Log (subcommandMain), so that each JetStream answer it handles has its line, as
-	// the server's answers do.
 	writesLines bool
 }
 
@@ -142,7 +139,6 @@ var subcommands = []subcommand{
 	}},
 }
 
-// subcommandNamed is the row of subcommands named name, and whether there is one.
 func subcommandNamed(name string) (subcommand, bool) {
 	i := slices.IndexFunc(subcommands, func(sub subcommand) bool { return sub.name == name })
 	if i < 0 {

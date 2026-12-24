@@ -100,8 +100,6 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 	if in.WindowStart.IsZero() || in.WindowEnd.IsZero() {
 		t.Fatal("linequery: the input names no window: give WindowStart and WindowEnd")
 	}
-	// DuckDB reads each input path as a glob pattern, so a `*`, `?` or `[` in it could match other
-	// names, or none.
 	dir := testtmp.Without(t, "", "*?[")
 	entries := writeEntries(t, dir, in.Entries, in.EntriesPerFile)
 	stream := writeRows(t, filepath.Join(dir, "stream.json"), in.Stream)
@@ -142,7 +140,6 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 	return rows, nil
 }
 
-// duckdb is the program DUCKDB names, which must be an executable file.
 func duckdb(t testing.TB) string {
 	t.Helper()
 	path := os.Getenv("DUCKDB")
@@ -170,8 +167,6 @@ func duckdb(t testing.TB) string {
 //go:embed testdata/copied-entry.json
 var copiedEntry []byte
 
-// entryForm is the captured entry's keys, which every written entry keeps but for its insertId,
-// jsonPayload, timestamp, receiveTimestamp and severity.
 var entryForm = sync.OnceValues(func() (map[string]json.RawMessage, error) {
 	var copied struct {
 		Entry map[string]json.RawMessage `json:"entry"`
@@ -185,8 +180,6 @@ var entryForm = sync.OnceValues(func() (map[string]json.RawMessage, error) {
 	return copied.Entry, nil
 })
 
-// writeEntries writes entries as the copy's files of perFile entries each (all in one where
-// perFile is 0) under dir and returns their paths, one file at least.
 func writeEntries(t testing.TB, dir string, entries []Entry, perFile int) []string {
 	t.Helper()
 	form, err := entryForm()
@@ -216,7 +209,6 @@ func writeEntries(t testing.TB, dir string, entries []Entry, perFile int) []stri
 	return paths
 }
 
-// entryLine is e as the copy writes it: the captured entry with e's line as its jsonPayload.
 func entryLine(form map[string]json.RawMessage, n int, e Entry) ([]byte, error) {
 	var stamp struct {
 		Time     time.Time `json:"time"`
@@ -250,7 +242,6 @@ func entryLine(form map[string]json.RawMessage, n int, e Entry) ([]byte, error) 
 	return json.Marshal(entry)
 }
 
-// writeRows writes rows to path as JSON lines and returns path.
 func writeRows[T any](t testing.TB, path string, rows []T) string {
 	t.Helper()
 	var file bytes.Buffer

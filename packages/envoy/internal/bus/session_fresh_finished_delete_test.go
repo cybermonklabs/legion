@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// toldSessions is the hook a row hands SetDeleteFinished: the sessions it was told of, in order.
 type toldSessions struct {
 	mu       sync.Mutex
 	sessions []string
@@ -33,9 +32,6 @@ func (s *toldSessions) told() []string {
 	return slices.Clone(s.sessions)
 }
 
-// openFreshDelete creates session's consumer on filters and leaves its delete open, as a Delete
-// whose request never reached the server leaves it: its floor recorded, the consumer standing. It
-// answers the consumer's name and its info, read before the delete.
 func openFreshDelete(t *testing.T, consumers *SessionConsumers, store *consumernames.KVStore, session string, filters []string) (string, *jetstream.ConsumerInfo) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -64,16 +60,11 @@ func openFreshDelete(t *testing.T, consumers *SessionConsumers, store *consumern
 	return created.Name, info
 }
 
-// freshCall is a call of the session consumers a listener makes, on session's consumer created on
-// filters as info read it.
 type freshCall struct {
 	name string
 	call func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, info *jetstream.ConsumerInfo) error
 }
 
-// finishingFreshCalls is every call of the session consumers but Delete whose selection step
-// settles the session's record, and so finishes a delete an earlier call left open, and the
-// client's SessionReadFloor, whose Info is made on a handle of the client's own.
 var finishingFreshCalls = []freshCall{
 	{"Info", func(ctx context.Context, consumers *SessionConsumers, session string, _ []string, _ *jetstream.ConsumerInfo) error {
 		_, err := consumers.Info(ctx, session)

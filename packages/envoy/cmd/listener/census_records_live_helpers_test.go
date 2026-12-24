@@ -1,9 +1,5 @@
 package main
 
-// The rig of l-v-census-records (census_records_live_test.go): its listener processes and their
-// census records, the requests and sockets its runs make, and its readings of the kept lines with
-// the docs' query files.
-
 import (
 	"cmp"
 	"encoding/json"
@@ -36,38 +32,18 @@ import (
 )
 
 const (
-	// recordsInterval is the process-record interval of the build.
 	recordsInterval = 2 * time.Second
-	// recordsMarkInterval is the build's interval between the listener's mark lines, below the
-	// process-record interval, so the windowed run finds marks on both sides of each bound.
 	recordsMarkInterval = time.Second
-	// recordsStopGrace is the build's first part of the stop (stopHTTPGraceBuild): a step held
-	// through the shutdown outlasts it.
 	recordsStopGrace = 3 * time.Second
-	// recordsStopTolerance is how far apart the moments HTTP stops accepting may be in the first
-	// short-budget run with a socket held and with none: a wait for the held socket inside the
-	// stop would move the first by up to recordsStopGrace.
 	recordsStopTolerance = time.Second
-	// recordsStopBudget is the build's whole stop, stopBudget with recordsStopGrace for its first
-	// part: a stopping record comes within it of the signal.
 	recordsStopBudget = stopBudget - stopHTTPGrace + recordsStopGrace
-	// recordsTailBound is the bound the docs give a tail after a stopping record that starts one:
-	// every listener exits within it.
 	recordsTailBound = 60 * time.Second
-	// recordsCopyWindow is the window a run's copy is read over, from the run's start: the 5-minute
-	// window of live_sessions.sql, so its reading is one window, and longer than every run.
 	recordsCopyWindow = 5 * time.Minute
-	// recordsReplica is the replica the graceful run and its restart share.
 	recordsReplica = "records-replica"
-	// recordsBodyMarker, recordsFrameMarker: text a registration's body and a client's frame carry,
-	// which no record may hold.
 	recordsBodyMarker  = "records-body-marker"
 	recordsFrameMarker = "records-frame-marker"
 )
 
-// censusRecordsBinary is the census records' test build: the observation build, a process record
-// each recordsInterval, a first part of the stop of recordsStopGrace and a mark line each
-// recordsMarkInterval.
 func censusRecordsBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
@@ -77,8 +53,6 @@ func censusRecordsBinary(t *testing.T) string {
 	}})
 }
 
-// recordsRig is the run's server, the stub broker that answers the edge listeners' tokens, the
-// caller whose key signs each DPoP proof, and every token it issued.
 type recordsRig struct {
 	binary, uri string
 	broker      *ciphertokentest.StubBroker
@@ -88,8 +62,6 @@ type recordsRig struct {
 	tokens      []string
 }
 
-// newRecordsRig makes the rig, with the stream and buckets an edge listener starts against made by
-// a shared listener of the same build.
 func newRecordsRig(t *testing.T) *recordsRig {
 	t.Helper()
 	r := &recordsRig{binary: censusRecordsBinary(t), uri: testnats.URL(t), broker: ciphertokentest.NewStubBroker(t), caller: ciphertokentest.NewCaller(t)}
@@ -102,7 +74,6 @@ func newRecordsRig(t *testing.T) *recordsRig {
 	return r
 }
 
-// token is a live token of session the broker answers for, listing the edge's project.
 func (r *recordsRig) token(session string) string {
 	token := "access-token-of-" + session
 	r.broker.Says(token, ciphertoken.Introspection{
@@ -117,15 +88,12 @@ func (r *recordsRig) token(session string) string {
 	return token
 }
 
-// recordsListener is a listener process of the build and its replica.
 type recordsListener struct {
 	*listenertest.Listener
 	name    string
 	replica string
 }
 
-// startEdge starts an edge listener of the build as machine, replica replica, with its control
-// server.
 func (r *recordsRig) startEdge(t *testing.T, machine, replica string) *recordsListener {
 	t.Helper()
 	started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: r.uri, MachineID: machine, Observe: true, Env: []string{
@@ -134,14 +102,11 @@ func (r *recordsRig) startEdge(t *testing.T, machine, replica string) *recordsLi
 		EnvBrokerAccountTokenFile + "=" + r.account,
 		EnvPublicURL + "=" + listenerBrokerOrigin,
 		"ENVOY_INSTANCE_ID=" + replica,
-		// The relay log too, whose records name the same lifetime as their process id.
 		config.RelayLogEnvVar + "=1",
 	}})
 	return startRecordsListener(t, started, machine, replica)
 }
 
-// startShared starts a listener of the build that serves no relay sockets, as machine and
-// replica replica, admitting the shared token.
 func (r *recordsRig) startShared(t *testing.T, replica string) *recordsListener {
 	t.Helper()
 	started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: r.uri, MachineID: replica, Token: listenerTestToken,
@@ -149,7 +114,6 @@ func (r *recordsRig) startShared(t *testing.T, replica string) *recordsListener 
 	return startRecordsListener(t, started, replica, replica)
 }
 
-// startRecordsListener waits for started to answer healthy.
 func startRecordsListener(t *testing.T, started *listenertest.Listener, name, replica string) *recordsListener {
 	t.Helper()
 	l := &recordsListener{Listener: started, name: name, replica: replica}
@@ -162,30 +126,25 @@ func startRecordsListener(t *testing.T, started *listenertest.Listener, name, re
 	return l
 }
 
-// records is every census record the listener's log holds.
 func (l *recordsListener) records(t *testing.T) []map[string]any {
 	t.Helper()
 	return censusRecordsOf(t, l.Output.String())
 }
 
-// recordSeq is a record's record_seq.
 func recordSeq(record map[string]any) uint64 {
 	seq, _ := record["record_seq"].(float64)
 	return uint64(seq)
 }
 
-// hookLines is how many lines of the census records' hook at step the listener wrote.
 func (l *recordsListener) hookLines(hook, step string) int {
 	return strings.Count(l.Output.Lines(`"msg":"`+listenertest.CensusHookLine+`"`), `"hook":"`+hook+`","step":"`+step+`"`)
 }
 
-// arm arms the census records' hook through the listener's control server.
 func (l *recordsListener) arm(t *testing.T, hook string) {
 	t.Helper()
 	l.Control.ArmCensusHook(t, hook)
 }
 
-// awaitHeld waits until a reach of hook is held.
 func (l *recordsListener) awaitHeld(t *testing.T, hook string, times int) {
 	t.Helper()
 	testwait.Until(t, l.name+" to hold at "+hook, func() (int, bool) {
@@ -194,14 +153,11 @@ func (l *recordsListener) awaitHeld(t *testing.T, hook string, times int) {
 	})
 }
 
-// release releases hook.
 func (l *recordsListener) release(t *testing.T, hook string) {
 	t.Helper()
 	l.Control.ReleaseCensusHook(t, hook)
 }
 
-// awaitSocketLeft waits for the line the build writes once the handler of the relay socket opened
-// under pairing has returned (listenertest.CensusHookSocketLeft).
 func (l *recordsListener) awaitSocketLeft(t *testing.T, pairing any) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to say the socket of pairing %v returned", l.name, pairing), func() (string, bool) {
@@ -216,7 +172,6 @@ func (l *recordsListener) awaitSocketLeft(t *testing.T, pairing any) {
 	})
 }
 
-// awaitRecord waits for a record of the listener that match matches, and answers it.
 func (l *recordsListener) awaitRecord(t *testing.T, what string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
 	return testwait.Until(t, l.name+" to write "+what, func() (map[string]any, bool) {
@@ -229,21 +184,13 @@ func (l *recordsListener) awaitRecord(t *testing.T, what string, match func(map[
 	})
 }
 
-// recordsAfterEvidence bounds the wait for a record once the evidence of its event is in: a
-// socket's own close, seen by its client or made by the run, or a request's answer, seen by its
-// client. The listener writes the record within milliseconds of that event, so a record still
-// missing after this is not written.
 const recordsAfterEvidence = 5 * time.Second
 
-// awaitRecordAfter waits recordsAfterEvidence at most for a record of the listener that match
-// matches, once the run holds the evidence of its event, and fails the test when none comes.
 func (l *recordsListener) awaitRecordAfter(t *testing.T, what string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
 	return l.awaitRecordWithin(t, what, time.Now(), recordsAfterEvidence, "the evidence of its event", match)
 }
 
-// awaitRecordWithin waits until within after from, the moment since names, for a record of the
-// listener that match matches, and fails the test when none comes by then.
 func (l *recordsListener) awaitRecordWithin(t *testing.T, what string, from time.Time, within time.Duration, since string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
 	deadline := from.Add(within)
@@ -261,7 +208,6 @@ func (l *recordsListener) awaitRecordWithin(t *testing.T, what string, from time
 	return record
 }
 
-// kindIs matches a record of kind whose fields hold where.
 func kindIs(kind string, where map[string]any) func(map[string]any) bool {
 	return func(record map[string]any) bool {
 		if record["kind"] != kind {
@@ -276,22 +222,15 @@ func kindIs(kind string, where map[string]any) func(map[string]any) bool {
 	}
 }
 
-// socketKeys are the keys of the socket whose opened record is opened: its session and its
-// pairing number, so a number given to sockets of two sessions fails where the run requires five
-// numbers for five sockets, not where one socket's record is taken for the other's.
 func socketKeys(opened map[string]any) map[string]any {
 	return map[string]any{"session_id": opened["session_id"], "pairing": opened["pairing"]}
 }
 
-// stoppingCloseOf matches the closed record of session's socket that the listener's stop closed:
-// ended by the listener, with the stopping close's code and reason.
 func stoppingCloseOf(session string) func(map[string]any) bool {
 	return kindIs(censusRecordSocketClosed, map[string]any{"session_id": session, "ended_by": censusSocketEndedByListener,
 		"code": float64(websocket.CloseServiceRestart), "reason": relaySocketReasonStopping})
 }
 
-// keptLine is one line of a listener's output that the copy keeps and a query file reads: a census
-// record or an eventline line, as the listener wrote it, and its keys.
 type keptLine struct {
 	raw  string
 	keys map[string]any
@@ -301,7 +240,6 @@ func (k keptLine) record() bool { return k.keys["msg"] == censusRecordMessage }
 
 func (k keptLine) seq() uint64 { return recordSeq(k.keys) }
 
-// number is an eventline line's line number.
 func (k keptLine) number() uint64 {
 	n, _ := k.keys["line"].(float64)
 	return uint64(n)
@@ -319,8 +257,6 @@ func (k keptLine) at(t *testing.T) time.Time {
 	return recordTime(t, k.keys, "time")
 }
 
-// keptLines is every census record and every eventline line in the listener's output, in the
-// order written.
 func (l *recordsListener) keptLines(t *testing.T) []keptLine {
 	t.Helper()
 	var kept []keptLine
@@ -341,8 +277,6 @@ func (l *recordsListener) keptLines(t *testing.T) []keptLine {
 	return kept
 }
 
-// awaitKept waits within for a kept line of the listener that match matches and that was written
-// after from, and fails the test when none comes: each is due within an interval of the build.
 func (l *recordsListener) awaitKept(t *testing.T, what string, from time.Time, within time.Duration, match func(keptLine) bool) keptLine {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -372,14 +306,10 @@ func isRegistrationRecord(k keptLine) bool {
 	return k.record() && k.keys["kind"] == censusRecordRegistration
 }
 
-// recordsTopics is n topics a session of a listener that serves no relay sockets follows.
 func recordsTopics(session string, n int) []string {
 	return []string{contracts.LegacyAgentSubject(session), "notifications.team.records-a", "notifications.team.records-b"}[:n]
 }
 
-// recordsRegistration is a registration body of session in consumer mode, with the plugin, its
-// version and the marker title, and client_instance_id set to instance unless instance is nil;
-// extra replaces or adds keys.
 func recordsRegistration(session string, instance any, extra map[string]any) string {
 	body := map[string]any{
 		"session_id": session, "self_subscribed": true, "topics": []string{},
@@ -397,15 +327,11 @@ func recordsRegistration(session string, instance any, extra map[string]any) str
 	return string(data)
 }
 
-// register sends body to the listener's registration route under a token of session.
 func (r *recordsRig) register(t *testing.T, l *recordsListener, session, body string) (int, string, error) {
 	t.Helper()
 	return sendRegistration(t, l.URL, http.MethodPost, body, dpop(t, r.caller, listenerBrokerOrigin, r.token(session)))
 }
 
-// panicOutcome is what a client and the listener saw of one registration that panicked: the
-// client's status, body and error, whether the request after it on the same client reused its
-// connection, and net/http's panic line and the functions its stack unwound through (panicOf).
 type panicOutcome struct {
 	status    int
 	body      string
@@ -415,9 +341,6 @@ type panicOutcome struct {
 	frames    string
 }
 
-// registerThenProbe sends body to the listener's registration route under a token of session from
-// a client of its own, then asks the listener's /metrics on the same client, and answers what that
-// client saw.
 func (r *recordsRig) registerThenProbe(t *testing.T, l *recordsListener, session, body string) panicOutcome {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
@@ -453,14 +376,8 @@ func (r *recordsRig) registerThenProbe(t *testing.T, l *recordsListener, session
 	return outcome
 }
 
-// recordWrapperFrame begins the name of each function of the record wrapper in a stack.
 const recordWrapperFrame = "main.(*censusRecords).registrationRoute"
 
-// panicOf waits for the panic at hook that net/http logged in the listener's output past from, and
-// answers its line, with the time and the client's address taken out, and the functions of the
-// stack logged with it, one a line in order, without arguments, files and goroutine numbers and
-// without the record wrapper's own (recordWrapperFrame): the native unwinding, which a wrapper with
-// no recover leaves as it was.
 func (l *recordsListener) panicOf(t *testing.T, from int, hook string) (string, string) {
 	t.Helper()
 	logged := testwait.Until(t, l.name+" to log the panic at "+hook, func() ([2]string, bool) {
@@ -473,7 +390,6 @@ func (l *recordsListener) panicOf(t *testing.T, from int, hook string) (string, 
 		}
 		_, served, _ := strings.Cut(lines[at], "http: panic serving ")
 		var frames []string
-		// The listener's own JSON lines can be written between the stack's lines.
 		for _, line := range lines[at+1:] {
 			switch {
 			case line == "", strings.HasPrefix(line, "{"), strings.HasPrefix(line, "\t"), strings.HasPrefix(line, "goroutine "):
@@ -495,13 +411,11 @@ func (l *recordsListener) panicOf(t *testing.T, from int, hook string) (string, 
 	return logged[0], logged[1]
 }
 
-// recordsSocket is a relay socket the run opened: its client, and the pairing its records name.
 type recordsSocket struct {
 	session string
 	client  *relaySocketClient
 }
 
-// dial opens session's relay socket on the listener, answering the connection or the error.
 func (r *recordsRig) dial(t *testing.T, l *recordsListener, session string) (*websocket.Conn, error) {
 	t.Helper()
 	signed := r.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), r.token(session))
@@ -511,7 +425,6 @@ func (r *recordsRig) dial(t *testing.T, l *recordsListener, session string) (*we
 	return conn, err
 }
 
-// open opens session's socket, failing the test unless it opens, and waits for its opened record.
 func (r *recordsRig) open(t *testing.T, l *recordsListener, session string) (*recordsSocket, map[string]any) {
 	t.Helper()
 	before := len(slices.DeleteFunc(l.records(t), func(record map[string]any) bool { return record["kind"] != censusRecordSocketOpened }))
@@ -534,8 +447,6 @@ func (r *recordsRig) open(t *testing.T, l *recordsListener, session string) (*re
 	return &recordsSocket{session: session, client: startRelaySocketClient(t, conn)}, opened
 }
 
-// slowRequest is a registration whose head and half its body are sent, and whose rest finish
-// sends, answering the status the listener answered.
 type slowRequest struct {
 	conn net.Conn
 	rest string
@@ -570,8 +481,6 @@ func (s *slowRequest) finish(t *testing.T) int {
 	return status
 }
 
-// stopAccepting asks the listener's /metrics on a new connection from signalled on until an ask
-// is refused, and answers how long after signalled that was.
 func stopAccepting(t *testing.T, l *recordsListener, signalled time.Time) time.Duration {
 	t.Helper()
 	client := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
@@ -586,7 +495,6 @@ func stopAccepting(t *testing.T, l *recordsListener, signalled time.Time) time.D
 	})
 }
 
-// drainOutcome is how the listener's delivery drain ended: drained, or its warning's message.
 func drainOutcome(l *recordsListener) string {
 	for _, warning := range []string{"session consumer connection closed without a drain", "session consumer connection drain error"} {
 		if strings.Contains(l.Output.String(), warning) {
@@ -596,12 +504,6 @@ func drainOutcome(l *recordsListener) string {
 	return "drained"
 }
 
-// requireRecordsOfProcess fails unless every record of the listener carries the keys every record
-// does, all of one lifetime of its replica, numbered 1, 2, 3 and so on with no gap and no repeat in
-// record_seq order, and unless every eventline line of the listener carries the same replica and
-// lifetime, the one stamp of the process; it answers the records in that order. That is the
-// reading rule's order and not always the order written: each record's number is issued before it
-// is written, and producers write at once.
 func requireRecordsOfProcess(t *testing.T, l *recordsListener) []map[string]any {
 	t.Helper()
 	records := l.records(t)
@@ -632,8 +534,6 @@ func requireRecordsOfProcess(t *testing.T, l *recordsListener) []map[string]any 
 	return records
 }
 
-// requireNoSecret fails when a census record of the listener holds any token the rig issued, a
-// DPoP proof, an Authorization header, a registration's body or a frame.
 func requireNoSecret(t *testing.T, r *recordsRig, l *recordsListener) {
 	t.Helper()
 	r.mu.Lock()
@@ -648,8 +548,6 @@ func requireNoSecret(t *testing.T, r *recordsRig, l *recordsListener) {
 	}
 }
 
-// copyOf is the copy of lines that the query files read: the window of recordsCopyWindow from
-// start, which every line lies in, and each line as the copy writes it.
 func copyOf(t *testing.T, start time.Time, lines []keptLine) linequery.Input {
 	t.Helper()
 	end := start.Add(recordsCopyWindow)
@@ -669,24 +567,16 @@ func entriesOf(lines []keptLine) []linequery.Entry {
 	return entries
 }
 
-// without is lines less each line out matches.
 func without(lines []keptLine, out func(keptLine) bool) []keptLine {
 	return slices.DeleteFunc(slices.Clone(lines), out)
 }
 
-// causedRegistration is an accepted registration a run caused: its session, the number of its
-// topics and whether its client instance id is empty.
 type causedRegistration struct {
 	session string
 	topics  int
 	empty   bool
 }
 
-// requireR10Counts runs the docs' query files that read R10's registration records over in, with
-// its first accepted registration record inside the window fed twice, as a copy can repeat an
-// entry, and fails unless each answers the counts of caused, the accepted registrations, in the
-// order sent, whose records in keeps within its window. A window of 5 minutes at most is one window
-// of live_sessions.sql.
 func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistration) {
 	t.Helper()
 	if in.WindowEnd.Sub(in.WindowStart) > recordsCopyWindow {
@@ -778,9 +668,6 @@ func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistrat
 	}
 }
 
-// controlCopy is the answer of a copy of the query file name over in with the text of each edit,
-// which the file holds once, replaced: a copy of a reading rule that the run must tell apart from
-// the file.
 func controlCopy(t *testing.T, name string, in linequery.Input, edits ...[2]string) []string {
 	t.Helper()
 	sql := linequery.Query(t, name)
@@ -797,9 +684,6 @@ func controlCopy(t *testing.T, name string, in linequery.Input, edits ...[2]stri
 	return rows
 }
 
-// span is a part of the window a reading names: its kind (record_gaps_tails.sql's, or gap for
-// line_gaps.sql's), the replica and lifetime, the number lost where a gap names one (one number in
-// this test), and its bounds.
 type span struct {
 	kind, replica, lifetime string
 	missing                 uint64
@@ -811,7 +695,6 @@ func (s span) String() string {
 		s.from.UTC().Format(time.RFC3339Nano), s.to.UTC().Format(time.RFC3339Nano))
 }
 
-// readSpans is the answer of the reading file name over in. DuckDB keeps microseconds.
 func readSpans(t *testing.T, rows []string) []span {
 	t.Helper()
 	var spans []span
@@ -844,7 +727,6 @@ func readSpans(t *testing.T, rows []string) []span {
 	return spans
 }
 
-// duckTime is a time as DuckDB prints a TIMESTAMPTZ in UTC.
 func duckTime(t *testing.T, text string) time.Time {
 	t.Helper()
 	at, err := time.Parse("2006-01-02 15:04:05.999999-07", text)
@@ -854,7 +736,6 @@ func duckTime(t *testing.T, text string) time.Time {
 	return at
 }
 
-// spansMatch reports whether got names want's spans, each bound to DuckDB's microsecond.
 func spansMatch(got, want []span) bool {
 	order := func(a, b span) int {
 		return cmp.Or(cmp.Compare(a.lifetime, b.lifetime), cmp.Compare(a.kind, b.kind), a.from.Compare(b.from))
@@ -868,7 +749,6 @@ func spansMatch(got, want []span) bool {
 	})
 }
 
-// requireReading fails unless the reading file name answers want over in.
 func requireReading(t *testing.T, name string, in linequery.Input, want ...span) {
 	t.Helper()
 	if got := readSpans(t, linequery.Run(t, name, in)); !spansMatch(got, want) {
@@ -876,8 +756,6 @@ func requireReading(t *testing.T, name string, in linequery.Input, want ...span)
 	}
 }
 
-// requireReadingControl fails unless the copy of the reading file name with edits answers other
-// than want over in.
 func requireReadingControl(t *testing.T, name string, in linequery.Input, want []span, edits ...[2]string) {
 	t.Helper()
 	if got := readSpans(t, controlCopy(t, name, in, edits...)); spansMatch(got, want) {
@@ -885,14 +763,12 @@ func requireReadingControl(t *testing.T, name string, in linequery.Input, want [
 	}
 }
 
-// tailAfter is the reading's unproven tail of 60 seconds after the stopping record stopping.
 func tailAfter(t *testing.T, stopping map[string]any) span {
 	t.Helper()
 	at := recordTime(t, stopping, "time")
 	return span{kind: "unproven_tail", replica: fmt.Sprint(stopping["replica"]), lifetime: fmt.Sprint(stopping["lifetime_id"]), from: at, to: at.Add(recordsTailBound)}
 }
 
-// The reading's edits each SQL control below makes.
 var (
 	tailAtEveryStop  = [2]string{"WHERE NOT s.last_record", "WHERE true"}
 	tailEndsAtStop   = [2]string{"least(s.stopped_at + INTERVAL 60 SECOND, n.next_start)", "s.stopped_at"}
@@ -906,7 +782,6 @@ var (
 	countsAnyTime    = [2]string{"WHERE written_at >= window_start AND written_at < window_end", "WHERE true"}
 )
 
-// shortRun is one short-budget run's listener and the moments it reports.
 type shortRun struct {
 	l         *recordsListener
 	start     time.Time

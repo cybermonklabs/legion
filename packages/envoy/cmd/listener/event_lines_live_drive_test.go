@@ -1,8 +1,5 @@
 package main
 
-// The events l-v-listener-lines drives (event_lines_live_test.go), each of a kind of line, in the
-// order the run drives them.
-
 import (
 	"crypto/hmac"
 	"crypto/sha256"
@@ -29,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// drive drives every event of the run, in order: the frame gap first, on the stream as the server
-// made it.
 func (r *linesRun) drive(t *testing.T) {
 	t.Helper()
 	r.gap(t)
@@ -45,10 +40,6 @@ func (r *linesRun) drive(t *testing.T) {
 	r.settle(t)
 }
 
-// gap: the relay of session G pauses on m0 and its probe sends m0 again; m1 and m2 are stored and
-// the stream's first messages through m1 are deleted, as l-v-delivery-outcomes' O6 does. The
-// restart at the ack floor marks m2 with a gap, and the presence observer expires m0, a framed
-// copy the stream removed: one gap line and one stream_removed line for G, of one message each.
 func (r *linesRun) gap(t *testing.T) {
 	t.Helper()
 	const id = "ses_lines_gap"
@@ -67,9 +58,6 @@ func (r *linesRun) gap(t *testing.T) {
 	nextOf(t, stand, "gap m0")
 	m1 := storeFor(t, r.publisher, subject, linesBody+"gap m1")
 	m2 := r.store(t, subject, "gap m2", sessionRecipient(id))
-	// The listener stores messages of its own, its ready wake report first: once the durable has
-	// taken each before the prefix through m1 goes, each has its one acknowledgement line, which
-	// the stream read no longer shows.
 	first := streamFirstSeq(t, r.publisher)
 	awaitDurableDelivered(t, r.publisher, m1)
 	r.ledger.mu.Lock()
@@ -103,7 +91,6 @@ func (r *linesRun) gap(t *testing.T) {
 	r.many(linesMany{session: id, outcome: "expired", reason: "stream_removed", messages: 1})
 }
 
-// awaitDurableDelivered waits for the listener's durable to have taken every message through seq.
 func awaitDurableDelivered(t *testing.T, publisher *bus.Client, seq uint64) {
 	t.Helper()
 	testwait.Until(t, "the listener's durable to take every message through "+strconv.FormatUint(seq, 10), func() (string, bool) {
@@ -115,7 +102,6 @@ func awaitDurableDelivered(t *testing.T, publisher *bus.Client, seq uint64) {
 	})
 }
 
-// awaitConsumerFloor waits for session's consumer to have every message through seq acknowledged.
 func awaitConsumerFloor(t *testing.T, publisher *bus.Client, session string, seq uint64) {
 	t.Helper()
 	testwait.Until(t, session+"'s consumer to acknowledge through "+strconv.FormatUint(seq, 10), func() (string, bool) {
@@ -171,8 +157,6 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	silent := r.store(t, subject, "session silent", recipient)
 	nextOf(t, stand, "session silent")
 	nextOf(t, stand, "session silent")
-	// The paused relay probes only the unanswered frame, so the other two messages stay owed
-	// whether or not the relay frames them before the clean stop.
 	second := r.store(t, subject, "session silent 2", recipient)
 	third := r.store(t, subject, "session silent 3", recipient)
 	r.ledger.mu.Lock()
@@ -190,8 +174,6 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	r.deregister(t, sharedToken(), id, "", http.StatusOK, "deleted", "session", false)
 }
 
-// awaitLinesConsumerGone waits for session's consumer to be deleted, which the clean stop does after
-// its answer.
 func awaitLinesConsumerGone(t *testing.T, publisher *bus.Client, session string) {
 	t.Helper()
 	testwait.Until(t, session+"'s consumer to be deleted", func() (string, bool) {
@@ -201,13 +183,6 @@ func awaitLinesConsumerGone(t *testing.T, publisher *bus.Client, session string)
 	})
 }
 
-// roleRecipients: session H holds linesRole and confirms each of its messages but one it naks
-// once; the role's messages are sent through the publish route by a session, by the daemon, by
-// Dispatch and under the shared token, on the role lane of core NATS, and through the send route
-// marked with the role to a session that does not hold it, which the role's kept lane walk then
-// forwards; a role-marked message too large to relay is refused. Session H4 holds linesSilentRole
-// and never confirms its role message, which its relay sends again as its pause's probe; its
-// clean stop expires it.
 func (r *linesRun) roleRecipients(t *testing.T) {
 	t.Helper()
 	const holder, silent = "ses_lines_holder", "ses_lines_silent_holder"
@@ -267,10 +242,6 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	awaitLinesConsumerGone(t, r.publisher, silent)
 }
 
-// keptCopies: a role publish to linesUnheld with no holder is kept, and expires once its window has
-// passed before H3 claims the role: its kept copy expires (kept_hour) and its dead letter is
-// stored for its sender K. A role publish to linesKept with no holder is kept and forwarded to H2
-// once H2 claims the role, by the kept lane's walk, which writes no role send of its own.
 func (r *linesRun) keptCopies(t *testing.T) {
 	t.Helper()
 	const sender, keptSender, lateHolder, keptHolder = "ses_lines_kept_sender", "ses_lines_kept_forward_sender", "ses_lines_late_holder", "ses_lines_kept_holder"
@@ -293,7 +264,6 @@ func (r *linesRun) keptCopies(t *testing.T) {
 	seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(seq, roleRecipient(linesKeptRole))
 	awaitConsumerFloor(t, r.publisher, keptHolder, seq)
-	// This timer measures the keep window being proved; it is not synchronization with a worker.
 	deadline := time.UnixMilli(kept.KeptUntil)
 	timer := time.NewTimer(time.Until(deadline.Add(time.Second)))
 	defer timer.Stop()
@@ -317,8 +287,6 @@ func (r *linesRun) keptCopies(t *testing.T) {
 	}
 }
 
-// keptCopySeq is the stream sequence of the one copy role's kept lane holds, as the test's own read
-// of the stream finds it: the stored message on the lane whose envelope names the role's topic.
 func keptCopySeq(t *testing.T, publisher *bus.Client, role string) uint64 {
 	t.Helper()
 	var seqs []uint64
@@ -334,7 +302,6 @@ func keptCopySeq(t *testing.T, publisher *bus.Client, role string) uint64 {
 	return seqs[0]
 }
 
-// readStream reads every message the stream holds, oldest first.
 func readStream(t *testing.T, publisher *bus.Client) []*natsgo.RawStreamMsg {
 	t.Helper()
 	info, err := publisher.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
@@ -352,8 +319,6 @@ func readStream(t *testing.T, publisher *bus.Client) []*natsgo.RawStreamMsg {
 	return messages
 }
 
-// limited: session V's publish to a topic nobody follows takes its one message of the minute, and
-// its role publish after it is refused past the sender's limit, with its role send all the same.
 func (r *linesRun) limited(t *testing.T) {
 	t.Helper()
 	const sender = "ses_lines_limited"
@@ -362,9 +327,6 @@ func (r *linesRun) limited(t *testing.T) {
 		&linesRoleSend{"publish", linesRole, "shared_token", sender})
 }
 
-// releasedClaim: session X claims linesReleasedRole and its claim is deleted, before a mark. The
-// claim names no client instance, so the hand-back route, which frees only a named process's
-// claims, cannot free it; the administrator's removal of X's interests does.
 func (r *linesRun) releasedClaim(t *testing.T) {
 	t.Helper()
 	const id = "ses_lines_released"
@@ -377,8 +339,6 @@ func (r *linesRun) releasedClaim(t *testing.T) {
 	r.ledger.mu.Unlock()
 }
 
-// webhook sends body to the route with its headers, expects want, and records the delivery's line
-// where it has one.
 func (r *linesRun) webhook(t *testing.T, route string, headers map[string]string, body string, want int, line *linesWebhook) {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -402,7 +362,6 @@ func (r *linesRun) webhook(t *testing.T, route string, headers map[string]string
 	}
 }
 
-// github is a GitHub delivery of event, signed with secret.
 func (r *linesRun) github(t *testing.T, delivery, event, secret, body string, want int, line *linesWebhook) {
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -417,8 +376,6 @@ func (r *linesRun) github(t *testing.T, delivery, event, secret, body string, wa
 	}, body, want, line)
 }
 
-// webhooks: GitHub deliveries stored, a duplicate, refused, ignored, a bad signature, and a check
-// run new, then changed, then delivered again; and a Slack message stored.
 func (r *linesRun) webhooks(t *testing.T) {
 	t.Helper()
 	comment := `{"action":"created","issue":{"number":7,"title":"` + linesBody + `issue"},"comment":{"id":70,"body":"` + linesBody +
@@ -456,9 +413,6 @@ func (r *linesRun) webhooks(t *testing.T) {
 		slack, http.StatusOK, &linesWebhook{route: "slack", event: "message", result: "stored"})
 }
 
-// deregistrations: the daemon's clean stop of a session, a stop of another client instance's
-// registration, a stop of a registration written after the stop's moment, a stop whose moment is
-// no number, and a session's token acting as another session.
 func (r *linesRun) deregistrations(t *testing.T) {
 	t.Helper()
 	const stopped, instance = "ses_lines_daemon_stopped", "ses_lines_instance"
@@ -482,7 +436,6 @@ func (r *linesRun) deregistrations(t *testing.T) {
 	r.deregister(t, r.sessionToken("ses_lines_other"), instance, "", http.StatusForbidden, "refused", "session", false)
 }
 
-// handoff stores a Legion hand-off, which every listener's durable acknowledges unread.
 func (r *linesRun) handoff(t *testing.T) {
 	t.Helper()
 	seq := storeFor(t, r.publisher, legionHandoffPrefix+linesProject+legionHandoffAgents+"ses_lines_handed", linesBody+"hand-off")
@@ -491,8 +444,6 @@ func (r *linesRun) handoff(t *testing.T) {
 	r.ledger.mu.Unlock()
 }
 
-// settle waits for the listener's durable to have acknowledged every message the stream holds for
-// it, and then two of the build's mark intervals, so a mark follows every event.
 func (r *linesRun) settle(t *testing.T) {
 	t.Helper()
 	durable := bus.ListenerDurable(linesMachine)
@@ -504,7 +455,6 @@ func (r *linesRun) settle(t *testing.T) {
 		return fmt.Sprintf("pending %d, pending acks %d, delivered %d", info.NumPending, info.NumAckPending, info.Delivered.Stream),
 			info.NumPending == 0 && info.NumAckPending == 0
 	})
-	// This timer measures the marks being proved; it is not synchronization with a worker.
 	timer := time.NewTimer(2*linesMarkEvery + time.Second)
 	defer timer.Stop()
 	select {

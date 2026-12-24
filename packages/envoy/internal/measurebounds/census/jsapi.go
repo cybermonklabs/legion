@@ -19,18 +19,11 @@ import (
 	"strings"
 )
 
-// programs are the commands whose builds -jsapi reads, by the module path of the root: Envoy's
-// listener, Dispatch and intake receiver, and Legion's daemon.
 var programs = map[string][]string{
 	"github.com/sjawhar/envoy":         {"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"},
 	"github.com/sjawhar/legion/daemon": {"./cmd/legion"},
 }
 
-// jsapiSeeds are the methods every JetStream API request of nats.go is sent through, its legacy
-// JetStream context's and its jetstream package's, and the Stop of each of its two key-value
-// watchers: the JS set grows from them as the REQ set grows from requestSeeds. A watcher's Stop
-// unsubscribes the ordered consumer nats.go made for the watch, which deletes that consumer with a
-// CONSUMER.DELETE and answers its error, through the Unsubscribe the set leaves out (jsapiLeftOut).
 var jsapiSeeds = []seed{
 	{natsModule, "js", "apiRequestWithContext"},
 	{natsModule + "/jetstream", "jetStream", "apiRequest"},
@@ -38,13 +31,6 @@ var jsapiSeeds = []seed{
 	{natsModule + "/jetstream", "watcher", "Stop"},
 }
 
-// jsapiLeftOut are the methods of nats.go that the JS set leaves out, so that nothing joins it
-// through them either. The pulls, as it leaves out the publishes: an answer to a pull is messages,
-// and the API request that a pull of an ordered consumer sends, its consumer's create again when
-// it resets, is nats.go's own. And a subscription's Unsubscribe: it deletes a consumer only for a
-// subscription whose consumer nats.go made itself, and each request of nats.go unsubscribes its
-// own reply subscription, so through it every request and every publish would join; the
-// key-value watchers' Stop, whose subscription is always one such, are seeds instead.
 var jsapiLeftOut = []string{
 	keyOf(natsModule, "Subscription", "Fetch"),
 	keyOf(natsModule, "Subscription", "FetchBatch"),
@@ -58,95 +44,48 @@ var jsapiLeftOut = []string{
 	keyOf(natsModule, "Subscription", "Unsubscribe"),
 }
 
-// eventlinePackage is the package of the line helpers, APIError and APIErrorCode, whose calls
-// -jsapi pairs with the sites.
 const eventlinePackage = "github.com/sjawhar/envoy/eventline"
 
 var lineHelpers = []string{"APIError", "APIErrorCode"}
 
-// jsapiPrefix is how the subject of every JetStream API request starts.
 const jsapiPrefix = "$JS.API."
 
 //go:embed jsapi-exceptions.txt
 var jsapiExceptions string
 
-// exception is a site that -jsapi's exceptions name: its package's import path, and its function
-// and callee as SITE lines print them.
 type exception struct{ pkg, function, callee string }
 
-// candidate is a use of a function or a method, outside a request helper's or a wrapper's own
-// body, that can be a site: one of nats.go, of a request helper, of a wrapper's method called by
-// its name or of an interface of the module, or a call handed a JetStream API subject. Which are
-// sites waits for the sets.
 type candidate struct {
 	site
 	pkg, function string
-	// key is the callee's key (funcKey), and name the callee as SITE lines print it.
 	key, name string
-	// helper is whether the callee is a request helper or a wrapper's method, iface whether it is
-	// a method of an interface of the module, and raw whether the use is a call handed a JetStream
-	// API subject.
 	helper, iface, raw bool
 }
 
-// lineCall is a call of a line helper, and the caller it names when that is a constant. inner is
-// whether it is in a request helper's or a wrapper's own body, which holds no site.
 type lineCall struct {
 	site
 	pkg, function, helper, caller string
 	constant, inner               bool
 }
 
-// untracedCall is a call in pkg's function whose callee, by key, is handed a subject the census
-// cannot read.
 type untracedCall struct {
 	pkg, function, key string
 }
 
-// moduleCalls is what -jsapi reads of the module's packages that the programs build.
 type moduleCalls struct {
-	// packages are their import paths.
 	packages map[string]bool
-	// exceptions are the sites the exceptions name, each with its reason.
 	exceptions map[exception]string
-	// joins are, for each function or method of the module, the functions and methods of the
-	// module or of nats.go whose membership of a set makes it a member: those its body calls and
-	// waits on, as waitedCalls reads waiting, and the methods of nats.go, request helpers,
-	// wrappers' methods and methods of an interface of the module that it takes as values there,
-	// which what it hands them to calls; a call the exceptions name is none, its answer being no
-	// answer its caller gets. A method of an interface joins through its implementations.
 	joins map[string][]string
-	// raw are, for each function or method of the module, the callees of the calls its body waits
-	// on that are handed a JetStream API subject: it sends one when such a callee sends a request.
 	raw map[string][]string
-	// helpers are the request helpers and the wrappers' methods, whose bodies hold no site, and
-	// interfaces the methods its interfaces declare.
 	helpers, interfaces map[string]bool
-	// subjects are the functions of the module whose every answer is a JetStream API subject, each
-	// with how all its answers start.
 	subjects   map[string]string
 	candidates []candidate
 	lines      []lineCall
-	// anonymous are the methods of the module's interface types that no type declaration names,
-	// such as a struct field's, by key, which reach a request through their implementations as a
-	// named interface's do.
 	anonymous map[string]*types.Func
-	// untraced are the calls, outside a request helper's or a wrapper's own body, that hand a
-	// callee a subject the census cannot read: one that can start with $JS.API. as far as its
-	// function's source shows it, and need not.
 	untraced []untracedCall
-	// kept and files count the packages the patterns name, and their non-test files.
 	kept, files int
 }
 
-// jsapi writes -jsapi's lines for the packages the module's programs build that the patterns
-// name: SITE for each site; for each site whose function makes no line helper call that names
-// it, EXCEPTED with the reason when the exceptions name it, and MISSING otherwise; INNER for each
-// line helper call in a request helper's or a wrapper's own body that names that body's
-// function, which handles an answer no caller of it gets; UNTRACED for each that names its own
-// function, which has no site and hands a request a subject the census cannot read; and STRAY
-// for each other line helper call that names no function of a site. It returns 1 when it writes
-// a MISSING or a STRAY line.
 func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 	kept := c.matching(o.patterns)
 	var requests, jsRequests map[string]string
@@ -185,11 +124,6 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 	}
 	m.implementations(c, world, sources)
 
-	// A request helper or a method of an interface sends an API request when its body, or an
-	// implementation, makes one through the bodies of helpers and wrappers and the implementations
-	// of interfaces alone, which hold no site: any other function of the module that it reaches
-	// holds the sites of its own requests and writes their lines, and a second site would write a
-	// second line for one answer.
 	isRequest := func(k string) bool { _, ok := requests[k]; return ok }
 	isJSRequest := func(k string) bool { _, ok := jsRequests[k]; return ok }
 	sendsRequest := m.grow(isRequest, nil, nil)
@@ -206,8 +140,6 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 			sited[function{s.pkg, s.function}] = true
 		}
 	}
-	// A function that hands a request a subject the census cannot read may send a JetStream API
-	// request that is no site, so its line helper call that names it is no stray.
 	untraced := map[function]bool{}
 	for _, call := range m.untraced {
 		if sends(call.key) {
@@ -258,8 +190,6 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// loadPrograms reads the root's module path, then lists the packages its programs build (list),
-// the module's own among them.
 func (c *census) loadPrograms() {
 	module, err := modulePath(c.root)
 	if err != nil {
@@ -276,8 +206,6 @@ func (c *census) loadPrograms() {
 	c.list(append([]string{"list", "-e", "-deps", "-export", "-json=" + listFields}, commands...), nil)
 }
 
-// matching is the set of import paths that go list names for patterns in the root; nil for no
-// pattern, which keeps every package.
 func (c *census) matching(patterns []string) map[string]bool {
 	if len(patterns) == 0 {
 		return nil
@@ -309,9 +237,6 @@ func (c *census) matching(patterns []string) map[string]bool {
 	return kept
 }
 
-// exceptionsOf reads -jsapi's exceptions from the file name names, or from jsapi-exceptions.txt
-// for "". Each line but a blank one and a comment (#) is one exception: the import path of a
-// package, a function and a callee as SITE lines name them, and the reason, the rest of the line.
 func (c *census) exceptionsOf(name string) map[exception]string {
 	text, source := jsapiExceptions, "jsapi-exceptions.txt"
 	if name != "" {
@@ -337,8 +262,6 @@ func (c *census) exceptionsOf(name string) map[exception]string {
 	return exceptions
 }
 
-// dependencyOrder is the module's packages, each after the module's packages it imports, so each
-// can be checked over the others' sources.
 func (c *census) dependencyOrder() []*listedPackage {
 	byPath := map[string]*listedPackage{}
 	for _, p := range c.packages {
@@ -368,8 +291,6 @@ func (c *census) dependencyOrder() []*listedPackage {
 	return order
 }
 
-// read adds checked's functions to m's joins, raw and subjects and, when keep, the candidates and
-// the line helper calls of its non-test files.
 func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 	assigned := map[ast.Decl]map[*types.Var][]ast.Expr{}
 	for _, file := range checked.files {
@@ -479,19 +400,15 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 	}
 }
 
-// reads reports whether fn is of the module or of nats.go, the functions m's sets hold.
 func (m *moduleCalls) reads(fn *types.Func) bool {
 	return isNats(fn) || fn.Pkg() != nil && m.packages[fn.Pkg().Path()]
 }
 
-// isInterfaceMethod reports whether fn is a method of an interface of the module.
 func (m *moduleCalls) isInterfaceMethod(fn *types.Func) bool {
 	recv := fn.Type().(*types.Signature).Recv()
 	return recv != nil && fn.Pkg() != nil && m.packages[fn.Pkg().Path()] && types.IsInterface(recv.Type())
 }
 
-// noteAnonymous adds fn to m.anonymous when it is a method of an interface type of the module that
-// no type declaration names.
 func (m *moduleCalls) noteAnonymous(fn *types.Func) {
 	if !m.isInterfaceMethod(fn) {
 		return
@@ -501,9 +418,6 @@ func (m *moduleCalls) noteAnonymous(fn *types.Func) {
 	}
 }
 
-// untracedSubject reports whether args hand callee, as a subject (a string or a nats.Msg), a
-// value the census cannot read: one whose start, as far as its function's source shows it, can
-// still be $JS.API. and is not all of it.
 func (m *moduleCalls) untracedSubject(info *types.Info, assigned map[*types.Var][]ast.Expr, callee *types.Func, args []ast.Expr) bool {
 	sig := callee.Type().(*types.Signature)
 	for i, arg := range args {
@@ -517,21 +431,14 @@ func (m *moduleCalls) untracedSubject(info *types.Info, assigned map[*types.Var]
 	return false
 }
 
-// isLineHelper reports whether fn is one of eventline's line helpers.
 func isLineHelper(fn *types.Func) bool {
 	return fn.Pkg() != nil && fn.Pkg().Path() == eventlinePackage && fn.Type().(*types.Signature).Recv() == nil && slices.Contains(lineHelpers, fn.Name())
 }
 
-// readSubjects adds to m.subjects each function of checked whose first result is a string that
-// is a JetStream API subject at each of its returns, until no more join, since one can answer
-// another's. A return of a function whose last result is an error, that answers an error other
-// than the nil literal, answers its error's path: its subject is to be "", which a caller that
-// sends only where the error is nil never sends.
 func (m *moduleCalls) readSubjects(checked *checked, assigned map[ast.Decl]map[*types.Var][]ast.Expr) {
 	type answering struct {
 		key  string
 		decl *ast.FuncDecl
-		// errs is whether the function's last result is an error.
 		errs bool
 	}
 	var funcs []answering
@@ -586,11 +493,6 @@ func (m *moduleCalls) readSubjects(checked *checked, assigned map[ast.Decl]map[*
 	}
 }
 
-// leading is how every value of expr starts, as far as the function's source shows it, and
-// whether that is all of it: a string constant, a concatenation, a variable declared in the
-// function (assigned) as each of its values starts, fmt.Sprintf's format up to its first verb, a
-// call of a function of the module that answers a JetStream API subject (subjects), and the
-// subject of a nats.go Msg that its literal or nats.NewMsg builds, the pointer to one included.
 func (m *moduleCalls) leading(info *types.Info, assigned map[*types.Var][]ast.Expr, expr ast.Expr, seen map[*types.Var]bool) (string, bool) {
 	if text, ok := constantString(info, expr); ok {
 		return text, true
@@ -661,7 +563,6 @@ func (m *moduleCalls) leading(info *types.Info, assigned map[*types.Var][]ast.Ex
 	return "", false
 }
 
-// constantString is expr's value when it is a string constant.
 func constantString(info *types.Info, expr ast.Expr) (string, bool) {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.BasicLit:
@@ -694,7 +595,6 @@ func constantValue(object types.Object) (string, bool) {
 	return "", false
 }
 
-// isNatsMsg reports whether the type expression names nats.go's Msg.
 func isNatsMsg(info *types.Info, expr ast.Expr) bool {
 	var name *ast.Ident
 	switch expr := ast.Unparen(expr).(type) {
@@ -714,7 +614,6 @@ func isString(t types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
-// isNil reports whether expr is the nil literal.
 func isNil(info *types.Info, expr ast.Expr) bool {
 	ident, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {
@@ -724,8 +623,6 @@ func isNil(info *types.Info, expr ast.Expr) bool {
 	return isNil
 }
 
-// isSubjectType reports whether t is a subject's type: a string, or nats.go's Msg or a pointer to
-// one.
 func isSubjectType(t types.Type) bool {
 	if isString(t) {
 		return true
@@ -737,8 +634,6 @@ func isSubjectType(t types.Type) bool {
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == natsModule && named.Obj().Name() == "Msg"
 }
 
-// paramType is the type sig gives its argument at i, the element type of a variadic parameter's
-// slice for its arguments; nil past its parameters.
 func paramType(sig *types.Signature, i int) types.Type {
 	params := sig.Params()
 	switch n := params.Len(); {
@@ -753,7 +648,6 @@ func paramType(sig *types.Signature, i int) types.Type {
 	return nil
 }
 
-// commonPrefix is how every one of texts starts; "" for none.
 func commonPrefix(texts []string) string {
 	if len(texts) == 0 {
 		return ""
@@ -769,12 +663,6 @@ func commonPrefix(texts []string) string {
 	return prefix
 }
 
-// assignments are the values that decl gives each variable it declares: a nil value for one it
-// cannot read, such as one of the values a type assertion or a map index answers or a range's.
-// The first variable a call that answers more than one value is assigned to is given the call,
-// which reads as its first value; the others, nil. A concatenation onto a variable (+=) keeps how
-// it starts, and a declaration with no value gives none; a variable declared outside decl, a
-// parameter among them, has no entry, since its value is not decl's.
 func assignments(info *types.Info, decl ast.Node) map[*types.Var][]ast.Expr {
 	assigned := map[*types.Var][]ast.Expr{}
 	assign := func(target ast.Expr, value ast.Expr) {
@@ -845,12 +733,6 @@ func assignments(info *types.Info, decl ast.Node) map[*types.Var][]ast.Expr {
 	return assigned
 }
 
-// implementations joins each method an interface of the module declares to its implementations:
-// the methods of that name of each type of the module, or of nats.go, that implements the
-// interface, a pointer to it for a type that is no interface; and so each method of an interface
-// type that no declaration names (anonymous). The module's types are those of its sources, which
-// each package of it imports, and nats.go's those of its export data, which they import, so a type
-// is the same in every package.
 func (m *moduleCalls) implementations(c *census, world *world, sources map[string]*types.Package) {
 	var named []*types.Named
 	declared := func(pkg *types.Package) {
@@ -929,10 +811,6 @@ func (m *moduleCalls) implementations(c *census, world *world, sources map[strin
 	}
 }
 
-// grow is the set of the module's functions and methods that join, through joins, a set whose
-// members outside the module seed tells; with sends, it also holds each function whose body hands
-// a JetStream API subject to a callee that sends tells sends a request. With within, only its
-// functions join.
 func (m *moduleCalls) grow(seed, sends func(key string) bool, within map[string]bool) map[string]bool {
 	members := map[string]bool{}
 	joins := func(k string) bool { return within == nil || within[k] }

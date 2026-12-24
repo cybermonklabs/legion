@@ -38,9 +38,6 @@ func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 	t.Run("on fresh names", answerLinesOnFreshNames)
 }
 
-// answerLinesOnFreshNames runs the intake on fresh names and acknowledges one applied Dispatch
-// fact, whose line names the Dispatch durable's logical name while the consumer that delivered it
-// is the fresh name its selection record selects.
 func answerLinesOnFreshNames(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
@@ -81,8 +78,6 @@ func answerLinesOnFixedNames(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
-	// Only a nak makes a message due again, never a lapsed acknowledgement window, so each message
-	// gets exactly the answers want counts (TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour).
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
@@ -127,8 +122,6 @@ func answerLinesOnFixedNames(t *testing.T) {
 		{dispatch, "dispatch", "give_up", failing.Sequence, 2},
 	}
 	var events []map[string]any
-	// The consumers have stopped, so every line but a mark is written: the wait is for a mark
-	// numbered after all of them.
 	last := testwait.Until(t, "a mark after every line the intake wrote", func() (map[string]any, bool) {
 		events = lines.Entries(t)
 		highest, mark := 0.0, map[string]any(nil)

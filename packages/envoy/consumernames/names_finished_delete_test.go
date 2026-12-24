@@ -9,15 +9,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// finishingCall is an entry point that settles ses-1's record (Step 0), answering the delete of
-// the current its Step 0 finished, nil where it finished none.
 type finishingCall struct {
 	name string
 	call func(ctx context.Context, n *Names, h *harness) (*Deletion, error)
 }
 
-// finishingCalls is every entry point that settles a record, and so finishes an open delete it
-// meets: Select, with a create and without, SelectExisting, Resolve, Ensure, Cleanup and Delete.
 var finishingCalls = []finishingCall{
 	{"Select", func(ctx context.Context, n *Names, _ *harness) (*Deletion, error) {
 		sel, err := n.Select(ctx, "ses-1", nil)
@@ -52,9 +48,6 @@ var finishingCalls = []finishingCall{
 	}},
 }
 
-// openDelete leaves ses-1's current behind an open delete whose floor, 17, is recorded, as a
-// delete whose own server delete failed leaves it, with the consumer still held, and answers the
-// current.
 func openDelete(t *testing.T, h *harness) string {
 	t.Helper()
 	sel, _, err := h.names("p1").Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(1)})
@@ -74,8 +67,6 @@ func openDelete(t *testing.T, h *harness) string {
 	return sel.Record.Current
 }
 
-// requireFinished fails the row unless deleted is the delete of current that a Step 0 finished
-// over openDelete's record: floor 17, deleted, with the info read before it.
 func requireFinished(t *testing.T, what string, deleted *Deletion, err error, current string) {
 	t.Helper()
 	if deleted == nil || !deleted.Deleted || deleted.Floor != 17 || deleted.Info == nil || deleted.Info.Name != current {

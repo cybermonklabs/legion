@@ -26,10 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// writeRoleSend writes the role-send line of event's route to role (eventline.NewOutboxRoleSend),
-// the route named as an issue's route and a mention name a role, role:<role>. A route can have
-// lines from more than one pass that settles it, and a reader counts each pair of event and route
-// once.
 func writeRoleSend(event model.Event, role string) {
 	eventline.NewOutboxRoleSend(role, strconv.FormatInt(event.ID, 10), event.Actor.ID).Write()
 }

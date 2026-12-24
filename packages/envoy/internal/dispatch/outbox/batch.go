@@ -165,9 +165,6 @@ type batchEvent struct {
 	// from every session key its list neither names nor it already reached or had refused
 	// (planChains).
 	incomplete bool
-	// leftToAMention is the role of the event's route when the batch dropped that route because a
-	// mention of the comment leaves its copy to that mention (suppressesCurrentRoute), and empty
-	// otherwise: the route has no destination, so its role-send line is the drop's (settleEvent).
 	leftToAMention string
 	sends          []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a

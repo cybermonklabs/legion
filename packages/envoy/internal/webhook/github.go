@@ -284,9 +284,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				recorded.Number = record.Number
 				logRecorded(recorded, true)
 			}
-			// A write that fails after others took the observation leaves those records holding it,
-			// so a check run's line names what they made of it beside the refused result the
-			// failure commits.
 			if decision, ok := heldDecision(records); ok {
 				line.recorded(decision, o.CheckName != "")
 			}
@@ -408,10 +405,6 @@ func publishResult(duplicate, resent bool) string {
 	return "stored"
 }
 
-// recorded takes what the CI record decided of one observation of the delivery
-// (cistore.Decision): a repeat is a copy the record held already, and any other decision stored.
-// A check run's line carries the decision of its first observation the record took, as the
-// observation.
 func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
 	if decision == cistore.DecisionRepeat {
 		l.duplicate = true
@@ -431,11 +424,6 @@ func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
 	}
 }
 
-// heldDecision is the one decision a held write's records make of a delivery that names no pull
-// request (cistore.Store.RecordHeld), and false where the commit has no record that took it: new
-// where any record took the observation as new, otherwise a transition where any changed with it,
-// and otherwise a repeat, each record having held it already. So the delivery is stored where it
-// was new to or changed any record of its commit, and a redelivery only where it was none.
 func heldDecision(records []cistore.HeldRecord) (cistore.Decision, bool) {
 	decision := cistore.Decision("")
 	for _, record := range records {

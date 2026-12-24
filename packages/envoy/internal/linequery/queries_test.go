@@ -101,8 +101,6 @@ func storedMessagesCases() []queryCase {
 	}
 }
 
-// The edits of the copies of recipients.sql and fanout_bytes.sql, which work out the recipients
-// alike.
 var (
 	holderAdded = control{"add the holder's consumer of a forward to a role, so the forward counts twice",
 		[]edit{{"WHEN m.session IS NOT NULL AND m.by_own_agent_subject AND m.seq IN", "WHEN false AND m.seq IN"}}}
@@ -113,13 +111,11 @@ var (
 	storedWindow = noWindow("s.time >= window_start AND s.time < window_end")
 )
 
-// recipientsRow is recipients.sql's row of a family and a recipient kind.
 func recipientsRow(family, kind string, messages, recipients int) string {
 	return fmt.Sprintf(`{"part":"recipients","family":%q,"recipient_kind":%q,"messages":%d,"recipients":%d,"consumer":null,"reason":null}`,
 		family, kind, messages, recipients)
 }
 
-// leftOutRow is recipients.sql's row of a consumer left out for messages messages.
 func leftOutRow(consumer, reason string, messages int) string {
 	return fmt.Sprintf(`{"part":"left_out","family":null,"recipient_kind":null,"messages":%d,"recipients":null,"consumer":%q,"reason":%q}`,
 		messages, consumer, reason)

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stateAckLines is each envoy.durable_ack line lines holds for the state durable's message at seq,
-// in the order written, as "<subject_family> <outcome> <delivery_count>".
 func stateAckLines(t *testing.T, lines *eventlinetest.Lines, seq uint64) []string {
 	t.Helper()
 	var got []string
@@ -29,9 +27,6 @@ func stateAckLines(t *testing.T, lines *eventlinetest.Lines, seq uint64) []strin
 	return got
 }
 
-// awaitStateAckLines waits for the lines of the state durable's message at seq (stateAckLines) to
-// be want, and fails naming the lines there are when they never come to it: a line is written once
-// its answer is sent, so the server can have taken the answer a moment before.
 func awaitStateAckLines(t *testing.T, lines *eventlinetest.Lines, seq uint64, want []string) {
 	t.Helper()
 	var got []string

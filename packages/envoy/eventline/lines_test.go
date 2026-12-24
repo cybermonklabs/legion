@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 )
 
-// kinds is one line of each kind a program writes, with its event name and the keys it carries
-// besides the stamp: the key sets the query files read, pinned here so a change to one fails a
-// test.
 var kinds = []struct {
 	name  string
 	write func()

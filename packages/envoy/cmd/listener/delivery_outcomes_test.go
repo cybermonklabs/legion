@@ -3066,8 +3066,6 @@ func TestALateReplyToAnEarlierCopyWritesThatCopysDeliveryCount(t *testing.T) {
 	relays.replyPrefix = "late.reply."
 	relays.frames = map[string]*relayFrame{}
 	const subject = "notifications.agent.ses_floor"
-	// sent records and counts a copy of the message at seq, framed at its delivered-th delivery
-	// under token, as publishFrame does.
 	sent := func(seq, delivered uint64, token string) {
 		frame := &relayFrame{run: rig.run, streamID: floorStream, streamSeq: seq, subject: subject, delivered: delivered, relay: rig.run.relay}
 		relays.framesMu.Lock()

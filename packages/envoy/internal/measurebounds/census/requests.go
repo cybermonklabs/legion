@@ -11,8 +11,6 @@ import (
 
 const natsModule = "github.com/nats-io/nats.go"
 
-// seed is a method of nats.go that a set grows from: its package's path, the base type of its
-// receiver and its name.
 type seed struct{ pkg, recv, name string }
 
 var requestSeeds = []seed{
@@ -30,23 +28,12 @@ func (c *census) requestSet() map[string]string {
 	return calls.grow(c, "REQ set", requestSeeds, nil)
 }
 
-// natsCalls is what a set of nats.go grows through: for each function or method of the module,
-// the functions and methods that make it a member (joins), the callee its lines print (names),
-// and whether the module declares it with a body (declared).
 type natsCalls struct {
 	joins    map[string][]string
 	names    map[string]string
 	declared map[string]bool
 }
 
-// natsCalls type-checks the packages of nats.go that go list names from their source, each
-// package of the module imported as checked, and reads how its sets grow: a function or a method
-// of the module joins a set when its body, its function literals included, calls a member and
-// waits for that call (waitedCalls: the call a go statement starts runs on a goroutine of its
-// own, as Connect's read loop and Subscribe's delivery loop do, and makes nothing a member), and
-// a method of an interface of the module joins when a type of the module implements that
-// interface with a method of the same name that is a member. It is nil when go list names no
-// package of nats.go.
 func (c *census) natsCalls() *natsCalls {
 	if len(c.nats) == 0 {
 		return nil
@@ -122,10 +109,6 @@ func (c *census) natsCalls() *natsCalls {
 	return calls
 }
 
-// grow is the set that grows from seeds to a fixed point, each member's key to the callee its
-// lines print, with no member of leftOut, through which nothing joins either. A seed whose package
-// go list names and that the package does not declare is UNKNOWN, since the set would miss all it
-// grows from it.
 func (n *natsCalls) grow(c *census, set string, seeds []seed, leftOut []string) map[string]string {
 	members := map[string]bool{}
 	for _, s := range seeds {
@@ -207,10 +190,6 @@ func waitedCalls(node ast.Node, visit func(*ast.CallExpr)) {
 	})
 }
 
-// waited calls visit for each node in node that the code holding it waits for: every node, those
-// of its function literals included, but those of the call a go statement starts, which runs on
-// a goroutine of its own; that call's receiver and arguments, which the go statement evaluates,
-// are waited for.
 func waited(node ast.Node, visit func(ast.Node)) {
 	ast.Inspect(node, func(node ast.Node) bool {
 		switch node := node.(type) {

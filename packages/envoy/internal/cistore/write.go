@@ -53,7 +53,6 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
 		}
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
-		// The leader's read writes its own line (bus.KeyValue.NewestFromLeader).
 		if !fromLeader {
 			eventline.APIError("Store.write", "DIRECT.GET", err)
 		}

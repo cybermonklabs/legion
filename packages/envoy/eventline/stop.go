@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// exitAfterLines is how much of a runtime's grace a stop keeps after the Log's drain gives up:
-// half a second, for the process to exit before the runtime kills it.
 const exitAfterLines = 500 * time.Millisecond
 
 // A StopWindow is when a program's stop ends its Log's write of what it holds queued (StopLog).
@@ -19,13 +17,9 @@ const exitAfterLines = 500 * time.Millisecond
 // is a window no cause has opened.
 type StopWindow struct {
 	mu sync.Mutex
-	// by is when the write ends, and timer closes ended then; both are zero until a cause opens
-	// the window.
 	by    time.Time
 	ended chan struct{}
 	timer *time.Timer
-	// signals is the context Watch watches, and stamped closes once the kill its end answered is
-	// in the window; both are nil until Watch.
 	signals context.Context
 	stamped <-chan struct{}
 }
@@ -62,13 +56,10 @@ func (w *StopWindow) Watch(signals context.Context, kill func(arrived time.Time)
 	})
 }
 
-// open ends the window at by where no cause opened it, and, where earlier is set, where by comes
-// before the end it has.
 func (w *StopWindow) open(by time.Time, earlier bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.timer != nil {
-		// A timer that has fired has closed ended: the write has ended, and no end comes sooner.
 		if !earlier || !by.Before(w.by) || !w.timer.Stop() {
 			return
 		}

@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// gapRow is line_gaps.sql's row of the lost lines first to last of l, between its kept lines at
-// from and to, within the window.
 func gapRow(l lifetime, first, last int, from, to string) string {
 	return fmt.Sprintf(`{"program":%q,"replica":%q,"lifetime_id":%q,"first_missing":%d,"last_missing":%d,"span_start":"%s %s+00","span_end":"%s %s+00"}`,
 		l.program, l.replica, l.id, first, last, day, from, day, to)
@@ -115,14 +113,11 @@ func lineGapsCases() []queryCase {
 	}
 }
 
-// spanRow is record_gaps_tails.sql's row of an unproven span of l within the window.
 func spanRow(kind string, l lifetime, from, to string) string {
 	return fmt.Sprintf(`{"kind":%q,"replica":%q,"lifetime_id":%q,"first_missing":null,"last_missing":null,"span_start":"%s %s+00","span_end":"%s %s+00"}`,
 		kind, l.replica, l.id, day, from, day, to)
 }
 
-// recordGapRow is record_gaps_tails.sql's row of the lost records first to last of l, between its
-// kept records at from and to, within the window.
 func recordGapRow(l lifetime, first, last int, from, to string) string {
 	return fmt.Sprintf(`{"kind":"gap","replica":%q,"lifetime_id":%q,"first_missing":%d,"last_missing":%d,"span_start":"%s %s+00","span_end":"%s %s+00"}`,
 		l.replica, l.id, first, last, day, from, day, to)

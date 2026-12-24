@@ -43,9 +43,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The daemon run's credentials: the operator's bearer, the bearer its panes present to Dispatch,
-// the bearer Dispatch presents at the broker's introspection, and the person every token the broker
-// mints names.
 const (
 	daemonOperatorToken = "headadds-operator-token"
 	daemonPaneToken     = "headadds-pane-token"
@@ -53,16 +50,10 @@ const (
 	brokerPerson        = "headadds-operator@example.test"
 )
 
-// daemonWakes is the subject of the listener's wake reports, which the daemon's wake durable
-// takes; a report of a kind the daemon does not know is no fact, and the daemon acknowledges it.
 const daemonWakes = "notifications.legion.wake"
 
-// daemonRunAtLeast is how long each daemon run holds the daemon once it serves, so the work it does
-// on timers of its own falls into each run alike.
 const daemonRunAtLeast = 30 * time.Second
 
-// daemonTools are what every run of the daemon shares, built once from the head: the Dispatch it
-// writes, which keeps no NATS of its own, and the Oh My Pi stand-in its tmux panes run.
 type daemonTools struct {
 	dispatch, standin string
 }
@@ -85,11 +76,6 @@ func daemonProgram() program {
 	}
 }
 
-// drive starts `legion start` on a loopback port the test holds, on an empty database of its own,
-// which it migrates at its start, writing a Dispatch of its own through the broker's token, its
-// GitHub Apps' calls answered by a loopback GitHub and its panes run by tmux and the Oh My Pi
-// stand-in. It then drives the run's traffic: a wake report of a kind the daemon does not know,
-// which its wake durable takes and acknowledges.
 func (d *daemonTools) drive(t *testing.T, r *run, binary string) (*process, string) {
 	t.Helper()
 	requireDatabase(t)
@@ -173,9 +159,6 @@ func (d *daemonTools) drive(t *testing.T, r *run, binary string) (*process, stri
 	return p, base + "/metrics"
 }
 
-// shortDir is a new directory under $TMPDIR named by prefix, removed when the test ends: short
-// enough that a tmux socket under it fits a Unix socket's path, which a test's own TempDir, named
-// by the test's whole name, does not.
 func shortDir(t *testing.T, prefix string) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", prefix)
@@ -186,8 +169,6 @@ func shortDir(t *testing.T, prefix string) string {
 	return dir
 }
 
-// legionContract is the daemon API contract the legion at binary speaks, as `legion version
-// --contracts` prints it on its first line, which its plugins must declare.
 func legionContract(t *testing.T, binary string) string {
 	t.Helper()
 	out, err := exec.Command(binary, "version", "--contracts").Output()
@@ -202,8 +183,6 @@ func legionContract(t *testing.T, binary string) string {
 	return contract
 }
 
-// startDispatch starts the head's Dispatch on an empty database of its own, with no NATS, reading
-// the broker's tokens back, and creates project in it; it answers Dispatch's URL.
 func (d *daemonTools) startDispatch(t *testing.T, broker *broker, project string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -232,11 +211,6 @@ func (d *daemonTools) startDispatch(t *testing.T, broker *broker, project string
 	return base
 }
 
-// broker is a stand-in of the secrets broker: POST /v1/oauth/token trades any subject token for an
-// access token of the form's session, bound to the key of the DPoP proof beside it, naming the one
-// project P and holding legion-status for the session legion-daemon:<P>, as the broker mints the
-// daemon's own; POST /v1/oauth/introspect answers what it minted, to a caller that presents
-// brokerAccount.
 type broker struct {
 	url, accountFile, machineTokenFile string
 	mu                                 sync.Mutex
@@ -279,8 +253,6 @@ func startBroker(t *testing.T, home string) *broker {
 	return b
 }
 
-// mint stores and answers a live token of session bound to the key whose thumbprint is jkt; a
-// token it never minted introspects as not live, the zero answer.
 func (b *broker) mint(session, jkt string) string {
 	validFor := int64(oauthwire.MaxValidFor / time.Second)
 	answer := ciphertest.Introspection{
@@ -298,8 +270,6 @@ func (b *broker) mint(session, jkt string) string {
 	return token
 }
 
-// proofThumbprint is the RFC 7638 thumbprint of the key a DPoP proof's header carries, "" for a
-// proof that does not parse or carries none. Dispatch checks the proof's signature at each call.
 func proofThumbprint(proof string) string {
 	signed, err := jose.ParseSigned(proof, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil || len(signed.Signatures) != 1 || signed.Signatures[0].Header.JSONWebKey == nil {
@@ -312,10 +282,6 @@ func proofThumbprint(proof string) string {
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// startGitHub gives the daemon's api.github.com client a loopback HTTPS stand-in behind a CONNECT
-// proxy that admits that address alone and reaches no network: it answers the reads the GitHub
-// Apps' boot makes. It answers the proxy's URL and the file of the certificate its stand-in
-// presents, for the daemon to trust.
 func startGitHub(t *testing.T, home string) (proxy, ca string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -371,7 +337,6 @@ func startGitHub(t *testing.T, home string) (proxy, ca string) {
 	return connect.URL, ca
 }
 
-// relayConnect joins a CONNECT to the stand-in at address.
 func relayConnect(w http.ResponseWriter, address string) {
 	upstream, err := net.DialTimeout("tcp", address, time.Second)
 	if err != nil {
@@ -394,10 +359,6 @@ func relayConnect(w http.ResponseWriter, address string) {
 	<-done
 }
 
-// standinOMP is the `omp` the daemon's tmux runtime launches under home: the repository's Oh My Pi
-// stand-in at standin, declaring contract, behind the installed plugin manifests and the
-// loaded-extension markers the boot's probe checks. It answers --version as the fork's 18.18.6 line
-// does and --help with the --resume-in-cwd line the tmux boot gate reads.
 func standinOMP(t *testing.T, home, contract, standin string) string {
 	t.Helper()
 	plugins := filepath.Join(home, ".omp/plugins/node_modules/@sjawhar")
@@ -435,7 +396,6 @@ exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(filepath.Join(home, "omp-stand
 	return wrapper
 }
 
-// shellQuote is value as one word of a POSIX shell.
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

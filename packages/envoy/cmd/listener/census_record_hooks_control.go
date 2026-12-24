@@ -16,38 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// The census records' hooks of the observation build (censusRecordHooks): a test arms a hook
-// through the control server (censusRecordHookRoutes), and the first reach of it after that takes
-// it. A hold then waits until the test releases it; a panic hook panics as a handler's own panic
-// would; the without-wrapper hook serves one registration by the route's handler alone. Each step
-// is a log line (censusRecordHookLine) beside the records the hooks hold, which the test reads
-// with them.
-
 type censusRecordHook string
 
 const (
-	// censusHookBeforeWrapper holds a registration request behind authentication, before it
-	// enters the record wrapper.
 	censusHookBeforeWrapper censusRecordHook = "registration-before-wrapper"
-	// censusHookPanicBeforeStatus panics in a registration before any status.
 	censusHookPanicBeforeStatus censusRecordHook = "registration-panic-before-status"
-	// censusHookPanicAfterCommit panics in a registration after its 200 is written.
 	censusHookPanicAfterCommit censusRecordHook = "registration-panic-after-commit"
-	// censusHookWithoutWrapper serves one registration by the route's handler alone, without the
-	// record wrapper, which then writes no record.
 	censusHookWithoutWrapper censusRecordHook = "registration-without-wrapper"
-	// censusHookSocketInUpgrade holds a relay socket inside its upgrade, once its connection is
-	// hijacked and before the upgrade answers.
 	censusHookSocketInUpgrade censusRecordHook = "socket-in-upgrade"
-	// censusHookSocketBeforeAttach holds a relay socket after its upgrade and before attach.
 	censusHookSocketBeforeAttach censusRecordHook = "socket-before-attach"
-	// censusHookSocketLeft is no hold and is never armed: each relay socket writes its line, with
-	// the socket's pairing, once its handler has returned, after its closed record.
 	censusHookSocketLeft censusRecordHook = "socket-left"
-	// censusHookStoppingBeforeRecord holds the stopping record once the process-record ticker
-	// has ended, before the record is written.
 	censusHookStoppingBeforeRecord censusRecordHook = "stopping-before-record"
-	// censusHookExit holds the process's exit after its stopping record.
 	censusHookExit censusRecordHook = "exit"
 )
 
@@ -58,8 +37,6 @@ var censusRecordHooksArmed = []censusRecordHook{
 
 const censusRecordHookLine = "census record hook"
 
-// observedCensusRecordHolds is the holds of the census record writer started last, the
-// listener's one writer, which the control server's routes arm and release.
 var observedCensusRecordHolds atomic.Pointer[censusRecordHolds]
 
 func init() {
@@ -72,8 +49,6 @@ func startCensusRecordHooksControl(logger *logging.Logger) censusRecordHooks {
 	return h
 }
 
-// censusRecordHolds are the census records' hooks of one writer: armed hooks no reach has taken
-// yet, and holds caught and waiting for their release, by hook.
 type censusRecordHolds struct {
 	logger *logging.Logger
 	mu     sync.Mutex
@@ -139,8 +114,6 @@ func (h *censusRecordHolds) panicAt(hook censusRecordHook) {
 	}
 }
 
-// Call wrapped directly: another HandlerFunc.ServeHTTP frame would change net/http's panic stack
-// only on the wrapped path, invalidating the comparison with the handler alone.
 func (h *censusRecordHolds) registrationRoute(wrapped http.HandlerFunc, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.reach(censusHookBeforeWrapper)
@@ -184,13 +157,6 @@ func (w *hijackHeld) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *hijackHeld) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// censusRecordHookRoutes serves the census records' hooks on the control server:
-//
-//	POST /test/census-record-hooks/{hook}/arm      arm hook for its next reach
-//	POST /test/census-record-hooks/{hook}/release  let the reach hook holds go on, or disarm it
-//
-// Each answers 204, 400 for a hook no test may arm, and 503 before the listener started its census
-// record writer.
 func censusRecordHookRoutes(mux *http.ServeMux) {
 	command := func(do func(*censusRecordHolds, censusRecordHook)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {

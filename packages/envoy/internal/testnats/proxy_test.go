@@ -60,8 +60,6 @@ func TestTheProxyRecordsEachAPIRequestAClientSendsARefusedOneAndEachGetsFields(t
 	if err := client.Publish("gets.c", nil); err != nil {
 		t.Fatalf("publish gets.c: %v", err)
 	}
-	// The proxy reads a connection's operations in order, so once it has recorded this last
-	// request it has read the publish before it.
 	const last = "$JS.API.STREAM.INFO.GETS"
 	if _, err := client.Request(last, nil, left(t)); err != nil {
 		t.Fatalf("request %s: %v", last, err)

@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/linequery"
 )
 
-// queryAnswers is the lines finish froze as the docs' query files for R9's acknowledgements and for
-// role sends read them, fed as the copy writes them (linequery), over a window that holds the run,
-// and what each file answers over them: the acknowledgement query counts each acknowledged message
-// once for each durable and stream sequence, its give-up not among them (acks), and the role-send
-// query counts each route once (sends).
 type queryAnswers struct {
 	in          linequery.Input
 	acks, sends []string
@@ -31,7 +26,6 @@ func (r *eventLinesRig) queryAnswersOf(lines []keptLine) queryAnswers {
 	return queryAnswers{in: in, acks: r.run.ackRows("ack"), sends: r.run.sendRows(func(routeFact) int { return 1 })}
 }
 
-// queries runs the query files over want's input and wants each file's answer.
 func queries(t *testing.T, want queryAnswers) {
 	for _, file := range []struct {
 		name string
@@ -43,9 +37,6 @@ func queries(t *testing.T, want queryAnswers) {
 	}
 }
 
-// ackRows is what durable_acks.sql answers where it counts the lines of each outcome of outcomes:
-// for each durable and subject family, how many of the run's answers of those outcomes it has.
-// Callers hold r.mu.
 func (r *eventLinesRun) ackRows(outcomes ...string) []string {
 	counts := map[string]int{}
 	for _, fact := range r.acks {
@@ -60,8 +51,6 @@ func (r *eventLinesRun) ackRows(outcomes ...string) []string {
 	return rows
 }
 
-// sendRows is what role_sends.sql answers where it counts sends(route) for each of the run's
-// routes: for each role, the sum over its routes. Callers hold r.mu.
 func (r *eventLinesRun) sendRows(sends func(routeFact) int) []string {
 	counts := map[string]int{}
 	for _, fact := range r.routes {
@@ -74,10 +63,6 @@ func (r *eventLinesRun) sendRows(sends func(routeFact) int) []string {
 	return rows
 }
 
-// queryControls shows over lines, the prefix of what the run kept that finish froze, that each copy
-// of the query files the check's controls name answers what the file's rule says it would, where
-// the file answers want: the acknowledgements' where the run recorded an answer, and the role
-// sends' where it recorded the unresponsive route.
 func (r *eventLinesRig) queryControls(t *testing.T, lines []keptLine, want queryAnswers) {
 	r.run.mu.Lock()
 	answered := len(r.run.acks) > 0
@@ -85,9 +70,6 @@ func (r *eventLinesRig) queryControls(t *testing.T, lines []keptLine, want query
 	givenUpCounted := r.run.ackRows("ack", "give_up")
 	everyLineCounted := r.run.sendRows(func(fact routeFact) int { return countRoleSends(lines, fact) })
 	r.run.mu.Unlock()
-	// A query control is a copy of one query file with from, which occurs exactly once in it,
-	// replaced by to. The copy must run, and answer copied, what the file's rule says it answers
-	// over these lines, where the file answers want.
 	type queryControl struct {
 		name, file, from, to string
 		want, copied         []string
@@ -97,8 +79,6 @@ func (r *eventLinesRig) queryControls(t *testing.T, lines []keptLine, want query
 		controls = append(controls, queryControl{"the give_up lines counted as acknowledgements", "durable_acks.sql",
 			"payload->>'outcome' = 'ack'", "payload->>'outcome' IN ('ack', 'give_up')", want.acks, givenUpCounted})
 	}
-	// Only a route with more than one line tells a count of lines from a count of routes: the
-	// unresponsive route has a line at each back-off and one at its forward.
 	if unresponsive {
 		controls = append(controls, queryControl{"every outbox line counted", "role_sends.sql",
 			"WHEN 'outbox' THEN ['outbox', payload->>'event_id', payload->>'role_route']",

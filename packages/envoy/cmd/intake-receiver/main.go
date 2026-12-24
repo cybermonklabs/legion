@@ -26,18 +26,10 @@ import (
 
 const name = "envoy-intake-receiver"
 
-// stopGrace is how long after its stop signal Cloud Run kills the receiver, two seconds past the
-// drain's limit (receiver.DrainLimit).
 const stopGrace = 10 * time.Second
 
-// eventMarkIntervalBuild is a test build's interval between the marks of the process's Log
-// (eventline.MarkEvery), a duration, which the receiver's line test sets with -ldflags -X
-// (cmd/intake-receiver/BUILD.bazel's intake_receiver_test_event_lines). It is empty in every other
-// build, which keeps eventline's interval.
 var eventMarkIntervalBuild string
 
-// eventLineOptions is the options of the process's Log that the build's settings ask for, or why
-// eventMarkIntervalBuild does not parse.
 func eventLineOptions() ([]eventline.Option, error) {
 	if eventMarkIntervalBuild == "" {
 		return nil, nil
@@ -49,12 +41,8 @@ func eventLineOptions() ([]eventline.Option, error) {
 	return []eventline.Option{eventline.MarkEvery(every)}, nil
 }
 
-// serveFailureBuild, set to "on" in a test copy of the receiver (receiverWithItsLinesHeld), makes
-// SIGUSR2 close the socket the receiver is served on, which ends Serve with an error as a fault of
-// the socket would. It is empty in every other build, where SIGUSR2 keeps its default.
 var serveFailureBuild string
 
-// failServeOnSIGUSR2 closes server's public socket when the process receives SIGUSR2.
 func failServeOnSIGUSR2(server *receiver.Server) {
 	received := make(chan os.Signal, 1)
 	signal.Notify(received, syscall.SIGUSR2)
@@ -85,18 +73,12 @@ func main() {
 	os.Exit(serve(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
 }
 
-// serve runs the receiver under its signal context, with the stop window a signal puts Cloud Run's
-// kill into as it arrives (stopWindowOf).
 func serve(args, environ []string, stdout, stderr io.Writer) int {
-	// Register before settings, listeners or a NATS connection can hold boot.
 	ctx, stop := serviceboot.SignalContext(context.Background())
 	defer stop()
 	return run(ctx, stopWindowOf(ctx), args, environ, stdout, stderr)
 }
 
-// stopWindowOf is the receiver's stop window (eventline.StopWindow), into which Cloud Run's kill,
-// stopGrace after the signal that ends signalled, goes as the signal arrives, whatever the receiver
-// is doing then: a settings read, a start, or a drain that a failure began.
 func stopWindowOf(signalled context.Context) *eventline.StopWindow {
 	lines := &eventline.StopWindow{}
 	lines.Watch(signalled, func(arrived time.Time) time.Time { return arrived.Add(stopGrace) })
@@ -141,8 +123,6 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	if serveFailureBuild == "on" {
 		failServeOnSIGUSR2(server)
 	}
-	// Here and not in main, so --help and a refused setting write nothing more; before open, so
-	// each JetStream answer of the start has its line.
 	replica, err := os.Hostname()
 	if err != nil {
 		logger.Warn("receiver lines name no replica: the host name is unreadable", "error", err)
@@ -184,8 +164,6 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	if err != nil {
 		logger.Error("receiver stop failed", "error", err)
 	}
-	// The Log's write of what it holds queued ends by the stop window, whether the drain ended in
-	// time or at its limit, since it waits on no part of the drain.
 	lines.StopLog()
 	if err != nil || failed {
 		return 1

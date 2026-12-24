@@ -7,7 +7,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// directGetFamily is the API family of a direct get, $JS.API.DIRECT.GET.
 const directGetFamily = "DIRECT.GET"
 
 // APIError writes the line of a JetStream API error where answer, the answer caller had to a
@@ -32,16 +31,10 @@ func APIError(caller, family string, answer error) {
 	APIErrorCode(caller, family, code)
 }
 
-// isNotEnabledValue reports whether err is nats.ErrJetStreamNotEnabled or
-// jetstream.ErrJetStreamNotEnabled itself: errors.Is would also match a server's own 10076, since
-// APIError.Is matches by code.
 func isNotEnabledValue(err error) bool {
 	return err == nats.ErrJetStreamNotEnabled || err == jetstream.ErrJetStreamNotEnabled
 }
 
-// apiErrorCode is the code err itself carries as a JetStreamError of either client, 0 where it
-// carries none. The tree is read past a JetStreamError with no code, since nats.go joins one, such
-// as jetstream.ErrBucketExists, ahead of the server's coded answer.
 func apiErrorCode(err error) int {
 	switch err := err.(type) {
 	case jetstream.JetStreamError:
@@ -56,8 +49,6 @@ func apiErrorCode(err error) int {
 	return 0
 }
 
-// inTree reports whether match holds for err or for an error in its tree, read through
-// Unwrap() error and Unwrap() []error depth first, as errors.As reads it, up to the first match.
 func inTree(err error, match func(error) bool) bool {
 	if err == nil {
 		return false

@@ -118,9 +118,6 @@ func TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention(t *testing.
 	rig.finish(t)
 }
 
-// finish freezes the lines the test's Dispatch wrote through a mark that names every line before it
-// (frozenLines), then checks those lines (lines), runs the query files over them (queries) and runs
-// the controls of what the test recorded over them (controls).
 func (r *eventLinesRig) finish(t *testing.T) {
 	lines := r.frozenLines(t)
 	want := r.queryAnswersOf(lines)
@@ -174,8 +171,6 @@ func TestDispatchStartsItsLogBeforeEachSubcommandThatConnectsToNATS(t *testing.T
 	}
 }
 
-// plainRoute is a route whose comment the outbox settles at once: a forward to a held role, a keep
-// for a role no claim holds, the skip of a role name no claim can name.
 func (r *eventLinesRig) plainRoute(t *testing.T, name, role string) {
 	_, eventID := r.comment(t, r.issues[role], "For the "+name+" route.")
 	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
@@ -184,9 +179,6 @@ func (r *eventLinesRig) plainRoute(t *testing.T, name, role string) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// unacknowledged is the route to a held role whose first forward the stream does not
-// acknowledge (uncapture). Once the subscriber has the forward, the stream captures the subject
-// again, and the outbox sends the event again after its back-off.
 func (r *eventLinesRig) unacknowledged(t *testing.T) {
 	forwards, restore := r.uncapture(t, unackedRole)
 	_, eventID := r.comment(t, r.issues[unackedRole], "For the unacknowledged route.")
@@ -199,8 +191,6 @@ func (r *eventLinesRig) unacknowledged(t *testing.T) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// unresponsive is the route to a role whose holder is unresponsive, which the outbox backs off
-// with nothing sent; the holder then comes back, and the route's forward reaches it.
 func (r *eventLinesRig) unresponsive(t *testing.T) {
 	holder := holderOf(unresponsiveRole)
 	conn := bustest.Connect(t, r.server.URL())
@@ -223,8 +213,6 @@ func (r *eventLinesRig) unresponsive(t *testing.T) {
 	r.awaitEvent(t, eventID, "published once its holder is back", "published_at is not null")
 }
 
-// echo is the route whose role's holder is the event's actor: the holder files the echo issue's
-// child under the issue, whose child.added event notifies the issue's route.
 func (r *eventLinesRig) echo(t *testing.T) {
 	holder := holderOf(echoRole)
 	parent := r.issues[echoRole]
@@ -244,10 +232,6 @@ func (r *eventLinesRig) echo(t *testing.T) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// dropped is the route the batch drops because the holder's own mention delivered the comment
-// (batchEvent.leftToAMention): the comment, an older build's (olderBuildComment), mentions the
-// role, whose lookup named its holder and whose send reached it, so the comment suppresses its
-// route's copy for that session.
 func (r *eventLinesRig) dropped(t *testing.T) {
 	holder := holderOf(droppedRole)
 	_, eventID := r.olderBuildComment(t, r.issues[droppedRole], "@role:"+droppedRole+" for the dropped route.",
@@ -255,9 +239,6 @@ func (r *eventLinesRig) dropped(t *testing.T) {
 	r.leftToTheMention(t, "dropped", droppedRole, eventID)
 }
 
-// skipped is the route the batch sends nothing to because the delivery intent of the holder's own
-// mention delivered the comment (sendState skipped, decidePostIntentCopy): the comment mentions
-// the role, whose lookup names its holder, which takes the intent's send at once.
 func (r *eventLinesRig) skipped(t *testing.T) {
 	r.listener.names(skippedRole, holderOf(skippedRole))
 	r.listener.takes(holderOf(skippedRole))
@@ -265,9 +246,6 @@ func (r *eventLinesRig) skipped(t *testing.T) {
 	r.leftToTheMention(t, "skipped", skippedRole, eventID)
 }
 
-// leftToTheMention stages the route name of role on the event eventID, which the batch publishes
-// with the route left to the holder's mention, the role's topic not reached, and marks
-// "<name> published" there.
 func (r *eventLinesRig) leftToTheMention(t *testing.T, name, role, eventID string) {
 	t.Helper()
 	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
@@ -279,9 +257,6 @@ func (r *eventLinesRig) leftToTheMention(t *testing.T, name, role, eventID strin
 	r.run.mark(name+" published", r.linesBefore(t, published))
 }
 
-// blocked is the forward the batch holds back in the event's list while its holder's mention is
-// being sent (destination.waiting): the comment, an older build's (olderBuildComment), mentions
-// the holder, whose sender still holds the send.
 func (r *eventLinesRig) blocked(t *testing.T) {
 	holder := holderOf(blockedRole)
 	commentID, eventID := r.olderBuildComment(t, r.issues[blockedRole], "For the blocked route.",
@@ -289,21 +264,12 @@ func (r *eventLinesRig) blocked(t *testing.T) {
 	r.heldForTheMention(t, "blocked", blockedRole, commentID, eventID)
 }
 
-// behind is the forward held on its holder's chain behind the delivery intent of the holder's
-// mention: the comment mentions the holder, whose send the listener answers as an outage, so the
-// intent's send fails at once and is tried again after its back-off, the forward behind it is
-// held, and the batch backs the event off. Once the mention is sent, the batch skips the forward,
-// the mention having delivered the comment (sendState skipped).
 func (r *eventLinesRig) behind(t *testing.T) {
 	holder := holderOf(behindRole)
 	commentID, eventID := r.comment(t, r.issues[behindRole], "For the behind route.", "session:"+holder)
 	r.heldForTheMention(t, "behind", behindRole, commentID, eventID)
 }
 
-// heldForTheMention stages the route name of role on the event eventID of comment commentID,
-// whose forward waits on its holder's mention: once the batch has read the event three times,
-// each leaving it unpublished, it marks name, settles the mention's attempt sent, and the next
-// read publishes the event.
 func (r *eventLinesRig) heldForTheMention(t *testing.T, name, role, commentID, eventID string) {
 	t.Helper()
 	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
@@ -332,18 +298,6 @@ func (r *eventLinesRig) heldForTheMention(t *testing.T, name, role, commentID, e
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// row is the forward that waits past unnamedForwardBound: the comment, an older build's
-// (olderBuildComment), mentions two roles no claim holds, so their attempts name no session and no
-// one key stands for them, and the forward waits for them: the batch reads the event and leaves it
-// blocked, with no attempt counted. The attempts are then aged past the bound, as
-// agedUnnamedAttempts (internal/dispatch/outbox) ages them, with their claims written a claim
-// lapse ahead: such a claim reads live, as that fixture's claim written just now does, for two
-// lapses, so the outbox waits on the attempts as owed and the intent pass, which adopts an older
-// build's attempt only once its claim has lapsed, adopts neither for the rest of the run. The
-// batch then holds the forward as a comment_fallback_copies row; the attempts stay owed, so no
-// fallback pass publishes the row. The batch writes the route's line once the row's insert has
-// committed (holdFallbackCopy), so the line can reach the copy after the test reads the row, and
-// the hold's moment is the row's created_at: a line stamped before it was written before the hold.
 func (r *eventLinesRig) row(t *testing.T) {
 	commentID, eventID := r.olderBuildComment(t, r.issues[rowRole], "For the row route.",
 		olderBuildMention{target: "role:" + unnamedFirst}, olderBuildMention{target: "role:" + unnamedSecond})
@@ -372,8 +326,6 @@ func (r *eventLinesRig) row(t *testing.T) {
 	r.run.mark("row held", r.linesBefore(t, *created))
 }
 
-// deleted is the comment.deleted event of the row route's comment, which a person deletes once
-// the row holds its forward: its own role route.
 func (r *eventLinesRig) deleted(t *testing.T) {
 	if r.rowComment == "" {
 		t.Fatal("deleted deletes the row route's comment: run row first")
@@ -386,11 +338,6 @@ func (r *eventLinesRig) deleted(t *testing.T) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// twin is the event with two copies: its role route goes to a holder the comment does not
-// mention, which the outbox forwards, while its other copy, the copy of the issue's claimant, waits
-// on the comment's mention of the claimant, whose send the listener answers as an outage. The
-// outbox writes the route's line before it records the forward among the event's destinations
-// (settleEvent), so the forward's moment is when the test reads it there.
 func (r *eventLinesRig) twin(t *testing.T) {
 	_, eventID := r.comment(t, r.issues[twinRole], "For the twin route.", "session:"+twinClaimant)
 	fact := routeFact{name: "twin", role: twinRole, eventID: eventID, actor: dispatchTestLogin}
@@ -405,13 +352,6 @@ func (r *eventLinesRig) twin(t *testing.T) {
 	r.run.mark("twin waiting", r.linesBefore(t, forwarded))
 }
 
-// released is the route a re-read leaves released: the route's first forward goes unanswered
-// (uncapture), and once the subscriber has it, and the stream captures the subject again, the
-// server closes Dispatch's own connection, the one the outbox publishes on, while the forward
-// waits for its acknowledgement. The forward was lost with its connection (bus.ErrUnavailable),
-// so the batch releases the event with no attempt counted (scanBatch). The client reconnects at
-// once to the server, which runs on, and the reconnect's wake sends the forward again, which
-// reaches the holder. Every other connection, the pings of each among them, carries on meanwhile.
 func (r *eventLinesRig) released(t *testing.T) {
 	forwards, restore := r.uncapture(t, releasedRole)
 	_, eventID := r.comment(t, r.issues[releasedRole], "For the released route.")
@@ -427,11 +367,6 @@ func (r *eventLinesRig) released(t *testing.T) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// acknowledgements makes Dispatch acknowledge a message on each of its three service durables and
-// hand two back until the head-write cap: there it acknowledges the merged close, which it keeps for
-// reconcile, whose replay applies it, and gives up the opening, which needs no replay, so nothing
-// keeps it. The job message is acknowledged on the delivery durable too, whose filters take
-// GitHub's job subjects (githubIntakeSubjects in internal/dispatch/delivery).
 func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	ctx := testwait.Context(t)
 	publish := func(topic, payload string) uint64 {
@@ -503,7 +438,6 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	}
 }
 
-// The ClickHouse read must be observed rather than inferred from the pass's minute schedule.
 func (r *eventLinesRig) notFoundLines(t *testing.T) {
 	callers := map[string]int{}
 	required := 0
@@ -545,30 +479,24 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 	}
 }
 
-// checkLines checks lines, the prefix of what the run kept that finish froze (check).
 func (r *eventLinesRig) checkLines(t *testing.T, lines []keptLine) {
 	if failures := r.run.check(lines); len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "\n"))
 	}
 }
 
-// check is every failure of lines against what the run caused, at the moments the run marked.
 func (r *eventLinesRun) check(lines []keptLine) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.checkAt(lines, r.marks)
 }
 
-// checkCopy is every failure of the lines of a copy of Dispatch, whose moments are at marks.
 func (r *eventLinesRun) checkCopy(lines []keptLine, marks map[string]int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.checkAt(lines, marks)
 }
 
-// checkAt is every failure of lines against what the run caused: the stamp, each answer to a
-// durable, each route's role-send line, the moments the check names, at marks, the count of lines
-// kept by each, and the 10014 lines. Callers hold r.mu.
 func (r *eventLinesRun) checkAt(lines []keptLine, marks map[string]int) []string {
 	failures := r.checkStamp(lines)
 	failures = append(failures, r.checkAnswers(lines)...)
@@ -577,8 +505,6 @@ func (r *eventLinesRun) checkAt(lines []keptLine, marks map[string]int) []string
 	return failures
 }
 
-// checkStamp: one lifetime of Dispatch's, its replica the host's name, a line sequence with no
-// gap from 1, and a mark that names the last line before it.
 func (r *eventLinesRun) checkStamp(lines []keptLine) []string {
 	var failures []string
 	if len(lines) == 0 {
@@ -612,8 +538,6 @@ func (r *eventLinesRun) checkStamp(lines []keptLine) []string {
 	return failures
 }
 
-// checkAnswers: each answer the test caused has exactly one line, with its durable, stream
-// sequence, subject family, outcome and delivery count, and the message given up has no ack line.
 func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 	var failures []string
 	for _, fact := range r.acks {
@@ -639,17 +563,14 @@ func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 	return failures
 }
 
-// answerLines is checkAnswers' failure for fact's answer, whose lines are matching.
 func answerLines(fact ackFact, matching []string) string {
 	return fmt.Sprintf("%s's message at %d has %d %s lines, want one: %q", fact.durable, fact.seq, len(matching), fact.outcome, matching)
 }
 
-// acksBesideGiveUp is checkAnswers' failure for fact's message, given up, with acks ack lines too.
 func acksBesideGiveUp(fact ackFact, acks int) string {
 	return fmt.Sprintf("%s's message at %d, given up, has %d ack lines beside its give_up line", fact.durable, fact.seq, acks)
 }
 
-// checkRoutes' failures where a route's first line falls on the wrong side of a moment.
 const (
 	unresponsiveLate = "the unresponsive route has no line before its holder came back"
 	blockedEarly     = "the blocked route has a line while it is still blocked"
@@ -658,15 +579,10 @@ const (
 	twinLate         = "the twin route has no line at its forward, while its event waits on a mention"
 )
 
-// noRoleSendLine is checkRoutes' failure for a route with no role-send line.
 func noRoleSendLine(fact routeFact) string {
 	return fmt.Sprintf("the %s route (event %s, role %s) has no role-send line", fact.name, fact.eventID, fact.role)
 }
 
-// checkRoutes: each route has its pair in a role-send line of the outbox with the role, class
-// dispatch, Dispatch its caller and the event's actor; the lines fall where the check says, at the
-// moments marks holds; and no line names a pair of event id and role route that is no route's, so
-// the day's count of pairs is the routes'.
 func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []string {
 	var failures []string
 	for _, name := range slices.Sorted(maps.Keys(r.routes)) {
@@ -721,8 +637,6 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []st
 				failures = append(failures, twinLate)
 			}
 		case "released":
-			// Two passes settle the route: the one that released its event and the one that sent
-			// it again, so a line of the first is a second line.
 			if n := countRoleSends(lines, fact); n != 1 {
 				failures = append(failures, fmt.Sprintf("the released route has %d lines, want the one of the pass that sent it again, none for the re-read that left it released", n))
 			}
@@ -740,21 +654,12 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []st
 	return failures
 }
 
-// checkNotFound is checkNotFoundLocked under the run's lock, at the moments the run marked.
 func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.checkNotFoundLocked(lines, r.marks)
 }
 
-// The 10014 mark follows the first answer to each asynchronous reader the rig waits for, so the
-// captured lines must hold one not-found line of CONSUMER.INFO for each request the wire carried a
-// not-found answer to that the check requires a line for (consumerInfoAnswers.answered), with that
-// answer's code: from heldDurable.consumerInfo for a held durable's lookup, from
-// refusalReads.AddConsumer for the read its create makes before it creates the durable, from
-// Client.CIConsumerInfoOn for a CI lane's read of its durable and from
-// Client.ClickHouseDurableReads for a read of ClickHouse's durable, each stamped in its request's
-// window (matchHeldLines), and no other not-found line.
 func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]int) []string {
 	at, ok := marks["10014"]
 	if !ok {
@@ -800,7 +705,6 @@ func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]i
 	return failures
 }
 
-// lineKind is what matches a not-found line to a request: its caller and its code.
 type lineKind struct {
 	caller string
 	code   int
@@ -811,8 +715,6 @@ func kindOf(line keptLine) lineKind {
 	return lineKind{caller, int(number(line.fields["code"]))}
 }
 
-// notFoundOf is each line of lines that is a JetStream API error line of a not-found code
-// (notFoundCodes), in order.
 func notFoundOf(lines []keptLine) []keptLine {
 	var notFound []keptLine
 	for _, line := range lines {
@@ -823,28 +725,18 @@ func notFoundOf(lines []keptLine) []keptLine {
 	return notFound
 }
 
-// noHeldLine is checkNotFoundLocked's failure for a request that no line answers.
 func noHeldLine(request consumerInfoRequest) string {
 	return fmt.Sprintf("the %d answer to %s's CONSUMER.INFO request %d has no line of %s in its window", request.code, request.name, request.index+1, request.caller)
 }
 
-// unknownNotFoundLine is checkNotFoundLocked's failure for a not-found line of a request it does
-// not read.
 func unknownNotFoundLine(line keptLine) string {
 	return fmt.Sprintf("a %v line of neither a held durable's lookup or its create's read, a CI lane's read of its durable nor a read of ClickHouse's durable: %s", line.fields["code"], line.raw)
 }
 
-// unansweredNotFoundLine is checkNotFoundLocked's failure for a not-found line that no request of
-// its caller and code accounts for.
 func unansweredNotFoundLine(line keptLine) string {
 	return fmt.Sprintf("a %v line of %v answers no request in its window: %s", line.fields["code"], line.fields["caller"], line.raw)
 }
 
-// matchHeldLines matches each request to one line of lines, all of the requests' caller, stamped in
-// its window, no line to two requests, and answers each request's line, -1 for none. Taking the
-// requests by the end of their windows and giving each the earliest line left in its window
-// matches as many requests as any matching can, so a request left with none has no line that a
-// one-by-one matching could give it.
 func matchHeldLines(requests []consumerInfoRequest, lines []keptLine) []int {
 	stamps := make([]time.Time, len(lines))
 	for i, line := range lines {
@@ -879,7 +771,6 @@ func matchHeldLines(requests []consumerInfoRequest, lines []keptLine) []int {
 	return matched
 }
 
-// boolOrder sorts false before true.
 func boolOrder(b bool) int {
 	if b {
 		return 1
@@ -987,8 +878,6 @@ func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 	}
 }
 
-// notFoundLine is a CONSUMER.INFO line of caller with code, stamped 5 seconds into the windows of
-// the unit tests' requests.
 func notFoundLine(t *testing.T, caller string, code int) keptLine {
 	t.Helper()
 	fields := map[string]any{
@@ -1002,12 +891,6 @@ func notFoundLine(t *testing.T, caller string, code int) keptLine {
 	return keptLine{raw: string(raw), fields: fields}
 }
 
-// controls shows over lines, the prefix of what the run kept that finish froze, that the check
-// fails each copy of the code the check's controls name, as the lines that copy would have written,
-// at the clause that reads what the copy changed, and that each copy of the query files they name
-// answers what the file's rule says it would (queryControls). Each control runs where the run
-// recorded what it reads: a route's where the run recorded that route, the acknowledgements' where
-// it recorded an answer, and a control of several routes reads those of them the run recorded.
 func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswers) {
 	r.run.mu.Lock()
 	routes := maps.Clone(r.run.routes)
@@ -1041,11 +924,6 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 		raw, _ := json.Marshal(fields)
 		return keptLine{raw: string(raw), fields: fields}
 	}
-	// copied is the lines a copy of Dispatch writes where the run kept lines: those drop leaves, and
-	// extra, where not nil, written right after the run's line at index after. The copy's one
-	// lifetime numbers them from 1 with no gap, each mark naming the line before it, and each moment
-	// the run marked counts the copy's lines kept by then, so the stamp check passes the copy and
-	// the check fails it only where a clause reads what the copy changed.
 	type copied struct {
 		lines []keptLine
 		marks map[string]int
@@ -1093,8 +971,6 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 	type codeControl struct {
 		name   string
 		copied copied
-		// want is every failure the check gives the copy, and no other: the clause that reads what
-		// the copy changed.
 		want []string
 	}
 	var codeControls []codeControl

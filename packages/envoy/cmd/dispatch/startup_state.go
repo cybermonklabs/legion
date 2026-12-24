@@ -52,15 +52,8 @@ type startupState struct {
 
 	signals     context.Context
 	stopSignals context.CancelFunc
-	// lines is the stop window of the process's Log (eventline.StopWindow), which a signal opens at
-	// the runtime's kill (killAfter) and any other stop at the cancel that ends ctx (cancel, which
-	// calls Begin first); grace is how long after a signal the kill comes: stopGrace, or a test
-	// build's stopGraceBuild.
 	lines eventline.StopWindow
 	grace time.Duration
-	// marks are the options of the process's Log, which main starts (startLines) and whose writer
-	// it holds where holdLines is set (holdLinesBuild). serveFailure says whether SIGUSR2 closes the
-	// served socket (serveFailureBuild).
 	marks        []eventline.Option
 	holdLines    bool
 	serveFailure bool
@@ -84,12 +77,7 @@ type startupState struct {
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	attributor         *delivery.Attributor
-	// intakeLimits is the delivery intake's limits the build's settings lower (buildSettings), the
-	// zero value, production's, in every other build.
 	intakeLimits delivery.IntakeLimits
-	// githubRateFirstAfter is how long after its start the github_rate pass first runs, which a
-	// test build sets (githubRateFirstAfterBuild); zero, production's, runs it at the next whole
-	// minute.
 	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build

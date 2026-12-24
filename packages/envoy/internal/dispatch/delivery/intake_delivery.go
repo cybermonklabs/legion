@@ -53,8 +53,6 @@ type intakeDelivery struct {
 	missed                func(missed, after, at uint64)
 	lastStream            uint64
 	lastPending           uint64
-	// durable is the logical name of the durable this delivery is of (heldDurable.name), which the
-	// line of each answer it sends the durable names (answered).
 	durable string
 }
 

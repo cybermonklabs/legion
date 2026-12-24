@@ -671,7 +671,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
-				// Where the send enters as a role send, its line comes first (roleSendCaller).
 				class, caller := roleSendCaller(r, d.dispatchPrincipal, item.SourceSession)
 				eventline.NewRoleSend(eventline.ViaSend, item.Role, class, caller).Write()
 				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
@@ -1083,9 +1082,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		record.lane = request.Topic
 		record.source, record.sourceSession = request.Source, request.SourceSession
-		// A publish to a role's lane is a role send from here, once its topic is read: a refusal
-		// from here on writes its line (requestRecord.write), and so does the role path where it
-		// enters (sendToRole).
 		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
 		if isRole {
 			record.enterRoleSend(r, d.dispatchPrincipal, eventline.ViaPublish, cmp.Or(store.RoleClaimKeyOf(lane), lane), request.SourceSession)
@@ -3142,7 +3138,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if !decodeRegistrationBody(w, r, refusals, &body) {
 			return
 		}
-		body.SessionID = strings.Clone(strings.TrimSpace(body.SessionID)) // trimmed, it would hold the whole decoded string wherever it is kept
+		body.SessionID = strings.Clone(strings.TrimSpace(body.SessionID))
 		noteRegistrationBody(w, body)
 		d.records.testHooks().registrationDecoded()
 		if body.SessionID == "" {
