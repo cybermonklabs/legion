@@ -383,6 +383,12 @@ deb_package(
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
+    name = "daemon_migrations_base",
+    archive = True,
+    paths = ["packages/daemon/internal/store/migrations/"],
+)
+
+change_base(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
@@ -525,7 +531,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
-    commit = "290fba35230cdcb7ae661a7339394d261efea009",
+    commit = "723e5a6f5a7f9e100793148c50355ecf8657618c",
     include_pi_shared = True,
 )
 use_repo(

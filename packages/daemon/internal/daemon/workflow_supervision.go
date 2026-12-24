@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -80,26 +81,27 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 	w.readied.add(c.Token)
 }
 
-func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
-	if c.Issue == "" || c.Role == claim.RoleController {
+func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {
+	if ctx.Err() != nil {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
-		defer cancel()
-		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
-		id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
-		if p := c.Pending; p != nil {
-			id, delivery = fmt.Sprintf("task-confirmed:%s:%s", c.Token, p.ID), p.ID
+	applying, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
+	defer cancel()
+	fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
+	id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
+	if p := c.Pending; p != nil {
+		id, delivery = fmt.Sprintf("task-confirmed:%s:%s", c.Token, p.ID), p.ID
+	}
+	_, err := intake.ApplyFact(applying, w.pool, "supervise", id, fact, w.handlers...)
+	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			return
 		}
-		_, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...)
-		if err != nil {
-			w.log.Warn("apply the confirmation of a task", "claim", c.Token, "error", err)
-		}
-		if w.taskConfirmedApplied != nil {
-			w.taskConfirmedApplied(c.Token, delivery, err)
-		}
-	}()
+		w.log.Warn("apply the confirmation of a task", "claim", c.Token, "error", err)
+	}
+	if w.taskConfirmedApplied != nil {
+		w.taskConfirmedApplied(c.Token, delivery, err)
+	}
 }
 
 type ownerToldStore struct {
