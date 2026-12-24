@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -169,6 +170,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		keyed, _ := ctx.Value(keyedAttemptsKey{}).(*keyedAttempts)
+		keepsFailure, _ := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool)
 		var started time.Time
 		client := ctx
 		var body *keyedBody
@@ -191,6 +193,9 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 		}
 		for number := 1; ; number++ {
 			attemptCtx, attempt := store.WithAttempt(ctx)
+			if keepsFailure != nil {
+				keepsFailure.Store(false)
+			}
 			answered := &answeredWriteError{number: number}
 			attemptCtx = context.WithValue(attemptCtx, answeredWriteErrorKey{}, answered)
 			answer := &keyedAnswer{w: w, request: r, followsClient: keyed == nil}
