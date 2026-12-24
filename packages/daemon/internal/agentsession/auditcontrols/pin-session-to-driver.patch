@@ -1,8 +1,11 @@
 diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
 --- a/packages/daemon/internal/agentsession/sessionlog/pg.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
-@@ -400,3 +400,4 @@
+@@ -399,6 +399,7 @@
+ 				quarantined = false, quarantined_at = null, unreadable_at = null,
  				lease_build = $4, lease_driver_head = `+driverHead+`
  			where id = $1 and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
 +			and (lease_owner is null or lease_owner = $2)
  				and `+eligibleBuild("$4", "$5", "$6")+`
+ 			returning lease_epoch, old.quarantined, old.lease_build, new.lease_driver_head,
+ 				old.lease_owner is not null and old.lease_driver_head = new.lease_driver_head
