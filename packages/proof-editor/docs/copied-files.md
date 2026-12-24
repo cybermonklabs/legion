@@ -354,6 +354,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 95. Lists in typed blocks.
     `src/block-schema.ts`'s `typedBlockContent` takes the editor's schema version and gives a type whose `block+` entry is creatable at it the rule `block+` in place of its own, so commands, input rules, paste and `createAndFill` follow it; `typedBlockSpec` passes its `version` to it.
 
+95. `src/lib.ts` imports `saveInputBeforeTeardown` from `./flush-input`, legion's own, and the construction's new member of that name, declared on `ProofEditorConstruction` with its doc comment, calls it with the construction's view, so a host has the editor take the input its page holds that the editor has not read before it tears the editor down.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

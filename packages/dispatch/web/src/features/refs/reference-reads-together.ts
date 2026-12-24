@@ -91,7 +91,7 @@ function memberError(member: ReadMember): ApiError {
   );
 }
 
-const OPENING_PAUSE_MS = 5_000;
+export const OPENING_PAUSE_MS = 5_000;
 
 export class ReadsTogether {
   readonly #readSeveral: ReadSeveral;
