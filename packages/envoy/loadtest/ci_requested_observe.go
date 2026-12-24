@@ -25,13 +25,14 @@ import (
 )
 
 type crJSONL struct {
-	mu     sync.Mutex
-	path   string
-	f      *os.File
-	w      *bufio.Writer
-	lines  int64
-	err    error
-	closed bool
+	mu       sync.Mutex
+	path     string
+	f        *os.File
+	w        *bufio.Writer
+	lines    int64
+	err      error
+	failedAt time.Time
+	closed   bool
 }
 
 func crCreateJSONL(path string) (*crJSONL, error) {
@@ -42,6 +43,12 @@ func crCreateJSONL(path string) (*crJSONL, error) {
 	return &crJSONL{path: path, f: f, w: bufio.NewWriterSize(f, 64<<10)}, nil
 }
 
+func (j *crJSONL) fail(err error) {
+	if j.err == nil {
+		j.err, j.failedAt = fmt.Errorf("%s: %w", j.path, err), time.Now().UTC()
+	}
+}
+
 func (j *crJSONL) write(v any) {
 	b, err := json.Marshal(v)
 	j.mu.Lock()
@@ -50,18 +57,18 @@ func (j *crJSONL) write(v any) {
 	case j.err != nil:
 		return
 	case j.closed:
-		j.err = fmt.Errorf("%s: written after it was closed", j.path)
+		j.fail(errors.New("written after it was closed"))
 		return
 	case err != nil:
-		j.err = fmt.Errorf("%s: %w", j.path, err)
+		j.fail(err)
 		return
 	}
 	if _, err := j.w.Write(append(b, '\n')); err != nil {
-		j.err = fmt.Errorf("%s: %w", j.path, err)
+		j.fail(err)
 		return
 	}
 	if err := j.w.Flush(); err != nil {
-		j.err = fmt.Errorf("%s: %w", j.path, err)
+		j.fail(err)
 		return
 	}
 	j.lines++
@@ -71,6 +78,12 @@ func (j *crJSONL) failure() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.err
+}
+
+func (j *crJSONL) fault() crFault {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return crFault{At: j.failedAt, Err: j.err}
 }
 
 func (j *crJSONL) count() int64 {
@@ -86,11 +99,11 @@ func (j *crJSONL) close() error {
 		return j.err
 	}
 	j.closed = true
-	if err := j.w.Flush(); err != nil && j.err == nil {
-		j.err = fmt.Errorf("%s: %w", j.path, err)
+	if err := j.w.Flush(); err != nil {
+		j.fail(err)
 	}
-	if err := j.f.Close(); err != nil && j.err == nil {
-		j.err = fmt.Errorf("%s: %w", j.path, err)
+	if err := j.f.Close(); err != nil {
+		j.fail(err)
 	}
 	return j.err
 }
@@ -295,12 +308,14 @@ type crStreamObserver struct {
 	stopped  bool
 	stopping atomic.Bool
 
-	mu       sync.Mutex
-	lastSeq  uint64
-	firstSeq uint64
-	lines    int64
-	gaps     []crGap
-	errs     []string
+	mu        sync.Mutex
+	lastSeq   uint64
+	firstSeq  uint64
+	lines     int64
+	failedSeq uint64
+	failure   error
+	gaps      []crGap
+	errs      []string
 }
 
 func newCrStreamObserver(name string, stream jetstream.Stream, contiguous bool, out *crJSONL,
@@ -484,21 +499,26 @@ func (o *crStreamObserver) writeLoop() {
 	defer close(o.done)
 	for observed := range o.ch {
 		o.mu.Lock()
-		if observed.seq <= o.lastSeq {
+		if observed.seq <= o.lastSeq || o.failure != nil {
 			o.mu.Unlock()
 			continue
-		}
-		if o.firstSeq == 0 {
-			o.firstSeq = observed.seq
 		}
 		if o.contiguous && observed.seq != o.lastSeq+1 {
 			o.gaps = append(o.gaps, crGap{From: o.lastSeq + 1, To: observed.seq - 1, At: time.Now().UTC()})
 		}
 		o.mu.Unlock()
 		o.out.write(observed.line)
+		err := o.out.failure()
 		o.mu.Lock()
-		o.lastSeq = observed.seq
-		o.lines++
+		if err != nil {
+			o.failedSeq, o.failure = observed.seq, err
+		} else {
+			if o.firstSeq == 0 {
+				o.firstSeq = observed.seq
+			}
+			o.lastSeq = observed.seq
+			o.lines++
+		}
 		o.mu.Unlock()
 	}
 }
@@ -561,21 +581,32 @@ type crBoundaryObserver struct {
 	CaughtUpAt time.Time `json:"caught_up_at"`
 	Missed     bool      `json:"missed"`
 	Error      string    `json:"error,omitempty"`
+	FailedSeq  uint64    `json:"failed_seq,omitempty"`
+	WriteError string    `json:"write_error,omitempty"`
 	Gaps       []crGap   `json:"gaps"`
 	Errors     []string  `json:"errors"`
 }
 
+func (o crBoundaryObserver) lostWrite() bool {
+	return o.WriteError != "" && (o.Error != "" || o.FailedSeq <= o.TargetSeq)
+}
+
 func (o crBoundaryObserver) cut() uint64 {
-	if o.Error != "" {
+	if o.Error != "" || o.lostWrite() {
 		return o.WrittenSeq
 	}
 	return min(o.TargetSeq, o.WrittenSeq)
 }
 
-func (o crBoundaryObserver) covered() bool { return o.Error == "" && o.WrittenSeq >= o.TargetSeq }
+func (o crBoundaryObserver) covered() bool {
+	return o.Error == "" && !o.lostWrite() && o.WrittenSeq >= o.TargetSeq
+}
 
 func (o crBoundaryObserver) problems(at time.Time) []string {
 	var out []string
+	if o.lostWrite() {
+		out = append(out, fmt.Sprintf("observer %s could not write sequence %d (%s), so it is cut at sequence %d, the last it wrote", o.Stream, o.FailedSeq, o.WriteError, o.WrittenSeq))
+	}
 	switch {
 	case o.Error != "":
 		out = append(out, fmt.Sprintf("observer %s did not read its target within %s of %s (%s), so it is cut at sequence %d, its own written position", o.Stream, crCatchUpBound, crTimeText(at), o.Error, o.WrittenSeq))
@@ -693,6 +724,11 @@ func (o *crStreamObserver) snapshot(at time.Time, wait time.Duration) crBoundary
 		s.CaughtUpAt, s.CaughtUp = o.reach(ctx, target)
 		s.Missed = !s.CaughtUp
 	}
+	o.mu.Lock()
+	if o.failure != nil {
+		s.FailedSeq, s.WriteError = o.failedSeq, o.failure.Error()
+	}
+	o.mu.Unlock()
 	r := o.record(o.filter)
 	s.WrittenSeq = r.LastSeq
 	s.Gaps, s.Errors = crObserverCut(r, at, s.cut())

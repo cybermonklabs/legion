@@ -305,7 +305,8 @@ func crBuiltEvidence(mode string, firstHour, secondHour, coldHalfHour int) *crEv
 	o := coldEnd.Add(drain)
 	const dispatchBin = "/fixture/bin/envoy-dispatch"
 	inputs := crInputs{OpenHeads: 1747, UnreadHeads: 694, StampedHeads: 1053, VerifyHeadsPerHour: 3780, MinimumDistinctVerifyPerHour: 3615,
-		PreparedHeads: 9, InjectedFailureWindow: 90 * time.Minute}
+		WithheldCompleteAfter: time.Minute, PreparedHeads: 9, EmptySeededHeads: 32, FailingSeededHeads: 32, EmptyPushedPerHour: 12, FailingPushedPerHour: 12,
+		InjectedFailureWindow: 90 * time.Minute}
 	e := &crEvidence{dispatch: map[string][]string{}}
 	e.run = crRunRecord{
 		Version: crEvidenceVersion, Mode: mode, Timing: crScenarioTiming(drain, inputs.InjectedFailureWindow, false),

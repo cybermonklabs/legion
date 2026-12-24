@@ -59,6 +59,7 @@ const (
 	crPrepareLast               = time.Minute
 	crMinInjectedFailureWindow  = 75 * time.Minute
 	crColdMinimumDistinctVerify = 1808
+	crMinDrain                  = 31 * time.Minute
 )
 
 func (in crInputs) departures() []string {
@@ -76,9 +77,24 @@ func (in crInputs) departures() []string {
 		{"-min-distinct-verify-heads-per-hour", in.MinimumDistinctVerifyPerHour, crDefaultMinimumDistinctVerify, `"Require at least 3,615 distinct verify-request heads in minutes 0 to 60 and at least 3,615 in minutes 60 to 120"`},
 		{"-prepared-heads", in.PreparedHeads, crDefaultPreparedHeads, `"send nine new withheld heads through the same real signed webhook path"`},
 		{"-injected-failure-window", in.InjectedFailureWindow, crDefaultInjectedFailureWindow, `"the 502 injection ends at minute 90"`},
+		{"-withheld-complete-after", in.WithheldCompleteAfter, crDefaultWithheldCompleteAfter, `"GitHub finishes each run one minute after its actual last webhook"`},
 	} {
 		if f.got != f.want {
 			out = append(out, fmt.Sprintf("%s is %v, not Verification v28's %v: v28 says %s, and a scored verdict needs v28's values", f.flag, f.got, f.want, f.words))
+		}
+	}
+	const cohorts = `"for a part of the seeded and pushed heads it answers the read with no check run and no suite that holds the head … and for another part it answers 502 for a time"`
+	for _, c := range []struct {
+		flag string
+		size float64
+	}{
+		{"-empty-seeded-heads", float64(in.EmptySeededHeads)},
+		{"-failing-seeded-heads", float64(in.FailingSeededHeads)},
+		{"-empty-pushed-heads-per-hour", in.EmptyPushedPerHour},
+		{"-failing-pushed-heads-per-hour", in.FailingPushedPerHour},
+	} {
+		if c.size <= 0 {
+			out = append(out, fmt.Sprintf("%s is %v, so that cohort is absent: Verification v28 says %s, so a scored run needs an empty and a failing cohort among both the seeded and the pushed heads, of any size", c.flag, c.size, cohorts))
 		}
 	}
 	return out

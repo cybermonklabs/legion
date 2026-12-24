@@ -324,6 +324,41 @@ func TestCIRequestedAnObserverErrorAfterWStaysOutOfTheWarmView(t *testing.T) {
 	}
 }
 
+func TestCIRequestedTheColdVerdictJudgesUnexpectedExitsUpToO(t *testing.T) {
+	t.Parallel()
+	const n = crColdArrivalBase + 20
+	for _, row := range []struct {
+		name    string
+		exit    time.Duration
+		verdict string
+		valid   bool
+	}{
+		{"an exit just after O stays out of the cold verdict", time.Second, "FIXED_FAIL", true},
+		{"an exit before O makes the arm INVALID", -time.Minute, "INVALID", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence("fixed")
+			o := e.run.ObservationEnd
+			e.request(n, o.Add(-2*time.Minute))
+			replacement := e.process(t, crDispatchC)
+			replacement.Exited, replacement.Exit, replacement.Unexpected = o.Add(row.exit), "exit status 2", true
+			j := e.judge(t)
+			if row.valid {
+				crRequireVerdict(t, j, row.verdict)
+				if len(j.Invalid) != 0 || len(j.Warm.Invalid) != 0 || len(j.Cold.Invalid) != 0 {
+					t.Errorf("arm reasons %q, warm reasons %q, cold reasons %q; an exit after O is no evidence of the appended phase, so the arm stays valid", j.Invalid, j.Warm.Invalid, j.Cold.Invalid)
+				}
+			} else {
+				crRequireVerdict(t, j, row.verdict, "cold phase INVALID: early child exit: "+crDispatchC)
+			}
+			if entry := crEntryOf(t, j.Cold, crKeyVerify, n); entry.Outcome != "open_at_end" || entry.Final != row.valid || entry.Stands {
+				t.Errorf("appended entry %+v; an open_at_end at O is final only in a valid arm (valid %t)", entry, row.valid)
+			}
+		})
+	}
+}
+
 func TestCIRequestedAFailedKVTargetReadCutsAtTheObserversWrittenPosition(t *testing.T) {
 	t.Parallel()
 	const old, open = 1_000_046, 1_000_047
@@ -362,6 +397,8 @@ func TestCIRequestedACatchUpPastItsThirtySecondsIsMissed(t *testing.T) {
 		{"a target first reached just past O + 30 s", func(e *crEvidence) {
 			e.run.ColdObservers[1].CaughtUpAt = e.run.ObservationEnd.Add(crCatchUpBound + time.Nanosecond)
 		}, "INVALID", "cold phase INVALID: observer notifications did not write every message"},
+		{"an arm that reached O with no catch-up recorded there", func(e *crEvidence) { e.run.ColdObservers = nil },
+			"INVALID", "cold phase INVALID: no cold catch-up was recorded at O"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -798,6 +835,12 @@ func TestCIRequestedAScoredVerdictNeedsVerificationV28sNumbers(t *testing.T) {
 		{"-injected-failure-window 89m", inputs(func(in *crInputs) { in.InjectedFailureWindow = 89 * time.Minute }), "INVALID",
 			"-injected-failure-window is 1h29m0s, not Verification v28's 1h30m0s"},
 		{"1,746 seeded open heads", inputs(func(in *crInputs) { in.OpenHeads, in.StampedHeads = 1746, 1052 }), "INVALID", "-open-heads is 1746, not Verification v28's 1747"},
+		{"-drain 30m", func() *crEvidence {
+			e := crSmallEvidence("fixed")
+			e.run.Options.Drain = 30 * time.Minute
+			e.run.Timing = crScenarioTiming(e.run.Options.Drain, e.run.Options.Inputs.InjectedFailureWindow, false)
+			return e
+		}, "INVALID", "-drain is 30m0s, under Verification v28's 31m0s"},
 		{"-min-distinct-verify-heads-per-hour 1 with a failure that stands", func() *crEvidence {
 			e := inputs(func(in *crInputs) { in.MinimumDistinctVerifyPerHour = 1 })()
 			late := e.run.T0.Add(30 * time.Minute)
@@ -989,26 +1032,49 @@ func TestCIRequestedReplacementSamplesComeFromItsRecordedLifetime(t *testing.T) 
 	const missing = "retry-state sample missing: the replacement reconcile pass with held and waiting heads"
 	for _, row := range []struct {
 		name    string
-		change  func(e *crEvidence)
+		change  func(t *testing.T, e *crEvidence)
 		verdict string
 		reason  string
 	}{
-		{"a pass logged under its name that started before it is not its pass", func(e *crEvidence) {
+		{"a pass logged under its name that started before it is not its pass", func(_ *testing.T, e *crEvidence) {
 			replacementPasses(e, func(_ int, p *crReconcilePass) { p.HeadsHeld = 0 })
 			e.passes = append(e.passes, crReconcilePass{T: e.run.Cold.SignalAt.Add(2 * time.Minute), Duration: 5 * time.Minute, Process: crDispatchC,
 				HeadsUnread: 5, Heads: 5, HeadsFailed: 1, HeadsWaiting: 2, HeadsHeld: 3})
 		}, "INVALID", missing},
-		{"its first pass is its earliest, not its last", func(e *crEvidence) {
+		{"its first pass is its earliest, not its last", func(_ *testing.T, e *crEvidence) {
 			replacementPasses(e, func(i int, p *crReconcilePass) {
 				if i == 0 {
 					p.HeadsUnread = 7
 				}
 			})
 		}, "BASELINE_REPRODUCED", ""},
-		{"a later held, waiting pass with only verify requests inside it is no sample", func(e *crEvidence) {
+		{"a later held, waiting pass with only verify requests inside it is no sample", func(t *testing.T, e *crEvidence) {
 			replacementPasses(e, func(i int, p *crReconcilePass) {
 				if i == 0 {
 					p.HeadsHeld = 0
+				}
+			})
+			const n = crColdArrivalBase + 22
+			at := e.run.Cold.SignalAt.Add(7 * time.Minute)
+			e.answer(n, e.request(n, at), at.Add(2*time.Second))
+			replacementPasses(e, func(i int, p *crReconcilePass) {
+				if i != 1 {
+					return
+				}
+				verify, read := 0, 0
+				for _, x := range e.kv {
+					if x.Op != "put" || x.T.Before(p.T.Add(-p.Duration)) || x.T.After(p.T) {
+						continue
+					}
+					switch x.Kind {
+					case crKeyVerify:
+						verify++
+					case crKeyRead:
+						read++
+					}
+				}
+				if p.HeadsHeld == 0 || p.HeadsWaiting == 0 || verify == 0 || read != 0 {
+					t.Fatalf("the replacement's second pass %+v holds %d verify and %d read requests; the row needs a held, waiting pass with verify requests and no read", *p, verify, read)
 				}
 			})
 		}, "INVALID", missing},
@@ -1016,7 +1082,7 @@ func TestCIRequestedReplacementSamplesComeFromItsRecordedLifetime(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			e := crEvidenceFor("baseline", row.verdict)
-			row.change(e)
+			row.change(t, e)
 			j := e.judge(t)
 			if row.reason == "" {
 				crRequireVerdict(t, j, row.verdict)
@@ -1029,6 +1095,54 @@ func TestCIRequestedReplacementSamplesComeFromItsRecordedLifetime(t *testing.T) 
 					t.Errorf("the replacement's first pass is %+v; want its earliest pass in its own lifetime, logged at %s", c.Pass, earliest)
 				}
 			}
+		})
+	}
+}
+
+func TestCIRequestedOriginalSamplesComeFromTheirProcessesRecordedLifetimes(t *testing.T) {
+	t.Parallel()
+	positive := func(process string, at time.Time, duration time.Duration) crReconcilePass {
+		return crReconcilePass{T: at, Duration: duration, Process: process, HeadsUnread: 5, Heads: 5, HeadsFailed: 1, HeadsWaiting: 2, HeadsHeld: 3}
+	}
+	unheld := func(e *crEvidence, process string, from, before time.Time) {
+		for i := range e.passes {
+			if p := &e.passes[i]; p.Process == process && !p.T.Add(-p.Duration).Before(from) && p.T.Add(-p.Duration).Before(before) {
+				p.HeadsHeld = 0
+			}
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		plant  func(e *crEvidence)
+		reason string
+	}{
+		{"a first-hour pass logged under the killed process after its exit", func(e *crEvidence) {
+			kill := e.run.Kill.SignalAt
+			unheld(e, crDispatchA, e.run.T0.Add(10*time.Minute), kill)
+			e.passes = append(e.passes, positive(crDispatchA, kill.Add(9*time.Minute), 9*time.Minute+time.Second))
+		}, "retry-state sample missing: the first-hour reconcile pass"},
+		{"a post-kill pass logged under the killed process after its exit", func(e *crEvidence) {
+			kill := e.run.Kill.SignalAt
+			unheld(e, crDispatchB, kill, kill.Add(10*time.Minute))
+			e.passes = append(e.passes, positive(crDispatchA, kill.Add(9*time.Minute), 8*time.Minute))
+		}, "retry-state sample missing: the post-kill reconcile pass"},
+		{"a last pre-cold pass of the survivor that started before the survivor", func(e *crEvidence) {
+			k := e.run.Cold.SignalAt
+			last := -1
+			for i, p := range e.passes {
+				if p.Process == crDispatchB && p.T.Before(k) {
+					last = i
+				}
+			}
+			e.passes[last].HeadsHeld = 0
+			e.passes = append(e.passes, positive(crDispatchB, k.Add(-time.Second), k.Add(-time.Second).Sub(e.run.T0)))
+		}, "retry-state sample missing: the survivor's last completed reconcile pass before the cold signal"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crEvidenceFor("baseline", "INVALID")
+			row.plant(e)
+			crRequireVerdict(t, e.judge(t), "INVALID", row.reason)
 		})
 	}
 }
@@ -1270,6 +1384,19 @@ func TestCIRequestedRunFlagsForTheTwoFaultScenario(t *testing.T) {
 		{"a preflight keeps its own workload inputs", func(o *crOptions) {
 			o.Preflight, o.Inputs.PreparedHeads, o.Inputs.MinimumDistinctVerifyPerHour, o.Inputs.VerifyHeadsPerHour = true, 1, 1, 60
 		}, ""},
+		{"a scored run refuses a withheld head's run finished other than a minute after its last webhook", func(o *crOptions) { o.Inputs.WithheldCompleteAfter = 2 * time.Minute },
+			"-withheld-complete-after is 2m0s, not Verification v28's 1m0s"},
+		{"a scored run refuses no empty seeded head", func(o *crOptions) { o.Inputs.EmptySeededHeads = 0 }, "-empty-seeded-heads is 0"},
+		{"a scored run refuses no failing seeded head", func(o *crOptions) { o.Inputs.FailingSeededHeads = 0 }, "-failing-seeded-heads is 0"},
+		{"a scored run refuses no empty pushed head", func(o *crOptions) { o.Inputs.EmptyPushedPerHour = 0 }, "-empty-pushed-heads-per-hour is 0"},
+		{"a scored run refuses no failing pushed head", func(o *crOptions) { o.Inputs.FailingPushedPerHour = 0 }, "-failing-pushed-heads-per-hour is 0"},
+		{"a scored run takes cohorts of other positive sizes", func(o *crOptions) {
+			o.Inputs.EmptySeededHeads, o.Inputs.FailingSeededHeads, o.Inputs.EmptyPushedPerHour, o.Inputs.FailingPushedPerHour = 1, 40, 0.5, 30
+		}, "-latency-input is required"},
+		{"a preflight keeps its own withheld-run delay and cohorts", func(o *crOptions) {
+			o.Preflight, o.Inputs.WithheldCompleteAfter = true, 2*time.Minute
+			o.Inputs.EmptySeededHeads, o.Inputs.FailingSeededHeads, o.Inputs.EmptyPushedPerHour, o.Inputs.FailingPushedPerHour = 0, 0, 0, 0
+		}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1352,16 +1479,7 @@ func TestCIRequestedUndecodableAppendedEvidenceLeavesTheWarmVerdictToTheArchive(
 			late := e.run.T0.Add(30 * time.Minute)
 			e.answer(1_000_048, e.request(1_000_048, late), late.Add(11*time.Minute))
 			dir := e.sealed(t)
-			f, err := os.OpenFile(filepath.Join(dir, file), os.O_APPEND|os.O_WRONLY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.WriteString(`{"rev":`); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.Close(); err != nil {
-				t.Fatal(err)
-			}
+			crAppendCutLine(t, filepath.Join(dir, file))
 			j, err := crJudgeRun(dir)
 			if err != nil {
 				t.Fatalf("judge: %v; a Job killed mid-write still gets the warm verdict of its archive", err)
@@ -1370,6 +1488,91 @@ func TestCIRequestedUndecodableAppendedEvidenceLeavesTheWarmVerdictToTheArchive(
 			crRequirePhase(t, j.Warm, "FAIL")
 			crRequirePhase(t, j.Cold, "INVALID")
 		})
+	}
+}
+
+func TestCIRequestedADamagedAppendedFileKeepsEachColdFailureWhoseOwnEvidenceIsIntact(t *testing.T) {
+	t.Parallel()
+	const n = crColdArrivalBase + 21
+	for _, row := range []struct {
+		file          string
+		judged        bool
+		verdict, cold string
+	}{
+		{"cold-arrivals.jsonl", true, "FIXED_FAIL", "FAIL"},
+		{"kv.jsonl", false, "INVALID", "INVALID"},
+	} {
+		t.Run("a truncated last line in "+row.file, func(t *testing.T) {
+			t.Parallel()
+			e := crSmallEvidence("fixed")
+			at := e.run.Cold.SignalAt.Add(3 * time.Minute)
+			e.answer(n, e.request(n, at), at.Add(11*time.Minute))
+			dir := e.sealed(t)
+			crAppendCutLine(t, filepath.Join(dir, row.file))
+			j, err := crJudgeRun(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			crRequireVerdict(t, j, row.verdict, "cold phase "+row.cold+": the appended evidence cannot be decoded")
+			entry := crEntryOf(t, j.Cold, crKeyVerify, n)
+			switch {
+			case row.judged && (!entry.Stands || !entry.Final):
+				t.Errorf("appended entry %+v; a failure whose own evidence is intact stands beside a damaged %s", entry, row.file)
+			case !row.judged && (entry.Final || len(entry.Excluded) == 0):
+				t.Errorf("appended entry %+v; a failure read from a damaged %s is not judged", entry, row.file)
+			}
+		})
+	}
+}
+
+func TestCIRequestedDamageBeyondTheColdCutLeavesTheColdCensusWhole(t *testing.T) {
+	t.Parallel()
+	const n = crColdArrivalBase + 23
+	for _, row := range []struct {
+		file  string
+		plant func(e *crEvidence)
+	}{
+		{"kv.jsonl", func(e *crEvidence) { e.record(n, e.run.ObservationEnd.Add(time.Minute)) }},
+		{"github-requests.jsonl", func(e *crEvidence) {
+			at := e.run.ObservationEnd.Add(time.Minute)
+			e.calls = append(e.calls, crGitHubRequest{T: at, Done: at.Add(700 * time.Millisecond), Method: "GET", Route: crRouteCheckRuns, Status: 200,
+				Auth: "token", SHA: crHeadSHA(n), Number: n, Page: 1, PerPage: 100, Objects: 1, Total: 1})
+		}},
+	} {
+		t.Run("a complete row past O's cut, then a truncated last line in "+row.file, func(t *testing.T) {
+			t.Parallel()
+			e := crSmallEvidence("fixed")
+			at := e.run.Cold.SignalAt.Add(3 * time.Minute)
+			e.answer(n, e.request(n, at), at.Add(11*time.Minute))
+			row.plant(e)
+			dir := e.sealed(t)
+			crAppendCutLine(t, filepath.Join(dir, row.file))
+			j, err := crJudgeRun(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			crRequireVerdict(t, j, "FIXED_FAIL")
+			if slices.ContainsFunc(j.Reasons, func(r string) bool { return strings.Contains(r, "the appended evidence cannot be decoded") }) {
+				t.Errorf("reasons %q; a line damaged after the file's complete rows reach past O's cut is no appended evidence, so it makes nothing INVALID", j.Reasons)
+			}
+			if entry := crEntryOf(t, j.Cold, crKeyVerify, n); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+				t.Errorf("appended entry %+v; damage beyond O's cut leaves the failure judged, standing and final", entry)
+			}
+		})
+	}
+}
+
+func crAppendCutLine(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"rev":`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

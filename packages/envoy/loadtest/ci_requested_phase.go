@@ -80,40 +80,55 @@ type crEvidenceSet struct {
 	dispatch     []crLogLine
 }
 
-func crRowsInto[T any](into *[]T) func(path string) error {
-	return func(path string) error {
-		rows, err := crReadJSONL[T](path)
-		*into = rows
-		return err
+type crLoad struct {
+	name    string
+	read    func(path string) error
+	pastCut func(c crCut) bool
+}
+
+type crDamage struct {
+	crLoad
+	err error
+}
+
+func crRowsOf[T any](name string, into *[]T, past func(c crCut, row T) bool) crLoad {
+	return crLoad{name: name,
+		read: func(path string) error {
+			rows, err := crReadJSONL[T](path)
+			*into = rows
+			return err
+		},
+		pastCut: func(c crCut) bool { return len(*into) > 0 && past(c, (*into)[len(*into)-1]) },
 	}
 }
 
-func crLoadEvidence(dir string, run crRunRecord, cold bool, processes []string) (*crEvidenceSet, []string, error) {
-	ev := &crEvidenceSet{run: run}
-	type load struct {
-		name string
-		read func(path string) error
-	}
-	loads := []load{
-		{"kv.jsonl", crRowsInto(&ev.kv)},
-		{"notifications.jsonl", crRowsInto(&ev.notes)},
-		{"github-heads.jsonl", crRowsInto(&ev.history)},
-		{"github-requests.jsonl", crRowsInto(&ev.calls)},
-		{"arrivals.jsonl", crRowsInto(&ev.arrivals)},
-		{"webhooks.jsonl", crRowsInto(&ev.deliveries)},
-		{"preparation.jsonl", crRowsInto(&ev.prepared)},
-		{"lease.jsonl", crRowsInto(&ev.leases)},
+func crLoadEvidence(dir string, run crRunRecord, cold bool, processes []string) (ev *crEvidenceSet, missing []string, damaged []crDamage) {
+	ev = &crEvidenceSet{run: run}
+	arrival := func(c crCut, a crArrival) bool { return a.Finished.After(c.At) }
+	loads := []crLoad{
+		crRowsOf("kv.jsonl", &ev.kv, func(c crCut, e crKVEntry) bool { return e.Rev > c.KV }),
+		crRowsOf("notifications.jsonl", &ev.notes, func(c crCut, n crNotification) bool { return n.Seq > c.Notes }),
+		crRowsOf("github-heads.jsonl", &ev.history, func(c crCut, h crHeadEvent) bool { return h.T.After(c.At) }),
+		crRowsOf("github-requests.jsonl", &ev.calls, func(c crCut, r crGitHubRequest) bool { return r.Done.After(c.At) }),
+		crRowsOf("arrivals.jsonl", &ev.arrivals, arrival),
+		crRowsOf("webhooks.jsonl", &ev.deliveries, func(c crCut, d crWebhookLine) bool { return d.Done.After(c.At) }),
+		crRowsOf("preparation.jsonl", &ev.prepared, arrival),
+		crRowsOf("lease.jsonl", &ev.leases, func(c crCut, l crLeaseSample) bool { return l.T.After(c.At) }),
 	}
 	if cold {
-		loads = append(loads, load{"cold-preparation.jsonl", crRowsInto(&ev.coldPrepared)}, load{"cold-arrivals.jsonl", crRowsInto(&ev.coldArrivals)})
+		loads = append(loads, crRowsOf("cold-preparation.jsonl", &ev.coldPrepared, arrival), crRowsOf("cold-arrivals.jsonl", &ev.coldArrivals, arrival))
 	}
 	names := append([]string{"listener"}, processes...)
 	logs := make([][]crLogLine, len(names))
 	for i, name := range names {
-		loads = append(loads, load{"logs/" + name + ".log", func(path string) (err error) {
-			logs[i], err = crReadLogs(path, name)
-			return err
-		}})
+		var last time.Time
+		loads = append(loads, crLoad{name: "logs/" + name + ".log",
+			read: func(path string) (err error) {
+				logs[i], last, err = crReadLogs(path, name)
+				return err
+			},
+			pastCut: func(c crCut) bool { return last.After(c.At) },
+		})
 	}
 	errs := make([]error, len(loads))
 	var wg sync.WaitGroup
@@ -121,13 +136,12 @@ func crLoadEvidence(dir string, run crRunRecord, cold bool, processes []string) 
 		wg.Go(func() { errs[i] = l.read(filepath.Join(dir, l.name)) })
 	}
 	wg.Wait()
-	var missing []string
 	for i, err := range errs {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			missing = append(missing, loads[i].name)
 		case err != nil:
-			return nil, nil, err
+			damaged = append(damaged, crDamage{crLoad: loads[i], err: err})
 		}
 	}
 	ev.listener = logs[0]
@@ -135,7 +149,7 @@ func crLoadEvidence(dir string, run crRunRecord, cold bool, processes []string) 
 		ev.dispatch = append(ev.dispatch, l...)
 	}
 	sort.SliceStable(ev.dispatch, func(a, b int) bool { return ev.dispatch[a].T.Before(ev.dispatch[b].T) })
-	return ev, missing, nil
+	return ev, missing, damaged
 }
 
 func crKeep[T any](rows []T, keep func(T) bool) []T {
@@ -551,6 +565,7 @@ type crPhaseFaults struct {
 	end       time.Time
 	intervals []crInterval
 	errors    map[string]string
+	broken    []string
 }
 
 func crFaults(kv []crKVEntry, gaps []crGap, kvCovered bool, bounds []crInterval, calls []crGitHubRequest, end time.Time) crPhaseFaults {
@@ -601,6 +616,27 @@ func (f crPhaseFaults) exclusions(head string, written time.Time) []string {
 	return why
 }
 
+func crJudgedFrom(kind string) []string {
+	if kind != crKeyRead {
+		return []string{"kv.jsonl", "github-requests.jsonl", "logs/listener.log"}
+	}
+	files := []string{"kv.jsonl", "github-requests.jsonl", "github-heads.jsonl"}
+	for _, name := range crDispatchNames {
+		files = append(files, "logs/"+name+".log")
+	}
+	return files
+}
+
+func (f crPhaseFaults) unprovable(kind string) []string {
+	var why []string
+	for _, file := range crJudgedFrom(kind) {
+		if slices.Contains(f.broken, file) {
+			why = append(why, file+", which this request is judged from, is missing or cut short at a damaged line")
+		}
+	}
+	return why
+}
+
 func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crPhaseFaults, window func(time.Time) string) []crCensusEntry {
 	var out []crCensusEntry
 	if n := len(j.Verify) + len(j.Reads) + len(j.GiveUps); n > 0 {
@@ -609,13 +645,13 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 	for _, ep := range j.Verify {
 		out = append(out, crCensusEntry{Kind: crKeyVerify, Key: ep.Key, Head: ep.Head, Episode: ep.Episode, Written: ep.Created, Window: window(ep.Created),
 			Outcome: ep.Outcome, AnsweredAt: ep.AcceptedAt, AnswerMs: ep.AnswerMs, GaveUpAt: ep.GaveUpAt, PastBound: ep.PastBound,
-			Fails: ep.Outcome != "settled", Excluded: f.exclusions(ep.Head, ep.Created)})
+			Fails: ep.Outcome != "settled", Excluded: append(f.exclusions(ep.Head, ep.Created), f.unprovable(crKeyVerify)...)})
 	}
 	for _, r := range j.Reads {
 		past := r.Delete.Rev == 0 && f.end.Sub(r.Created) >= crAnswerBound || r.Delete.Rev != 0 && !crWithinBound(r.Created, r.Delete.T)
 		out = append(out, crCensusEntry{Kind: crKeyRead, Key: r.Key, Head: r.Head, Rev: r.Rev, Written: r.Created, Window: window(r.Created),
 			Outcome: r.Outcome, AnsweredAt: r.Delete.T, AnswerMs: r.AnswerMs, PastBound: past,
-			Fails: r.Outcome != "answered", Excluded: f.exclusions(r.Head, r.Created)})
+			Fails: r.Outcome != "answered", Excluded: append(f.exclusions(r.Head, r.Created), f.unprovable(crKeyRead)...)})
 	}
 	for _, l := range j.GiveUps {
 		head, request := l.head(), l.uint("request")
@@ -633,7 +669,7 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 		if ep != nil {
 			e.Episode, e.Written, e.PastBound = ep.Episode, ep.Created, l.T.Sub(ep.Created) >= crAnswerBound
 		}
-		e.Excluded = f.exclusions(head, e.Written)
+		e.Excluded = append(f.exclusions(head, e.Written), f.unprovable(e.Kind)...)
 		out = append(out, e)
 	}
 	return out
@@ -657,7 +693,7 @@ func crSettle(j *crJudgment, invalid []string) []string {
 		}
 	}
 	if len(requests) > 0 {
-		invalid = append(invalid, fmt.Sprintf("%d requests are not judged, since a KV observer gap, a missed harness bound or a harness-made GitHub error falls in their ten minutes or on their head; the first: %s", len(requests), requests[0]))
+		invalid = append(invalid, fmt.Sprintf("%d requests are not judged, since a KV observer gap, a missed harness bound or a harness-made GitHub error falls in their ten minutes or on their head, or a file they are judged from is missing or damaged; the first: %s", len(requests), requests[0]))
 	}
 	if len(giveUps) > 0 {
 		invalid = append(invalid, fmt.Sprintf("%d give-ups of requests the harness-fault rules exclude are reported, never passing; the first: %s", len(giveUps), giveUps[0]))
@@ -758,13 +794,23 @@ func crPassRequests(pass crReconcilePass, kv []crKVEntry) (verify, read int) {
 	return verify, read
 }
 
+func crLived(processes []crProcessRecord, pass crReconcilePass) bool {
+	return slices.ContainsFunc(processes, func(p crProcessRecord) bool {
+		return p.Name == pass.Process && !p.Started.IsZero() && !pass.Started.Before(p.Started) && (p.Exited.IsZero() || !pass.T.After(p.Exited))
+	})
+}
+
 func crWarmSamples(passes []crReconcilePass, kv []crKVEntry, run *crRunRecord, required bool) []crBackgroundCase {
 	kill := run.Kill.SignalAt
 	first := crBackgroundCase{Case: "first-hour reconcile pass, in the rest of the first hour", From: run.T0.Add(10 * time.Minute), Before: kill, Required: required}
-	crFindPass(&first, passes, kv, func(p crReconcilePass) bool { return !p.Started.Before(first.From) && p.Started.Before(first.Before) })
+	crFindPass(&first, passes, kv, func(p crReconcilePass) bool {
+		return crLived(run.Processes, p) && !p.Started.Before(first.From) && p.Started.Before(first.Before)
+	})
 	second := crBackgroundCase{Case: "post-kill reconcile pass, starting within 10 minutes of the hour-one signal", From: kill, Before: kill.Add(10 * time.Minute), Required: required}
 	if !kill.IsZero() {
-		crFindPass(&second, passes, kv, func(p crReconcilePass) bool { return !p.Started.Before(second.From) && p.Started.Before(second.Before) })
+		crFindPass(&second, passes, kv, func(p crReconcilePass) bool {
+			return crLived(run.Processes, p) && !p.Started.Before(second.From) && p.Started.Before(second.Before)
+		})
 	}
 	return []crBackgroundCase{first, second}
 }
@@ -774,7 +820,7 @@ func crColdSamples(passes []crReconcilePass, kv []crKVEntry, run *crRunRecord, r
 	survivor := crSurvivor(run).Name
 	last := crBackgroundCase{Case: "survivor's last completed reconcile pass before the cold signal", Holder: survivor, Before: k, Required: required}
 	for _, pass := range passes {
-		if survivor != "" && !k.IsZero() && pass.Process == survivor && pass.T.Before(k) && (last.Pass == nil || pass.T.After(last.Pass.T)) {
+		if survivor != "" && !k.IsZero() && pass.Process == survivor && pass.T.Before(k) && crLived(run.Processes, pass) && (last.Pass == nil || pass.T.After(last.Pass.T)) {
 			last.Pass = &pass
 		}
 	}
@@ -831,9 +877,9 @@ func crJudgeWarmView(dir string) (*crJudgment, error) {
 	if err := readJSONFile(filepath.Join(dir, "run.json"), &run); err != nil {
 		return nil, err
 	}
-	ev, missing, err := crLoadEvidence(dir, run, false, []string{crDispatchA, crDispatchB})
-	if err != nil {
-		return nil, err
+	ev, missing, damaged := crLoadEvidence(dir, run, false, []string{crDispatchA, crDispatchB})
+	if len(damaged) > 0 {
+		return nil, damaged[0].err
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("the warm view %s lacks %s", dir, strings.Join(missing, ", "))
@@ -916,7 +962,7 @@ func crJudgeWarm(ev *crEvidenceSet) *crJudgment {
 	return j
 }
 
-func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
+func crJudgeCold(ev *crEvidenceSet, broken []string) (*crJudgment, []string) {
 	run := &ev.run
 	t := run.Timing
 	w, k := run.WarmEnd, run.Cold.SignalAt
@@ -937,11 +983,14 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 	case !k.IsZero() && (!run.ColdTrafficEnd.Equal(trafficEnd) || run.ObservationEnd.Before(trafficEnd.Add(t.Drain)) || run.RealElapsedSeconds < trafficEnd.Add(t.Drain).Sub(run.T0).Seconds()):
 		invalid = append(invalid, "appended traffic or the cold drain was truncated")
 	}
+	if run.Completed && !run.ObservationEnd.IsZero() && len(run.ColdObservers) == 0 {
+		invalid = append(invalid, "no cold catch-up was recorded at O")
+	}
 	observers := crObserversAt(run, end, run.ColdObservers)
 	for _, o := range observers {
 		invalid = append(invalid, o.problems(end)...)
 	}
-	invalid = append(invalid, crUnexpectedExits(run.Processes, after)...)
+	invalid = append(invalid, crUnexpectedExits(run.Processes, func(at time.Time) bool { return at.After(w) && !at.After(end) })...)
 	invalid = append(invalid, c.invalid...)
 	survivor := crSurvivor(run)
 	cold := run.Cold
@@ -1016,7 +1065,9 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 		}
 	}
 	kv, _ := crKVAt(observers)
-	j.Entries = crEntries(j, c.episodes, w, crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, end), window)
+	faults := crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, end)
+	faults.broken = broken
+	j.Entries = crEntries(j, c.episodes, w, faults, window)
 	return j, invalid
 }
 
@@ -1180,41 +1231,44 @@ func crJudgeArm(dir string, run crRunRecord) (*crJudgment, error) {
 	if want := crScenarioTiming(run.Options.Drain, run.Options.Inputs.InjectedFailureWindow, run.Preflight); run.Timing != want {
 		arm = append(arm, fmt.Sprintf("the recorded chronology %+v is not the scenario's %+v", run.Timing, want))
 	}
+	if run.Options.Drain < crMinDrain {
+		arm = append(arm, fmt.Sprintf("-drain is %s, under Verification v28's %s: the drain D after each phase's traffic is at least 31 minutes, so this record's phases end too early", run.Options.Drain, crMinDrain))
+	}
 	arm = append(arm, crIdentityProblems(&run)...)
 	if !run.Preflight {
 		arm = append(arm, run.Options.Inputs.departures()...)
 	}
-	var warm *crJudgment
-	var problems []string
-	frozen := make(chan struct{})
-	go func() {
-		defer close(frozen)
-		warm, problems = crFrozenWarm(dir, &run)
-	}()
-	ev, missing, loadErr := crLoadEvidence(dir, run, true, crDispatchNames)
-	<-frozen
+	warm, problems := crFrozenWarm(dir, &run)
 	arm = append(arm, problems...)
+	ev, missing, damaged := crLoadEvidence(dir, run, true, crDispatchNames)
 	if run.Replacement.Started.IsZero() {
 		missing = slices.DeleteFunc(missing, func(name string) bool { return name == "logs/"+crDispatchC+".log" })
 	}
+	end := crColdEnd(&run)
+	cut := crCutOf(end, crObserversAt(&run, end, run.ColdObservers))
+	var broken []string
+	var damage []error
+	for _, d := range damaged {
+		if !d.pastCut(cut) {
+			broken, damage = append(broken, d.name), append(damage, d.err)
+		}
+	}
+	loadErr := errors.Join(damage...)
 	if warm == nil {
 		warm = crInMemoryWarm(ev, missing, loadErr, run)
 	}
 	if retain := run.WarmCensus.Retain; !retain.retained() || run.Retained.IsZero() {
 		arm = append(arm, fmt.Sprintf("the warm census was not retained outside the pod: the retain command ended with exit %d %s at %s", retain.Exit, retain.Error, crTimeText(retain.Ended)))
 	}
-	end := crColdEnd(&run)
-	cold := &crJudgment{Phase: "cold", End: end}
 	var coldInvalid []string
-	switch {
-	case loadErr != nil:
-		coldInvalid = []string{"the appended evidence cannot be decoded, so the cold phase cannot be judged: " + loadErr.Error()}
-	case len(missing) > 0:
-		coldInvalid = []string{"the appended evidence is missing (" + strings.Join(missing, ", ") + "), so the cold phase cannot be judged"}
-	default:
-		cold, coldInvalid = crJudgeCold(ev.cut(crCutOf(end, crObserversAt(&run, end, run.ColdObservers)), run))
+	if loadErr != nil {
+		coldInvalid = append(coldInvalid, "the appended evidence cannot be decoded after a damaged line within O's cut, so the cold phase is INVALID and judges only the requests whose own files are intact: "+loadErr.Error())
 	}
-	cold.Invalid = crSettle(cold, coldInvalid)
+	if len(missing) > 0 {
+		coldInvalid = append(coldInvalid, "the appended evidence is missing ("+strings.Join(missing, ", ")+"), so the cold phase is INVALID and judges only the requests whose own files are intact")
+	}
+	cold, invalid := crJudgeCold(ev.cut(cut, run), slices.Concat(missing, broken))
+	cold.Invalid = crSettle(cold, append(coldInvalid, invalid...))
 	valid := len(arm) == 0 && len(warm.Invalid) == 0 && len(cold.Invalid) == 0
 	crDecide(cold, run.Mode, valid)
 	return crCombine(&run, warm, cold, arm, valid), nil

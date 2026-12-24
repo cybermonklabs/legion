@@ -299,25 +299,29 @@ func crLogLineOf(path, process, raw string) (l crLogLine, timed, relevant bool, 
 	return l, terr == nil, relevant, nil
 }
 
-func crReadLogs(path, process string) ([]crLogLine, error) {
+func crReadLogs(path, process string) ([]crLogLine, time.Time, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer f.Close()
 	var out []crLogLine
+	var last time.Time
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 64<<10), 16<<20)
 	for s.Scan() {
-		l, _, relevant, err := crLogLineOf(path, process, s.Text())
+		l, timed, relevant, err := crLogLineOf(path, process, s.Text())
 		if err != nil {
-			return nil, err
+			return out, last, err
+		}
+		if timed {
+			last = l.T
 		}
 		if relevant {
 			out = append(out, l)
 		}
 	}
-	return out, s.Err()
+	return out, last, s.Err()
 }
 
 func crReadJSONL[T any](path string) ([]T, error) {
@@ -331,12 +335,12 @@ func crReadJSONL[T any](path string) ([]T, error) {
 	for {
 		line, err := crReadLine(r)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%s: truncated or malformed evidence after %d values: %w", path, len(out), err)
+			return out, fmt.Errorf("%s: truncated or malformed evidence after %d values: %w", path, len(out), err)
 		}
 		if len(bytes.TrimSpace(line)) != 0 {
 			var row T
 			if err := json.Unmarshal(line, &row); err != nil {
-				return nil, fmt.Errorf("%s: truncated or malformed evidence after %d values: %w", path, len(out), err)
+				return out, fmt.Errorf("%s: truncated or malformed evidence after %d values: %w", path, len(out), err)
 			}
 			out = append(out, row)
 		}
@@ -932,9 +936,9 @@ func crRefuseVersion1(j1 *crJudgment) *crJudgment {
 }
 
 func crJudgeV1(dir string, run crRunRecord) (*crJudgment, error) {
-	ev, missing, err := crLoadEvidence(dir, run, false, []string{crDispatchA, crDispatchB})
-	if err != nil {
-		return nil, err
+	ev, missing, damaged := crLoadEvidence(dir, run, false, []string{crDispatchA, crDispatchB})
+	if len(damaged) > 0 {
+		return nil, damaged[0].err
 	}
 	if len(missing) != 0 {
 		return nil, &fs.PathError{Op: "open", Path: filepath.Join(dir, missing[0]), Err: fs.ErrNotExist}
@@ -1238,7 +1242,7 @@ func crSaveJudgment(dir string, j *crJudgment) error {
 	for _, reason := range j.Reasons {
 		fmt.Fprintln(&text, reason)
 	}
-	return os.WriteFile(filepath.Join(dir, "summary.txt"), []byte(text.String()), 0o600)
+	return crWriteAtomic(filepath.Join(dir, "summary.txt"), []byte(text.String()))
 }
 
 func runCIRequestedJudge(args []string) error {

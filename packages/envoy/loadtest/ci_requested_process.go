@@ -52,7 +52,7 @@ type crProcessRecord struct {
 
 type crSupervisor struct {
 	children []*crChild
-	failed   chan error
+	failed   chan crFault
 	out      string
 	env      []string
 }
@@ -66,7 +66,7 @@ func newCrSupervisor(out string) (*crSupervisor, error) {
 		}
 	}
 	return &crSupervisor{
-		out: out, failed: make(chan error, 1),
+		out: out, failed: make(chan crFault, 1),
 		env: []string{
 			"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + tmp,
 			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
@@ -111,12 +111,12 @@ func (s *crSupervisor) start(name, binary string, env []string, expected bool, a
 			child.record.Exit = "exit status 0"
 		}
 		unexpected := child.record.Unexpected
-		exit := child.record.Exit
+		exit, exited := child.record.Exit, child.record.Exited
 		child.mu.Unlock()
 		close(child.done)
 		if unexpected {
 			select {
-			case s.failed <- fmt.Errorf("child %s pid=%d exited early: %s (logs/%s.log)", name, cmd.Process.Pid, exit, name):
+			case s.failed <- crFault{At: exited, Err: fmt.Errorf("child %s pid=%d exited early: %s (logs/%s.log)", name, cmd.Process.Pid, exit, name)}:
 			default:
 			}
 		}

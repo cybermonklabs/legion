@@ -207,7 +207,7 @@ func (o *crOptions) check() error {
 		}
 		*path = abs
 	}
-	if o.Drain < 31*time.Minute {
+	if o.Drain < crMinDrain {
 		return errors.New("-drain must be at least 31m; production quiet/request/episode constants are never changed")
 	}
 	if o.WebhookConcurrency < 1 || o.MaxArrivalLateness <= 0 {
@@ -357,6 +357,28 @@ type crRunRecord struct {
 	Processes            []crProcessRecord    `json:"processes"`
 	Completed            bool                 `json:"completed"`
 	Errors               []string             `json:"errors"`
+	ErrorsAfterEnd       []string             `json:"errors_after_observation_end,omitempty"`
+}
+
+type crFault struct {
+	At  time.Time
+	Err error
+}
+
+func crRecordFault(record *crRunRecord, f crFault) {
+	if !record.ObservationEnd.IsZero() && f.At.After(record.ObservationEnd) {
+		record.ErrorsAfterEnd = append(record.ErrorsAfterEnd, crTimeText(f.At)+" "+f.Err.Error())
+		return
+	}
+	record.Errors = append(record.Errors, f.Err.Error())
+}
+
+func crCloseLogs(record *crRunRecord, files []*crJSONL) {
+	for _, f := range files {
+		if f.close() != nil {
+			crRecordFault(record, f.fault())
+		}
+	}
 }
 
 func crExecute(o crOptions, record *crRunRecord) (err error) {
@@ -389,7 +411,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		if sha256Hex(raw) != o.Inputs.LatencyInputSHA256 {
 			return errors.New("-latency-input changed since validation")
 		}
-		if err := os.WriteFile(filepath.Join(o.Out, "latency-input.json"), raw, 0o600); err != nil {
+		if err := crWriteAtomic(filepath.Join(o.Out, "latency-input.json"), raw); err != nil {
 			return err
 		}
 	}
@@ -414,14 +436,14 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	var ready chan time.Time
 	var stopping atomic.Bool
 	var t0Clock time.Time
-	faults := make(chan error, 1)
+	faults := make(chan crFault, 1)
 	defer func() {
 		if !t0Clock.IsZero() {
 			record.RealElapsedSeconds = time.Since(t0Clock).Seconds()
 		}
 		select {
-		case e := <-faults:
-			record.Errors = append(record.Errors, e.Error())
+		case f := <-faults:
+			crRecordFault(record, f)
 		default:
 		}
 		stopping.Store(true)
@@ -465,26 +487,22 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		}
 		supervisor.stop()
 		record.Processes = supervisor.records()
-		for _, f := range files {
-			if e := f.close(); e != nil {
-				record.Errors = append(record.Errors, e.Error())
-			}
-		}
+		crCloseLogs(record, files)
 		if e := os.RemoveAll(filepath.Join(o.Out, "runtime")); e != nil {
-			record.Errors = append(record.Errors, "fixture cleanup: "+e.Error())
+			crRecordFault(record, crFault{At: time.Now().UTC(), Err: fmt.Errorf("fixture cleanup: %w", e)})
 		}
 	}()
-	fail := func(e error) {
+	fail := func(f crFault) {
 		select {
-		case faults <- e:
+		case faults <- f:
 		default:
 		}
 		cancel()
 	}
 	go func() {
 		select {
-		case e := <-supervisor.failed:
-			fail(e)
+		case f := <-supervisor.failed:
+			fail(f)
 		case <-ctx.Done():
 		}
 	}()
@@ -614,7 +632,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	}
 	nc, err = nats.Connect("nats://"+crAddr(p.NATS), nats.Name("ci-requested-observer"), nats.MaxReconnects(0), nats.DisconnectErrHandler(func(_ *nats.Conn, e error) {
 		if !stopping.Load() {
-			fail(fmt.Errorf("observer NATS disconnected: %v", e))
+			fail(crFault{At: time.Now().UTC(), Err: fmt.Errorf("observer NATS disconnected: %v", e)})
 		}
 	}))
 	if err != nil {
@@ -641,7 +659,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		go func(obs *crStreamObserver) {
 			select {
 			case e := <-obs.failed:
-				fail(e)
+				fail(crFault{At: time.Now().UTC(), Err: e})
 			case <-ctx.Done():
 			}
 		}(obs)
@@ -653,14 +671,14 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	go func() {
 		select {
 		case e := <-lease.failed:
-			fail(e)
+			fail(crFault{At: time.Now().UTC(), Err: e})
 		case <-ctx.Done():
 		}
 	}()
 	faulted := func() error {
 		select {
-		case e := <-faults:
-			return e
+		case f := <-faults:
+			return f.Err
 		default:
 			return ctx.Err()
 		}
@@ -827,13 +845,11 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	record.Processes = supervisor.records()
 	view := crWarmView(*record, record.WarmEnd)
 	view.RealElapsedSeconds = time.Since(t0Clock).Seconds()
-	census, err := crSealWarm(o.Out, view)
-	if err != nil {
-		return fmt.Errorf("seal the warm census: %w", err)
+	if err := crFreezeWarm(o.Out, record, view, save); err != nil {
+		return err
 	}
-	record.WarmCensus = census
 	return crAfterRetention(ctx, record, func(ctx context.Context) crRetainRecord {
-		return crRetain(ctx, o.RetainCommand, filepath.Join(o.Out, crWarmArchive), crRetainedName(census.SHA256), crRetainBound)
+		return crRetain(ctx, o.RetainCommand, filepath.Join(o.Out, crWarmArchive), crRetainedName(record.WarmCensus.SHA256), crRetainBound)
 	}, func(from time.Time) error {
 		record.ColdPreparationStart = from
 		coldPlan := crColdPreparationPlan(from, timing.ColdPreparationStep, o.Inputs)
@@ -988,7 +1004,25 @@ func crWriteJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	return crWriteAtomic(path, append(b, '\n'))
+}
+
+func crWriteAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 func crReaderSHA256(r io.Reader) (string, error) {

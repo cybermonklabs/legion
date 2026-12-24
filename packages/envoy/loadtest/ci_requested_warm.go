@@ -219,7 +219,7 @@ func crWriteManifested(dir, name string, w time.Time, v any, indent bool) (crMan
 	}
 	raw = append(raw, '\n')
 	m := crManifestFile{File: name, Cutoff: w, Lines: bytes.Count(raw, []byte("\n")), Size: int64(len(raw)), SHA256: sha256Hex(raw)}
-	return m, os.WriteFile(filepath.Join(dir, name), raw, 0o600)
+	return m, crWriteAtomic(filepath.Join(dir, name), raw)
 }
 
 func (c crCut) logLines(path, process string, into *[]crLogLine) crKeepLine {
@@ -307,11 +307,23 @@ func crSealWarm(out string, view crRunRecord) (crWarmCensus, error) {
 	if err != nil {
 		return census, err
 	}
-	if err := os.WriteFile(filepath.Join(out, crWarmArchive), archive, 0o600); err != nil {
+	if err := crWriteAtomic(filepath.Join(out, crWarmArchive), archive); err != nil {
 		return census, err
 	}
 	census.SHA256 = sha256Hex(archive)
-	return census, os.WriteFile(filepath.Join(out, crWarmDigest), []byte(census.SHA256+"  "+crWarmArchive+"\n"), 0o600)
+	return census, crWriteAtomic(filepath.Join(out, crWarmDigest), []byte(census.SHA256+"  "+crWarmArchive+"\n"))
+}
+
+func crFreezeWarm(out string, record *crRunRecord, view crRunRecord, save func() error) error {
+	if err := save(); err != nil {
+		return err
+	}
+	census, err := crSealWarm(out, view)
+	if err != nil {
+		return fmt.Errorf("seal the warm census: %w", err)
+	}
+	record.WarmCensus = census
+	return save()
 }
 
 func crSavePhase(dir string, j *crJudgment, w time.Time) ([]crManifestFile, error) {
