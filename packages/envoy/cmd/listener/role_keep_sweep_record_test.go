@@ -116,6 +116,71 @@ func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
 	}
 }
 
+// TestALaneWhoseStuckCopyLiesBelowTheFloorGetsOneGivenUpNotice keeps one copy no drain ended on a
+// lane, then, two seconds later, a copy on another lane, and runs two passes with a read floor one
+// second back from the stream's newest message. The lane's copy lies below the
+// floor, which no read by subject starts before, so the passes must give the lane up in exactly
+// one notice naming a stretch that holds the copy, and count one on the floor's counter. The
+// control row's floor lies four hours back: the copy is above it, and no notice is written.
+func TestALaneWhoseStuckCopyLiesBelowTheFloorGetsOneGivenUpNotice(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		below bool
+	}{
+		{name: "control: the stuck copy lies above the floor"},
+		{name: "the stuck copy lies below the floor", below: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			cfg := harness.config
+			ctx := testwait.Context(t)
+			const role = "sweep-floor-given-up"
+			stuck := keepUnended(t, harness.client, role)
+			if row.below {
+				time.Sleep(2 * time.Second)
+				cfg.keptFloorAge = time.Second
+			}
+			keepUnended(t, harness.client, role+"-later")
+			gaveUp := func() int64 {
+				t.Helper()
+				return max(counterValue(t, metricsBody(t, harness), "test_role_kept_sweep_floor_gave_up"), 0)
+			}
+			before := gaveUp()
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			sweepAgain(t, cfg, sweep)
+			stored, err := readStored(ctx, harness.client, bus.KeptGivenUpSubject(role))
+			if err != nil {
+				t.Fatalf("read role %s's given-up notices: %v", role, err)
+			}
+			var notices []bus.KeptLaneGivenUp
+			for _, msg := range stored {
+				var notice bus.KeptLaneGivenUp
+				if err := json.Unmarshal(msg.Data, &notice); err != nil {
+					t.Fatalf("decode the notice at %d: %v", msg.Sequence, err)
+				}
+				notices = append(notices, notice)
+			}
+			counted := gaveUp() - before
+			t.Logf("role %s's copy at %d; given-up notices %+v; the floor's counter moved by %d", role, stuck, notices, counted)
+			if !row.below {
+				if len(notices) != 0 || counted != 0 {
+					t.Fatalf("with the copy above the floor the passes wrote %+v and counted %d, want no notice and no count", notices, counted)
+				}
+				return
+			}
+			if len(notices) != 1 || counted != 1 {
+				t.Fatalf("the passes wrote %d given-up notices (%+v) and counted %d, want one of each", len(notices), notices, counted)
+			}
+			if n := notices[0]; n.Role != role || n.From > stuck || n.Through < stuck || n.Floor <= stuck || n.FloorAt == 0 {
+				t.Fatalf("the notice is %+v, want role %s, a stretch that holds the copy at %d, and a floor past it with its store time", n, role, stuck)
+			}
+		})
+	}
+}
+
 func TestACopyLeftUnendedForLongerThanAFirstWalkWindowStillGetsItsExpiryNotice(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)

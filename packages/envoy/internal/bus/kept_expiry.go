@@ -241,3 +241,40 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
 	return err
 }
+
+// KeptGivenUpSubjectPrefix holds the notices of the kept copies a listener gave up unread: the
+// stretch of a role's kept lane below the read floor, which no read by subject may start in
+// (KeptLaneGivenUp). It is not under KeptExpiredSubjectPrefix, whose reader takes each notice for
+// one copy it can read back at the notice's sequence.
+const KeptGivenUpSubjectPrefix = KeptTopicPrefix + "given-up."
+
+func KeptGivenUpSubject(role string) string {
+	return KeptGivenUpSubjectPrefix + role
+}
+
+// KeptLaneGivenUp names a stretch of a role's kept lane, sequences From through Through, that
+// holds copies no read named and that lies below the read floor, Floor, the first sequence a
+// read by subject may start at, stored at FloorAt (Unix milliseconds, 0 when unknown): every copy
+// there was stored before FloorAt and leaves with no dead letter or expiry notice of its own.
+// KeepFor is the lane's keep time, empty for the role's default lane.
+type KeptLaneGivenUp struct {
+	Role      string `json:"role"`
+	KeepFor   string `json:"keep_for,omitempty"`
+	From      uint64 `json:"from"`
+	Through   uint64 `json:"through"`
+	Floor     uint64 `json:"floor"`
+	FloorAt   int64  `json:"floor_at,omitempty"`
+	GivenUpAt int64  `json:"given_up_at"`
+}
+
+// PublishKeptLaneGivenUp stores notice on its role's KeptGivenUpSubject, once per lane and
+// stretch start within the stream's duplicate window.
+func (c *Client) PublishKeptLaneGivenUp(ctx context.Context, notice KeptLaneGivenUp) error {
+	data, err := json.Marshal(notice)
+	if err != nil {
+		return fmt.Errorf("encode the notice of role %s's kept copies given up from %d: %w", notice.Role, notice.From, err)
+	}
+	msgID := "envoy.kept-given-up." + notice.Role + "." + notice.KeepFor + "." + strconv.FormatUint(notice.From, 10)
+	_, err = c.publishStoredRaw(ctx, KeptGivenUpSubject(notice.Role), data, msgIDHeader(msgID))
+	return err
+}
