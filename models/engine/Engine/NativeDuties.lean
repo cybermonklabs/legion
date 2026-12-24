@@ -487,7 +487,7 @@ theorem captureFailedWorkerExactly (s : State) (before after : TimedFleet.State)
     | some _ => simp [failureSequenceAt, prior]
 
 def CommitAt (f t : TimedFleet.State) (event : Option TimedFleet.Event) (issue : IssueId) : Action → Prop
-  | .worker req => (world f).workerDispatchAt (world t) issue req
+  | .worker req => (world f).requestExecutedAt (world t) issue req
   | .terminal id => ∃ req, f.fleet.finalRequests id = some req ∧ req.key.issue = issue ∧
       event = some (.base (.terminal (.answer id))) ∧ f.fleet.finalReplies id = none ∧
       t.fleet.finalReplies id = some .committed ∧ TerminalEffect req (world t)

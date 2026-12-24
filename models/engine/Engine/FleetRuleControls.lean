@@ -969,16 +969,11 @@ private def firstFailed : State :=
 private def retried : State := startWorker (tickOnce firstFailed) 10
 private def secondFailed : State := timeOut (tickOnce (sendWorker retried 10)) 10 ⟨root, .worker, 3⟩
 
-/-- R49: from the configured boot with a budget of two, the worker's first
-failure leaves its run unexhausted, a fresh attempt of the same request is
-issued after the backoff, and its failure exhausts the run. -/
-theorem configuredBootWorkerRetry :
-    BootedAt 2 firstFailed ∧ firstFailed.fleet.engine.failures 9 = some .firstTurnTimedOut ∧
-    ¬ firstFailed.workerRunExhausted (0, workReq) ∧
-    BootedAt 2 retried ∧
-    retried.fleet.engine.world.daemon.workerTickets 10 = some ⟨root, workReq, workBody, 10, 0⟩ ∧
-    BootedAt 2 secondFailed ∧ secondFailed.fleet.engine.failures 10 = some .firstTurnTimedOut ∧
-    secondFailed.workerRunExhausted (0, workReq) := by
+/-- The configured boot run with a budget of two, up to the worker's first
+start: real steps from the boot record (admission, the architect's start,
+send and connection, a person ask and its answer, a work decision, its
+transport and Dispatch's commit, the worker intent). -/
+private theorem bootWorkerStarted : BootedAt 2 (startWorker (two workCommitted) 9) := by
   have granted2 : BootedAt 2 (two (start granted)) :=
     ((((BootedAt.initial (budget := 2) 1 1 1).next
       (lift2 (Step.base (start empty) .dispatch _ created createStep trivial trivial) rfl)).next
@@ -1015,6 +1010,19 @@ theorem configuredBootWorkerRetry :
   have intent : Step (two workCommitted) .daemon (.worker root 9) (startWorker (two workCommitted) 9) :=
     .worker _ root 9 _ (.engine _ _ _ _ (.workerIntent _ root 9 active workReq workBody rfl rfl (Or.inl rfl)
       (List.mem_cons_self ..) rfl rfl rfl rfl) trivial ⟨⟨0, rfl⟩, reservation, held, same, grant⟩) rfl rfl
+  exact committed2.next intent
+
+/-- R49: from the configured boot with a budget of two, the worker's first
+failure leaves its run unexhausted, a fresh attempt of the same request is
+issued after the backoff, and its failure exhausts the run. -/
+theorem configuredBootWorkerRetry :
+    BootedAt 2 firstFailed ∧ firstFailed.fleet.engine.failures 9 = some .firstTurnTimedOut ∧
+    ¬ firstFailed.workerRunExhausted (0, workReq) ∧
+    BootedAt 2 retried ∧
+    retried.fleet.engine.world.daemon.workerTickets 10 = some ⟨root, workReq, workBody, 10, 0⟩ ∧
+    BootedAt 2 secondFailed ∧ secondFailed.fleet.engine.failures 10 = some .firstTurnTimedOut ∧
+    secondFailed.workerRunExhausted (0, workReq) := by
+  obtain ⟨_, reservation, held, same, _, _, _, _, grant⟩ := grantWanted
   have send1 : Step (startWorker (two workCommitted) 9) .daemon (.send 9)
       (sendWorker (startWorker (two workCommitted) 9) 9) :=
     .send _ 9 ⟨root, .worker, 1⟩ _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
@@ -1022,7 +1030,7 @@ theorem configuredBootWorkerRetry :
   have fail1 : Step (tickOnce (sendWorker (startWorker (two workCommitted) 9) 9)) .daemon (.timeout 9) firstFailed :=
     .timeout _ 9 ⟨root, .worker, 1⟩ ⟨rfl, rfl, rfl⟩ (by decide)
   have first : BootedAt 2 firstFailed :=
-    (((committed2.next intent).next send1).next (.tick _)).next fail1
+    ((bootWorkerStarted.next send1).next (.tick _)).next fail1
   have tickets : (tickOnce firstFailed).fleet.engine.world.daemon.workerTickets =
       put (fun _ => none) 9 (some ⟨root, workReq, workBody, 9, 0⟩) := rfl
   have settled : ∀ other turn, (tickOnce firstFailed).fleet.engine.world.daemon.workerTickets other = some turn →
@@ -1078,6 +1086,87 @@ theorem failureRecordedWithoutLaunch :
     (.timeout _ 8 clock ⟨rfl, rfl, rfl⟩ (by decide))
 
 #print axioms failureRecordedWithoutLaunch
+
+/-- The state after the daemon receives a worker attempt's ready frame: the
+attempt runs and its first turn is dispatched. -/
+private def connectWorker (s : State) (id : SessionId) (ticket : StartClock) : State :=
+  let w := s.fleet.engine.world
+  let a : Attempt := ⟨root, .worker, .pending⟩
+  { s with
+    fleet := { s.fleet with engine := { s.fleet.engine with world := { w with daemon := { w.daemon with
+      attempts := put w.daemon.attempts id (some { a with phase := .running })
+      architectAuthority := if a.role = .architect then put w.daemon.architectAuthority a.key (some id)
+        else w.daemon.architectAuthority
+      workerOutbox := w.daemon.emitWorkerTurn id a.role } } } }
+    results := put s.results id (some (.running s.now))
+    deliveries := fun (key, reader) =>
+      if reader = id ∧ ticket.role = .architect ∧ key.parent = ticket.key ∧
+          (s.fleet.engine.owed key).isSome then some () else s.deliveries (key, reader) }
+
+private def lostSent : State := sendWorker (startWorker (two workCommitted) 9) 9
+private def lostConnected : State := connectWorker lostSent 9 ⟨root, .worker, 1⟩
+private def lostReported : State := { lostConnected with exits := put lostConnected.exits 9 (some .lost) }
+private def lostFailed : State :=
+  { lostReported with fleet := lostReported.afterFailure 9 ⟨root, .worker, lostReported.now⟩ .processLost }
+private def lostRetried : State := startWorker (tickOnce lostFailed) 10
+private def lostRetrySent : State := sendWorker lostRetried 10
+private def lostRetryConnected : State := connectWorker lostRetrySent 10 ⟨root, .worker, 2⟩
+
+/-- R49 and `OncePerAction`: from the configured boot, worker 9 connects (its
+request's one logical execution), its process is lost after that receipt and
+fails, and after the backoff a fresh attempt 10 of the same request connects.
+Attempt 10's first turn is its own exact receipt, but not a second execution
+of the request. -/
+theorem retryAfterLostProcessIsNotSecondExecution :
+    BootedAt 2 lostRetryConnected ∧
+    lostSent.fleet.engine.world.requestExecutedAt lostConnected.fleet.engine.world 0 workReq ∧
+    lostSent.fleet.engine.world.attemptDispatchAt lostConnected.fleet.engine.world 0 workReq 9 ∧
+    lostFailed.fleet.engine.failures 9 = some .processLost ∧
+    lostRetrySent.fleet.engine.world.attemptDispatchAt lostRetryConnected.fleet.engine.world 0 workReq 10 ∧
+    ¬ lostRetrySent.fleet.engine.world.requestExecutedAt lostRetryConnected.fleet.engine.world 0 workReq := by
+  obtain ⟨_, reservation, held, same, _, _, _, _, grant⟩ := grantWanted
+  have send1 : Step (startWorker (two workCommitted) 9) .daemon (.send 9) lostSent :=
+    .send _ 9 ⟨root, .worker, 1⟩ _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 9 ⟨root, .worker, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  have connect9 : Step lostSent .daemon (.connected 9) lostConnected :=
+    .connected _ 9 ⟨root, .worker, 1⟩ _ ⟨rfl, rfl, rfl⟩ rfl (.engine _ _ _ _ (.engine _ _ _ _
+      (.receiveRunning _ 9 ⟨root, .worker, .pending⟩ active rfl rfl rfl rfl rfl) rfl) trivial trivial)
+  have exit9 : Step lostConnected .daemon (.processExit 9 .lost) lostReported :=
+    .processExit _ 9 .lost ⟨root, .worker, .running⟩ rfl rfl rfl
+  have lost9 : Step lostReported .daemon (.processLost 9) lostFailed :=
+    .processLost _ 9 ⟨root, .worker, .running⟩ rfl rfl rfl
+  have tickets : (tickOnce lostFailed).fleet.engine.world.daemon.workerTickets =
+      put (fun _ => none) 9 (some ⟨root, workReq, workBody, 9, 0⟩) := rfl
+  have settled : ∀ other turn, (tickOnce lostFailed).fleet.engine.world.daemon.workerTickets other = some turn →
+      turn.key = root → turn.request = workReq → (tickOnce lostFailed).fleet.engine.failures other ≠ none := by
+    intro other turn found _ _
+    by_cases nine : other = 9
+    · subst nine
+      exact fun h => absurd h (by decide)
+    · rw [tickets] at found
+      simp [put, nine] at found
+  have v7 : V7.Step (tickOnce lostFailed).fleet.engine .daemon (.retryWorker root workReq 10) _ :=
+    .retryWorker _ root workReq 10 active workBody rfl rfl (Or.inl rfl) (List.mem_cons_self ..) rfl rfl
+      ⟨9, ⟨root, workReq, workBody, 9, 0⟩, rfl, rfl, rfl, rfl⟩ settled rfl
+  have retry : Step (tickOnce lostFailed) .daemon (.retryWorker root workReq 10) lostRetried :=
+    .retryWorker _ root workReq 10 _ (.engine _ _ _ _ v7 trivial ⟨⟨0, rfl⟩, reservation, held, same, grant⟩)
+      ⟨⟨⟨root, workReq, workBody, 10, 0⟩, rfl, rfl, rfl⟩, by unfold State.workerRunExhausted; decide,
+        by decide⟩ rfl rfl
+  have send2 : Step lostRetried .daemon (.send 10) lostRetrySent :=
+    .send _ 10 ⟨root, .worker, 2⟩ _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 10 ⟨root, .worker, .pending⟩ active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  have connect10 : Step lostRetrySent .daemon (.connected 10) lostRetryConnected :=
+    .connected _ 10 ⟨root, .worker, 2⟩ _ ⟨rfl, rfl, rfl⟩ rfl (.engine _ _ _ _ (.engine _ _ _ _
+      (.receiveRunning _ 10 ⟨root, .worker, .pending⟩ active rfl rfl rfl rfl rfl) rfl) trivial trivial)
+  refine ⟨(((((((bootWorkerStarted.next send1).next connect9).next exit9).next lost9).next (.tick _)).next
+      retry).next send2).next connect10,
+    ⟨⟨⟨root, workReq, workBody, 9, 0⟩, rfl, rfl, rfl⟩, fun _ member => by cases member⟩,
+    ⟨⟨root, workReq, workBody, 9, 0⟩, rfl, rfl, rfl, rfl⟩, rfl,
+    ⟨⟨root, workReq, workBody, 10, 0⟩, rfl, rfl, rfl, rfl⟩, ?_⟩
+  rintro ⟨_, never⟩
+  exact never ⟨root, workReq, workBody, 9, 0⟩ (List.mem_cons_self ..) ⟨rfl, rfl⟩
+
+#print axioms retryAfterLostProcessIsNotSecondExecution
 
 theorem waitSlotRetentionControl :
     Reachable declared ∧

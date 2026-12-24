@@ -385,6 +385,8 @@ structure Boundary where
   actionOf : IssueId → Nat → ActionId → Prop
   actionIntent : Nat → IssueId → ActionId → Prop
   actionReceipt : Nat → IssueId → ActionId → Prop
+  /-- One exact worker attempt's first-turn dispatch, for its request. -/
+  attemptReceipt : Nat → IssueId → V3.RequestKey → SessionId → Prop
   queueExpired : Nat → SessionId → Prop
   cancelledStart : Nat → SessionId → Prop
   attemptMode : SessionId → Nat
@@ -2145,8 +2147,14 @@ def ParentCurrency {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     (∀ why, t.cancelledChoices key = some why → s.cancelledChoices key = none →
       ¬ key.current s.world ∧ why.matches key s.world)
 
+/-- Each action takes effect once. A work request's one logical receipt is
+its first dispatched attempt; a permitted retry of the same request after that
+attempt failed (R49) is a fresh attempt, not a second execution. Each exact
+attempt is dispatched at most once, so a replay of the same attempt's first
+turn is still a second receipt. -/
 def OncePerAction {rules : Rules} (_r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n m i a, b.actionReceipt n i a → b.actionReceipt m i a → n = m
+  (∀ n m i a, b.actionReceipt n i a → b.actionReceipt m i a → n = m) ∧
+  (∀ n m i req attempt, b.attemptReceipt n i req attempt → b.attemptReceipt m i req attempt → n = m)
 
 def NoticeAt {rules : Rules} (r : Runner rules) (n : Nat) (k : ParentDutyKey)
     (recipient : Part) (target : Option IssueId) : Prop :=
@@ -2706,7 +2714,7 @@ def ActualReport {rules : Rules} (r : Runner rules) (n id : Nat) (key : Escalati
     (world (r.state (n + 1))).dispatch.recordedReports id = some a ∧ a.key = key ∧ a.obligation = owed
 
 def ActualCommit {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId) : ActionId → Prop
-  | .worker req => (world (r.state n)).workerDispatchAt (world (r.state (n + 1))) issue req
+  | .worker req => (world (r.state n)).requestExecutedAt (world (r.state (n + 1))) issue req
   | .terminal id => ∃ req, (fleet (r.state n)).finalRequests id = some req ∧ req.key.issue = issue ∧
       Seen r n (.base (.terminal (.answer id))) ∧ (fleet (r.state n)).finalReplies id = none ∧
       (fleet (r.state (n + 1))).finalReplies id = some .committed ∧ TerminalEffect req (world (r.state (n + 1)))
@@ -2781,6 +2789,8 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     actionOf := fun i id act => ∃ n, NativeDuties.ActionOf (timed (r.state n)) i id act.native
     actionIntent := ActionIntentAt r
     actionReceipt := ActualCommit r
+    attemptReceipt := fun n i req attempt =>
+      (world (r.state n)).attemptDispatchAt (world (r.state (n + 1))) i req attempt
     queueExpired := fun n id => r.event n = .queueExpired id
     cancelledStart := fun n id => ∃ issue, r.event n = .drain (.cancelStart issue id)
     attemptMode := fun id => (selectObserved fun epoch => ∃ n ticket x, StartWritten r n id ticket ∧
@@ -3882,13 +3892,20 @@ def r12_20_childStopped : Prop :=
 
 def WorkRecord {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9A r b ∧ r9C r ∧ OncePerAction r b ∧ ReportCurrent r
+/-- An action of a written decision takes effect twice: twice as its logical
+receipt, or, for a worker, the same exact attempt's first turn twice. A
+retry of the same request in a fresh attempt is neither. -/
 def r12_22_doubleAction (mutant : Rules) : Prop :=
   ExactControl mutant WorkRecord false
     (fun r b n (w : IssueId × Nat × ActionId) => (world (r.state n)).dispatch.decided w.2.1 ≠ none ∧
       b.actionOf w.1 w.2.1 w.2.2)
     (fun _ b n w => ∃ m ≥ n, b.actionReceipt m w.1 w.2.2 ∧
-      ∀ k, b.actionReceipt k w.1 w.2.2 → k = m)
-    (fun _ b n w => ∃ m ≥ n, ∃ k > m, b.actionReceipt m w.1 w.2.2 ∧ b.actionReceipt k w.1 w.2.2)
+      (∀ k, b.actionReceipt k w.1 w.2.2 → k = m) ∧
+      ∀ req attempt k k', w.2.2 = .worker req → b.attemptReceipt k w.1 req attempt →
+        b.attemptReceipt k' w.1 req attempt → k = k')
+    (fun _ b n w => (∃ m ≥ n, ∃ k > m, b.actionReceipt m w.1 w.2.2 ∧ b.actionReceipt k w.1 w.2.2) ∨
+      ∃ req attempt, ∃ m ≥ n, ∃ k > m, w.2.2 = .worker req ∧
+        b.attemptReceipt m w.1 req attempt ∧ b.attemptReceipt k w.1 req attempt)
 def r12_22_lateUnapproved : Prop := LateReportControl WorkRecord
 
 def r12_23_controllerInstead : Prop :=

@@ -190,6 +190,20 @@ def World.workerDispatchAt (before after : World) (issue : IssueId) (request : V
   ∃ turn, turn.key = ⟨issue, request.runEpoch⟩ ∧ turn.request = request ∧
     after.daemon.workerOutbox = turn :: before.daemon.workerOutbox
 
+/-- One exact worker attempt's first-turn dispatch: the appended turn names
+that attempt. -/
+def World.attemptDispatchAt (before after : World) (issue : IssueId) (request : V3.RequestKey)
+    (attempt : SessionId) : Prop :=
+  ∃ turn, turn.key = ⟨issue, request.runEpoch⟩ ∧ turn.request = request ∧ turn.attempt = attempt ∧
+    after.daemon.workerOutbox = turn :: before.daemon.workerOutbox
+
+/-- The request's one logical execution: its first dispatched attempt. A
+permitted retry of the same request after that attempt failed (R49) is a
+fresh attempt with its own first-turn dispatch, not a second execution. -/
+def World.requestExecutedAt (before after : World) (issue : IssueId) (request : V3.RequestKey) : Prop :=
+  before.workerDispatchAt after issue request ∧
+    ∀ turn ∈ before.daemon.workerOutbox, ¬ (turn.key = ⟨issue, request.runEpoch⟩ ∧ turn.request = request)
+
 def Issue.withStop (row : Issue) (key : EscalationKey) (actor : StopActor) : Issue :=
   { row with row := row.row.edit .backlog true, stopped := some ⟨key, actor, key.epoch + 1⟩ }
 
