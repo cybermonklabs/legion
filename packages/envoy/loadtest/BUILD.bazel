@@ -510,6 +510,7 @@ go_test_part(
 # keep
 tool_harness_test(
     name = "compare_prepare_test",
+    size = "small",
     src = "jobs/compare-prepare.test.sh",
     data = [
         "jobs/compare-replay.sh",
@@ -519,7 +520,7 @@ tool_harness_test(
         "jobs/prepare-metadata.jq",
         ":common_scripts",
     ],
-    deadline = 600,
+    deadline = 60,
     tags = ["x86_64"],
     tools = ["tar"],
 )
