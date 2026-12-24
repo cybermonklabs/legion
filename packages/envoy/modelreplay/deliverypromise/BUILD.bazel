@@ -8,6 +8,7 @@ go_test(
         "//:bazel_pins",  # keep
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
+    shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
@@ -34,13 +35,16 @@ filegroup(
             "run",
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
-        ],
+        ] + (["$(rlocationpath :deliverypromise_test_inner)"] if model == "delivery-promise" else []),
         data = [
             "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",
         ] + ([
             ":deliverypromise_test_inner",
+            ":test_files",
+            "//:bazel_pins",
             "//bazel/go:test2json",
+            "//tests/models:delivery-promise/delivery_promise.qnt",
         ] if model == "delivery-promise" else []),
         deadline = 300,
         env = {
@@ -49,7 +53,6 @@ filegroup(
             "MODELS_JOB_LIMIT": "16",
         } | ({
             "MODELS_GO_TEST_BINARY": json.encode({
-                "binary": "$(rlocationpath :deliverypromise_test_inner)",
                 "import_path": "github.com/sjawhar/envoy/modelreplay/deliverypromise",
                 "model": model,
                 "module": "packages/envoy",
