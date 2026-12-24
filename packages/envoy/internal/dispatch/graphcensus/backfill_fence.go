@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) error {
@@ -17,10 +18,8 @@ func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) erro
 		return err
 	}
 	for _, document := range documents {
-		if _, err := tx.Exec(ctx, `
-			select 1 from document_block_versions where artifact_id = $1 for no key update
-		`, document); err != nil {
-			return fmt.Errorf("lock the block index row of document %s: %w", document, err)
+		if err := lockBlockIndexRow(ctx, tx, document); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -45,4 +44,13 @@ func lockDocumentOwners(ctx context.Context, tx pgx.Tx, where string, documents 
 		owners.Add(document[1], document[0])
 	}
 	return events.LockOwnerRows(ctx, tx, owners)
+}
+
+func lockBlockIndexRow(ctx context.Context, tx pgx.Tx, document string) error {
+	if err := store.ExecLockWait(ctx, tx, `
+		select 1 from document_block_versions where artifact_id = $1 for no key update
+	`, document); err != nil {
+		return fmt.Errorf("lock the block index row of document %s: %w", document, err)
+	}
+	return nil
 }

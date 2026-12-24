@@ -1,15 +1,4 @@
-/**
- * A line a person types that reads like a text directive, `:0{x}`, reads back as typed after a
- * reload, and stays editable.
- *
- * Both readers of a stored text refuse a paragraph line that, past the whitespace it opens with,
- * starts with a colon, a character a directive's name can start with, and holds a `{`. So each
- * writer escapes that colon: the browser editor's, which writes a priority's description, and
- * Go's, which stores a document from its tree. A description the server cannot read is drawn
- * read-only with a line that says so (`PriorityDescription.tsx`); a document's text the server
- * cannot read is one an upload of that same text is refused.
- *
- * @stack real a priority's description and a document's text are saved to the Go server and read
+/** @stack real a priority's description and a document's text are saved to the Go server and read
  * back after a reload; the server's parser decides whether a stored text reads, and its markdown
  * round-trip route answers what it would store
  */
