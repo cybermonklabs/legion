@@ -1,4 +1,5 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
@@ -772,7 +773,7 @@ test("a store counts a row another tab announces, and tells its listener", async
     const elsewhere = new BroadcastChannel("dispatch-pending-edits");
     elsewhere.postMessage({ artifactId: artifact });
     elsewhere.close();
-    await told.promise;
+    await settled("the store telling its listener of the row another tab announced", told.promise);
     expect((await store.tally()).count).toBe(1);
   } finally {
     stop();
