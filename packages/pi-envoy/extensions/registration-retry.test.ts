@@ -265,7 +265,7 @@ interface ToolTopics {
   readonly unsubscribed: readonly string[];
   readonly unsubscribes: readonly Registration[];
   readonly hold: (topic: string, answer?: () => ToolAnswer | Response) => HeldRegistration;
-  readonly answerAll: (topic: string, answer: ToolAnswer) => () => void;
+  readonly answerAll: (topic: string, answer: ToolAnswer | (() => ToolAnswer)) => () => void;
   readonly tool: (name: string, parameters: Record<string, unknown>) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
   readonly reconnect: () => Promise<readonly Registration[]>;
@@ -304,7 +304,7 @@ async function withToolTopics<T>(
     readonly released: PromiseWithResolvers<void>;
     at: number;
   }[] = [];
-  const answers = new Map<string, ToolAnswer>();
+  const answers = new Map<string, ToolAnswer | (() => ToolAnswer)>();
   const rows = new Map<string, readonly string[]>();
   const interestReads: string[] = [];
   const interestAnswers: string[] = [];
@@ -328,9 +328,10 @@ async function withToolTopics<T>(
       const answer = held.answer();
       return answer === "refused" ? refusal(held.topic) : answer;
     }
-    for (const [topic, answer] of answers) {
-      if (registration.topics.includes(topic))
-        return answer === "refused" ? refusal(topic) : answer;
+    for (const [topic, answering] of answers) {
+      if (!registration.topics.includes(topic)) continue;
+      const answer = typeof answering === "function" ? answering() : answering;
+      return answer === "refused" ? refusal(topic) : answer;
     }
     return "accept";
   };
@@ -2980,10 +2981,16 @@ describe("envoy OMP extension", () => {
                     topics.includes(OWN)
                   ),
                   followed: (await session.followed()).includes(OWN),
+                  remembered: session.remembered().includes(OWN),
                   shown: await session.frame(OWN, `written-${id}`, storedAt),
                 };
               });
-              expect(got).toEqual({ carriedOnReturn: true, followed: true, shown: 1 });
+              expect(got).toEqual({
+                carriedOnReturn: true,
+                followed: true,
+                remembered: true,
+                shown: 1,
+              });
             },
             { transcripts: true, rows: true }
           );
@@ -3388,6 +3395,466 @@ describe("envoy OMP extension", () => {
             { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
           );
         })()
+    );
+
+    const consumerState = (id: string, follows: Readonly<Record<string, number>>) => ({
+      type: "custom",
+      customType: CONSUMER_STATE_ENTRY,
+      data: { session_id: id, follows },
+    });
+    const childRelay = (id: string) => {
+      const relay = resolveSubagentTopicRelay(`/tmp/${id}/Scout.jsonl`, "ses_child");
+      if (relay === undefined) throw new Error("the parent has no child topic relay");
+      const target: SubagentTopicTarget = {
+        topics: new Map(),
+        open: () => true,
+        deliver: () => undefined,
+      };
+      return { relay, target };
+    };
+    const ignored = (promise: Promise<unknown> | undefined) =>
+      promise?.then(
+        () => undefined,
+        () => undefined
+      );
+
+    test.each([
+      ["a switch away and back while that read waits", "switch"],
+      ["that read answered with no switch (undecided to followed)", "stay"],
+      ["no registration while that read waits (control)", "control"],
+    ] as const)(
+      "a topic a session's first recovery has not decided keeps the delivery clock of its session file though a registration goes out while that recovery reads its row: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `fate-undecided-registered-${kind}`;
+          const id = idOf(query);
+          const fileClock = Date.now() - 120_000;
+          return withEnvoyTimings(SHORT_PASSES, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                const read = Promise.withResolvers<void>();
+                try {
+                  session.answerReads(id, [agent(id), OWN], read.promise);
+                  const reading = readOf(session, id);
+                  const starting = session.host.start();
+                  await reading();
+                  await settle();
+                  if (kind !== "control") {
+                    await session.tool("envoy_subscribe", { topics: [LATER] });
+                  }
+                  if (kind === "switch") {
+                    const switched = session.host.switchTo(`${id}_b`, "new");
+                    await settle();
+                    read.resolve();
+                    await switched;
+                    await starting;
+                    session.answerReads(id, [agent(id), OWN]);
+                  } else {
+                    read.resolve();
+                    await starting;
+                  }
+                } finally {
+                  read.resolve();
+                }
+                const got = await sixtySecondsOn(async () => {
+                  if (kind === "switch") await session.host.switchTo(id, "resume");
+                  await session.reconnect();
+                  return {
+                    followed: (await session.followed()).includes(OWN),
+                    between: await session.frame(
+                      OWN,
+                      `undecided-between-${id}`,
+                      new Date(fileClock + 60_000)
+                    ),
+                    before: await session.frame(
+                      OWN,
+                      `undecided-before-${id}`,
+                      new Date(fileClock - 60_000)
+                    ),
+                  };
+                });
+                expect(got).toEqual({ followed: true, between: 1, before: 0 });
+              },
+              {
+                transcripts: {
+                  [id]: [...recorded([agent(id), OWN]), consumerState(id, { [OWN]: fileClock })],
+                },
+                rows: true,
+                started: false,
+              }
+            )
+          );
+        })()
+    );
+
+    test(
+      "a topic a session's first recovery has not decided stays out of its follows once the session unsubscribes it while that recovery reads its row (undecided to excluded)",
+      inRow(() => {
+        const query = "fate-undecided-unsubscribed";
+        const id = idOf(query);
+        const fileClock = Date.now() - 120_000;
+        return withEnvoyTimings(SHORT_PASSES, () =>
+          withToolTopics(
+            query,
+            async (session) => {
+              const read = Promise.withResolvers<void>();
+              try {
+                session.answerReads(id, [agent(id), OWN], read.promise);
+                const reading = readOf(session, id);
+                const starting = session.host.start();
+                await reading();
+                await settle();
+                await session.tool("envoy_unsubscribe", { topics: [OWN] });
+                read.resolve();
+                await starting;
+              } finally {
+                read.resolve();
+              }
+              const later = await session.reconnect();
+              expect({
+                followed: (await session.followed()).includes(OWN),
+                carried: later.some(({ topics }) => topics.includes(OWN)),
+                shown: await session.frame(OWN, `undecided-unsubscribed-${id}`),
+              }).toEqual({ followed: false, carried: false, shown: 0 });
+            },
+            {
+              transcripts: {
+                [id]: [...recorded([agent(id), OWN]), consumerState(id, { [OWN]: fileClock })],
+              },
+              rows: true,
+              started: false,
+            }
+          )
+        );
+      })
+    );
+
+    test.each([
+      ["a topic only a task subagent followed", "child"],
+      ["a topic a task subagent was still leaving when the host left", "leaving"],
+      ["a topic the parent followed too (control)", "parent"],
+    ] as const)(
+      "a topic only a task subagent of the session followed stays out of the session's own follows when a return's row read holds it: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `fate-child-only-${kind}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              const { relay, target } = childRelay(id);
+              session.host.dropWrites(() => true);
+              await relay.subscribe(target, [CHILD]);
+              if (kind === "parent") await session.tool("envoy_subscribe", { topics: [CHILD] });
+              if (kind === "leaving") {
+                const held = session.hold(agent(id));
+                const holding = session.reconnect();
+                await until(
+                  "a registration of the session at the listener",
+                  rowProbe(() => held.at() >= 0)
+                );
+                const leaving = ignored(relay.unsubscribe(target, [CHILD]));
+                await settle();
+                const switched = session.host.switchTo(`${id}_b`, "new");
+                await settle();
+                held.release();
+                await switched;
+                await holding;
+                await leaving;
+              } else {
+                await session.host.switchTo(`${id}_b`, "new");
+              }
+              session.host.dropWrites();
+              session.answerReads(id, "row");
+              await session.host.switchTo(id, "resume");
+              const later = await session.reconnect();
+              const parent = kind === "parent";
+              expect({
+                followed: (await session.followed()).includes(CHILD),
+                carried: later.some(({ topics }) => topics.includes(CHILD)),
+                shown: await session.frame(CHILD, `child-only-${id}`),
+              }).toEqual({ followed: parent, carried: parent, shown: parent ? 1 : 0 });
+            },
+            { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
+          );
+        })()
+    );
+
+    test.each([
+      ["it names the topic (followed to excluded)", OWN],
+      ["it names a topic the registration did not carry (control)", OTHER],
+    ] as const)(
+      "a refusal answered after the host left the session keeps the topic it names out of that session's recovery on its return, with no notice: %s",
+      (_case, named) =>
+        inRow(() => {
+          const query = `fate-refused-away-${named === OWN ? "own" : "other"}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              await session.tool("envoy_subscribe", { topics: [OWN] });
+              const held = session.hold(OWN, () =>
+                Response.json(projectRefusal([named], "topic_not_in_project"), { status: 403 })
+              );
+              const holding = session.reconnect();
+              await until(
+                "the session's registration of its topic at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              const switched = session.host.switchTo(`${id}_b`, "new");
+              await settle();
+              held.release();
+              await switched;
+              await holding;
+              const back = session.received.length;
+              await session.host.switchTo(id, "resume");
+              await session.reconnect();
+              const kept = named !== OWN;
+              expect({
+                carriedOnReturn: registrationsOf(session, id, back).some((topics) =>
+                  topics.includes(OWN)
+                ),
+                followed: (await session.followed()).includes(OWN),
+                noticed: session.notices(OWN),
+              }).toEqual({ carriedOnReturn: kept, followed: kept, noticed: 0 });
+            },
+            { transcripts: true, rows: true }
+          );
+        })()
+    );
+
+    test.each([
+      ["it unsubscribed", "unsubscribed"],
+      ["a refusal answered while it was away named", "refused"],
+      ["only its task subagent followed", "child"],
+    ] as const)(
+      "a topic the session's own subscribe follows again after %s is followed, registered and shown (excluded to followed)",
+      (_case, reason) =>
+        inRow(() => {
+          const query = `fate-excluded-followed-${reason}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              if (reason === "child") {
+                const { relay, target } = childRelay(id);
+                session.host.dropWrites(() => true);
+                await relay.subscribe(target, [OWN]);
+                await session.host.switchTo(`${id}_b`, "new");
+                session.host.dropWrites();
+                await session.host.switchTo(id, "resume");
+              } else {
+                await session.tool("envoy_subscribe", { topics: [OWN] });
+                if (reason === "unsubscribed") {
+                  await session.tool("envoy_unsubscribe", { topics: [OWN] });
+                } else {
+                  const held = session.hold(OWN, () => "refused");
+                  const holding = session.reconnect();
+                  await until(
+                    "the session's registration of its topic at the listener",
+                    rowProbe(() => held.at() >= 0)
+                  );
+                  const switched = session.host.switchTo(`${id}_b`, "new");
+                  await settle();
+                  held.release();
+                  await switched;
+                  await holding;
+                  await session.host.switchTo(id, "resume");
+                }
+              }
+              const answered = await session.tool("envoy_subscribe", { topics: [OWN] });
+              const later = await session.reconnect();
+              expect({
+                added: answered.details.added,
+                followed: (await session.followed()).includes(OWN),
+                carried: later.some(({ topics }) => topics.includes(OWN)),
+                shown: await session.frame(OWN, `excluded-followed-${id}`),
+              }).toEqual({ added: [OWN], followed: true, carried: true, shown: 1 });
+            },
+            { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
+          );
+        })()
+    );
+
+    test.each([
+      [
+        "its base unsubscribed while the session keeps the wildcard, then a switch away and back",
+        "base",
+      ],
+      ["its base unsubscribed while the session keeps the wildcard, with no switch", "stay"],
+      ["nothing unsubscribed, then a switch away and back (control)", "none"],
+    ] as const)(
+      "a wildcard the session follows is registered and matched without a base it unsubscribed: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `fate-wildcard-base-${kind}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              await session.tool("envoy_subscribe", { topics: [WILD] });
+              if (kind !== "none") {
+                await session.tool("envoy_unsubscribe", { topics: [WILD_BASE] });
+              }
+              const from = session.received.length;
+              if (kind !== "stay") {
+                await session.host.switchTo(`${id}_b`, "new");
+                await session.host.switchTo(id, "resume");
+              }
+              await session.reconnect();
+              const onReturn = registrationsOf(session, id, from);
+              const kept = kind === "none";
+              expect({
+                carriedBase: onReturn.some((topics) => topics.includes(WILD_BASE)),
+                carriedWildcard: onReturn.every((topics) => topics.includes(WILD)),
+                baseShown: await session.frame(WILD_BASE, `wildcard-base-${id}`),
+                wildcardShown: await session.frame(WILD_SUBJECT, `wildcard-subject-${id}`),
+              }).toEqual({
+                carriedBase: kept,
+                carriedWildcard: true,
+                baseShown: kept ? 1 : 0,
+                wildcardShown: 1,
+              });
+            },
+            { transcripts: true, rows: true }
+          );
+        })()
+    );
+
+    test(
+      "a role move answered after the host left the session and came back to it leaves the returned session's hold alone",
+      inRow(() => {
+        const query = "switch-late-move-return";
+        const id = idOf(query);
+        const next = `${id}_b`;
+        return withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+          withToolTopics(
+            query,
+            async (session) => {
+              await session.tool("envoy_role_set", { role: ROLE });
+              const claim = session.holdClaim();
+              const moving = ignored(session.tool("envoy_role_set", { role: REVIEWER }));
+              await until(
+                "the session's delayed claim at the listener",
+                rowProbe(() => claim.arrived())
+              );
+              const from = session.received.length;
+              const forked = ignored(session.host.switchTo(next, undefined));
+              await until(
+                "the fork's first registration",
+                rowProbe(() => registrationsOf(session, next, from).length > 0)
+              );
+              const returned = ignored(session.host.switchTo(id, "resume"));
+              await settle();
+              const unsubscribedBefore = session.unsubscribes.length;
+              claim.release();
+              await moving;
+              await forked;
+              await returned;
+              const reconnected = await session.reconnect();
+              const followed = await session.followed();
+              expect({
+                unsubscribedForReturn: session.unsubscribes
+                  .slice(unsubscribedBefore)
+                  .filter(({ sessionID }) => sessionID === id)
+                  .flatMap(({ topics }) => topics),
+                carried: reconnected
+                  .filter(({ sessionID }) => sessionID === id)
+                  .map(({ topics }) =>
+                    [ROLE_TOPIC, REVIEWS].filter((each) => topics.includes(each))
+                  ),
+                followed: [ROLE_TOPIC, REVIEWS].filter((each) => followed.includes(each)),
+              }).toEqual({
+                unsubscribedForReturn: [`notifications.role.${REVIEWER}`],
+                carried: [[ROLE_TOPIC]],
+                followed: [ROLE_TOPIC],
+              });
+            },
+            { transcripts: true }
+          )
+        );
+      })
+    );
+
+    test.each([
+      ["an unsubscribe of the topic the child leaves", "same"],
+      ["an unsubscribe of another topic (control)", "other"],
+    ] as const)(
+      "a task subagent leaving a topic waits for the wire outside the shared topic turn, so %s answers while a registration waits at the listener",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `child-leave-turn-${kind}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              const { relay, target } = childRelay(id);
+              await relay.subscribe(target, [CHILD]);
+              const held = session.hold(agent(id));
+              const holding = session.reconnect();
+              await until(
+                "a registration of the session at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              const leaving = ignored(relay.unsubscribe(target, [CHILD]));
+              await settle();
+              let answered = false;
+              const unsubscribing = session
+                .tool("envoy_unsubscribe", { topics: [kind === "same" ? CHILD : OTHER] })
+                .then(() => {
+                  answered = true;
+                });
+              await settle();
+              const answeredWhileHeld = answered;
+              held.release();
+              await holding;
+              await leaving;
+              await unsubscribing;
+              expect({ answeredWhileHeld }).toEqual({ answeredWhileHeld: true });
+            },
+            { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
+          );
+        })()
+    );
+
+    test(
+      "a task subagent's subscription whose registration fails takes back only what it staged, so a later subscription to the same topic keeps it",
+      inRow(() => {
+        const query = "child-rollback-own";
+        const id = idOf(query);
+        return withToolTopics(
+          query,
+          async (session) => {
+            const { relay, target } = childRelay(id);
+            let attempts = 0;
+            const answer = () => (++attempts <= LISTENER_CALL_ATTEMPTS ? "unavailable" : "accept");
+            const held = session.hold(CHILD, answer);
+            session.answerAll(CHILD, answer);
+            const first = relay.subscribe(target, [CHILD]).then(
+              () => "subscribed",
+              () => "failed"
+            );
+            await until(
+              "the first subscription's registration at the listener",
+              rowProbe(() => held.at() >= 0)
+            );
+            const second = relay.subscribe(target, [CHILD]);
+            await settle();
+            held.release();
+            const firstOutcome = await first;
+            const answered = await second;
+            const later = await session.reconnect();
+            expect({
+              firstOutcome,
+              refused: answered.refused,
+              kept: target.topics.has(CHILD),
+              carried: later.some(({ topics }) => topics.includes(CHILD)),
+            }).toEqual({ firstOutcome: "failed", refused: [], kept: true, carried: true });
+          },
+          { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
+        );
+      })
     );
 
     const passes: Record<

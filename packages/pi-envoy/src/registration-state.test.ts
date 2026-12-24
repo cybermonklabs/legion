@@ -938,7 +938,7 @@ describe("handBackAllHolds", () => {
     control.unsubscribe = async () => {
       throw new Error("listener failed");
     };
-    await state.adoptClaimAfterSessionMoved(BETA, "ses_b", ALPHA, "ses_a");
+    await state.adoptClaimAfterSessionMoved(BETA, "ses_b", state.holdMark());
     const gamma = `${ROLE_TOPIC_PREFIX}gamma`;
     state.recordClaimAfterDeadline(gamma, "ses_c");
     control.unsubscribe = async () => {};
@@ -1319,7 +1319,7 @@ describe("adoptClaimAfterSessionMoved", () => {
     const harness = createHarness();
     const { state, handBacks } = harness;
     await harness.hold("alpha", "ses_a");
-    await state.adoptClaimAfterSessionMoved(BETA, "ses_b", ALPHA, "ses_a");
+    await state.adoptClaimAfterSessionMoved(BETA, "ses_b", state.holdMark());
     expect(state.heldRole()).toBe("beta");
     expect(state.holdsRoleTopic(BETA)).toBe(true);
     expect(state.holdSessionID()).toBe("ses_b");
@@ -1332,12 +1332,58 @@ describe("adoptClaimAfterSessionMoved", () => {
     const { state, handBacks, closedSubjects } = harness;
     await harness.hold("alpha", "ses_a");
     state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
-    await state.adoptClaimAfterSessionMoved(ALPHA, "ses_b", ALPHA, "ses_a");
+    await state.adoptClaimAfterSessionMoved(ALPHA, "ses_b", state.holdMark());
     expect(state.holdSessionID()).toBe("ses_b");
     expect(state.roleEndCount()).toBe(0);
     expect(closedSubjects).toEqual([]);
     expect(handBacks).toEqual([]);
     expect(state.isRoleBound("ses_b", CONTROLLER_NOTICE)).toBe(true);
+  });
+
+  test.each([
+    ["continued into another session and back", ["ses_b", "ses_a"]],
+    ["continued into another session", ["ses_b"]],
+  ] as const)(
+    "a claim of another role answered after the hold it started from %s leaves the hold alone and hands the claimed role back",
+    async (_case, moves) => {
+      const harness = createHarness();
+      const { state, closedSubjects } = harness;
+      await harness.hold("alpha", "ses_a");
+      state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+      const mark = state.holdMark();
+      for (const host of moves) state.endUnwantedRole(host, "alpha", [host]);
+      const holder = moves.at(-1) ?? "ses_a";
+      await state.adoptClaimAfterSessionMoved(BETA, "ses_a", mark);
+      expect({
+        held: state.heldRole(),
+        ends: state.roleEndCount(),
+        closedSubjects,
+        notice: state.isRoleBound(holder, CONTROLLER_NOTICE),
+      }).toEqual({ held: "alpha", ends: 0, closedSubjects: [], notice: true });
+      harness.control.open = holder;
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor(holder);
+        return handle.settleEndedHolds(undefined);
+      });
+      expect(harness.handBacks).toEqual([`${BETA}@ses_a`]);
+    }
+  );
+
+  test("a claim of the same role answered after its hold continued into another session names the claimant as the holder and moves nothing", async () => {
+    const harness = createHarness();
+    const { state, closedSubjects } = harness;
+    await harness.hold("alpha", "ses_a");
+    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    const mark = state.holdMark();
+    state.endUnwantedRole("ses_b", "alpha", ["ses_b"]);
+    await state.adoptClaimAfterSessionMoved(ALPHA, "ses_c", mark);
+    expect({
+      held: state.heldRole(),
+      holder: state.holdSessionID(),
+      ends: state.roleEndCount(),
+      closedSubjects,
+      notice: state.isRoleBound("ses_b", CONTROLLER_NOTICE),
+    }).toEqual({ held: "alpha", holder: "ses_c", ends: 0, closedSubjects: [], notice: true });
   });
 
   test("a claim that landed after the session moved is adopted under the id the listener names", async () => {

@@ -22,15 +22,20 @@ claude-envoy is the same design for Claude Code.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
   A subscribe tool owns its visit's registration answer; only state-only callers can move to another visit.
 
-- Each session id the process visits has one record of its follow state: the topics it follows and those it removed, its tool topics no answer has settled, its role-topic opening and plugin notices, and its delivery clocks.
+- Each session id the process visits has one record of its follow state: one fate for each subject it knows, its tool topics no answer has settled, its role-topic opening and plugin notices.
+  A subject's fate is undecided with the clock its session file or last relay kept, followed with its clock, or excluded because the session unsubscribed it, a refusal named it, or only a task subagent followed it.
+  Registration topics, the relay's clocks, recovery, the clocks a closing relay keeps, the topics sent to the listener and the frames shown all read that one fate, so an undecided subject keeps its clock across registrations until recovery decides it.
+  Recovery decides only undecided subjects and never follows an excluded one; an exclusion ends only when the session itself follows the subject again.
   A session switch never empties or rebuilds a record: it changes which record is active, and registration and the relay read only the active record.
   A session's registrations carry its agent subject, its own record and the role it holds, and nothing another session follows, opens, claims or is answered.
-  A session the host returns to gets back exactly its record: the session file and the listener's row add to it, a subject it removed stays removed, and its relay starts from the clocks it had when it closed.
-  Those clocks leave out only the subjects the session ruled out: one it dropped, and one only a task subagent followed; a subject recovery had not decided yet keeps its clock, and a subject the parent shares with a task subagent keeps the parent's own clock.
-  A tool topic stays in its own session's record until an answer decides it there, whenever that answer comes: an acceptance or a row read that holds it keeps it followed, and a refusal that names it drops it.
+  A session the host returns to gets back exactly its record: the listener's row and the session file add only subjects it does not know, its relay starts from the clocks its record kept, and a subject the parent shares with a task subagent keeps the parent's own clock.
+  A tool topic stays in its own session's record until an answer decides it there, whenever that answer comes: an acceptance or a row read that holds it keeps it followed, and a refusal that names it excludes it, with the session's notice only while the session is active.
   A 503 or a lost answer decides nothing, because the listener can write the row before it answers 503, so the session's registrations carry the topic until it is decided, on a return too.
-  A role's topics and notices live in the record of the session that holds the role, move with a hold that continues into the next session before that session's first registration, with or without a session event, and close with the hold only while that hold is the current one; a role move answered after its hold continued elsewhere leaves that hold where it is, and topics a session opened for a role it does not hold close when the host leaves it.
-  A pass opens its session's relay before it reads the listener, and after each await it acts only while its visit is the open one, so a pass the host left writes nothing in another visit; no shared topic turn waits on a registration.
+  A change to a session's follows is written to its session file once its visit's ledger is open; a change made while it is closed waits for that.
+  A role's topics and notices live in the record of the session that holds the role, move with a hold that continues into the next session before that session's first registration, with or without a session event, and close with the hold only while that hold is the current one; topics a session opened for a role it does not hold close when the host leaves it.
+  A role move answered after the session's visit or its hold changed leaves the current hold alone, and a task subagent's subscription that fails takes back only what it staged.
+  A pass opens its session's relay before it reads the listener, and after each await it acts only while its visit is the open one, so a pass the host left writes nothing in another visit.
+  No shared topic turn waits on a registration: a task subagent's departure stages its removal under the turn, waits for the wire outside it, and takes the turn again to finish.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.

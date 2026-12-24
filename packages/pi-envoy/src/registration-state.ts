@@ -127,6 +127,13 @@ interface TaskRefusal {
   readonly claimAdopted: boolean;
 }
 
+/** The hold a role move started from: a late answer to the move acts only while it still stands. */
+export interface HoldMark {
+  readonly topic: string | undefined;
+  readonly holdID: string | undefined;
+  readonly generation: number;
+}
+
 export interface RegistrationState {
   readonly clientInstanceID: string;
   readonly passes: TaskQueue<TaskHandle, TaskRefusal>;
@@ -158,9 +165,9 @@ export interface RegistrationState {
   readonly adoptClaimAfterSessionMoved: (
     topic: string,
     sessionID: string,
-    previousTopic: string | undefined,
-    previousHoldID: string | undefined
+    mark: HoldMark
   ) => Promise<void>;
+  readonly holdMark: () => HoldMark;
 
   readonly heldRole: () => string | undefined;
   readonly holdsRoleTopic: (topic: string) => boolean;
@@ -190,6 +197,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const refusedRoles = new Map<string, string>();
   let roleNoticesFor: string | undefined;
   let holdRecord: string | undefined;
+  let holdGeneration = 0;
   let roleEnds = 0;
   let registeredFor = "";
   let registeredAt = -Infinity;
@@ -220,6 +228,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
   const openHeldRole = (sessionID: string): void => {
     if (holdRecord !== undefined && holdRecord !== sessionID) moveRoleRecord(holdRecord, sessionID);
+    if (holdRecord !== sessionID) holdGeneration += 1;
     holdRecord = sessionID;
     const role = heldRole();
     if (role === undefined) return;
@@ -257,6 +266,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     claimedRoleTopic = undefined;
     claimedRoleSessionID = undefined;
     holdRecord = undefined;
+    holdGeneration += 1;
     roleEnds += 1;
     if (held !== undefined) closeRoleRecord(held);
     if (claimant !== undefined && claimant !== held) closeRoleRecord(claimant);
@@ -297,6 +307,26 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         topic: movedOff,
         sessionID: previousHoldID,
       });
+    }
+  };
+
+  const holdMark = (): HoldMark => ({
+    topic: claimedRoleTopic,
+    holdID: claimedRoleSessionID,
+    generation: holdGeneration,
+  });
+
+  const adoptClaimAfterSessionMoved = async (
+    topic: string,
+    sessionID: string,
+    mark: HoldMark
+  ): Promise<void> => {
+    if (holdGeneration === mark.generation) {
+      await moveHold(topic, sessionID, mark.topic, mark.holdID);
+    } else if (topic === claimedRoleTopic) {
+      claimedRoleSessionID = sessionID;
+    } else {
+      holds.recordEndedHold(topic, sessionID);
     }
   };
 
@@ -407,8 +437,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         listenerRoleKey(previousTopic.slice(ROLE_TOPIC_PREFIX.length)) === listenerRoleKey(role)
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
-      const previousHoldID = claimedRoleSessionID;
-      const previousRecord = holdRecord;
+      const mark = holdMark();
+      const visit = deps.visit();
       const result = await deps.client().setRole({
         sessionID: id,
         role,
@@ -433,15 +463,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         holdUnconfirmed = false;
         holds.forgetHoldsOf(topic);
       }
-      if (!deps.sessionOpen(id)) {
+      if (!deps.sessionOpen(id) || deps.visit() !== visit) {
         if (result.claimed) {
-          if (holdRecord === previousRecord) {
-            await moveHold(topic, id, previousTopic, previousHoldID);
-          } else if (topic === claimedRoleTopic) {
-            claimedRoleSessionID = id;
-          } else {
-            holds.recordEndedHold(topic, id);
-          }
+          await adoptClaimAfterSessionMoved(topic, id, mark);
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
@@ -472,7 +496,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { claimed: false };
       }
-      await moveHold(topic, id, previousTopic, previousHoldID, () =>
+      await moveHold(topic, id, mark.topic, mark.holdID, () =>
         deps.appendRoleClaimEntry({
           role: topic.slice(ROLE_TOPIC_PREFIX.length),
           sessionID: id,
@@ -699,7 +723,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       for (const subject of subjects) notices.delete(subject);
     },
     recordClaimAfterDeadline: holds.recordEndedHold,
-    adoptClaimAfterSessionMoved: moveHold,
+    adoptClaimAfterSessionMoved,
+    holdMark,
 
     heldRole,
     holdsRoleTopic: (topic) =>
