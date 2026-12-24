@@ -256,10 +256,6 @@ func TestCoveringTopicsKeepsGlobalAndProjectRoleLanes(t *testing.T) {
 
 func TestCoveringTopicsTakesLongDotHeavyTopics(t *testing.T) {
 	t.Parallel()
-	// Each long topic is 4 MiB of one-letter tokens, too long for a consumer filter: a walk that
-	// hashed each of its prefixes whole would hash about 4·10^12 bytes for each one that nothing
-	// covers, minutes past this test's deadline. The wildcard's head is about as long as a carried
-	// form's subject can be.
 	head := "notifications.team.x." + strings.Repeat("a.", 2000)
 	long := strings.Repeat("a.", 1<<21) + "b"
 	covered := head + long
@@ -267,14 +263,9 @@ func TestCoveringTopicsTakesLongDotHeavyTopics(t *testing.T) {
 	for _, family := range []string{"u", "v", "w"} {
 		topics = append(topics, "notifications.team."+family+"."+long)
 	}
-	// These file more than eight heads: a map of eight keys or fewer finds a long key without
-	// hashing it, which would hide the cost of the walk.
 	for i := range 64 {
 		topics = append(topics, fmt.Sprintf("notifications.team.k%02d.>", i))
 	}
-	// These are filed under notifications.team., a head of every long topic, so each long topic is
-	// compared with each of them: a comparison that split the long topic again each time would
-	// split it a thousand times.
 	for i := range 1000 {
 		topics = append(topics, fmt.Sprintf("notifications.team.*.q%04d", i))
 	}

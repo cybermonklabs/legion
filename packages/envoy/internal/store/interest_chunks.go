@@ -136,8 +136,6 @@ func CoveringTopics(topics []string) []string {
 			}
 		}
 	}
-	// A long topic can meet many candidates, so each topic's forms are split once, when first
-	// compared, rather than on every comparison.
 	tokens := make([][][]string, len(unique))
 	tokensOf := func(i int) [][]string {
 		if tokens[i] == nil {
@@ -163,10 +161,6 @@ func CoveringTopics(topics []string) []string {
 	kept := make([]string, 0, len(unique))
 	for i, topic := range unique {
 		coveredBy := func(j int) bool { return j != i && covers(j, i) && (j < i || !covers(i, j)) }
-		// A topic that covers this one has a form that contains it, so that form's literal head is
-		// this topic whole or this topic's text ahead of one of its tokens. A lookup can hash its
-		// whole prefix, so the walk stops past the longest head, which a carried form's subject limit
-		// bounds, rather than hash a long topic once for each of its tokens.
 		covered := slices.ContainsFunc(byHead[topic], coveredBy)
 		for at := 0; at < len(topic) && at <= longest && !covered; at++ {
 			if at == 0 || topic[at-1] == '.' {
