@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -192,6 +192,28 @@ go_tagged_test(
     tags = ["resources:memory:2100"],
 )
 
+# Each census waits out every request it sends, one for each account on each of three servers,
+# and the push rig restarts its server over and over, so these cases run in parts of their own and
+# each part ends well inside the 60 s deadline.
+# keep
+_LAYOUTLIVE_PARTS = {
+    "layoutlive_census_test": [
+        "TestNoReaderAccountImportsTheSystemAPIRoute",
+        "TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload",
+        "TestTheCensusReadsTheDefaultRender",
+    ],
+    "layoutlive_hold_census_test": [
+        "TestTheHoldCensusSeesEveryAccount",
+        "TestTheHoldCensusSeesEveryContainmentAccount",
+    ],
+    "layoutlive_push_test": [
+        "TestARefusedPlacementLetsAPushConsumerLand",
+        "TestNoAimedEphemeralReachesAnotherAccount",
+        "TestNoPushConsumerReachesAnotherAccount",
+    ],
+    "layoutlive_reader_test": ["TestEachReaderAccountReadsItsStoreAccountOnly"],
+}
+
 # The layout's live tests: servers in the test process started from core's own render of each
 # step, through the seam that skips the verifier (export_test.go), with Cipher's real decisions in
 # front of them from the calloutd Bazel built. Gazelle would write their files into core_test and
@@ -200,6 +222,7 @@ go_tagged_test(
 # keep
 go_test(
     name = "layoutlive_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "held_helpers_test.go",
@@ -224,8 +247,12 @@ go_test(
         "main_test.go",
         "snapshot_live_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests]),
+    ],
     data = glob(["testdata/**"]) + ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":core"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "calloutd",
@@ -235,6 +262,7 @@ go_test(
         }],
     })},  # keep
     race = "on",  # keep
+    shared_inner = True,
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
@@ -260,3 +288,17 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "layoutlive_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        shared = True,
+    )
+    for name, tests in _LAYOUTLIVE_PARTS.items()
+]
