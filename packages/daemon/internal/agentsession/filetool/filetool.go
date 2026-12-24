@@ -107,13 +107,19 @@ func (a patchArgs) Missing() string {
 
 // Main reads the call's arguments on stdin inside the held child. It returns 0 for a
 // completed call or 1 for a refusal whose reason it wrote to stdout.
-func Main(name, session string, stdin io.Reader, stdout io.Writer) int {
+func Main(name, receipt string, reply int64, state *os.Root, stdin io.Reader, stdout io.Writer) int {
 	args, err := io.ReadAll(stdin)
 	if err != nil {
 		fmt.Fprintf(stdout, "%s: read the arguments: %v\n", name, err)
 		return 1
 	}
-	if err := revisions(session).run(name, args, stdout); err != nil {
+	rev, err := newRevisions(state, receipt, reply)
+	if err != nil {
+		fmt.Fprintf(stdout, "%s: open session file state: %v\n", name, err)
+		return 1
+	}
+	defer rev.cache.Close()
+	if err := rev.run(name, args, stdout); err != nil {
 		fmt.Fprintf(stdout, "%s: %v\n", name, err)
 		return 1
 	}
@@ -163,15 +169,17 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 	path, err := filepath.EvalSymlinks(a.Path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			// A read that confirms removal clears the stale record. It still
-			// returns not-found to the model.
+			// Record the observation without authorizing a sibling call in
+			// this same reply to recreate the missing file.
 			if targets, unlock, lockErr := lockTargets(map[string]bool{a.Path: false}); lockErr == nil {
 				defer unlock()
 				t := targets[a.Path]
 				if _, statErr := os.Lstat(t.path()); errors.Is(statErr, os.ErrNotExist) {
-					if clearErr := rev.forget(t.name); clearErr != nil {
-						return clearErr
+					if err := rev.observe(t.name, [sha256.Size]byte{}, observedMissing); err != nil {
+						return err
 					}
+					_, err := fmt.Fprintf(out, "%q does not exist\n", t.name)
+					return err
 				}
 			}
 		}
@@ -214,7 +222,6 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 	if limit <= 0 {
 		limit = readLimit
 	}
-	full := first == 1
 	for n := 1; ; n++ {
 		line, err := r.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -225,7 +232,6 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 		}
 		if n-first >= limit {
 			fmt.Fprintf(w, "[more lines follow line %d; read on with offset %d]\n", n-1, n)
-			full = false
 			if _, err := io.Copy(io.Discard, stream); err != nil {
 				return err
 			}
@@ -234,7 +240,6 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 		if n >= first {
 			line = strings.TrimSuffix(line, "\n")
 			if len(line) > readLineLimit {
-				full = false
 				line = line[:readLineLimit] + fmt.Sprintf(" [line cut at %d of %d bytes]", readLineLimit, len(line))
 			}
 			fmt.Fprintf(w, "%6d\t%s\n", n, line)
@@ -246,7 +251,9 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	return rev.remember(t.name, hash.Sum(nil), full)
+	var sum [sha256.Size]byte
+	hash.Sum(sum[:0])
+	return rev.observe(t.name, sum, observedFile)
 }
 
 func (rev revisions) write(a writeArgs) error {
@@ -263,7 +270,7 @@ func (rev revisions) write(a writeArgs) error {
 	if err := rev.check(t, state, true); err != nil {
 		return err
 	}
-	return publishChanges([]fileChange{{target: t, before: state, mode: state, text: *a.Content}})
+	return rev.publishChanges([]fileChange{{target: t, before: state, mode: state, text: *a.Content, whole: true}})
 }
 
 func (rev revisions) edit(a editArgs, out io.Writer) error {
@@ -291,6 +298,11 @@ func (rev revisions) edit(a editArgs, out io.Writer) error {
 		return fmt.Errorf("%q does not exist", t.name)
 	}
 	n := strings.Count(text, old)
+	if n == 0 && strings.Contains(old, "\n") && !strings.Contains(old, "\r") && !strings.Contains(repl, "\r") {
+		old = strings.ReplaceAll(old, "\n", "\r\n")
+		repl = strings.ReplaceAll(repl, "\n", "\r\n")
+		n = strings.Count(text, old)
+	}
 	switch {
 	case n == 0:
 		return fmt.Errorf("old_string is not in %s", a.Path)
@@ -298,7 +310,7 @@ func (rev revisions) edit(a editArgs, out io.Writer) error {
 		return fmt.Errorf("old_string occurs %d times in %s: give more of its context, or set replace_all", n, a.Path)
 	}
 	change := fileChange{target: t, before: state, mode: state, text: strings.ReplaceAll(text, old, repl)}
-	if err := publishChanges([]fileChange{change}); err != nil {
+	if err := rev.publishChanges([]fileChange{change}); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "replaced %d occurrence%s in %s\n", n, plural(n), a.Path)

@@ -113,6 +113,7 @@ type Config struct {
 type Run struct {
 	Session  uuid.UUID         `json:"session"`
 	Call     string            `json:"call"`
+	Reply    int64             `json:"reply,omitempty"` // model_reply sequence; zero from older drivers
 	Epoch    int64             `json:"epoch"`
 	Name     string            `json:"name"`
 	Args     json.RawMessage   `json:"args,omitempty"`
@@ -261,6 +262,7 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 		_ = e.Close()
 		return nil, err
 	}
+	e.startFileStateCleanup()
 	return e, nil
 }
 
@@ -479,7 +481,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		return fmt.Errorf("%w: workspace directory %q is not an absolute, clean path", ErrNotStarted, r.Dir)
 	}
 	spec := toolwrap.Spec{
-		Session: r.Session, Call: r.Call, Epoch: r.Epoch, Record: path,
+		Session: r.Session, Call: r.Call, Reply: r.Reply, Epoch: r.Epoch, Record: path,
 		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, File: prog.File, Env: environ(r.Env),
 		Dir: r.Dir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
 	}

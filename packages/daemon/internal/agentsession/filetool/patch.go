@@ -194,14 +194,23 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%q: %w", op.path, err)
 		}
+		move := op.moveTo != "" && targets[op.moveTo].name != f.name
+		if targets[op.path].linked && (op.kind == 'D' || move) {
+			return fmt.Errorf("%q is a symbolic link: name its target explicitly to delete or move the target", op.path)
+		}
 		if f.touched && (op.kind != 'U' || f.remove) {
 			return fmt.Errorf("%q: an earlier section already changes or removes this path", op.path)
+		}
+		if f.touched && move && f.before.info != nil {
+			if err := rev.check(f.target, f.before, true); err != nil {
+				return err
+			}
 		}
 		if !f.touched {
 			if op.kind == 'A' && f.before.info != nil {
 				return fmt.Errorf("add %q: the file exists", op.path)
 			}
-			if err := rev.check(f.target, f.before, false); err != nil {
+			if err := rev.check(f.target, f.before, op.kind != 'U' || move); err != nil {
 				return err
 			}
 			if op.kind != 'A' && f.before.info == nil {
@@ -211,6 +220,7 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 		f.touched = true
 		switch op.kind {
 		case 'A':
+			f.whole = true
 			if len(op.added) > 0 {
 				f.text = strings.Join(op.added, "\n") + "\n"
 			}
@@ -223,7 +233,7 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 			if err != nil {
 				return fmt.Errorf("update %q: %w", op.path, err)
 			}
-			if op.moveTo == "" || targets[op.moveTo].name == f.name {
+			if !move {
 				if len(op.hunks) == 0 {
 					return fmt.Errorf("the update of %q changes nothing", op.path)
 				}
@@ -237,10 +247,11 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 			if dest.touched || dest.before.info != nil {
 				return fmt.Errorf("move to %q: destination already exists or is changed by this patch", op.moveTo)
 			}
-			if err := rev.check(dest.target, dest.before, false); err != nil {
+			if err := rev.check(dest.target, dest.before, true); err != nil {
 				return err
 			}
 			dest.text, dest.mode, dest.touched = f.text, f.mode, true
+			dest.whole = true
 			f.remove = true
 			report = append(report, "R "+op.path+" -> "+op.moveTo)
 		}
@@ -259,7 +270,7 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 			changes = append(changes, f.fileChange)
 		}
 	}
-	if err := publishChanges(changes); err != nil {
+	if err := rev.publishChanges(changes); err != nil {
 		return err
 	}
 	_, err = io.WriteString(out, strings.Join(report, "\n")+"\n")

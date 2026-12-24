@@ -25,6 +25,7 @@ const Channel = "agentsession"
 type Notice struct {
 	Session uuid.UUID `json:"session"`
 	Seq     int64     `json:"seq"`
+	Ended   bool      `json:"ended,omitempty"`
 }
 
 // door is the call an event comes through, which decides the kinds and authors it takes.
@@ -63,6 +64,19 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 	return seqs, nil
 }
 
+// AppendFileResult returns the sequence only when this call inserted its result.
+// A prior driver may have recorded a failure for the same call instead.
+func (l *PG) AppendFileResult(ctx context.Context, sid uuid.UUID, ev event.Event) (int64, error) {
+	if checked, call, ok := stepEvent(executorDoor, ev); ok && ev.Kind == event.KindToolResult {
+		seq, inserted, err := l.appendStep(ctx, sid, nil, checked, call)
+		if inserted {
+			return seq, err
+		}
+		return 0, err
+	}
+	return 0, ErrWriter
+}
+
 // Write appends evs fenced by epoch. Each event's Epoch becomes epoch.
 func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	seqs, err := l.appendStepOrBatch(ctx, sid, &epoch, leaseDoor, evs)
@@ -77,7 +91,7 @@ func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event
 func (l *PG) appendStepOrBatch(ctx context.Context, sid uuid.UUID, epoch *int64, through door, evs []event.Event) ([]int64, error) {
 	if len(evs) == 1 {
 		if ev, callID, ok := stepEvent(through, evs[0]); ok {
-			seq, err := l.appendStep(ctx, sid, epoch, ev, callID)
+			seq, _, err := l.appendStep(ctx, sid, epoch, ev, callID)
 			if err != nil {
 				return nil, err
 			}
@@ -116,7 +130,7 @@ func stepEvent(through door, ev event.Event) (event.Event, string, bool) {
 	return ev, callID, err == nil
 }
 
-func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev event.Event, callID string) (int64, error) {
+func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev event.Event, callID string) (int64, bool, error) {
 	if epoch != nil {
 		ev.Epoch = *epoch
 	}
@@ -125,22 +139,30 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 	// the statement's initial snapshot. The function reads call facts after that lock.
 	err := l.pool.WriteRow(ctx, pg.Write(`with locked as materialized (
 		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
+	), appended as materialized (
+		select public.agentsession_append_event($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9) as seq,
+			head_seq + 1 as expected
+		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)
 	)
-	select public.agentsession_append_event($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9)
-	from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`,
+	select case when seq = expected then seq else -seq end from appended`,
 		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel), &seq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
-			return 0, ErrNoSession
+			return 0, false, ErrNoSession
 		}
-		return 0, l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return 0, false, l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 			return missingOr(ctx, tx, sid, ErrFenced)
 		})
 	}
 	if err != nil {
-		return 0, fmt.Errorf("event 0 (%s): %w", ev.Kind, appendCallError(err))
+		return 0, false, fmt.Errorf("event 0 (%s): %w", ev.Kind, appendCallError(err))
 	}
-	return seq, nil
+	// A negative sequence is the existing result, not evidence that this
+	// particular event committed. Scalars keep the same one-statement path.
+	if seq < 0 {
+		return -seq, false, nil
+	}
+	return seq, true, nil
 }
 
 // WriteChunks stores chunks as call's output chunks from, from+1, ..., fenced by epoch as Write is.
@@ -204,7 +226,7 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 	if err := h.save(ctx, tx); err != nil {
 		return nil, nil, err
 	}
-	payload, err := json.Marshal(Notice{Session: sid, Seq: h.seq})
+	payload, err := json.Marshal(Notice{Session: sid, Seq: h.seq, Ended: h.state == StateEnded})
 	if err != nil {
 		return nil, nil, err
 	}

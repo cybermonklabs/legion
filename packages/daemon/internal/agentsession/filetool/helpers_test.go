@@ -2,12 +2,41 @@ package filetool_test
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
 )
+
+const testStateEnv = "LEGION_FILETOOL_TEST_STATE"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(testStateEnv) != "" {
+		os.Exit(m.Run())
+	}
+	dir, err := os.MkdirTemp("", "legion-filetool-test-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv(testStateEnv, dir); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
+}
+
+var nextReply atomic.Int64
 
 func args(t *testing.T, v any) json.RawMessage {
 	t.Helper()
@@ -23,9 +52,35 @@ func run(t *testing.T, name string, a any) (string, int) {
 }
 
 func runSession(t *testing.T, session, name string, a any) (string, int) {
+	return runInReply(t, session, 2*nextReply.Add(1), name, a)
+}
+
+func runInReply(t *testing.T, session string, reply int64, name string, a any) (string, int) {
 	t.Helper()
+	return runJSON(t, session, reply, name, bytes.NewReader(args(t, a)), true)
+}
+
+func runJSON(t *testing.T, session string, reply int64, name string, input io.Reader, acknowledge bool) (string, int) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv(testStateEnv), fmt.Sprintf("%x", sha256.Sum256([]byte(session))))
+	for _, name := range []string{"cache", "receipts"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	receipt := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
 	var out bytes.Buffer
-	code := filetool.Main(name, session, bytes.NewReader(args(t, a)), &out)
+	code := filetool.Main(name, receipt, reply, root, input, &out)
+	if code == 0 && acknowledge {
+		if err := root.WriteFile("receipts/"+receipt, []byte(strconv.FormatInt(reply+1, 10)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return out.String(), code
 }
 

@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "directory.go",
         "executor.go",
+        "file_state.go",
         "http.go",
         "record.go",
         "watch.go",
@@ -81,6 +82,7 @@ go_test(
     srcs = [
         "directory_test.go",
         "executor_test.go",
+        "file_state_test.go",
         "follower_stop_test.go",
         "identity_test.go",
         "main_test.go",

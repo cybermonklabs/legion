@@ -29,12 +29,20 @@ func TestHeldFileToolsKeepSessionReadAcrossProcesses(t *testing.T) {
 		}
 	}
 	work := t.TempDir()
+	records := t.TempDir()
+	var reply int64
 	call := func(session uuid.UUID, tool string, args map[string]string, wantStatus int, wantText string) {
 		t.Helper()
 		run := t.TempDir()
+		reply += 2
+		sessionDir := filepath.Join(records, session.String())
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		callID := uuid.NewString()
 		spec := toolwrap.Spec{
-			Session: session, Call: "file-tool", Epoch: 1, File: tool, Dir: work,
-			Record: filepath.Join(run, "record.json"), Output: filepath.Join(run, "out"),
+			Session: session, Call: callID, Reply: reply, Epoch: 1, File: tool, Dir: work,
+			Record: filepath.Join(sessionDir, callID+".json"), Output: filepath.Join(run, "out"),
 			Stdin: filepath.Join(run, "in"), Deadline: 2000,
 		}
 		input, err := json.Marshal(args)
@@ -61,6 +69,12 @@ func TestHeldFileToolsKeepSessionReadAcrossProcesses(t *testing.T) {
 		out, err := os.ReadFile(spec.Output)
 		if err != nil || !strings.Contains(string(out), wantText) {
 			t.Fatalf("%s: %q, %v; want %q", tool, out, err, wantText)
+		}
+		if wantStatus == 0 {
+			// The real executor writes this only after appending the result.
+			if err := toolwrap.CommitFileReceipt(sessionDir, callID, reply+1); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	a, b := uuid.New(), uuid.New()

@@ -31,6 +31,12 @@ func patchLines(text string) []patchLine {
 	return lines
 }
 
+type ambiguousMatch struct{ first, second int }
+
+func (e ambiguousMatch) Error() string {
+	return fmt.Sprintf("ambiguous match at lines %d and %d: add more unique surrounding context or an @@ anchor", e.first, e.second)
+}
+
 // Match whole lines with Codex-style whitespace tolerance. A second candidate
 // at any allowed whitespace level is ambiguous, even if the first is exact.
 func uniqueLineRange(lines []patchLine, want []string, from, cursor int, eof bool) (int, error) {
@@ -50,7 +56,7 @@ search:
 			return -1, fmt.Errorf("ambiguous match at line %d before the previous hunk ends: merge overlapping hunks or add unique context", i+1)
 		}
 		if at >= 0 {
-			return -1, fmt.Errorf("ambiguous match at lines %d and %d: add more unique surrounding context or an @@ anchor", at+1, i+1)
+			return -1, ambiguousMatch{at + 1, i + 1}
 		}
 		at = i
 	}
@@ -82,6 +88,9 @@ func applyHunks(text string, hunks []hunk) (string, error) {
 		if h.anchor != "" && (len(h.old) == 0 || !samePatchLine(h.anchor, h.old[0])) {
 			anchor, err := uniqueLineRange(lines, []string{h.anchor}, 0, cursor, false)
 			if err != nil {
+				if repeated, ok := err.(ambiguousMatch); ok {
+					return "", fmt.Errorf("hunk %d has an ambiguous @@ line at lines %d and %d: use an @@ line that occurs once, or omit it and give more context", n+1, repeated.first, repeated.second)
+				}
 				return "", fmt.Errorf("hunk %d anchor: %w", n+1, err)
 			}
 			from, at = anchor+1, anchor+1

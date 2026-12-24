@@ -1,7 +1,6 @@
 package filetool_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -208,13 +207,12 @@ func TestFileToolsShareArgumentErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, problem := registry.Plan("call", tools.Write, json.RawMessage(tc.args), []string{tools.Write})
-			var out bytes.Buffer
-			code := filetool.Main(filetool.Write, t.Name(), strings.NewReader(tc.args), &out)
+			out, code := runJSON(t, t.Name(), 0, filetool.Write, strings.NewReader(tc.args), false)
 			if problem == nil || code != 1 {
-				t.Fatalf("both file tool entry points must refuse %s: plan %v, exit %d: %s", tc.args, problem, code, out.String())
+				t.Fatalf("both file tool entry points must refuse %s: plan %v, exit %d: %s", tc.args, problem, code, out)
 			}
-			if problem.Error() != tc.want || out.String() != problem.Error()+"\n" {
-				t.Fatalf("file tool argument errors differ: tools %q, filetool %q; want %q", problem, out.String(), tc.want)
+			if problem.Error() != tc.want || out != problem.Error()+"\n" {
+				t.Fatalf("file tool argument errors differ: tools %q, filetool %q; want %q", problem, out, tc.want)
 			}
 		})
 	}

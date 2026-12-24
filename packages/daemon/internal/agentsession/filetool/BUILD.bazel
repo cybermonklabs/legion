@@ -7,6 +7,7 @@ go_library(
         "matcher.go",
         "patch.go",
         "revision.go",
+        "staging.go",
         "workspace.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/filetool",
@@ -23,7 +24,6 @@ go_test(
     srcs = [
         "filetool_test.go",
         "helpers_test.go",
-        "patch_fuzz_test.go",
         "safety_test.go",
     ],
     # deadline would wrap the binary in a rule the control runner cannot invoke.
@@ -38,15 +38,11 @@ go_test(
 go_test(
     name = "filetool_publish_test",
     size = "small",  # keep
-    srcs = ["workspace_test.go"],
-    deadline = 60,
-    embed = [":filetool"],
-)
-
-go_test(
-    name = "filetool_matcher_test",
-    size = "small",  # keep
-    srcs = ["patch_memory_fuzz_test.go"],
+    srcs = [
+        "patch_fuzz_test.go",
+        "patch_memory_fuzz_test.go",
+        "workspace_test.go",
+    ],
     deadline = 60,
     embed = [":filetool"],
 )

@@ -55,6 +55,7 @@ type Record struct {
 	State           State        `json:"state"`
 	Session         uuid.UUID    `json:"session"`
 	Call            string       `json:"call"`
+	File            bool         `json:"file,omitempty"`
 	Epoch           int64        `json:"epoch"`
 	Supervisor      int          `json:"supervisor_pid,omitempty"`
 	SupervisorStart uint64       `json:"supervisor_start,omitempty"`

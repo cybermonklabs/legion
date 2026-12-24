@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,7 @@ type Identity struct {
 type Spec struct {
 	Session  uuid.UUID `json:"session"`
 	Call     string    `json:"call"`
+	Reply    int64     `json:"reply,omitempty"`
 	Epoch    int64     `json:"epoch"`
 	Record   string    `json:"record"`
 	Output   string    `json:"output"`
@@ -177,8 +179,16 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	}
 	defer ready.Close()
 	mode, argv := ModeExec, spec.Argv
+	var state *os.File
 	if spec.File != "" {
-		mode, argv = ModeFile, []string{spec.File, spec.Session.String()}
+		state, err = openFileState(spec.Record)
+		if err != nil {
+			_ = gate.Close()
+			_ = report.Close()
+			return nil, fmt.Errorf("toolwrap: session file state: %w", err)
+		}
+		defer state.Close()
+		mode, argv = ModeFile, []string{spec.File, fileReceipt(spec.Call), strconv.FormatInt(spec.Reply, 10)}
 	}
 	args := make([]string, 1, 3+len(argv))
 	args[0] = mode
@@ -195,6 +205,9 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		cmd.Stdin = stdin
 	}
 	cmd.ExtraFiles = []*os.File{held, report}
+	if state != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, state)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if spec.User != nil {
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: spec.User.UID, Gid: spec.User.GID, Groups: spec.User.Groups}
@@ -219,6 +232,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	start, _ := StartTime(cmd.Process.Pid)
 	w.rec = Record{
 		State: StateStarting, Session: spec.Session, Call: spec.Call, Epoch: spec.Epoch,
+		File:       spec.File != "",
 		Supervisor: os.Getpid(), SupervisorStart: self,
 		PID: cmd.Process.Pid, PGID: cmd.Process.Pid, Start: start, Output: spec.Output,
 	}

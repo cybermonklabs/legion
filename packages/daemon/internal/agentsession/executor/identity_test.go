@@ -130,7 +130,7 @@ func TestToolIdentity(t *testing.T) {
 			json string
 		}{
 			{toolwrap.ModeExec, []string{"sh", "-c", "touch ran"}, ""},
-			{toolwrap.ModeFile, []string{"write", "b35d365e-8dd1-4a0a-9632-7dada9b68b9c"}, `{"path":"ran","content":"x"}`},
+			{toolwrap.ModeFile, []string{"write", "unused-receipt", "0"}, `{"path":"ran","content":"x"}`},
 		} {
 			t.Run(tc.mode, func(t *testing.T) {
 				gate, goLine, err := os.Pipe()

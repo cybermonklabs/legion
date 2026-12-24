@@ -2,6 +2,7 @@ package executor
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -273,9 +274,16 @@ func (o *output) pump(final bool) error {
 // executor closes. A refusal no retry can change (a session or call the log does not hold, an
 // event it does not take) is returned at once.
 func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
+	return e.retryAppend(sid, len(evs), func() error {
+		_, err := e.cfg.Log.AppendResult(e.ctx, sid, evs...)
+		return err
+	})
+}
+
+func (e *Executor) retryAppend(sid uuid.UUID, count int, appendEvents func() error) error {
 	wait := retryFirst
 	for {
-		_, err := e.cfg.Log.AppendResult(e.ctx, sid, evs...)
+		err := appendEvents()
 		if err == nil {
 			return nil
 		}
@@ -285,7 +293,7 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 		if errors.Is(err, sessionlog.ErrNoSession) || errors.Is(err, sessionlog.ErrNotPlanned) || errors.Is(err, sessionlog.ErrWriter) {
 			return err
 		}
-		e.cfg.Logf("executor: append %d events of session %s, again in %s: %v", len(evs), sid, wait, err)
+		e.cfg.Logf("executor: append %d events of session %s, again in %s: %v", count, sid, wait, err)
 		select {
 		case <-e.ctx.Done():
 			return e.ctx.Err()
@@ -324,7 +332,18 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		return err
 	}
 	ev.Epoch = rec.Epoch
-	if err := o.e.append(o.sid, ev); err != nil {
+	var receipt int64
+	if log, ok := o.e.cfg.Log.(interface {
+		AppendFileResult(context.Context, uuid.UUID, event.Event) (int64, error)
+	}); rec.File && status == event.StatusOK && ok {
+		if err := o.e.retryAppend(o.sid, 1, func() error {
+			var err error
+			receipt, err = log.AppendFileResult(o.e.ctx, o.sid, ev)
+			return err
+		}); err != nil {
+			return err
+		}
+	} else if err := o.e.append(o.sid, ev); err != nil {
 		return err
 	}
 	s := o.e.lockFollowerSession(o.sid)
@@ -332,6 +351,11 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		return o.e.ctx.Err()
 	}
 	defer s.mu.Unlock()
+	if receipt > 0 {
+		if err := toolwrap.CommitFileReceipt(sessionDir(o.e.cfg.Dir, o.sid), o.call, receipt); err != nil {
+			o.e.cfg.Logf("executor: file result %s/%s has no local receipt: %v", o.sid, o.call, err)
+		}
+	}
 	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
 		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))

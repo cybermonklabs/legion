@@ -2,7 +2,6 @@ package filetool
 
 import (
 	"cmp"
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -27,12 +26,51 @@ type directory struct {
 type inode struct{ dev, ino uint64 }
 
 type target struct {
-	name string // canonical absolute name used for read records
-	base string
-	dir  *directory
+	name     string // canonical absolute name used for read records
+	authored string
+	linked   bool
+	base     string
+	dir      *directory
 }
 
 func (t target) path() string { return filepath.Join(t.dir.ref, t.base) }
+
+type madeDirectory struct {
+	name string
+	info os.FileInfo
+}
+
+func makeParents(path string, made *[]madeDirectory) error {
+	if info, err := os.Stat(path); err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		return fmt.Errorf("%q is not a directory", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return fmt.Errorf("cannot find a parent directory for %q", path)
+	}
+	if err := makeParents(parent, made); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				return nil // A different writer created it; do not claim it.
+			}
+		}
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	*made = append(*made, madeDirectory{path, info})
+	return nil
+}
 
 // lockTargets canonicalizes all paths and takes each distinct directory lock
 // once, in (device, inode) order so multi-file patches do not deadlock.
@@ -40,7 +78,14 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 	dirs := make(map[inode]*directory)
 	byName := make(map[string]*directory)
 	targets := make(map[string]target, len(paths))
+	var made []madeDirectory
 	closeAll := func() {
+		for i := len(made) - 1; i >= 0; i-- {
+			d := made[i]
+			if now, err := os.Lstat(d.name); err == nil && os.SameFile(d.info, now) {
+				_ = unix.Rmdir(d.name) // Never remove a nonempty directory or another file type.
+			}
+		}
 		for _, dir := range dirs {
 			_ = dir.f.Close()
 		}
@@ -54,16 +99,25 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 	// New paths may need directories. Make those before opening any target.
 	for path, create := range paths {
 		if create {
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			if err := makeParents(filepath.Dir(path), &made); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
 	for path := range paths {
-		parent, err := filepath.Abs(filepath.Dir(path))
-		if err == nil {
-			parent, err = filepath.EvalSymlinks(parent)
+		authored, err := filepath.Abs(path)
+		if err != nil {
+			return nil, nil, err
 		}
+		named := authored
+		linked := false
+		if info, err := os.Lstat(authored); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			linked = true
+			if named, err = filepath.EvalSymlinks(authored); err != nil {
+				return nil, nil, fmt.Errorf("resolve symbolic link %q: %w", authored, err)
+			}
+		}
+		parent, err := filepath.EvalSymlinks(filepath.Dir(named))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -88,8 +142,8 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 			}
 			byName[parent] = dir
 		}
-		base := filepath.Base(path)
-		targets[path] = target{name: filepath.Join(parent, base), base: base, dir: dir}
+		base := filepath.Base(named)
+		targets[path] = target{name: filepath.Join(parent, base), base: base, authored: authored, linked: linked, dir: dir}
 		if base == "." || base == ".." || base == string(filepath.Separator) {
 			return nil, nil, fmt.Errorf("%q is not a regular file", path)
 		}
@@ -191,9 +245,11 @@ type fileChange struct {
 	text   string
 	remove bool
 	temp   string
+	whole  bool
+	marker string
 }
 
-func (c *fileChange) stage() error {
+func (c *fileChange) stage(root *os.Root) error {
 	if c.remove {
 		return nil
 	}
@@ -213,13 +269,16 @@ func (c *fileChange) stage() error {
 	if c.mode.info != nil {
 		mode = 0o600 // Keep staged bytes private until ownership and mode are set.
 	}
-	c.temp = filepath.Join(c.dir.ref, ".legion-file-"+rand.Text())
+	c.temp = filepath.Join(c.dir.ref, ".legion-file-"+stageToken())
 	f, err := os.OpenFile(c.temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		c.temp = ""
-		return fmt.Errorf("stage %q in its directory: %w", c.name, err)
+		return fmt.Errorf("cannot create a file in %q (%v); safely replacing %q needs a staging file there", filepath.Dir(c.name), pathCause(err), c.name)
 	}
 	defer f.Close()
+	if c.marker, err = trackStage(root, c.dir, c.temp, f); err != nil {
+		return err
+	}
 	if _, err := f.WriteString(c.text); err != nil {
 		return err
 	}
@@ -230,7 +289,7 @@ func (c *fileChange) stage() error {
 		}
 		if st.Uid != c.mode.stat.Uid || st.Gid != c.mode.stat.Gid {
 			if err := f.Chown(int(c.mode.stat.Uid), int(c.mode.stat.Gid)); err != nil {
-				return fmt.Errorf("preserve ownership: %w", err)
+				return fmt.Errorf("%q is owned by uid %d gid %d; the tool user cannot give a new file that owner (%v)", c.name, c.mode.stat.Uid, c.mode.stat.Gid, pathCause(err))
 			}
 		}
 		if err := f.Chmod(c.mode.info.Mode()); err != nil {
@@ -243,9 +302,12 @@ func (c *fileChange) stage() error {
 	return f.Close()
 }
 
-func (c *fileChange) cleanup() {
+func (c *fileChange) cleanup(root *os.Root) {
 	if c.temp != "" {
 		_ = os.Remove(c.temp)
+	}
+	if c.marker != "" {
+		_ = root.Remove(c.marker)
 	}
 }
 
@@ -264,6 +326,11 @@ func (c *fileChange) publish() (bool, error) {
 	if err != nil || c.dir.id != (inode{uint64(dir.Dev), uint64(dir.Ino)}) {
 		return false, fmt.Errorf("the directory of %q changed while preparing the write; read the file again", c.name)
 	}
+	if c.linked {
+		if resolved, err := filepath.EvalSymlinks(c.authored); err != nil || resolved != c.name {
+			return false, fmt.Errorf("symbolic link %q changed while preparing the write; read it again", c.authored)
+		}
+	}
 	switch {
 	case c.remove:
 		err = os.Remove(c.path())
@@ -281,11 +348,26 @@ func (c *fileChange) publish() (bool, error) {
 
 // Stage all writes first, then publish them. A later failure cannot undo an
 // earlier rename safely, so report exactly which paths were already changed.
-func publishChanges(changes []fileChange) error {
+func (rev revisions) publishChanges(changes []fileChange) error {
+	root := rev.cache
+	swept := make(map[inode]bool)
+	defer func() {
+		for i := range changes {
+			changes[i].cleanup(root)
+		}
+		for _, c := range changes {
+			_ = root.Remove(stageDirectory(c.dir))
+		}
+	}()
 	for i := range changes {
 		c := &changes[i]
-		defer c.cleanup()
-		if err := c.stage(); err != nil {
+		if !swept[c.dir.id] {
+			if err := sweepStages(root, c.dir); err != nil {
+				return fmt.Errorf("%q: %w (no files changed)", c.name, err)
+			}
+			swept[c.dir.id] = true
+		}
+		if err := c.stage(root); err != nil {
 			return fmt.Errorf("%q: %w (no files changed)", c.name, err)
 		}
 	}
@@ -301,6 +383,23 @@ func publishChanges(changes []fileChange) error {
 				return fmt.Errorf("%q: %w (no files changed)", c.name, err)
 			}
 			return fmt.Errorf("%q: %w (files already changed: %s)", c.name, err, strings.Join(changed, ", "))
+		}
+	}
+	for _, c := range changes {
+		kind := changedDelta
+		var sum [sha256.Size]byte
+		if c.remove {
+			kind = changedDeleted
+		} else {
+			if c.whole {
+				kind = changedWhole
+			}
+			h := sha256.New()
+			_, _ = io.WriteString(h, c.text)
+			h.Sum(sum[:0])
+		}
+		if err := rev.save(c.name, sum, kind); err != nil {
+			return fmt.Errorf("cannot record what changed; read again before editing (files already changed: %s): %w", strings.Join(changed, ", "), err)
 		}
 	}
 	return nil

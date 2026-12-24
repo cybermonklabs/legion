@@ -22,7 +22,7 @@ func TestPublishReportsOnlyPathsActuallyChanged(t *testing.T) {
 	if err := os.WriteFile(second, []byte("external\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err = publishChanges(changes)
+	err = testRevision(t, 2).publishChanges(changes)
 	if err == nil {
 		t.Fatal("publication overwrote a file created by another writer")
 	}
@@ -36,4 +36,86 @@ func TestPublishReportsOnlyPathsActuallyChanged(t *testing.T) {
 			t.Errorf("%s: %q, %v; want %q", path, got, err, want)
 		}
 	}
+}
+
+func testRevision(t *testing.T, reply int64) revisions {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"cache", "receipts"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	rev, err := newRevisions(root, digestName("test-call"), reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rev.cache.Close() })
+	return rev
+}
+
+func TestOnlyTrackedStagingFilesAreRemoved(t *testing.T) {
+	rev := testRevision(t, 2)
+	dir := t.TempDir()
+	final := filepath.Join(dir, "final")
+	targets, unlock, err := lockTargets(map[string]bool{final: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	target := targets[final]
+	abandoned := fileChange{target: target, text: "partial payload"}
+	if err := abandoned.stage(rev.cache); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(dir, ".legion-file-user")
+	if err := os.WriteFile(unrelated, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rev.publishChanges([]fileChange{{target: target, text: "published\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(abandoned.temp); !os.IsNotExist(err) {
+		t.Fatalf("tracked staging file survived: %v", err)
+	}
+	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep me" {
+		t.Fatalf("untracked file was touched: %q %v", got, err)
+	}
+}
+
+func TestFileResultMustPrecedeCurrentReply(t *testing.T) {
+	rev := testRevision(t, 10)
+	const path = "file"
+	state := fileState{info: testFileInfo(t)}
+	prior := rev
+	prior.reply = 2
+	if err := prior.save(path, state.sum, changedWhole); err != nil {
+		t.Fatal(err)
+	}
+	receipt := "receipts/" + digestName("test-call")
+	for _, tc := range []struct {
+		resultSeq string
+		allowed   bool
+	}{{"11", false}, {"10", false}, {"9", true}} {
+		if err := rev.root.WriteFile(receipt, []byte(tc.resultSeq), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := rev.check(target{name: path}, state, true); (err == nil) != tc.allowed {
+			t.Errorf("result seq %s before reply %d: %v, want allowed=%v", tc.resultSeq, rev.reply, err, tc.allowed)
+		}
+	}
+}
+
+func testFileInfo(t *testing.T) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
 }
