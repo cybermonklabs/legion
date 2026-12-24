@@ -46,7 +46,25 @@ func TestTheBoundRefusesTheSetBeforeAnyNoteIsParsed(t *testing.T) {
 func TestTheBuiltBinary(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "architecture-check")
-	testdata := testdataDir(t, "")
+	testdata := t.TempDir()
+	for _, name := range []string{"valid", "broken"} {
+		from := testdataDir(name)
+		to := filepath.Join(testdata, name)
+		if err := os.Mkdir(to, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			body, err := os.ReadFile(filepath.Join(from, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(to, entry.Name()), body)
+		}
+	}
 
 	t.Run("a valid set exits 0", func(t *testing.T) {
 		t.Parallel()
@@ -125,7 +143,7 @@ func TestTheBuiltBinary(t *testing.T) {
 	})
 	t.Run("entries that are not notes are warnings", func(t *testing.T) {
 		t.Parallel()
-		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
+		dir := notestest.MixedSet(t, testdataDir("mixed"))
 		expect(t, runBinary(t, binary, "", dir), result{
 			stdout: "architecture-check: " + dir + ": 2 notes, the set is valid\n",
 			stderr: "architecture-check: warning: " + dir + "/link.md: not a note (symbolic link); the importer passes over it\n" +
@@ -263,9 +281,12 @@ func expectNoCommand(t *testing.T, stream, out string) {
 	}
 }
 
-func testdataDir(t *testing.T, name string) string {
-	t.Helper()
-	return testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
+func testdataDir(name string) string {
+	const rel = "packages/envoy/internal/dispatch/architecture/notes/testdata"
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile(filepath.Join(rel, name))
+	}
+	return filepath.Join("..", "..", "..", "..", rel, name)
 }
 
 func writeFile(t *testing.T, path string, content []byte) {
