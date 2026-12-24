@@ -20,8 +20,6 @@ import (
 
 const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]"
 
-const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
-
 func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	wait := len(args) > 0 && args[0] == "wait"
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {

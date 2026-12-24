@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
-
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}

@@ -1,5 +1,7 @@
 package main
 
+const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 70,
 	Settings: []setting{
