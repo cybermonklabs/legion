@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -275,25 +274,6 @@ func orderRank(p phase.Phase) int {
 	return slices.Index(phase.Order, p) + 1
 }
 
-func (w Walk) implementationStart() record.TaskPlace {
-	for i, step := range w.Steps {
-		if step.Type == plan.TypeImplementation {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
-		}
-	}
-	return record.TaskPlace{}
-}
-
-func (w Walk) implements(role claim.Role) bool {
-	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
-		return step.Type == plan.TypeImplementation && claim.Role(step.Role) == role
-	})
-}
-
-func mergeForwardStands(w Walk, place record.TaskPlace) bool {
-	return classify.MergeForwardStands(w.implementationStart(), place)
-}
-
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
@@ -478,7 +458,7 @@ func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target
 	}
 	to, found := w.returnTarget(at)
 	if !found {
-		return Row{}, true, nil
+		return Row{From: from, Trigger: trigger, To: from, FromPlace: at, ToPlace: at, Effects: effectsInto(from)}, true, nil
 	}
 	returned, ok := w.row(from, trigger, to, snapshot)
 	if !ok {

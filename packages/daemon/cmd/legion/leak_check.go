@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -32,7 +33,7 @@ var leakCheckStdin io.Reader = os.Stdin
 var prepushCheckPath = "/opt/legion/githooks/prepush-check"
 
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{
+	return clicmd.Group(&cobra.Command{
 		Use:    "leak-check",
 		Short:  "run the leak guard over a write the shell is about to make: git's pre-push hook runs its pre-push form, the rule file's port test runs its text form, and the rebuild tool's stage runs its credentials form (never a person)",
 		Hidden: true,
@@ -48,7 +49,7 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 		Use:    use,
 		Short:  short,
 		Hidden: true,
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			if len(args) != words {
 				fmt.Fprintln(stderr, usage)
 				return leakguard.StatusSetupFailure
@@ -100,11 +101,11 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	}
 	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
-	env := environmentOf(environ)
+	env := clicmd.EnvironmentOf(environ)
 	call := newGhCall(env, stderr)
 	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
 	call.repository = leakguard.RepoFromURL(url)
-	if readEnv := environmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
+	if readEnv := clicmd.EnvironmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
 		dir := env["GH_CONFIG_DIR"]
 		owner, name, _ := strings.Cut(call.repository, "/")
 		if call.repository != "" {

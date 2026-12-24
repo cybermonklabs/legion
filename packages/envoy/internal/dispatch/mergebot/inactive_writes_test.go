@@ -60,7 +60,7 @@ func (w *modeWritePaths) PrepareMerge(ctx context.Context, _ string, _ bool) (co
 	w.tokens++
 	return ctx, nil
 }
-func (w *modeWritePaths) SquashMerge(context.Context, string, int, string, bool) (string, error) {
+func (w *modeWritePaths) SquashMerge(context.Context, string, int, string, string, bool) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.requests = append(w.requests, "merge")

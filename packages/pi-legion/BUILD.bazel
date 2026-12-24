@@ -95,8 +95,7 @@ _GO_TESTS = glob(
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
-    "extensions/controller-start-omp-records.test.ts",
-    "extensions/controller-start-omp-reread-refusal.test.ts",
+    "extensions/controller-start-omp-dispatch.test.ts",
 ]
 
 _PLUGIN_TESTS = glob(
@@ -326,6 +325,7 @@ bun_test(
         "//:.omp-pin",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+        "//scripts/e2e/lib:all_files",
     ]] + [
         ":repository_parser_docs_sources",
         ":repository_parsers",
@@ -377,7 +377,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _PLUGIN_SOURCES + _COMPILED + glob([
@@ -488,11 +489,6 @@ with_tools_test(
 all_files()
 
 workspace_sources(name = "tree")
-
-workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
 
 exports_files(
     ["ARCHITECTURE.md"],
