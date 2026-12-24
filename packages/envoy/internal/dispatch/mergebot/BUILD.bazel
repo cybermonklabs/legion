@@ -48,10 +48,10 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/eventline",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot/runner",
@@ -187,6 +187,10 @@ go_test(
         "whole_tree_test.go",
         "window_checks_parity_test.go",
     ],
+    case_caps = {
+        "mergebot_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
+        "mergebot_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test_shard_2.tsv",
+    },
     data = glob(["testdata/**"]),  # keep
     embed = [":mergebot"],
     services = ["postgres"],  # keep
@@ -198,12 +202,12 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",

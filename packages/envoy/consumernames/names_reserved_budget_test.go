@@ -8,15 +8,6 @@ import (
 	"time"
 )
 
-// A create's bound runs from its reservation, not from when the create is sent, so the create of a
-// candidate ends no later than the candidate's until, whoever retires it. Here the first process's
-// Config.Reserved hook runs while two other processes act on the key: the second's Cleanup settles
-// the open create once it is the settle age old (Step 0 abandons the candidate, until = then + its
-// create bound), and the third's Cleanup, past that until and its own settle age, reads the
-// candidate absent and drops it. The hook then returns. The first process sends no create of the
-// candidate, whose bound has passed since its reservation, and goes on to a fresh one; the server
-// never holds a consumer no record names. Before, the create was bounded from its own start: the
-// candidate landed after its until, and no record named it, an orphan holding a slot of the stream.
 func TestACreatesBoundRunsFromItsReservation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const key = "ses-1"
