@@ -135,9 +135,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	}
 	head := row.TestedHead
 	if head == "" {
-		if cause == causeReport {
-			st.tellTestingBoundOnce(t, row, entry, testingMove{WaitsFor: WaitsForTestedHead, Record: row.Record})
-		}
+		st.tellTestingWait(t, row, testingMove{WaitsFor: WaitsForTestedHead, Record: row.Record})
 		return false
 	}
 	if t.Wait != "" {
