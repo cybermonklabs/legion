@@ -1,0 +1,12 @@
+["TestAFailedFetchLeavesNoPartialPack"]	300
+["TestAFetchWhoseRefUpdateFailedLeavesNoObjectOffTheDefaultBranch"]	300
+["TestARecordOfABranchNamedLikeAPackIsReadBack"]	300
+["TestATarIsServedWhileARepackRuns"]	300
+["TestCacheDeletesSymbolicRefsWithoutDereferencingThem"]	300
+["TestCacheFetchRepairsACloneWhoseHeadRefIsMissing"]	300
+["TestEachTickFetchesWithTheTokenFileAsItIsThen"]	300
+["TestHealthzIsUnavailableUntilTheFirstCloneFinishes"]	300
+["TestPacksServesOnlyTheNarrowedClone"]	300
+["TestServeEndsWhenTheFirstCloneFails"]	300
+["TestTheCacheChecksItsHistoryOnceAndVouchesForIt"]	300
+["TestTheCacheDropsTheSnapshotItKeeps"]	300

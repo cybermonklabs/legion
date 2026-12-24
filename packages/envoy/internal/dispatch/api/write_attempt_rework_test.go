@@ -292,7 +292,7 @@ func (s *writeGuardGraph) handoffCall(call *ast.CallExpr) *types.Func {
 			return f
 		case recv == "golang.org/x/sync/singleflight.Group" && name == "DoChan":
 			return f
-		case name == "AfterFunc" && (pkg == "time" || pkg == "context" || pkg == guardModule+"internal/clock"):
+		case name == "AfterFunc" && (pkg == "time" || pkg == "context" || pkg == guardModule+"clock"):
 			return f
 		}
 	}
