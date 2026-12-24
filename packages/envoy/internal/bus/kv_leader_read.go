@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -334,9 +335,14 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	if err != nil {
 		return nil, named(err)
 	}
+	began := time.Now()
+	deadline, bounded := ctx.Deadline()
 	message, err := leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return get(js, stream, opt)
 	})
+	_, _ = fmt.Fprintf(os.Stderr, "TRACE8440 %s leader read: key %s of %s (revision %d) took %s, err %v; owner %t, ctx deadline %t %s, conn %p %v %s\n",
+		time.Now().UTC().Format("15:04:05.000000"), key, stream, revision, time.Since(began).Round(time.Millisecond), err, kv.owner != nil,
+		bounded, deadline.UTC().Format("15:04:05.000"), kv.streams.Conn(), kv.streams.Conn().Status(), kv.streams.Conn().ConnectedUrl())
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nats.ErrKeyNotFound
 	}

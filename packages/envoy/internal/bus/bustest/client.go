@@ -105,6 +105,7 @@ func AnsweredWait(t testing.TB) time.Duration {
 
 func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	end, bounded := testwait.GiveUpAt(t)
+	testnats.Trace8440(t.Name(), "fake %p held for the test's client, moved at its give-up %s (bounded %t)", fake, end.UTC().Format("15:04:05.000"), bounded)
 	if !bounded {
 		return fake
 	}

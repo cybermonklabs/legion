@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -554,14 +556,20 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
+	testnats.Trace8440(t.Name(), "granted server up and connected; opening the filling store")
 	filling := openKnownFillingStore(t, grant.URL, seed)
 	ctx := testwait.Context(t)
+	if end, ok := ctx.Deadline(); ok {
+		testnats.Trace8440(t.Name(), "filling store open; the test's ctx ends at %s", end.UTC().Format("15:04:05.000"))
+	}
 	for _, id := range held {
 		if err := filling.RecordWithin(ctx, KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
+	testnats.Trace8440(t.Name(), "filling store wrote %d records", len(held))
 	filling.StopWatch()
+	testnats.Trace8440(t.Name(), "filling store's watch stopped")
 
 	reading := make(chan struct{})
 	var installed sync.Once
@@ -575,13 +583,14 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	logged := logs.String
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(io.MultiWriter(logs, traceWriter8440{name: t.Name()}), nil))),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond),
 		withKnownSessionWatch(kvwatch.WithAfterFunc(after)))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
+	testnats.Trace8440(t.Name(), "store under test opened, not yet granted")
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open while its user may not open it")
 	}
@@ -596,9 +605,11 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	case <-time.After(60 * time.Second):
 		t.Fatal("the store did not open the bucket within 60s of the grant")
 	}
+	testnats.Trace8440(t.Name(), "first read began; the test says Disconnected")
 	known.Disconnected()
 	release()
 	awaitKnown(t, 60*time.Second, "the first read of the bucket did not end", known.watch().Ready)
+	testnats.Trace8440(t.Name(), "first read ended")
 	if known.Opened() {
 		t.Fatal("the first read completed over the disconnect said inside it; this test says nothing about a read a disconnect overlapped")
 	}
@@ -610,9 +621,11 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	if err := known.Rewatch(context.Background(), conn); err == nil {
 		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
 	}
+	testnats.Trace8440(t.Name(), "the move failed, as planned")
 
 	grant.Grant(t, knownBucketGrant()...)
 	awaitKnown(t, 60*time.Second, "the store did not repair itself after the move that failed during its first read", known.Opened)
+	testnats.Trace8440(t.Name(), "store repaired and open")
 	if got := matchedIDs(known, topic); !slices.Equal(got, held) {
 		t.Errorf("the repaired store answered %v, want every record the bucket holds, %v", got, held)
 	}
@@ -621,9 +634,12 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	const written = "ses_after_the_late_repair"
 	const writtenTopic = "notifications.team.late-open-written"
+	testnats.Trace8440(t.Name(), "RecordWithin of %s began", written)
 	if err := known.RecordWithin(ctx, KnownSession{SessionID: written, Topics: []string{writtenTopic}}, nil); err != nil {
+		testnats.Trace8440(t.Name(), "RecordWithin of %s failed: %v", written, err)
 		t.Fatalf("record through the repaired store: %v", err)
 	}
+	testnats.Trace8440(t.Name(), "RecordWithin of %s ended", written)
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {
 		t.Errorf("the repaired store answered %v for the topic of the record just written, want %q", got, written)
 	}
@@ -640,6 +656,13 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	if lines := strings.Count(logged(), knownBackLine); lines != 1 {
 		t.Errorf("the repair logged %d lines saying the store is back, want the one that reports the move it made:\n%s", lines, logged())
 	}
+}
+
+type traceWriter8440 struct{ name string }
+
+func (w traceWriter8440) Write(p []byte) (int, error) {
+	_, _ = fmt.Fprintf(os.Stderr, "TRACE8440STORE %s %s: %s", time.Now().UTC().Format("15:04:05.000000"), w.name, p)
+	return len(p), nil
 }
 
 // If this test fails because it is brittle, delete it.

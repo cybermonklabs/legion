@@ -1764,3 +1764,9 @@ func retryStreamStoreFailure(t testing.TB, create func() error) error {
 		return err, !storeFailed
 	})
 }
+
+// Trace8440 writes one line, stamped with the wall clock, to standard error: a log-only overlay of
+// INFRA-8440's tester for a cause read, never merged.
+func Trace8440(name, format string, args ...any) {
+	_, _ = fmt.Fprintf(os.Stderr, "TRACE8440 %s %s: %s\n", time.Now().UTC().Format("15:04:05.000000"), name, fmt.Sprintf(format, args...))
+}

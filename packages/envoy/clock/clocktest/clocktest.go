@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -390,6 +393,9 @@ func (c *Fake) placeLocked(t *timer, at time.Time) func() {
 	if at.After(c.nowLocked()) {
 		t.armed = true
 		c.pending = append(c.pending, t)
+		if ahead := at.Sub(c.nowLocked()); ahead >= time.Second {
+			traceArm8440(c, at, ahead)
+		}
 		return func() {}
 	}
 	t.armed = false
@@ -405,6 +411,25 @@ func (c *Fake) placeLocked(t *timer, at time.Time) func() {
 	default:
 		return t.f
 	}
+}
+
+// traceArm8440 writes the arm of a timer to standard error with its callers in envoy: a log-only
+// overlay of INFRA-8440's tester for a cause read, never merged.
+func traceArm8440(c *Fake, at time.Time, ahead time.Duration) {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	var path []string
+	for len(path) < 12 {
+		frame, more := frames.Next()
+		if strings.Contains(frame.Function, "sjawhar/envoy") && !strings.Contains(frame.Function, "clocktest.") {
+			path = append(path, frame.Function[strings.LastIndex(frame.Function, "/")+1:]+" line "+fmt.Sprint(frame.Line))
+		}
+		if !more {
+			break
+		}
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "TRACE8440 %s fake %p armed for %s, %s ahead of its now: %s\n",
+		time.Now().UTC().Format("15:04:05.000000"), c, at.UTC().Format("15:04:05.000000"), ahead, strings.Join(path, " <- "))
 }
 
 func (c *Fake) disarmLocked(t *timer) {
