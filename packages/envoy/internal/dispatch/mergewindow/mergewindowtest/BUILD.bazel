@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "harness.go",
         "origin.go",
+        "stalling.go",
         "template.go",
     ],
     data = ["//packages/envoy/internal/dispatch/mergewindow:testdata/origin.sh"],  # keep

@@ -40,12 +40,7 @@ func holdsItsOutput(life, holderFile string) string {
 	return "read -r _\necho '{\"kind\":\"done\"}'\nexec 3<" + shellprefix.Literal(life) + "\nread -r _ <&3 &\necho $! >" + shellprefix.Literal(holderFile) + "\n"
 }
 
-// Host stops at its context and bounds what it reads: the helper runs as the pane user, so how
-// long it takes, how long anything it started holds its output open, and how long a line of that
-// output is are all the pane user's to choose, and none of them may hold the daemon or grow its
-// memory.
 func TestHostStopsAtItsContext(t *testing.T) {
-	// Not parallel: it gives the self-test op a bound that ends after the test binary's deadline
 	span := 24 * time.Hour
 	if deadline, ok := t.Deadline(); ok {
 		span = time.Until(deadline) + time.Hour
@@ -166,17 +161,6 @@ func TestHostStopsAtItsContext(t *testing.T) {
 
 const heldSpell = 500 * time.Millisecond
 
-// HostOneHeld reads the one answer of a helper that holds after it until the daemon replies, as
-// the self-test's helper does: held runs on that answer while the helper still runs and before
-// any reply has reached it, which is when the daemon reads the helper's own /proc entry, and then
-// one reply reaches the helper, which releases it, and the op ends with no error. The helper here
-// answers its own pid and waits for a reply; it then closes its output, so the op's read of it
-// ends, and keeps the reply and every further line the daemon writes until its input ends, in a
-// file it makes only once it has read the reply, so the row reads that exactly one came.
-//
-// Held waits heldSpell and then reads that the file is not there yet, which a reply sent before
-// held ran would have made. The read of the helper's stat alone could not tell: with no sudo the
-// helper is the switch's own child, which /proc shows until the op reaps it, after it exited too.
 func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testing.T) {
 	t.Parallel()
 	kept := filepath.Join(t.TempDir(), "replies")
@@ -219,13 +203,6 @@ func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testi
 	}
 }
 
-// A released helper's exit is the pane user's to time. Its answer is read whole once its output
-// closes, and the op then waited for the helper's exit no longer than procgroup's delay, a second
-// in the product: a helper still running then was answered as ended (INFRA-7852). The real
-// self-test helper exits on the reply and sudo holds the output until its command exits, so in
-// the product only the daemon's lag in seeing that exit is exposed; this stand-in closes its
-// output and then takes three seconds to exit, which holds that gap open. The op waits for a
-// released helper's own exit until the op's bound.
 func TestHostOneHeldWaitsForAReleasedHelpersSlowExit(t *testing.T) {
 	t.Parallel()
 	host := switchTo(t, paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
@@ -244,12 +221,6 @@ func TestHostOneHeldWaitsForAReleasedHelpersSlowExit(t *testing.T) {
 
 const slowExit = 3
 
-// The control of the row above, and of the fix's bound: a released helper that does not exit is
-// still ended at its op's bound and reaped, so the wait for a released helper's own exit holds no
-// act past that bound. The bound is long enough that, at a switch that waits only procgroup's
-// delay, the helper is ended before it and the error names the end, not the bound. The row fails
-// where the helper did not answer within the bound, which reaches no released helper.
-//
 //nolint:paralleltest // it gives the self-test a bound of its own (paneusertest.Bound).
 func TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpSelfTest, releasedBound)

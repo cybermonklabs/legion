@@ -391,7 +391,7 @@ func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
 		{"analyzed", "analyze embeddings"},
 	} {
 		if statistics.statement != "" {
-			mustExec(t, database.Pool, statistics.statement)
+			mustMaintain(t, database.Pool, statistics.statement)
 		}
 		for _, profile := range coverageCostProfiles {
 			stage := statistics.name + ", " + profile.name

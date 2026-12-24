@@ -58,21 +58,12 @@ func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[stri
 	return got
 }
 
-// TestARequestThatPassesTheBrokersBoundIsAFailure: a request whose
-// own bound passed while the store or the upstream had not answered ended with
-// context.DeadlineExceeded, which is a store or an upstream too slow to answer, not a caller that
-// went away. It keeps its failure line at ERROR and is counted failed, never cancelled: a store
-// that stalls on every request must leave a line for each. TestAReleaseWhoseRequestEndedIsNoFailure
-// and TestAPendingListWhoseRequestEndedIsNoFailure hold the other ending, a caller that went away
-// (context.Canceled), to no line and cancelled.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// line is a word of the failure line the row must write once.
+		name        string
 		line        string
 		callerClass string
 		prepare     func(t *testing.T, ts *testServer, bounded string) (send func(ctx context.Context) (int, error), stalled func() bool)
@@ -90,12 +81,12 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 			}
 			enrollmentID, key, grantID := ts.automaticGrant(t, "HELD_LOGIN")
 			probe := newStallProbe()
-			ts.machine.Minters = map[string]requests.Minter{
-				policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+			ts.machine.Minters = map[string]requests.TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 					probe.entered <- struct{}{}
 					<-ctx.Done()
 					return secrets.Minted{}, fmt.Errorf("%w: Google did not answer before the request's bound", secrets.ErrMintUpstream)
-				},
+				}},
 			}
 			return boundRelease(t, ts, bounded, key, enrollmentID, grantID), probe.stalled
 		}},

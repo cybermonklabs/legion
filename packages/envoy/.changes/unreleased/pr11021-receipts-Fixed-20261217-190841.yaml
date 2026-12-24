@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  A document page no longer deletes a saved edit before Dispatch stores it. Dispatch now sends the
+  answer of 1 to a frame a page sent only once Postgres holds the frame's edits, and every edit
+  the room held but had not stored when the answer was due. A frame whose edits are not stored gets
+  no answer of 1, and its socket is closed with 4412, so the page keeps the edit and reconnects. A
+  frame with a part that waits for an edit the room has not received yet, or that a later check of
+  the document's schema can still refuse, is answered 0, so the page keeps the edit. Once the room
+  applies that part, Dispatch asks the page for its state again, and the answer of 1 to that state
+  lets the page delete the saved edit, with no reconnect. A part the room refuses gets the refusal.
+  A socket's Ping is answered while its answer waits, so a slow store no longer stops the socket.
+  Shutdown waits until the bytes of such a waiting part are stored. After a reload, a page sends an
+  edit that the document already holds again, and deletes its saved row only on an answer of 1 to
+  a frame that carried it or to a later state the room asked for. Under the test hooks
+  (`DISPATCH_TEST_HOOKS=1`), `PUT /api/v1/artifacts/_test/safe-delete` sets the safe-delete
+  switches, `parked_append_pause` among them; `POST /api/v1/artifacts/{id}/_test/delete-mark`
+  marks a document deleted and adds one to its count of deletes, or clears the mark and keeps the
+  count; `PUT|GET|DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}` parks the token step
+  of the document's next socket; `POST /api/v1/issues/{key}/_test/events` appends an event of any
+  type to an issue; and `GET /api/v1/artifacts/{id}/_test/hold-verdicts` lists the store hold's
+  verdicts.
+time: 2026-12-17T19:08:41.000000000Z
+custom:
+    Issue: pr11021

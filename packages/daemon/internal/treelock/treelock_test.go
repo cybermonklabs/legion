@@ -31,7 +31,7 @@ func TestTakeRefusesRepeatableRead(t *testing.T) {
 	t.Parallel()
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx := context.Background()
-	tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}

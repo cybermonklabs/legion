@@ -1222,7 +1222,7 @@ func commitKey(owner, repo, sha string) string {
 	return strings.ToLower(owner) + "/" + strings.ToLower(repo) + "@" + sha
 }
 
-func (s *Store) storedLocked(key string, row cachedRecord) {
+func (s *Store) storedLocked(key string, row, _ cachedRecord, _ bool) {
 	if row.Number == "" {
 		return
 	}
@@ -2270,8 +2270,10 @@ func checkOrder(a, b Check) int {
 }
 
 func appRunOrder(a, b AppRun) int {
+	if order := cmp.Compare(a.CheckRunID, b.CheckRunID); order != 0 {
+		return order
+	}
 	return cmp.Or(
-		cmp.Compare(a.CheckRunID, b.CheckRunID),
 		observedOrder(a.ObservedAt, b.ObservedAt),
 		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
