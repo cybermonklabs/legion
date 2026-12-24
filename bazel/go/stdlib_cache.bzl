@@ -1,17 +1,20 @@
 """Build the pinned Go standard library for tests that compile temporary modules.
 
-go_stdlib_cache builds it without cgo. go_cgo_stdlib_cache builds it with cgo through zig cc, as
-the cc tool (bazel/tools/defs.bzl) does, and keeps the Zig runtime libraries those links build.
-with-tools.sh copies them into the test's own caches (the go_stdlib and go_stdlib_cgo tools).
+go_stdlib_cache builds it without cgo. go_cgo_stdlib_cache builds, with cgo through zig cc as the
+cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test binary imports, and
+keeps the Zig runtime libraries its links build. with-tools.sh copies them into the test's own
+caches (the go_stdlib and go_stdlib_cgo tools). Each action runs once per target configuration and
+again when its key changes: the Go SDK, for the cgo cache also Zig, its lib directory and
+zig-cc.sh, or the script. go_cgo_stdlib_cache's outputs are reproducible: the same key gives the
+same bytes in any exec root or output base, so a rebuild elsewhere does not change the keys of the
+tests that read them.
 """
 
-def _script(mnemonic, variables, body):
+def _script(mnemonic, variables, scratch, body):
     return """set -euo pipefail
 goroot=$1
 out=$PWD/$2
-""" + variables + """tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-mkdir -p "$tmp/sdk" "$out"
+""" + variables + scratch + """mkdir -p "$tmp/sdk" "$out"
 # Go embed requires regular files, not the sandbox's input symlinks.
 while IFS= read -r file; do
     case "$file" in
@@ -21,13 +24,17 @@ while IFS= read -r file; do
 done < "$files" | (cd "$goroot" && xargs -0 -r cp -L --reflink=auto --parents -t "$tmp/sdk")
 cd "$tmp"
 export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
-""" + body + """# The last field in an action index entry is its access time, not part of the cache key.
+""" + body + """# The last field of an action index entry is when go added it (putIndexEntry), which only go's
+# test-result expiry reads. It is not part of the cache key: zeroing it makes the output
+# reproducible.
 find "$out" -type f -name '*-a' -exec sed -i 's/.\\{20\\}$/                   0/' {} +
 rm -f -- "$out/trim.txt"
 """
 
 _BUILD = _script("GoStdlibCache", """source=$PWD/$3
 files=$4
+""", """tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
 """, """"$GOROOT/bin/go" build std
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
@@ -37,13 +44,46 @@ cp -L "$source" .
 # The models runner tests a linked Lean model's Go package with `go test -trimpath -count=1`
 # (tools/models/internal/runner/go.go). That command on a small cgo package compiles each standard
 # package a cgo test binary imports, and its cgo steps and its link run zig cc, which builds
-# compiler_rt, the UBSan runtime and the glibc stubs into Zig's global cache. A test still compiles
-# runtime/cgo itself: that package's cache key holds CC's path, and the test's runfiles path differs.
+# compiler_rt, the UBSan runtime and the glibc stubs into Zig's global cache.
+#
+# Zig's outputs record the absolute paths of its lib directory and of its global cache, and the Go
+# cache keys of cgo packages hold CC's path, so the build runs under one fixed path with its own
+# copies of Zig and zig-cc.sh; flock keeps two builds on one machine from sharing it. A test still
+# compiles runtime/cgo: that package's key holds CC's path, which is in the test's runfiles, and
+# CGO_CFLAGS, to which the runner adds a define per model build (tools/models/internal/runner/
+# tree.go), and go's package index entries key on GOROOT's path and its files' mtimes. So a second
+# build, from GOROOT moved to another path, with another CC path and such a define, keeps of the Go
+# cache only the entries it used (go sets the mtime of an entry it uses once that mtime is an hour
+# old).
+# Zig's global cache is kept without its per-source ZIR (z/) and scratch (tmp/) directories, which
+# no runtime library lookup reads, and with the stat fields of its manifests zeroed: Zig 0.17.1
+# (lib/std/Build/Cache.zig, Manifest.File) hashes a file again when its stat differs from the
+# entry's, keeps the entry when the digest still matches, and zeroes those fields itself for a
+# timestamp it cannot trust (setStat). An entry is size u64, inode u64, mtime i64, digest [16]u8,
+# flags u8 (bit 1: metadata_only, whose digest is its stat), the path and a zero byte; one more
+# zero byte ends the manifest. Zig names anonymous constants in the order its threads reach them,
+# so the first build runs it on one CPU: Zig sizes its thread pool from the CPUs it may run on
+# (src/main.zig, thread_limit), and compiler_rt and the UBSan runtime then come out the same bytes.
 _CGO_BUILD = _script("GoCgoStdlibCache", """zig_out=$PWD/$3
 files=$4
-export CC="$PWD/$5" LEGION_ZIG="$PWD/$6"
-""", """export TEST_TMPDIR="$tmp"
-mkdir -p "$zig_out" cgo
+cc=$PWD/$5
+zig=$PWD/$6
+""", """tmp=/tmp/legion-go-cgo-stdlib-cache
+exec 9>"$tmp.lock"
+flock 9
+rm -rf -- "$tmp"
+trap 'rm -rf -- "$tmp"' EXIT
+""", """mkdir -p "$tmp/zig" "$tmp/bin" "$tmp/bin2" "$zig_out" cgo
+cp -L "$zig" "$tmp/zig/zig"
+cp -RL --reflink=auto "${zig%/*}/lib" "$tmp/zig/"
+cat > "$tmp/zig/one-cpu" <<EOF
+#!/bin/sh
+exec python3 -c 'import os, sys; os.sched_setaffinity(0, {min(os.sched_getaffinity(0))}); os.execv(sys.argv[1], sys.argv[1:])' "$tmp/zig/zig" "\\$@"
+EOF
+chmod +x "$tmp/zig/one-cpu"
+cp -L "$cc" "$tmp/bin/zig-cc.sh"
+cp -L "$cc" "$tmp/bin2/zig-cc.sh"
+export CC="$tmp/bin/zig-cc.sh" LEGION_ZIG="$tmp/zig/one-cpu" TEST_TMPDIR="$tmp"
 cd cgo
 "$GOROOT/bin/go" mod init cgo.test
 printf '%s\\n' 'package cgo' '// int answer(void) { return 42; }' 'import "C"' \\
@@ -52,7 +92,29 @@ printf '%s\\n' 'package cgo' 'import "testing"' \\
     'func TestAnswer(t *testing.T) { if got := Answer(); got != 42 { t.Fatal(got) } }' > cgo_test.go
 "$GOROOT/bin/go" test -trimpath -count=1 .
 # zig-cc.sh keeps Zig's global cache under TEST_TMPDIR.
-cp -R "$TEST_TMPDIR/zig-cache/global/." "$zig_out/"
+(cd "$TEST_TMPDIR/zig-cache/global" && cp -R b h o "$zig_out/")
+python3 - "$zig_out/h" <<'EOF'
+import os, sys
+for name in os.listdir(sys.argv[1]):
+    path = os.path.join(sys.argv[1], name)
+    data = bytearray(open(path, "rb").read())
+    off = 0
+    while off + 1 < len(data):
+        if not data[off + 40] & 2:
+            data[off + 8:off + 24] = bytes(16)
+        off = data.index(0, off + 41) + 1
+    if data and (off + 1 != len(data) or data[off] != 0):
+        sys.exit("GoCgoStdlibCache: %s is not a Zig 0.17.1 manifest: no end byte at %d of %d" % (path, off, len(data)))
+    open(path, "wb").write(data)
+EOF
+find "$out" -type f -name '*-[ad]' -exec touch -d '2 hours ago' {} +
+find "$out" -type f -name '*-[ad]' | sort > "$tmp/seeded"
+mv "$GOROOT" "$tmp/sdk-moved"
+GOROOT="$tmp/sdk-moved" CC="$tmp/bin2/zig-cc.sh" LEGION_ZIG="$tmp/zig/zig" CGO_CFLAGS="-O2 -g -DGO_CGO_STDLIB_CACHE_SECOND_BUILD" \\
+    "$tmp/sdk-moved/bin/go" test -trimpath -count=1 .
+find "$out" -type f -name '*-[ad]' -newermt '1 hour ago' | sort > "$tmp/used"
+comm -23 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
+comm -13 "$tmp/seeded" "$tmp/used" | xargs -r rm -f --
 """)
 
 def _resources(_os, _inputs_size):

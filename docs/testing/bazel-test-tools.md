@@ -61,7 +61,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
   Its modules come from `@go_module_proxy//:proxy` alone (`bazel/go/module_proxy.bzl`): the modules `go.work` and each module's `go.sum` name, downloaded and verified by go in a build action keyed on those files.
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
-  The declared go's caches are the test's own, so each run compiles what it builds from nothing, unless the target also names `go_stdlib` or `go_stdlib_cgo`.
+  The declared go's caches are the test's own, so each run compiles what it builds from nothing, except the entries a `go_stdlib` or `go_stdlib_cgo` seed holds whose cache keys match.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
@@ -70,12 +70,16 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 
-- `go_stdlib` and `go_stdlib_cgo` seed the test's `GOCACHE` with the standard library, which a build action compiles once per Go SDK, and for `go_stdlib_cgo` once per Zig version too (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
-  `go_stdlib`'s action runs `go build std` and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without `go` also gets `CGO_ENABLED=0` and `GOPROXY=off`.
-  `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, which also fills Zig's global cache with compiler_rt, the UBSan runtime and the glibc stubs; a target names it with `cc` and `go`.
-  The wrapper links the seed's files into `GOCACHE` and makes the copied directories writable, since Bazel leaves a tree output's directories read-only and go writes its new entries beside the seed.
-  It copies the Zig cache, links dereferenced, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link.
-  A test still compiles `runtime/cgo`, because that package's cache key holds the C compiler's path, and the test's runfiles path is not the action's.
+- `go_stdlib` and `go_stdlib_cgo` seed the test's `GOCACHE` with what a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
+  The action runs once per target configuration, so once per architecture, and again on a cache miss of its key: the Go SDK, for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`, and the action's script.
+  `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`; a test elsewhere first widens that visibility.
+  `go_stdlib`'s action runs `go build std` and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, so its seed holds only that test binary's closure, built with cgo: on go1.27.3, 131 of the 383 standard packages, without `net`, `os/user`, `net/http` or `crypto/tls`.
+  Its links also fill Zig's global cache with compiler_rt, the UBSan runtime and the glibc stubs; `tool_attributes` refuses a target that names it without `cc` and `go` (`tools_refusal`).
+  That action builds under one fixed path with its own copies of Zig and `zig-cc.sh`, runs Zig on one CPU, keeps only the Go entries that a second build used (from a moved `GOROOT`, with another `CC` path and `CGO_CFLAGS`, as a test builds), and drops Zig's per-source ZIR and zeroes the stat fields of its manifests, so the same key gives the same bytes in any exec root or output base.
+  The wrapper copies each seed, links dereferenced and with `--reflink=auto`, into the test's own cache (`GOCACHE`, and for `go_stdlib_cgo` also `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names), then makes the copy writable.
+  A copy, not links: go updates the modification time of each cache entry it uses, Zig creates and rewrites manifests, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
+  The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 

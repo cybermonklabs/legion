@@ -163,8 +163,9 @@ go_test_part(
 )
 
 # Its Go check runs `go test -trimpath` on a cgo package. go_stdlib_cgo seeds the test's Go build
-# cache and Zig's cache, so of the standard library it compiles only runtime/cgo, and Zig builds
-# none of its runtime libraries (bazel/go/stdlib_cache.bzl).
+# cache with the standard library, and Zig's cache with its runtime libraries, from a build action
+# (bazel/go/stdlib_cache.bzl), so the check reuses them where their cache keys match instead of
+# building them in every run; it still compiles runtime/cgo, the fixture and the test main.
 # keep
 go_test_part(
     name = "runner_linked_lean_test",

@@ -29,7 +29,8 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
   from, LEGION_TEST_OMP for Oh My Pi, and LEGION_TEST_OMP_ROW for the row of the release it holds);
 - dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
 - data: more runfiles the tool reads;
-- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE).
+- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE);
+- requires: tools a target must name beside this one, which tool_attributes enforces.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
@@ -37,9 +38,9 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner. go_stdlib and go_stdlib_cgo seed that GOCACHE from a build action
-(bazel/go/stdlib_cache.bzl), so a test that compiles a temporary module reuses the standard
-library that action compiled; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
+comes from the runner. go_stdlib and go_stdlib_cgo seed that GOCACHE with a copy of what a build
+action compiled (bazel/go/stdlib_cache.bzl), so a test that compiles a temporary module reuses the
+standard library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
@@ -116,15 +117,17 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
     ),
-    # A test that runs `go test -trimpath` on a cgo package, named with cc and go: with-tools.sh
-    # seeds its Go build cache with the standard library built with cgo, and zig-cc.sh's global
-    # cache with the Zig runtime libraries those links build (bazel/go/stdlib_cache.bzl).
+    # A test that runs `go test -trimpath` on a cgo package: with-tools.sh seeds its Go build
+    # cache with the standard library built with cgo, and zig-cc.sh's global cache with the Zig
+    # runtime libraries those links build (bazel/go/stdlib_cache.bzl). It requires cc and go
+    # (tools_refusal).
     "go_stdlib_cgo": struct(
         path = ["//bazel/tools:go"],
         files = {
             "LEGION_GO_STDLIB": "//bazel/tools:go_cgo_stdlib_cache",
             "LEGION_ZIG_CACHE": "//bazel/tools:go_cgo_stdlib_zig_cache",
         },
+        requires = ["cc", "go"],
     ),
     # External builds of historical checkouts resolve the modules those checkouts name.
     "go_sdk": struct(path = ["//bazel/tools:go"]),
@@ -251,10 +254,26 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
             visibility = ["//visibility:public"],
         )
 
+def tools_refusal(tools):
+    """Why a target may not name these tools together, or "" where it may: a tool whose struct
+    lists requires is named only beside each of those tools (go_stdlib_cgo needs cc, its C
+    compiler, and go, without whose module proxy with-tools.sh sets CGO_ENABLED=0).
+    tool_attributes fails with this reason, and bazel/go/testdata/wrapped/contract.bzl holds each
+    refusal to it."""
+    for name in tools:
+        for needed in getattr(TOOLS.get(name, struct()), "requires", []):
+            if needed not in tools:
+                return "tool %s needs %s beside it: name %s too" % (name, needed, needed)
+    return ""
+
 def tool_attributes(tools):
     """Returns the data and env with which with-tools.sh runs the named tools. Two named tools
     that set one variable (PGBIN, which postgresql and postgresql_server both set) are refused:
-    the later would silently win, and both bin/ directories would be on PATH."""
+    the later would silently win, and both bin/ directories would be on PATH. So is a tool named
+    without the tools its struct requires (tools_refusal)."""
+    refusal = tools_refusal(tools)
+    if refusal:
+        fail(refusal)
     data = []
     path = []
     files = {}

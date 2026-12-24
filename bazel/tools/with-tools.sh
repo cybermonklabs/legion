@@ -45,21 +45,22 @@ if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
     GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
   if [ -n "${LEGION_GO_STDLIB:-}" ]; then
-    stdlib_cache=$(cd "$LEGION_GO_STDLIB" && pwd -P)
-    cp -Rs "$stdlib_cache/." "$GOCACHE/"
-    # Bazel makes a tree artifact's directories read-only too, and cp keeps their mode; go writes
-    # its new entries into them. chmod -R skips the links, so Bazel's own files stay read-only.
+    # A private copy, not links: go sets the mtime of each entry it uses (markUsed in go's
+    # cmd/go/internal/cache), which through a link would change Bazel's own output. -L: a sandboxed
+    # test sees each file of a tree output as its own link. Bazel makes the tree's directories and
+    # files read-only, and go writes its new entries beside the seed.
+    cp -RL --reflink=auto "$LEGION_GO_STDLIB/." "$GOCACHE/"
     chmod -R u+w "$GOCACHE"
     date +%s > "$GOCACHE/trim.txt"
   fi
 fi
 
 if [ -n "${LEGION_ZIG_CACHE:-}" ]; then
-  # zig-cc.sh's global cache. Zig creates and rewrites manifests there, so the seed is a writable
-  # copy of the files. -L: a sandboxed test sees each file of a tree output as its own link.
+  # zig-cc.sh's global cache, a private copy as GOCACHE's is: Zig also creates and rewrites
+  # manifests there.
   zig_cache=${TEST_TMPDIR:?the cc tool runs under bazel test, which sets TEST_TMPDIR}/zig-cache/global
   mkdir -p "$zig_cache"
-  cp -RL "$LEGION_ZIG_CACHE/." "$zig_cache/"
+  cp -RL --reflink=auto "$LEGION_ZIG_CACHE/." "$zig_cache/"
   chmod -R u+w "$zig_cache"
 fi
 
