@@ -478,7 +478,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		}
 	})
 
-	t.Run("confirmed.go roleSend.noHolder: the route's report is retried until its project copy is stored", func(t *testing.T) {
+	t.Run("confirmed.go roleSend.noHolder: the route's report whose publish fails is kept owed until its project copy is stored", func(t *testing.T) {
 		role := rig.role(wakeRowProject)
 		held, withheld := rig.projectCopyHeld(t, role)
 		lifetime, stop := context.WithCancel(context.Background())
@@ -493,17 +493,15 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
 		}
 		endHeldAttempt(t, reportClock, withheld, func() bool { return len(reporter.slots) == 0 })
-		retry := reportClock.Now().Add(wakeReportRetry)
-		reportClock.AwaitArmedAt(t, "the report's wait before its second attempt", retry)
-		if copies := storedWakeCopies(t, client, wakeKindRole, role); len(reporter.slots) != 1 ||
+		awaitNoWakeInFlight(t, reporter)
+		if copies, owed := storedWakeCopies(t, client, wakeKindRole, role), owedWakesOf(t, rig.deps.handoff, wakeReport{Role: role}); owed != 1 ||
 			len(copies[bus.LegionWakeTopic]) != 1 || len(copies[wakeRowProjectSubject]) != 0 {
-			t.Fatalf("with its project copy unanswered, %d reports are in flight and the stream holds %v; want the report waiting for its second attempt with its shared copy alone stored",
-				len(reporter.slots), copies)
+			t.Fatalf("with its project copy unanswered, the registry keeps %d wakes owed for %s and the stream holds %v; want the report owed with its shared copy alone stored",
+				owed, role, copies)
 		}
 		withheld.Release()
-		reportClock.Set(retry)
-		awaitNoWakeInFlight(t, reporter)
-		requireOneWakeOnEachSubject(t, "the retried route report", storedWakeCopies(t, client, wakeKindRole, role),
+		retryOwedWakes(t, rig.deps.handoff)
+		requireOneWakeOnEachSubject(t, "the owed route report", storedWakeCopies(t, client, wakeKindRole, role),
 			wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
 	})
 

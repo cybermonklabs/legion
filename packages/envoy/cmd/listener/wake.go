@@ -146,10 +146,10 @@ func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 type wakeProject struct {
-	token string
-	lane  string
-	cause string
-	owed  *legionHandoff
+	token   string
+	lane    string
+	cause   string
+	handoff *legionHandoff
 }
 
 func projectWake(token string) wakeProject {
@@ -238,7 +238,7 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 }
 
 func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
-	if project.lane == "" && project.owed == nil {
+	if project.lane == "" && (!project.pending() || project.handoff == nil) {
 		shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 		if err != nil {
 			return false, fmt.Errorf("store the copy on %s: %w", bus.LegionWakeTopic, err)
@@ -250,7 +250,7 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 		return false, err
 	}
 	if project.lane == "" {
-		if err := project.owed.owe(ctx, twin, true); err != nil {
+		if err := project.handoff.owe(ctx, twin, true); err != nil {
 			return false, fmt.Errorf("keep the wake owed until its project resolves: %w", err)
 		}
 		return held, nil
@@ -309,6 +309,12 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 				slog.String("topic", report.Topic), slog.String("dedupe_key", key),
 				slog.Int("attempts", attempt), slog.String("error", err.Error()))
 			return
+		} else if project.handoff != nil && project.handoff.owe(ctx, item, false) == nil {
+			logger.Info("legion wake report kept owed: its publish failed, so the owed-wake sweep publishes it",
+				slog.String("kind", report.Kind), slog.String("role", report.Role),
+				slog.String("topic", report.Topic), slog.String("dedupe_key", key),
+				slog.String("session", report.Session), slog.Int("attempts", attempt), slog.String("error", err.Error()))
+			return
 		} else {
 			logger.Warn("legion wake report not published; retrying until the bus takes it",
 				slog.String("kind", report.Kind), slog.String("role", report.Role),
@@ -343,7 +349,7 @@ func logStoredWake(logger *logging.Logger, report wakeReport, key string, projec
 	attrs := []slog.Attr{slog.String("kind", report.Kind),
 		slog.String("role", report.Role), slog.String("session", report.Session), slog.String("topic", report.Topic),
 		slog.Int("attempts", attempt), slog.String("dedupe_key", key), slog.Any("subjects", project.subjects())}
-	if project.owed != nil {
+	if project.lane == "" && project.pending() {
 		attrs = append(attrs, slog.String("lane_owed", project.cause))
 	}
 	logger.Info(msg, attrs...)

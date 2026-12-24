@@ -8,13 +8,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // OwedPrefix starts the key of every owed-wake record: a Legion wake whose project lane a
 // listener could not yet name, kept beside the entries that name it so whichever listener sees
 // the entry land can publish the wake.
-const OwedPrefix = "wake."
+const OwedPrefix = bus.LegionOwedWakeKeys
 
 func owedKey(key string) error {
 	if rest, ok := strings.CutPrefix(key, OwedPrefix); !ok || rest == "" {

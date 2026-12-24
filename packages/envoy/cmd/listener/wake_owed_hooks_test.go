@@ -1,11 +1,11 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -20,19 +20,26 @@ func sweepOwedWakes(t *testing.T, h *legionHandoff) {
 	h.sweepOwed(testwait.Context(t), true)
 }
 
-func startOwedWakeLandings(t *testing.T, h *legionHandoff) {
+func retryOwedWakes(t *testing.T, h *legionHandoff) {
+	t.Helper()
+	// Past every owed wake's next retry.
+	handoffClock(t, h).Advance(owedRetryMax)
+	h.sweepOwed(testwait.Context(t), false)
+}
+
+func catchLandedEntries(t *testing.T, h *legionHandoff) {
 	t.Helper()
 	h.landed = make(chan string, owedWakeHints)
-	ctx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		h.runOwedWakes(ctx, nil) // no sweep: only an entry landing through the routes settles a wake
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-done
-	})
+}
+
+func settleLandedEntries(t *testing.T, h *legionHandoff) {
+	t.Helper()
+	if len(h.landed) == 0 {
+		t.Fatal("no entry landed through the registry's routes")
+	}
+	for len(h.landed) > 0 {
+		h.settleLanded(testwait.Context(t), <-h.landed)
+	}
 }
 
 func routePrivateWakes(t *testing.T, h *legionHandoff, projects ...string) {
@@ -60,23 +67,30 @@ func owedWakesOf(t *testing.T, h *legionHandoff, report wakeReport) int {
 	return len(record.Wakes)
 }
 
-func passOwedWakeOverdue(t *testing.T, h *legionHandoff) {
+func owedWakeBoundOf(h *legionHandoff) time.Duration { return h.owedBound }
+
+func passOwedWakeBound(t *testing.T, h *legionHandoff) {
+	t.Helper()
+	handoffClock(t, h).Advance(h.owedBound)
+}
+
+func handoffClock(t *testing.T, h *legionHandoff) *clocktest.Fake {
 	t.Helper()
 	fake, ok := h.clock.(*clocktest.Fake)
 	if !ok {
 		t.Fatalf("the hand-off's clock is %T, want the test clock", h.clock)
 	}
-	fake.Advance(owedWakeOverdue)
+	return fake
 }
 
-func watchOwedOverdue(t *testing.T, h *legionHandoff) func() int64 {
+func watchOwedWakes(t *testing.T, h *legionHandoff) (owed, lost func() int64) {
 	t.Helper()
 	met := metrics.New()
-	h.owedOverdue = newOwedWakesOverdueGauge(met)
-	return func() int64 {
+	h.owedGauge, h.wakesLost = newOwedWakesGauge(met), newWakesLostCounter(met)
+	sample := func(series string) int64 {
 		t.Helper()
 		for line := range strings.Lines(registryBody(t, met)) {
-			if value, ok := strings.CutPrefix(strings.TrimSpace(line), owedWakesOverdueMetric+" "); ok {
+			if value, ok := strings.CutPrefix(strings.TrimSpace(line), series+" "); ok {
 				read, err := strconv.ParseInt(value, 10, 64)
 				if err != nil {
 					t.Fatalf("read the sample %q: %v", line, err)
@@ -84,7 +98,9 @@ func watchOwedOverdue(t *testing.T, h *legionHandoff) func() int64 {
 				return read
 			}
 		}
-		t.Fatalf("/metrics shows no %s", owedWakesOverdueMetric)
+		t.Fatalf("/metrics shows no %s", series)
 		return 0
 	}
+	return func() int64 { return sample(owedWakesGaugeMetric) },
+		func() int64 { return sample(wakesLostMetric + `{reason="` + wakeLostExpiredUnresolved + `"}`) }
 }

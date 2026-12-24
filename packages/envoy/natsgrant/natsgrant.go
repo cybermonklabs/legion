@@ -312,7 +312,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - Today's agent, relay and resume subjects name no project, so it can publish on any
 //     session's, and a consumer on any filter reads any stored message.
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
-//     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
+//     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs, but
+//     for the Legion agents' owed-wake records (bus.LegionOwedWakeKeys), whose wakes a shared
+//     listener publishes, which its publish deny refuses. Its selection
 //     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
 //     consumer a session's messages come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
@@ -369,7 +371,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
-		PublishDeny: listener.PublishDeny,
+		PublishDeny: append(slices.Clone(listener.PublishDeny), kvSubjects+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys+">"),
 	}, nil
 }
 

@@ -58,9 +58,12 @@ type legionHandoff struct {
 	privateWakes map[string]string
 	landed       chan string
 	owedWakes    *metrics.Counter
-	owedOverdue  *metrics.Gauge
+	wakesLost    *metrics.Counter
+	owedGauge    *metrics.Gauge
+	owedBound    time.Duration
 	owedMu       sync.Mutex
 	heldOwed     []owedWake
+	owedRetries  map[string]time.Time
 }
 
 func (h *legionHandoff) clk() clock.Clock {

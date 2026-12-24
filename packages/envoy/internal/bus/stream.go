@@ -68,10 +68,13 @@ const (
 	MergeStateBucket = "envoy_merge_state"
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
-	// (role.<role_token>.<id>), never deleted (internal/legionagents). Beside them, under wake.<digest>,
-	// a listener keeps the wakes whose session no entry names yet, deleted once settled
-	// (cmd/listener's legionHandoff.owe).
+	// (role.<role_token>.<id>), never deleted (internal/legionagents). Beside them, under
+	// LegionOwedWakeKeys, a listener keeps the wakes whose session no entry names yet, deleted once
+	// settled or past the stream's maximum age (cmd/listener's legionHandoff.owe).
 	LegionAgentBucket = "legion_agents"
+	// LegionOwedWakeKeys starts the key of each owed-wake record in LegionAgentBucket. A listener
+	// publishes what such a record names, so the edge grant denies writes under it (natsgrant.Edge).
+	LegionOwedWakeKeys = "wake."
 	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent, keyed by
 	// the proof's 'jti' and target URI, so a captured proof presented a second time inside its
 	// acceptance window is refused by whichever listener of a deployment receives it

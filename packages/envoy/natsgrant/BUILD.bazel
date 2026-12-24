@@ -46,6 +46,7 @@ go_test(
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",
+        "owed_wake_grant_test.go",
         "private_projects_live_test.go",
         "private_projects_test.go",
         "privatehub_test.go",

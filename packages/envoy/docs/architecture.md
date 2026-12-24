@@ -2490,18 +2490,22 @@ The listener declares at its start, at 0, the seven series that can occur (`wake
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 
 No read proves that a session is no Legion agent: the daemon writes a session's entry after its claim, through its asynchronous mirror (`agenthistory.Mirror`), so a wake can come before the entry.
-So a wake of cause `no_entry` or `unread` stays owed: once its shared copy is stored, the listener records it in the Legion agent registry's bucket under `wake.<digest of its session>` (`legionHandoff.owe`), and the report counts as stored only once that record is written.
-While no registry is open, the listener holds the owed wake in memory (`legionHandoff.hold`, at most 4096) and records it at the first sweep that finds the registry open; a listener that stops first loses what it holds.
-A report the send route raises while all 64 of its reporter's slots are taken is recorded the same way, its shared copy not yet stored, in place of being dropped.
+So a wake of cause `no_entry` or `unread` stays owed: once its shared copy is stored, the listener records it in the Legion agent registry's bucket under `wake.<digest of its session>` (`legionHandoff.owe`).
+The record holds each owed wake's report, key, trace id and time, and no envelope: the listener builds the wake's envelope again from its report and key (`owedWake.envelope`), and drops an owed wake whose key is not one it builds for that report's target, or whose record's key is not its target's (`owedWake.keyed`).
+The edge listener's grant denies writes under `$KV.legion_agents.wake.>` (`natsgrant.Edge`), so only a shared listener writes these records.
+Where the listener cannot write the record, a registry that is not open among the causes, it holds the wake in memory (`legionHandoff.hold`, at most 4096) and records it at the first sweep that can; a held wake's shared copy is always stored first, since that copy is its record if the listener stops before then, and the cut of the shared copy must keep it.
+A report the send route raises while all 64 of its reporter's slots are taken, and one whose first publish fails, is recorded the same way, its shared copy not yet stored, in place of being dropped or retried in memory.
 A record keeps one owed wake for each kind and topic of its session (`sameOwed`), and at most 64.
-Each listener settles a session's record when an entry for that session lands through its registry routes (`legionHandoff.entriesLanded`), sweeps every record at its start and every minute (`startOwedWakes`), stores what each owed wake lacks, its shared copy and then its project copy, and deletes the wakes it settled from the record over its revision (`legionHandoff.settleOwed`).
+Each listener settles a session's record when an entry for that session lands through its registry routes (`legionHandoff.entriesLanded`), on a goroutine of its own, so that no sweep holds back a landing.
+It also retries each owed wake on a schedule of its own: 1 minute after it was owed, then each wait twice the last, up to an hour (`owedRetryAt`); its sweep each minute settles only the records due (`legionHandoff.dueOwed`).
+Settling reads the record and the session's registry entry once, stores what each owed wake lacks, its shared copy and then its project copy, and deletes the wakes it settled from the record over its revision (`legionHandoff.settleOwed`).
+The sweep at start and every sixtieth sweep after list every record, settle those this listener has no retry time for (those a restart or another listener left), and set `envoy_listener_owed_wakes`, the owed wakes in the registry and in memory.
 Two listeners that settle one owed wake together store its project copy once, by its message id.
 Only a wake whose session's id the registry cannot key is dropped: no entry can ever name its project.
-Any other owed wake stays owed however long no entry names its project, since a session that is no Legion agent and a daemon that has not written its entry look alike to the listener.
-A wake owed for a day (`owedWakeOverdue`) is overdue: only every sixtieth sweep reads its session's entry again, and `envoy_listener_owed_wakes_overdue` counts those the last sweep found, which the alert `envoy_owed_wakes_overdue` reads.
+Any other owed wake stays owed until no copy of it is left in the stream: at its first retry past the notification stream's `MaxAge`, which the listener reads from the stream at its start (`readOwedWakeBound`), it is lost, and `envoy_listener_wakes_lost_total{reason="lost_expired_unresolved"}` counts it.
 `envoy_listener_owed_wakes_total{outcome}` counts the wakes `kept` owed and `published` once their project resolved.
 
-A project that `ENVOY_PRIVATE_WAKE_PROJECTS` names, by its Dispatch key, has its project copies stored on `private.<KEY>.notifications.legion.<project token>.wake` (`listenerwire.ProjectWakeSubject`) and never on `notifications.legion.<project token>.wake` (`legionHandoff.routed`).
+A project that `ENVOY_PRIVATE_WAKE_PROJECTS` names, by its Dispatch key, has its project copies stored on `private.<KEY>.notifications.legion.<project token>.wake` (`listenerwire.ProjectWakeSubject`) and never on `notifications.legion.<project token>.wake` (`legionHandoff.routed`); its wakes' shared copy on `notifications.legion.wake` continues until the cut of the shared copy.
 The setting is empty by default, and a project goes on it only once its daemon reads its private lane; the copies of every other project, a private one included, keep the public project lane.
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).

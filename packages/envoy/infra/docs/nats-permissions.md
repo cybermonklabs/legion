@@ -627,6 +627,10 @@ What the lists do not hold back:
   listener's durable record; ending the bucket's replay mode, which rewrites the sentinel, is the
   shared listeners' sweeps' (`natsgrant/edge_selection_test.go` holds both on a real server).
 
+Its publish deny also refuses `$KV.legion_agents.wake.>`, the owed-wake records of the Legion
+agent registry (`bus.LegionOwedWakeKeys`): a shared listener publishes the wake such a record
+names, so the edge writes none.
+
 Its read is the whole bus until subjects and keys name their project, and its writes through the
 consumer calls are as wide until something other than the edge creates its consumers. The auth
 service answers an `edge-listener` entry of `BROKER_NATS_SERVICES` with the same set for the

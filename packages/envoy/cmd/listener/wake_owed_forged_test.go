@@ -1,0 +1,147 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// The records these tests write are raw JSON, as a writer that is no listener writes them.
+
+func owedRecordJSON(t *testing.T, wakes ...map[string]any) []byte {
+	t.Helper()
+	record, err := json.Marshal(map[string]any{"wakes": wakes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func agentReportJSON(t *testing.T, session string) json.RawMessage {
+	t.Helper()
+	report, err := json.Marshal(wakeReport{Kind: wakeKindAgent, Session: session, At: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+func TestARecordNoListenerBuiltStoresNoWake(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	victim, other := "ses_owed_victim_"+id.New(), "ses_owed_other_"+id.New()
+	rig.agentOf(t, victim, wakeRowProject)
+	rig.agentOf(t, other, wakeRowProject)
+	bucket, err := client.JS().KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatalf("open the legion agent bucket: %v", err)
+	}
+	const forgedEvent = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+	forged := owedRecordJSON(t, map[string]any{
+		"envelope": map[string]any{"event_id": forgedEvent, "source": "envoy", "source_event_id": forgedEvent,
+			"topic": bus.LegionWakeTopic, "dedupe_key": "legion.wake.agent." + victim + ".forged", "issued_at": 1,
+			"payload_summary": "forged", "payload": string(agentReportJSON(t, victim)), "trace_id": "forged"},
+		"owed_at": 1,
+	})
+	if _, err := bucket.Put(owedWakeKey(wakeReport{Session: victim}), forged); err != nil {
+		t.Fatalf("write the record that names an envelope: %v", err)
+	}
+	misfiled := owedRecordJSON(t, map[string]any{
+		"key": agentWakeKeyOf(other, "misfiled"), "report": agentReportJSON(t, other), "owed_at": 1,
+	})
+	if _, err := bucket.Put(owedWakeKey(wakeReport{Session: victim + "_elsewhere"}), misfiled); err != nil {
+		t.Fatalf("write the record filed under another session's key: %v", err)
+	}
+
+	sweepOwedWakes(t, rig.deps.handoff)
+	for _, copy := range storedWakeReports(t, client) {
+		if copy.item.EventID == forgedEvent || copy.report.Session == victim || copy.report.Session == other {
+			t.Errorf("the stream holds %v, a wake of a record no listener built", copy)
+		}
+	}
+}
+
+func TestAnEdgeListenersUserCannotWriteAnOwedWakeRecord(t *testing.T) {
+	t.Parallel()
+	edgeGrant, err := natsgrant.Edge("owed-edge", []string{"PRIV"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf(`jetstream {}
+authorization {
+  users = [
+    { user: listener, password: listener, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+    { user: edge, password: edge, permissions: %s }
+  ]
+}
+`, grantPermissions(edgeGrant))
+	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
+	ctx := testwait.Context(t)
+	listener := testnats.Connect(t, asListenerUser(t, uri))
+	agents, err := legionagents.Open(ctx, listener, legionagents.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the legion agent registry as the listener: %v", err)
+	}
+	var mu sync.Mutex
+	var refused []string
+	edge, err := natsgo.Connect(asUser(t, uri, "edge"), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		refused = append(refused, err.Error())
+	}))
+	if err != nil {
+		t.Fatalf("connect as the edge: %v", err)
+	}
+	t.Cleanup(edge.Close)
+	kv, err := listener.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := kv.KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatalf("open the legion agent bucket as the listener: %v", err)
+	}
+
+	const control = "session.ses_owed_edge_control"
+	if err := edge.Publish("$KV."+bus.LegionAgentBucket+"."+control, []byte(`{}`)); err != nil {
+		t.Fatalf("control: the edge's publish of %s: %v", control, err)
+	}
+	testwait.Eventually(t, "control: the edge's write of "+control+" to be stored", func() bool {
+		_, err := bucket.Get(control)
+		return err == nil
+	})
+
+	victim := "ses_owed_edge_victim"
+	key := owedWakeKey(wakeReport{Session: victim})
+	forged := owedRecordJSON(t, map[string]any{"key": agentWakeKeyOf(victim, "forged-by-edge"), "report": agentReportJSON(t, victim), "owed_at": 1})
+	if err := edge.Publish("$KV.legion_agents."+key, forged); err != nil {
+		t.Fatalf("the edge's publish of %s: %v", key, err)
+	}
+	testwait.Eventually(t, "the server to refuse or store the edge's write of "+key, func() bool {
+		mu.Lock()
+		answered := len(refused) > 0
+		mu.Unlock()
+		_, revision, err := agents.Owed(ctx, key)
+		return answered || (err == nil && revision != 0)
+	})
+	if _, revision, err := agents.Owed(ctx, key); err != nil || revision != 0 {
+		t.Fatalf("the registry holds the owed-wake record %s the edge wrote, at revision %d (%v): a shared listener would publish its wake", key, revision, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := `Permissions Violation for Publish to "$KV.legion_agents.` + key + `"`; len(refused) != 1 || !strings.Contains(refused[0], want) {
+		t.Errorf("the server answered the edge with %q, want one %s", refused, want)
+	}
+}

@@ -86,7 +86,7 @@ func TestAnUnreadRegistryReadStillStoresTheProjectWakeOnce(t *testing.T) {
 			requireSharedWakeAlone(t, "the wake whose registry read "+what, followedCopiesOn(t, client, follower, topic))
 			answer()
 			for range 2 {
-				sweepOwedWakes(t, rig.deps.handoff)
+				retryOwedWakes(t, rig.deps.handoff)
 			}
 			requireOneWakeOnEachSubject(t, "the wake once the registry answers", followedCopiesOn(t, client, follower, topic),
 				followedRaised(follower, topic), wakeRowProjectSubject)
@@ -148,7 +148,7 @@ func TestAWakeBeforeItsSessionsEntryTakesItsProjectLaneWhenTheEntryLands(t *test
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
-	startOwedWakeLandings(t, rig.deps.handoff)
+	catchLandedEntries(t, rig.deps.handoff)
 	follower, topic := "ses_owed_landing_"+id.New(), owedTopic("landing")
 	putStoppedFollower(t, rig.harness, follower, topic)
 	rig.deliverFollowed(t, rig.cfg(), topic)
@@ -168,10 +168,7 @@ func TestAWakeBeforeItsSessionsEntryTakesItsProjectLaneWhenTheEntryLands(t *test
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("the daemon's write of %s's entry answered %d %s", follower, recorder.Code, recorder.Body.String())
 	}
-	testwait.Until(t, "the wake's project copy once its session's entry landed", func() (map[string][]wakeCopy, bool) {
-		copies := followedCopiesOn(t, client, follower, topic)
-		return copies, len(copies[wakeRowProjectSubject]) > 0
-	})
+	settleLandedEntries(t, rig.deps.handoff)
 	requireOneWakeOnEachSubject(t, "the wake once its session's entry landed", followedCopiesOn(t, client, follower, topic),
 		followedRaised(follower, topic), wakeRowProjectSubject)
 }
@@ -222,17 +219,17 @@ func TestAPrivateProjectsWakeTakesItsPrivateLaneAloneOnlyWhereItsSettingIsOn(t *
 		putStoppedFollower(t, rig.harness, follower, topic)
 		rig.deliverFollowed(t, rig.cfg(), topic)
 		rig.agentOf(t, follower, wakeRowProject)
-		sweepOwedWakes(t, rig.deps.handoff)
+		retryOwedWakes(t, rig.deps.handoff)
 		requireOneWakeOnEachSubject(t, "a wake owed until its private project resolved", followedCopiesOn(t, client, follower, topic),
 			followedRaised(follower, topic), owedPrivateLane)
 	})
 }
 
-func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeStaysOwedPastADay(t *testing.T) {
+func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeIsLostAtTheStreamsMaximumAge(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
-	overdue := watchOwedOverdue(t, rig.deps.handoff)
+	owed, lost := watchOwedWakes(t, rig.deps.handoff)
 	topic := owedTopic("targets")
 	landed, unkeyable, unnamed := "ses_owed_landed_"+id.New(), "ses_owed=unkeyable_"+id.New(), "ses_owed_unnamed_"+id.New()
 	for _, follower := range []string{landed, unkeyable, unnamed} {
@@ -244,32 +241,98 @@ func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeStaysOwedPastADay(t *
 	}
 
 	rig.agentOf(t, landed, wakeRowProject)
-	sweepOwedWakes(t, rig.deps.handoff)
+	retryOwedWakes(t, rig.deps.handoff)
 	requireOneWakeOnEachSubject(t, "the wake of a session whose entry landed after it", followedCopiesOn(t, client, landed, topic),
 		followedRaised(landed, topic), wakeRowProjectSubject)
 	requireSharedWakeAlone(t, "the wake of a session id no registry entry can key", followedCopiesOn(t, client, unkeyable, topic))
-	if owed := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unkeyable}); owed != 0 {
-		t.Errorf("the registry keeps %d wakes owed for %s, whose id no entry can key, want none", owed, unkeyable)
-	}
-	if owed, late := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), overdue(); owed != 1 || late != 0 {
-		t.Fatalf("the registry keeps %d wakes owed for %s, which no entry names yet, and %d overdue; want 1 and none overdue", owed, unnamed, late)
+	if kept := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unkeyable}); kept != 0 {
+		t.Errorf("the registry keeps %d wakes owed for %s, whose id no entry can key, want none", kept, unkeyable)
 	}
 
-	passOwedWakeOverdue(t, rig.deps.handoff)
 	sweepOwedWakes(t, rig.deps.handoff)
-	if owed, late := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), overdue(); owed != 1 || late != 1 {
-		t.Fatalf("a day on, the registry keeps %d wakes owed for %s and %d overdue; want it owed still, and overdue", owed, unnamed, late)
+	info, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream's configuration: %v", err)
 	}
-	rig.agentOf(t, unnamed, wakeRowProject)
-	sweepOwedWakes(t, rig.deps.handoff)
-	requireOneWakeOnEachSubject(t, "the wake of a session whose entry landed a day after it", followedCopiesOn(t, client, unnamed, topic),
-		followedRaised(unnamed, topic), wakeRowProjectSubject)
-	if late := overdue(); late != 0 {
-		t.Errorf("once the overdue wake's entry landed, %d owed wakes read overdue, want none", late)
+	if bound := owedWakeBoundOf(rig.deps.handoff); bound <= 0 || bound != info.Config.MaxAge {
+		t.Fatalf("the owed wakes' bound is %s, want the stream's maximum age, %s", bound, info.Config.MaxAge)
 	}
+	if kept, gauge := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), owed(); kept != 1 || gauge != 1 || lost() != 0 {
+		t.Fatalf("the registry keeps %d wakes owed for %s, which no entry names yet, the gauge reads %d and %d are lost; want 1, 1 and none", kept, unnamed, gauge, lost())
+	}
+
+	passOwedWakeBound(t, rig.deps.handoff)
+	retryOwedWakes(t, rig.deps.handoff)
+	if kept, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), lost(); kept != 0 || gone != 1 {
+		t.Fatalf("past the stream's maximum age, the registry keeps %d wakes owed for %s and %d are lost; want none kept and 1 lost", kept, unnamed, gone)
+	}
+	requireSharedWakeAlone(t, "the wake no entry named within the stream's maximum age", followedCopiesOn(t, client, unnamed, topic))
+}
+
+func slotsTakenByNoLegionWakes(t *testing.T, rig *wakeCopiesRig) *wakeReporter {
+	t.Helper()
+	// Role wakes of no Legion project keep no wake owed, so on a closed bus they hold their slots
+	// until the reporter ends.
+	closed, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the bus: %v", err)
+	}
+	closed.Close()
+	lifetime, stop := context.WithCancel(context.Background())
+	reporter := newWakeReporter(lifetime, closed)
+	reporter.clock = clocktest.New(time.Unix(0, 0))
+	t.Cleanup(func() {
+		stop()
+		awaitNoWakeInFlight(t, reporter)
+	})
+	rig.deps.wakes = reporter
+	logger := logging.NewWithWriter("test", &lockedBuffer{})
+	for i := range wakeReportsInFlight {
+		reportRoleWake(rig.deps, logger, fmt.Sprintf("owed-slot-%d-%s", i, id.New()), false)
+	}
+	if taken := len(reporter.slots); taken != wakeReportsInFlight {
+		t.Fatalf("%d slots are taken, want all %d", taken, wakeReportsInFlight)
+	}
+	return reporter
 }
 
 func TestAReportPastTheReportersSlotsIsKeptOwedAndPublished(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	slotsTakenByNoLegionWakes(t, rig)
+	target, dedupeKey := "ses_owed_past_slots_"+id.New(), id.New()
+	rig.agentOf(t, target, wakeRowProject)
+	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
+	if copies := storedWakeCopies(t, client, wakeKindAgent, target); len(copies) != 0 {
+		t.Fatalf("the report past the slots was stored as %v before any owed-wake pass", copies)
+	}
+
+	retryOwedWakes(t, rig.deps.handoff)
+	requireOneWakeOnEachSubject(t, "the report past the slots", storedWakeCopies(t, client, wakeKindAgent, target),
+		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, wakeRowProjectSubject)
+}
+
+func TestAWakeHeldWhileTheRegistryIsNotOpenHasItsSharedCopyStoredFirst(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	slotsTakenByNoLegionWakes(t, rig)
+	target, dedupeKey := "ses_owed_held_"+id.New(), id.New()
+	rig.agentOf(t, target, wakeRowProject)
+	closed := &legionAgentRegistry{}
+	closed.state.Store(&legionAgentState{unavailable: "the test opened no bucket"})
+	rig.deps.handoff.agents = closed
+	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
+	raised := wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
+	requireSharedWakeAlone(t, "the report past the slots, held in memory while the registry is not open: its record across a restart", storedWakeCopies(t, client, wakeKindAgent, target))
+
+	closed.state.Store(&legionAgentState{store: rig.agents})
+	retryOwedWakes(t, rig.deps.handoff)
+	requireOneWakeOnEachSubject(t, "the held report once the registry opened", storedWakeCopies(t, client, wakeKindAgent, target), raised, wakeRowProjectSubject)
+}
+
+func TestASendRoutesWakeWhosePublishFailsIsKeptOwedAndPublished(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
@@ -279,27 +342,29 @@ func TestAReportPastTheReportersSlotsIsKeptOwedAndPublished(t *testing.T) {
 	}
 	closed.Close()
 	lifetime, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
 	reporter := newWakeReporter(lifetime, closed)
 	reporter.clock = clocktest.New(time.Unix(0, 0))
+	t.Cleanup(func() {
+		stop()
+		awaitNoWakeInFlight(t, reporter)
+	})
 	rig.deps.wakes = reporter
-	logger := logging.NewWithWriter("test", &lockedBuffer{})
-	for i := range wakeReportsInFlight {
-		reportAgentWake(rig.deps, logger, fmt.Sprintf("ses_owed_slot_%d_%s", i, id.New()), id.New(), legionEntryRead{})
-	}
-	if taken := len(reporter.slots); taken != wakeReportsInFlight {
-		t.Fatalf("%d slots are taken, want all %d", taken, wakeReportsInFlight)
-	}
-	target, dedupeKey := "ses_owed_past_slots_"+id.New(), id.New()
+	target, dedupeKey := "ses_owed_failed_publish_"+id.New(), id.New()
 	rig.agentOf(t, target, wakeRowProject)
-	reportAgentWake(rig.deps, logger, target, dedupeKey, legionEntryRead{})
+	logs := &lockedBuffer{}
+	reportAgentWake(rig.deps, logging.NewWithWriter("test", logs), target, dedupeKey, legionEntryRead{})
+	testwait.Eventually(t, "the report's first publish to fail", func() bool {
+		written := logs.String()
+		return strings.Contains(written, "legion wake report kept owed") || strings.Contains(written, "legion wake report not published")
+	})
+	if owed := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: target}); owed != 1 {
+		t.Fatalf("the registry keeps %d wakes owed for %s after its first failed publish, want 1:\n%s", owed, target, logs.String())
+	}
 	if copies := storedWakeCopies(t, client, wakeKindAgent, target); len(copies) != 0 {
-		t.Fatalf("the report past the slots was stored as %v before any owed-wake pass", copies)
+		t.Fatalf("the report whose publish failed was stored as %v before any owed-wake pass", copies)
 	}
 
-	sweepOwedWakes(t, rig.deps.handoff)
-	requireOneWakeOnEachSubject(t, "the report past the slots", storedWakeCopies(t, client, wakeKindAgent, target),
+	retryOwedWakes(t, rig.deps.handoff)
+	requireOneWakeOnEachSubject(t, "the report whose publish failed", storedWakeCopies(t, client, wakeKindAgent, target),
 		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, wakeRowProjectSubject)
-	stop()
-	awaitNoWakeInFlight(t, reporter)
 }

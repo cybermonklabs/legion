@@ -1097,16 +1097,17 @@ not decode; `no_registry_key` is a session id the registry cannot key, so no ent
 project.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 A wake of cause `no_entry` or `unread` stays owed in the registry's bucket, or in the listener's
-memory while the registry is not open: the daemon writes a session's entry after its claim, so a
-wake can come before it. A listener stores the wake's project copy once an entry for its session
-lands through the registry's routes, at its next start, or at its sweep each minute. A wake stays
-owed however long no entry names its project; one owed for a day counts on
-`envoy_listener_owed_wakes_overdue`, which the alert `envoy_owed_wakes_overdue` reads.
+memory while it cannot write there: the daemon writes a session's entry after its claim, so a wake
+can come before it. A listener stores the wake's project copy once an entry for its session lands
+through the registry's routes, or at the wake's next retry: 1 minute after it was owed, then each
+wait twice the last, up to an hour. A wake still owed at a retry past the notification stream's
+maximum age is lost, and `envoy_listener_wakes_lost_total{reason="lost_expired_unresolved"}`
+counts it. `envoy_listener_owed_wakes` serves how many are owed, and
 `envoy_listener_owed_wakes_total` counts them by `outcome`: `kept` and `published`.
 A project named in `ENVOY_PRIVATE_WAKE_PROJECTS`, a comma-separated list of Dispatch project keys,
 has its project copy on `private.<KEY>.notifications.legion.<project>.wake` and never on its
-public wake subject. The list is empty by default; a project goes on it once its daemon reads that
-lane.
+public project wake subject; its shared copy on `notifications.legion.wake` continues. The list is
+empty by default; a project goes on it once its daemon reads that lane.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 So a daemon that reads only
