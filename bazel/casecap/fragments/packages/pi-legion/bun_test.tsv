@@ -1,7 +1,7 @@
 ["TestRigLaunch"]	300
 ["TestRigPlanCheck"]	300
 ["TestRigWorld"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lane closes when the role ends"]	300
+["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's message that the listener hands from the controller's dead session to the session replacing it reaches the new session's model"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery"]	300

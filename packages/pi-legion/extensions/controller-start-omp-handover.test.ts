@@ -153,7 +153,7 @@ for (const variant of ["the start claim never answers", "the start command never
 }
 
 test.skipIf(skip)(
-  "a legacy notice is read once after registration returns and the controller lane closes when the role ends",
+  "a legacy notice is read once after registration returns and the controller lanes close when the role ends",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const lane = legionControllerNoticeSubject(PROJECT);
