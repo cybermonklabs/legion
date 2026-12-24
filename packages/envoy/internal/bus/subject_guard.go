@@ -170,3 +170,26 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 	}
 	return write(ctx, read.Seq)
 }
+
+// ErrChangedSinceRead is a guarded write's answer when its subject changed after the writer read
+// it, so the write was not sent.
+var ErrChangedSinceRead = errors.New("the subject changed since the writer read it")
+
+// CreateIfAbsentKeepingRead is CreateIfAbsent for a writer that read the subject empty and keeps
+// that read: a role claim (row A4) and a consumer-repair claim (row A16). A delete or purge marker
+// the guard finds is a release made since that read, so it answers ErrChangedSinceRead and never
+// writes at the marker's revision, which could land over a newer claim's release.
+func CreateIfAbsentKeepingRead[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context) (A, error)) (A, error) {
+	var none A
+	read, err := ReadSubject(ctx, api, stream, subject, writer)
+	if err != nil {
+		return none, err
+	}
+	switch {
+	case read.Listed && read.Marker:
+		return none, fmt.Errorf("bus: stream %s, subject %s holds a marker at sequence %d: %w", stream, subject, read.Seq, ErrChangedSinceRead)
+	case read.Listed:
+		return none, fmt.Errorf("bus: stream %s, subject %s holds a value at sequence %d: %w", stream, subject, read.Seq, ErrSubjectExists)
+	}
+	return write(ctx)
+}
