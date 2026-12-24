@@ -2,10 +2,12 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
@@ -95,12 +97,31 @@ const CIResultsPagesPerPass = 20
 
 // CIResultsMissingWorkflowWait is how long a pass leaves a repository's listing of one CI-results
 // workflow unasked after GitHub answered it 404, the workflow or the App's installation missing
-// from the repository. A repository that adds the workflow is listed again within it. Its runs'
-// workflow_run events still reach the intake meanwhile, and the sweep, which reaches back
-// CIResultsSweepReach, lists any run the repair should read once the wait ends. An hour is the
-// period at which a pass already checks which default repositories the App is missing from
-// (AppCheckInterval).
+// from the repository, and after the read of the workflow's state ahead of the listing found it
+// other than active, answered 404 or found no installation (readState). GitHub answers the read of
+// a workflow whose file the repository deleted, or that a person or GitHub disabled, 200 with its
+// state (deleted, disabled_fork, disabled_inactivity, disabled_manually), and lists its runs a page
+// at a time though no new run can come of it. It is also how long a state read lasts: a listing
+// reads its workflow's state again once the last read is this old. A repository that adds the
+// workflow, or enables it, is listed again within it. Its runs' workflow_run events still reach
+// the intake meanwhile, and the sweep, which reaches back CIResultsSweepReach, lists any run the
+// repair should read once the wait ends. An hour is the period at which a pass already checks which
+// default repositories the App is missing from (AppCheckInterval).
 const CIResultsMissingWorkflowWait = time.Hour
+
+// CIResultsStateProbeTimeout is how long a pass waits for GitHub's answer to one read of a
+// CI-results workflow's state (readState). The read fails open: one GitHub does not answer in time,
+// or answers with a failure, lists the workflow as it would with no read of its state, under the
+// pass's own bound, and the next pass reads the state again; a read held back costs the pass's
+// listings this much time and no more.
+const CIResultsStateProbeTimeout = 5 * time.Second
+
+// CIResultsStateProbeBudget is the most time one pass spends on reads of CI-results workflows'
+// states, all of them together (readState): once it has passed, the pass lists each workflow whose
+// state it has not read as it would with no read of it, and the next pass reads the states then.
+// Three reads that each wait CIResultsStateProbeTimeout leave the listings most of the repair's
+// share of a deployment's pass, a minute.
+const CIResultsStateProbeBudget = 15 * time.Second
 
 // CIResultsSweepInterval is how often a listing sweeps, starting at CIResultsSweepReach ago rather
 // than at its watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later
@@ -133,8 +154,9 @@ const ciResultsRunsPerWindow = githubapp.MaxWorkflowRunsPage
 var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}
 
 var (
-	errRunsEnded  = errors.New("the CI-results repair pass ended in a listing of CI-results runs")
-	errRunsCapped = errors.New("the CI-results repair pass read as many CI-results runs as one pass reads")
+	errRunsEnded       = errors.New("the CI-results repair pass ended in a listing of CI-results runs")
+	errRunsCapped      = errors.New("the CI-results repair pass read as many CI-results runs as one pass reads")
+	errStateProbeEnded = errors.New("the read of a CI-results workflow's state outlasted its wait")
 )
 
 // CIResultsRepair reads each CI-results run whose workflow_run event Dispatch missed, so its
@@ -152,8 +174,10 @@ var (
 // watermark nor a sweep. The pass reads each completed run whose latest attempt no read is
 // recorded of with CIResults, at most CIResultsReadsPerPass of them. Ahead of any sweep, a
 // process's first listing of each workflow lists the runs of its recent window (recentSince and
-// recentUntil, readRecentRuns), and moves neither a watermark nor a sweep's position. Once an hour
-// a pass also names each repository a project defaults to that the App is missing from (checkApp).
+// recentUntil, readRecentRuns), and moves neither a watermark nor a sweep's position. A listing
+// whose workflow's state no pass read in the last CIResultsMissingWorkflowWait reads it first, and
+// lists nothing of a workflow other than active for that wait (readState). Once an hour a pass also
+// names each repository a project defaults to that the App is missing from (checkApp).
 //
 // Its collaborators are fields its caller sets, so a test passes its own; NewCIResultsRepair sets
 // a deployment's. Only the delivery reconcile's pass runs it, one pass at a time.
@@ -174,6 +198,8 @@ type CIResultsRepair struct {
 	recentSince, recentUntil time.Time
 	firstRepository          string
 	missingUntil             map[ciRunsKey]time.Time
+	states                   map[ciRunsKey]ciWorkflowState
+	passes                   int
 }
 
 // NewCIResultsRepair is the repair a deployment runs: it reads GitHub with github, the App client
@@ -201,6 +227,11 @@ type ciRunsListing struct {
 	recent                bool
 }
 
+type ciWorkflowState struct {
+	readAt time.Time
+	tried  int
+}
+
 type ciResultsRepository struct {
 	project, owner, name string
 }
@@ -208,6 +239,7 @@ type ciResultsRepository struct {
 type ciResultsCounts struct {
 	deadline      bool
 	pagesCapped   bool
+	probesUntil   time.Time
 	runCalls      int
 	runPages      int
 	runsListed    int
@@ -234,6 +266,7 @@ func (s *ciResultsStop) ended(where string) error {
 func (r *CIResultsRepair) pass(ctx context.Context, period time.Duration, until time.Time) {
 	started := time.Now()
 	var c ciResultsCounts
+	r.passes++
 	if r.recentSince.IsZero() {
 		r.recentSince = r.clock().Add(-period - CIResultsRecentReach)
 	}
@@ -408,6 +441,12 @@ func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, proj
 	if r.clock().Before(r.missingUntil[key]) {
 		return true, nil, "", false
 	}
+	if at, where, ended = r.readState(ctx, c, owner, name, key); ended {
+		return false, at, where, true
+	}
+	if r.clock().Before(r.missingUntil[key]) {
+		return true, nil, "", false
+	}
 	var open time.Time
 	capped := c.runsCapped
 	window := ciResultsRunsPerWindow
@@ -483,6 +522,82 @@ func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, proj
 	githubreads.NoteFailure(ctx, err)
 	r.Logger.Warn(warning, "repository", key.repository, "path", key.path, "error", err)
 	return false, nil, "", false
+}
+
+func (r *CIResultsRepair) readState(ctx context.Context, c *ciResultsCounts, owner, name string, key ciRunsKey) (at *ciResultsStop, where string, ended bool) {
+	now := r.clock()
+	state := r.states[key]
+	if state.tried == r.passes || !state.readAt.IsZero() && now.Sub(state.readAt) < CIResultsMissingWorkflowWait {
+		return nil, "", false
+	}
+	read := "the read of the state of " + key.path + " of " + key.repository
+	if r.cutShort(ctx, c) {
+		return nil, "", true
+	}
+	if limit := r.limited(ctx, githubapp.AppScope); limit != nil {
+		return limit, read, true
+	}
+	waits := r.deadlineClock()
+	if c.probesUntil.IsZero() {
+		c.probesUntil = waits.Now().Add(CIResultsStateProbeBudget)
+	}
+	if !waits.Now().Before(c.probesUntil) {
+		return nil, "", false
+	}
+	state.tried = r.passes
+	remember(&r.states, key, state)
+	r.pace(ctx, c)
+	c.runCalls++
+	probe, done := waits.WithDeadlineCause(ctx, earlierOf(c.probesUntil, waits.Now().Add(CIResultsStateProbeTimeout)), errStateProbeEnded)
+	workflow, err := r.workflowState(probe, owner, name, key.path)
+	done()
+	switch {
+	case err == nil:
+		state.readAt = now
+		remember(&r.states, key, state)
+		if workflow == "active" || workflow == "" {
+			return nil, "", false
+		}
+		r.Logger.Info("dispatch: CI-results repair lists no runs of a CI-results workflow GitHub names not active",
+			"repository", key.repository, "path", key.path, "state", workflow)
+	case noRunsListed(err):
+		state.readAt = now
+		remember(&r.states, key, state)
+	default:
+		if limit := r.stopAt(err, githubapp.AppScope); limit != nil {
+			return limit, read, true
+		}
+		if r.cutShort(ctx, c) {
+			return nil, "", true
+		}
+		r.Logger.Warn("dispatch: CI-results repair did not read the state of a CI-results workflow; it lists the workflow and the next pass reads the state again",
+			"repository", key.repository, "path", key.path, "error", err)
+		return nil, "", false
+	}
+	remember(&r.missingUntil, key, now.Add(CIResultsMissingWorkflowWait))
+	return nil, "", false
+}
+
+func (r *CIResultsRepair) workflowState(ctx context.Context, owner, name, path string) (string, error) {
+	token, err := r.GitHub.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", fmt.Errorf("mint installation token for %s/%s: %w", owner, name, err)
+	}
+	target := githubapp.RepoPath(owner, name) + "/actions/workflows/" + url.PathEscape(path)
+	body, status, header, err := readGitHubPage(ctx, r.deadlineClock(), r.GitHub, token, target)
+	if err == nil {
+		err = githubapp.CheckResponse(status, header, body)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the state of %s of %s/%s: %w", path, owner, name, err)
+	}
+	var workflow struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(body, &workflow); err != nil {
+		return "", fmt.Errorf("decode the state of %s of %s/%s: %w", path, owner, name, err)
+	}
+	return workflow.State, nil
 }
 
 func (r *CIResultsRepair) advance(key ciRunsKey, since, open, windowStart time.Time) {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -395,6 +396,171 @@ func TestAWorkflowListingAnswered404IsSkippedForCIResultsMissingWorkflowWait(t *
 	h.pass()
 	if listed := listingsOf(h, rowRepository, "ci-results-push.yaml"); listed < 2 {
 		t.Fatalf("a pass %s after the 404 listed ci-results-push.yaml %d times in all, want it listed again", CIResultsMissingWorkflowWait, listed)
+	}
+}
+
+func workflowReadsOf(h *harness, repository, file string) int {
+	want := "/repos/" + repository + "/actions/workflows/.github/workflows/" + file
+	read := 0
+	for _, request := range h.github.received() {
+		escaped, _, _ := strings.Cut(request.url, "?")
+		if path, err := url.PathUnescape(escaped); err == nil && strings.EqualFold(path, want) {
+			read++
+		}
+	}
+	return read
+}
+
+// TestAWorkflowGitHubNamesNotActiveIsNotListed: GitHub answers the read of a CI-results workflow
+// whose file the repository deleted, or that a person disabled, 200 with its state, deleted or
+// disabled_manually, and lists its runs as it lists an active workflow's. A listing whose workflow's
+// state no pass read in the last CIResultsMissingWorkflowWait reads it first, and a workflow that
+// is not active is listed by no pass for that wait: over three passes, the last an hour after the
+// first, neither workflow is listed, each pass line counts no listing page, run 8001 stays unread,
+// and each workflow's state is read once an hour. The control is both workflows active: each pass
+// lists them, and run 8001 is recorded.
+func TestAWorkflowGitHubNamesNotActiveIsNotListed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, push, results string
+		listed              bool
+	}{
+		{name: "deleted and disabled", push: "disabled_manually", results: "deleted"},
+		{name: "active", push: "active", results: "active", listed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			start := time.Now().UTC().Truncate(time.Second)
+			advance := h.clockAt(start)
+			runs := newCIResultsRuns(t, h)
+			runs.addAt(8001, "completed", start.Add(-2*time.Hour))
+			runs.setWorkflowState(contracts.CIResultsPushPath, row.push)
+			runs.setWorkflowState(contracts.CIResultsPath, row.results)
+
+			for pass, by := range []time.Duration{0, ReconcileInterval, CIResultsMissingWorkflowWait} {
+				advance(by)
+				h.pass()
+				if pages := number(t, h.passLine(), "ci_results_run_pages"); (pages > 0) != row.listed {
+					t.Fatalf("pass %d listed %d pages; want pages listed %v", pass+1, pages, row.listed)
+				}
+			}
+			for _, file := range []string{"ci-results-push.yaml", "ci-results.yaml"} {
+				if listed := listingsOf(h, rowRepository, file); (listed > 0) != row.listed {
+					t.Fatalf("three passes listed the runs of %s %d times; want listed %v", file, listed, row.listed)
+				}
+				if read := workflowReadsOf(h, rowRepository, file); read != 2 {
+					t.Fatalf("three passes read the state of %s %d times, want 2: once an hour", file, read)
+				}
+			}
+			stored, found := h.readOf(8001)
+			if recorded := found && stored.Outcome == specresults.ReadRecorded; recorded != row.listed {
+				t.Fatalf("the record of run 8001's read = %+v, %v; recorded %v, want %v", stored, found, recorded, row.listed)
+			}
+		})
+	}
+}
+
+// TestAWorkflowThatTurnsActiveIsListedAfterTheHour: the first pass reads ci-results.yaml deleted,
+// and GitHub then names it active again. A pass inside the hour still lists none of its runs; the
+// pass an hour after the first reads its state again, finds it active, lists its runs and records
+// run 8001.
+func TestAWorkflowThatTurnsActiveIsListedAfterTheHour(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	runs.addAt(8001, "completed", start.Add(-2*time.Hour))
+	runs.setWorkflowState(contracts.CIResultsPath, "deleted")
+
+	h.pass()
+	runs.setWorkflowState(contracts.CIResultsPath, "active")
+	advance(CIResultsMissingWorkflowWait - time.Second)
+	h.pass()
+	if listed := listingsOf(h, rowRepository, "ci-results.yaml"); listed != 0 {
+		t.Fatalf("two passes inside the hour listed the runs of ci-results.yaml %d times, want none: its state was last read deleted", listed)
+	}
+	if stored, found := h.readOf(8001); found {
+		t.Fatalf("a pass inside the hour recorded %+v, want run 8001 unread", stored)
+	}
+
+	advance(time.Second)
+	h.pass()
+	if listed := listingsOf(h, rowRepository, "ci-results.yaml"); listed == 0 {
+		t.Fatal("the pass an hour after the first listed no run of ci-results.yaml, want it listed: its state is active")
+	}
+	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
+		t.Fatalf("the record of run 8001's read = %+v, %v; want recorded", stored, found)
+	}
+}
+
+// TestAFailedWorkflowStateReadListsAsBefore: GitHub answers the read of ci-results.yaml's state
+// 500. Each pass lists the workflow's runs as it would with no read of the state, records run
+// 8001, and names the failed read at WARN, and the next pass reads the state again, once a pass.
+func TestAFailedWorkflowStateReadListsAsBefore(t *testing.T) {
+	t.Parallel()
+	const warning = "dispatch: CI-results repair did not read the state of a CI-results workflow; it lists the workflow and the next pass reads the state again"
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	runs.addAt(8001, "completed", start.Add(-2*time.Hour))
+	h.github.answerStatus("/repos/"+rowRepository+"/actions/workflows/"+contracts.CIResultsPath, http.StatusInternalServerError)
+
+	h.pass()
+	advance(ReconcileInterval)
+	h.pass()
+	if read := workflowReadsOf(h, rowRepository, "ci-results.yaml"); read != 2 {
+		t.Fatalf("two passes read the state of ci-results.yaml %d times, want 2: once a pass while it fails", read)
+	}
+	if listed := listingsOf(h, rowRepository, "ci-results.yaml"); listed < 2 {
+		t.Fatalf("two passes listed the runs of ci-results.yaml %d times, want at least 2: a failed read of its state lists it as before", listed)
+	}
+	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
+		t.Fatalf("the record of run 8001's read = %+v, %v; want recorded", stored, found)
+	}
+	if lines := h.lines(warning); len(lines) != 2 {
+		t.Fatalf("the passes logged %q %d times, want 2: %v", warning, len(lines), lines)
+	}
+}
+
+// TestAStalledWorkflowStateReadStillListsInThePass: GitHub holds back its answer to the read of
+// ci-results.yaml's state past CIResultsStateProbeTimeout. The pass gives up the read when its own
+// deadline ends, not at the pass's bound, lists the workflow's runs as before in the same pass and
+// records run 8001, and its line says the pass's bound did not end it. The next pass reads the
+// state again.
+func TestAStalledWorkflowStateReadStillListsInThePass(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	runs.addAt(8001, "completed", start.Add(-2*time.Hour))
+	h.reconcile.PassTimeout = ReconcileInterval
+	h.boundEndsAtTheStall()
+	held := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPath
+	h.github.stall(held)
+
+	h.pass()
+	if read := workflowReadsOf(h, rowRepository, "ci-results.yaml"); read != 1 {
+		t.Fatalf("the first pass read the state of ci-results.yaml %d times, want 1", read)
+	}
+	if first := h.passLine(); first["deadline_reached"] != false {
+		t.Fatalf("the first pass line = %v, want deadline_reached false: the held read ends at its own deadline", first)
+	}
+	if listed := listingsOf(h, rowRepository, "ci-results.yaml"); listed == 0 {
+		t.Fatal("the first pass listed no run of ci-results.yaml, want it listed as before once the held read ended")
+	}
+	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
+		t.Fatalf("the record of run 8001's read = %+v, %v; want recorded by the first pass", stored, found)
+	}
+	h.github.unstall(held)
+
+	advance(ReconcileInterval)
+	h.pass()
+	if read := workflowReadsOf(h, rowRepository, "ci-results.yaml"); read != 2 {
+		t.Fatalf("two passes read the state of ci-results.yaml %d times, want 2: the second reads it again", read)
 	}
 }
 
