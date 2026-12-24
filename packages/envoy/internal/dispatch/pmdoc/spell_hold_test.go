@@ -93,16 +93,6 @@ func TestASlowedSpellingStoresTheFirstChoiceTheReaderTakes(t *testing.T) {
 	}
 }
 
-// holdsHTMLValue reports whether doc holds an HTML node of value.
-func holdsHTMLValue(doc *Node, value string) bool {
-	held := false
-	Walk(doc, func(node *Node) bool {
-		held = held || node.Type == "html" && attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value() == value
-		return !held
-	})
-	return held
-}
-
 // The hold path's bytes depend on no verdict of its walk, which past the deadline probes nothing:
 // it writes every node at its first choice, an HTML value as written. A block of HTML alone in a
 // paragraph in a quote, which is no one inline construct and so reads back only where it stands,
@@ -138,7 +128,7 @@ func TestAHeldSpellingWritesAnHTMLValueItsWalkDidNotProbeAsWritten(t *testing.T)
 	}
 	for _, spelling := range []DocumentSpelling{unheld, held} {
 		parsed, err := ParseRendering(spelling.Markdown)
-		if err != nil || !holdsHTMLValue(parsed, value) {
+		if err != nil || !slices.Contains(bodyHTMLValues(parsed), value) {
 			t.Fatalf("ParseRendering(%q) holds no HTML value %q (%v)", spelling.Markdown, value, err)
 		}
 	}

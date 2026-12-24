@@ -197,8 +197,11 @@ func (n *ladderNode) startUntried(untried bool) {
 // a block of HTML, which htmlLadder leaves to the walk's judgement. A value holding a carriage
 // return or a U+0000, which a read changes, and one whose read is refused, such as a later line a
 // directive's syntax opens, are not judged here: holdsUnkeptLine judges their lines. The spelling u
-// counts what it reads.
+// counts what it reads; once u stops judging (spellBudget.judges), no value is one.
 func oneHTMLConstruct(value string, u *spellBudget) bool {
+	if !u.judges() {
+		return false
+	}
 	spellScanWork.Add(2 * uint64(len(value)))
 	if strings.ContainsAny(value, "\r\x00") {
 		return true
@@ -631,7 +634,7 @@ func htmlLadder(written, spelled *Node, index, prefix int, place breakLinePlace,
 	// its line among them, which is no one inline construct and whose later lines no paragraph holds.
 	// Once the walk stops judging, one it did not keep starts untried with no parse, at the spelling
 	// the stop leaves it at (leaveUnread).
-	n.startUntried(spelled != written && (holdsUnkeptLine(value, false, place, context) || !context.spelling.judges() || !oneHTMLConstruct(value, context.spelling)))
+	n.startUntried(spelled != written && (holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value, context.spelling)))
 	return n
 }
 

@@ -1903,8 +1903,8 @@ func readsAs(stored string, declared int, markdown string) bool {
 	if pmdoc.AdmitDeclared(declared) != nil {
 		return false
 	}
-	again, read, err := pmdoc.RenderingOf(stored)
-	return read && err == nil && pmdoc.SameRendering(again, markdown)
+	again, _, err := pmdoc.RenderingOf(stored)
+	return err == nil && pmdoc.SameRendering(again, markdown)
 }
 
 func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {

@@ -59,8 +59,8 @@ func TestAVersionsRenderingWritesItsCraftedParagraphAsStored(t *testing.T) {
 	requireAnswersStored(t, "version's rendering", rendering.markdown, craftedVersion, planParagraph(), pmdoctest.TitledParagraphTree())
 }
 
-// The text routes' version reads and the comparison of a version another renderer stored
-// (renderAgain) render the version's parse again (versionTreeMarkdown), as stored.
+// The text routes' version reads render the version's parse again (versionTreeMarkdown), as
+// stored.
 func TestAVersionsTextRenderedAgainIsItsStoredCraftedParagraph(t *testing.T) {
 	t.Parallel()
 	again, err := versionTreeMarkdown(storedParse(t, craftedVersion))

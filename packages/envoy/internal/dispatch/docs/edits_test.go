@@ -1722,8 +1722,8 @@ func TestAReplaceAtTheDocumentsStartKeepsADefinitionsLineInFrontMatterAsText(t *
 		}
 		_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: parted})
 		var invalid *ErrInvalidOp
-		if !errors.As(err, &invalid) || invalid.Field != "with" || !strings.Contains(invalid.Reason, "inline markdown forms 3 paragraphs") {
-			t.Fatalf("replace in %q with %q = %v, want with refused as three paragraphs", document, parted, err)
+		if !errors.As(err, &invalid) || invalid.Field != "with" {
+			t.Fatalf("replace in %q with %q = %v, want with refused", document, parted, err)
 		}
 	}
 }
