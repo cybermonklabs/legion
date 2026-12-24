@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -43,57 +40,6 @@ import (
 )
 
 var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package writes")
-
-var apiGoldenFile = filepath.Join("..", "api", "state_golden_test.go")
-
-func apiSettings(t testing.TB, name string) string {
-	t.Helper()
-	text, err := stringConstant(apiGoldenFile, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
-}
-
-func stringConstant(path, name string) (string, error) {
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-	if err != nil {
-		return "", fmt.Errorf("read the constant %s of %s: %w", name, path, err)
-	}
-	for _, decl := range file.Decls {
-		declared, ok := decl.(*ast.GenDecl)
-		if !ok || declared.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range declared.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for i, ident := range value.Names {
-				if ident.Name != name {
-					continue
-				}
-				var literal *ast.BasicLit
-				if i < len(value.Values) {
-					literal, _ = value.Values[i].(*ast.BasicLit)
-				}
-				if literal == nil || literal.Kind != token.STRING {
-					return "", fmt.Errorf("%s declares the constant %s, but not as one string literal", path, name)
-				}
-				text, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					return "", fmt.Errorf("unquote the constant %s of %s: %w", name, path, err)
-				}
-				if text == "" {
-					return "", fmt.Errorf("%s declares the constant %s as the empty string", path, name)
-				}
-				return text, nil
-			}
-		}
-	}
-	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
-}
 
 func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 	t.Parallel()
