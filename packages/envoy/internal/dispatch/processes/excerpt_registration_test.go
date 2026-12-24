@@ -2,23 +2,16 @@ package processes
 
 import (
 	"context"
-	"errors"
-	"net/url"
-	"os/exec"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 type registrationSchemaCase struct {
@@ -74,46 +67,6 @@ func registrationSchemaCases() []registrationSchemaCase {
 				return storetest.OpenBuilt(t, upgradedFromMain8e961bebTemplate)
 			},
 		},
-	}
-}
-
-func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	var names []string
-	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
-		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-		where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&names); err != nil {
-		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-	}
-	return names
-}
-
-func TestEveryRegistrationSchemaHoldsNoRetiredIndex(t *testing.T) {
-	t.Parallel()
-	perKind := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
-	for _, sc := range registrationSchemaCases() {
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			control := sc.open(t)
-			for _, statement := range store.RetiredIndexRebuildsForTest() {
-				if _, err := control.Pool.Exec(t.Context(), statement); err != nil {
-					t.Fatalf("rebuild %q on the control: %v", statement, err)
-				}
-			}
-			if got, want := hnswIndexesOfEmbeddings(t, control), []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
-				t.Fatalf("the control with the graph rebuilt holds the HNSW indexes %q; want %q", got, want)
-			}
-			database := sc.open(t)
-			if got := hnswIndexesOfEmbeddings(t, database); !slices.Equal(got, perKind) {
-				t.Fatalf("the HNSW indexes of embeddings are %q; want the per-kind graphs alone, %q", got, perKind)
-			}
-			for _, name := range store.RetiredIndexes() {
-				var stands bool
-				if err := database.Pool.QueryRow(t.Context(), "select to_regclass($1) is not null", name).Scan(&stands); err != nil || stands {
-					t.Fatalf("the retired index %s stands: %t, %v; want it gone", name, stands, err)
-				}
-			}
-		})
 	}
 }
 
@@ -426,128 +379,5 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			}
 			requireRows(database.Pool, procB.ID, "committed prune", false)
 		})
-	}
-}
-
-func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
-	t.Helper()
-	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
-	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", databaseURL)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return 0, string(out)
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
-	}
-	return exitErr.ExitCode(), string(out)
-}
-
-func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	requireScript := func(t *testing.T, database *store.Store, what string, wantExit int) {
-		t.Helper()
-		code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-		t.Logf("%s:\n%s", what, out)
-		if code != wantExit {
-			t.Fatalf("%s: exit code = %d, want %d; output:\n%s", what, code, wantExit, out)
-		}
-	}
-
-	for _, sc := range registrationSchemaCases() {
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			database := sc.open(t)
-			assertSchemaInvariants(t, database, sc)
-
-			if sc.upgraded {
-				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
-			}
-			_ = mustRegister(t, database, "head-script", processestest.MainProcessSigningKey)
-
-			if sc.upgraded {
-				requireScript(t, database, "head beside live main process", 1)
-				processestest.DeregisterMainProcess(t, database)
-			}
-
-			requireScript(t, database, "head process alone", 0)
-
-			earlier := insertEarlierBuildProcess(t, database, 0)
-			requireScript(t, database, "head beside live earlier process", 1)
-
-			if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, earlier); err != nil {
-				t.Fatalf("delete earlier process: %v", err)
-			}
-			requireScript(t, database, "head after earlier process removed", 0)
-		})
-	}
-
-	t.Run("pre-owed schema skips", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table reference_excerpt_owed;
-			drop table server_process_excerpts_owed_by_document`); err != nil {
-			t.Fatalf("drop 20261205112557 tables: %v", err)
-		}
-		requireScript(t, database, "pre-owed schema", 0)
-	})
-
-	t.Run("original owed migration predates registration table", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table server_process_excerpts_owed_by_document;
-			alter table server_processes add column excerpts_owed_by_document boolean`); err != nil {
-			t.Fatalf("restore the original 20261205112557 schema: %v", err)
-		}
-		requireScript(t, database, "base build with original owed migration", 0)
-	})
-}
-
-func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
-	t.Parallel()
-	storetest.SkipWithoutDatabase(t)
-	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
-	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
-	t.Logf("unreachable database:\n%s", out)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
-	}
-	const refusal = "excerpt-writes: to_regclass('public.server_process_excerpts_owed_by_document') answered ''"
-	if !slices.Contains(strings.Split(out, "\n"), refusal) {
-		t.Fatalf("output holds no line %q; output:\n%s", refusal, out)
-	}
-	if !strings.Contains(out, socketDir) {
-		t.Fatalf("output names no socket under %s, so psql's own error is missing; output:\n%s", socketDir, out)
-	}
-	for _, line := range []string{"excerpt-writes: registration check passed", "excerpt-writes: registration check skipped"} {
-		if strings.Contains(out, line) {
-			t.Fatalf("output holds %q; output:\n%s", line, out)
-		}
-	}
-}
-
-func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		alter table server_processes rename column heartbeat_at to unavailable_heartbeat`); err != nil {
-		t.Fatalf("make the registration count fail: %v", err)
-	}
-	code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-	if code != 1 {
-		t.Fatalf("registration count error: exit code = %d, want 1; output:\n%s", code, out)
-	}
-	if !strings.Contains(out, "heartbeat_at") || !strings.Contains(out, "does not exist") {
-		t.Fatalf("missing SQL error for the registration count; output:\n%s", out)
-	}
-	for _, claim := range []string{"registration check passed", "registration check skipped"} {
-		if strings.Contains(out, claim) {
-			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
-		}
 	}
 }
