@@ -644,3 +644,65 @@ func TestATakeThatWaitsOnAConnectionThatPreparedItsStatementsSendsOneRoundTrip(t
 		t.Fatalf("a take that waits sent %d round trips on a connection that had prepared its statements, want 1: its batch alone", warm)
 	}
 }
+
+// A transaction that set its bound equal to the session's default reads as one that set none: the
+// lift cannot tell the two apart, so a take that waits in it lifts the default and waits past it,
+// and the transaction reads that bound again after. One row's connection records its default as
+// store's connect hook does (DefaultStatementTimeout); the other's records none, so the lift reads
+// pg_settings, whose reset_val is the role's default.
+//
+//nolint:paralleltest // it measures a wait against the 200 ms default of its connections.
+func TestATransactionsBoundEqualToTheDefaultReadsAsNoneSet(t *testing.T) {
+	slow := slowPool(t, testPool(t, true))
+	for _, row := range []struct {
+		name     string
+		recorded bool
+	}{{"with the default recorded", true}, {"with no default recorded", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			holder, err := slow.Begin(ctx)
+			must(t, err)
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			must(t, takeOf(LockIssueRank("EQUAL"))(ctx, holder))
+			conn, err := slow.Acquire(ctx)
+			must(t, err)
+			// Registered before the waiter's rollback, so it runs after it: a release before the
+			// rollback hands the pool a connection still in a transaction.
+			t.Cleanup(conn.Release)
+			recorded := `''`
+			if row.recorded {
+				recorded = `current_setting('statement_timeout')`
+			}
+			_, err = conn.Exec(ctx, `select set_config('`+DefaultStatementTimeout+`', `+recorded+`, false)`)
+			must(t, err)
+			waiter, err := conn.Begin(ctx)
+			must(t, err)
+			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+			_, err = waiter.Exec(ctx, `set local statement_timeout = 200`)
+			must(t, err)
+			var set, record, resetVal string
+			must(t, waiter.QueryRow(ctx, `select current_setting('statement_timeout'),
+				coalesce(current_setting('`+DefaultStatementTimeout+`', true), ''), reset_val
+				from pg_catalog.pg_settings where name = 'statement_timeout'`).Scan(&set, &record, &resetVal))
+			if row.recorded && set != record {
+				t.Fatalf("the transaction's bound %s does not equal the recorded default %q, or this row reads nothing", set, record)
+			}
+			if !row.recorded && (record != "" || resetVal != "200") {
+				t.Fatalf("the connection recorded %q and resets to %s ms, want none and 200, or this row reads nothing", record, resetVal)
+			}
+			var pid uint32
+			must(t, waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid))
+			waited := make(chan error, 1)
+			go func() { waited <- takeOf(LockIssueRank("EQUAL"))(ctx, waiter) }()
+			awaitQueuedBehind(t, holder, pid, waited)
+			testwait.Span(t, waitPastTheDefault, waitSpanWhy)
+			must(t, holder.Commit(ctx))
+			if err := testwait.Receive(t, "the wait to answer once the lock was let go", waited); err != nil {
+				t.Fatalf("the wait in a transaction whose own bound equals the session's default of %s answered %v after waiting %s, want nil: such a bound reads as none set", waitRoleDefault, err, waitPastTheDefault)
+			}
+			if after := statementTimeoutIn(t, waiter); after != waitRoleDefault {
+				t.Fatalf("statement_timeout = %s after the wait, want the transaction's %s back", after, waitRoleDefault)
+			}
+		})
+	}
+}
