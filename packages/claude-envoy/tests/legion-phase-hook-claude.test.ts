@@ -789,7 +789,6 @@ test.skipIf(skipped)(
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const prefixes = SKILL_SOURCES.map((source) => `${source}:`)
-    const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
     const offered = async (role: Role) => {
       const run = await runWorker({
         binary: claude,
@@ -825,9 +824,7 @@ test.skipIf(skipped)(
       ["planner", planner],
     ] as const) {
       const expected = SKILL_SOURCES.flatMap((source) =>
-        roleSkills(role)
-          [source].filter((name) => source !== "legion" || !baseSkills.has(name))
-          .map((name) => `${source}:${name}`),
+        roleSkills(role)[source].map((name) => `${source}:${name}`),
       )
       expect(seen.row, role).toEqual(expected.sort())
       expect(seen.others, role).not.toContain("claude-envoy:sdd")

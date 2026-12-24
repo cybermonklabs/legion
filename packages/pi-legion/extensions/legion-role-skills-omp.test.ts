@@ -117,6 +117,7 @@ async function pane(
       : [
           call("read", { path: "skill://sdd" }),
           call("read", { path: "skill://legion-fast-feedback/SKILL.md:raw" }),
+          call("read", { path: "skill://legion-goal-check/assets/goal-check.md:raw" }),
         ];
   const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
@@ -168,11 +169,13 @@ test.skipIf(guard.skip)(
       ["person", personPane],
       ["architect", architectPane],
     ] as const) {
-      const [missing, feedback] = run.toolResults();
+      const [missing, feedback, reference] = run.toolResults();
       expect(missing?.is_error, who).toBe(true);
       expect(missing?.text, who).toContain("Unknown skill: sdd");
       expect(feedback?.is_error, who).toBe(false);
       expect(feedback?.text, who).toContain("# Fast feedback");
+      expect(reference?.is_error, who).toBe(false);
+      expect(reference?.text, who).toContain("# Goal check of <ROOT>");
     }
 
     for (const [role, run] of [

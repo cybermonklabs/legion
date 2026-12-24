@@ -51,9 +51,12 @@ test("each generated role plugin carries its row but does not duplicate skills i
         await readFile(join(root, ".claude-plugin", "plugin.json"), "utf8"),
       ) as { readonly name: string; readonly version?: string }
       expect(manifest.name, `${row}/${source}`).toBe(source)
-      const skills = roleSkills(row)[source].filter(
-        (name) => source !== "legion" || !baseSkills.has(name),
-      )
+      const skills = roleSkills(row)[source]
+      if (source === "legion")
+        expect(
+          skills.filter((name) => baseSkills.has(name)),
+          row,
+        ).toEqual([])
       const entries =
         source === "legion" ? [".claude-plugin", "agents", "hooks"] : [".claude-plugin", "LICENSE"]
       if (skills.length > 0) entries.push("skills")
