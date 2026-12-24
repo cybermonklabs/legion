@@ -75,7 +75,7 @@ func pullRequestOf(fullName, id string) contracts.Envelope {
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
+	applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", namedRepositoryVersion, err)
 	}

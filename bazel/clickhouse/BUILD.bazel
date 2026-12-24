@@ -82,7 +82,7 @@ clickhouse_state(
 
 clickhouse_state(
     name = "state_before_starting_state",
-    before = "20261224013000",
+    before_migration = "//packages/envoy/internal/dispatch/telemetry/schema:starting_state_migration",
 )
 
 [
@@ -123,7 +123,10 @@ clickhouse_state(
         },
         exe = ":run_clickhouse",
         health_check = ":clickhouse_ready",
-        health_check_args = [named_port(":" + name, "http")],
+        health_check_args = [named_port(
+            ":" + name,
+            "http",
+        )],
         health_check_timeout = "90s",
         hygienic = False,
         named_ports = [

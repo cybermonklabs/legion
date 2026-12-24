@@ -218,12 +218,12 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 			t.Fatal(err)
 		}
 	} else {
-		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
-			ready, err := PrebuiltStoreReady(ctx, admin)
+		testwait.Until(t, "the prebuilt store's events database to take statements", func() (error, bool) {
+			retry, err := ProbePrebuiltStore(ctx, admin)
 			if err != nil {
 				t.Fatalf("wait for the prebuilt store's events database: %v", err)
 			}
-			return fmt.Sprint(ready), ready
+			return retry, retry == nil
 		})
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
@@ -238,19 +238,24 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 var prebuiltLeased atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
+	retry, err := ProbePrebuiltStore(ctx, admin)
+	return retry == nil && err == nil, err
+}
+
+func ProbePrebuiltStore(ctx context.Context, admin *telemetry.Client) (retry, err error) {
 	for _, statement := range []string{
 		"SYSTEM SYNC DATABASE REPLICA events",
 		"CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version",
 	} {
 		err := admin.Exec(ctx, statement)
 		if telemetry.IsCode(err, 159) || telemetry.IsCode(err, 529) {
-			return false, nil
+			return err, nil
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 	}
-	return true, nil
+	return nil, nil
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.Server) error {
