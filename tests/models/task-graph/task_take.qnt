@@ -42,9 +42,7 @@ module task_take {
     rev: int,                      // X's readiness revision
     inPlan: bool,                  // truth for P4: X is in the plan
     ready: bool,                   // truth for P4: X's start can rest on W
-    newestLn: int,                 // the newest launch number Dispatch confirmed for X's attempt
-    confs: Set[Conf],              // confirmations whose launch has not started (spent at start)
-    fenced: Set[Conf],             // confirmations a person fenced: their launch starts nothing
+    newestOf: int -> int,          // the newest launch number Dispatch confirmed, per attempt of X
     grants: int -> Grant,          // rule 8: grants by request id
     checks: str -> Check,
     planned: Set[str],             // the checks the plan names
@@ -57,14 +55,14 @@ module task_take {
     answers: Set[Ans],
     reports: Set[Agent],           // agents' reports, waiting for Dispatch
     releases: Set[str],            // daemons' releases, waiting for Dispatch
-    // daemons: up, view, pending, launched and confirmedOk are memory; record, lnum, rid and
-    // stopping survive a crash
+    // daemons: up, view, pending, launched and tokens are memory; record, lnum, rid and stopping
+    // survive a crash
     up: str -> bool,
     view: str -> View,
     pending: str -> bool,          // a take is out and unanswered
     record: str -> int,            // the recorded start: the attempt, or -1
     lnum: str -> int,              // the launch number of the recorded start
-    confirmedOk: str -> bool,      // Dispatch confirmed this launch; the daemon has not launched yet
+    tokens: Set[Conf],             // confirmed launches not yet made; a paused launch keeps its token
     rid: str -> int,               // rule 8: the request id of the daemon's last take, saved first, or -1
     ridRev: str -> int,            // the revision that take named, saved with the request id
     nextRid: int,
@@ -72,7 +70,10 @@ module task_take {
     stopping: str -> bool,         // the team is stopped
     // the process layer
     inflight: Set[Agent],          // launches not yet started
-    live: Set[Agent],
+    live: Set[Agent],              // agent processes that exist
+    yes: Set[int],                 // AGENTASK: agents Dispatch answered yes
+    no: Set[int],                  // agents Dispatch answered no; they do no work
+    working: Set[int],             // agents that started work on X
     nextId: int,
     // ghosts
     grant: int,                    // grants made so far; the current grant's number
@@ -92,21 +93,26 @@ module task_take {
 
   pure val INIT: State = {
     dup: true, holder: NOBODY, attempt: 0, done: false, rev: 0, inPlan: true, ready: true,
-    newestLn: 0, confs: Set(), fenced: Set(),
+    newestOf: Map(),
     grants: Map(), checks: CHECK_IDS.mapBy(k => NO_CHECK), planned: CHECK_IDS,
     waitSet: Set(), failPending: Set(), failedOn: Set(), merged: false,
     reqs: Set(), answers: Set(), reports: Set(), releases: Set(),
     up: DAEMONS.mapBy(d => true), view: DAEMONS.mapBy(d => NO_VIEW), pending: DAEMONS.mapBy(d => false),
-    record: DAEMONS.mapBy(d => -1), lnum: DAEMONS.mapBy(d => 0), confirmedOk: DAEMONS.mapBy(d => false),
+    record: DAEMONS.mapBy(d => -1), lnum: DAEMONS.mapBy(d => 0), tokens: Set(),
     rid: DAEMONS.mapBy(d => -1), ridRev: DAEMONS.mapBy(d => 0), nextRid: 0, launched: DAEMONS.mapBy(d => false),
     stopping: DAEMONS.mapBy(d => false),
-    inflight: Set(), live: Set(), nextId: 0,
+    inflight: Set(), live: Set(), yes: Set(), no: Set(), working: Set(), nextId: 0,
     grant: 0, badGrant: false, oldChanged: false, oldLaunch: false, badCheckStart: false, badMerge: false,
     reopens: 0, faults: 0,
   }
 
   pure def agentsOf(st: State, d: str): Set[Agent] = st.live.union(st.inflight).filter(x => x.d == d)
-  pure def confsOf(st: State, d: str): Set[Conf] = st.confs.filter(c => c.d == d)
+  pure def tokensOf(st: State, d: str): Set[Conf] = st.tokens.filter(c => c.d == d)
+  pure def newest(st: State, a: int): int = if (st.newestOf.keys().contains(a)) st.newestOf.get(a) else 0
+  /// The live agents of daemon d that have no answer yet and do no work.
+  pure def unanswered(st: State, d: str): Set[Agent] =
+    st.live.filter(x => x.d == d and not(st.yes.contains(x.id)) and not(st.no.contains(x.id)) and not(st.working.contains(x.id)))
+  pure def workers(st: State): Set[Agent] = st.live.filter(x => st.working.contains(x.id))
   pure def released(g: Grant): Grant = { ...g, released: true }
   pure def releaseGrants(st: State, d: str): int -> Grant =
     st.grants.keys().mapBy(i => if (st.grants.get(i).d == d) released(st.grants.get(i)) else st.grants.get(i))
@@ -136,7 +142,7 @@ module task_take {
       val g2 = if (fresh) st.grant + 1 else st.grant
       { st: { ...st,
               holder: if (granted) r.d else st.holder,
-              attempt: a2, grant: g2, newestLn: if (fresh) 0 else st.newestLn,
+              attempt: a2, grant: g2,
               grants: if (granted and r.rid >= 0) st.grants.put(r.rid, { d: r.d, a: a2, released: false }) else st.grants,
               badGrant: st.badGrant or (granted and not(st.inPlan and st.ready)) },
         ans: { d: r.d, granted: granted, a: a2, g: g2 } }
@@ -146,12 +152,12 @@ module task_take {
   /// Dispatch takes in a report of X's agent. R-old: a report of an old attempt changes nothing.
   /// NEWEST: only the newest launch of the attempt may report.
   def takeReport(st: State, r: Agent): State = {
-    val counts = (not(on("R-old")) or r.a == st.attempt) and (not(on("NEWEST")) or r.ln >= st.newestLn)
+    val counts = (not(on("R-old")) or r.a == st.attempt) and (not(on("NEWEST")) or r.ln >= newest(st, r.a))
     { ...st,
       reports: st.reports.exclude(Set(r)),
       done: st.done or counts,
       oldChanged: st.oldChanged or (counts and r.g != st.grant),
-      oldLaunch: st.oldLaunch or (counts and r.a == st.attempt and r.ln < st.newestLn) }
+      oldLaunch: st.oldLaunch or (counts and r.a == st.attempt and r.ln < newest(st, st.attempt)) }
   }
 
   // ---- checks of X's work (rule 4 in Dispatch) ----
@@ -180,7 +186,7 @@ module task_take {
   /// Rule 4: when every check of the set has reported, or was cancelled, Dispatch opens one new
   /// attempt of X; the team keeps X. The checks of the set start again on the new attempt.
   def closeRound(st: State): State =
-    { ...st, attempt: st.attempt + 1, done: false, waitSet: Set(), newestLn: 0, rev: st.rev + 1,
+    { ...st, attempt: st.attempt + 1, done: false, waitSet: Set(), rev: st.rev + 1,
       checks: st.checks.keys().mapBy(c => if (st.waitSet.contains(c)) NO_CHECK else st.checks.get(c)) }
 
   pure def passedNow(st: State, k: str): bool = st.checks.get(k).passed and st.checks.get(k).on == st.attempt
@@ -194,7 +200,7 @@ module task_take {
   type Move = { kind: str, d: str, k: str }
   pure val KINDS = Set("dispatchUp", "restart", "deliverTake", "deliverRelease", "deliverReport", "receive",
     "adopt", "confirm", "launch", "start", "report", "endAgent", "release", "read", "take", "seeEnd",
-    "personRelease", "fence", "retake", "checkTake", "checkLaunch", "checkPass", "checkRelaunch", "learnFail",
+    "personRelease", "lost", "launchStale", "ask", "work", "quit", "retake", "checkTake", "checkLaunch", "checkPass", "checkRelaunch", "learnFail",
     "closeRound", "personReleaseCheck", "merge")
 
   pure def firstReq(st: State, d: str): Set[Req] = st.reqs.filter(r => r.d == d)
@@ -205,13 +211,22 @@ module task_take {
   pure val NO_AGENT: Agent = { d: NOBODY, a: 0, ln: 0, g: 0, id: -1 }
 
   /// Whether daemon d may launch its recorded start now.
+  /// The token a launch uses: the daemon's newest token (launch), or its oldest (launchStale, a
+  /// paused launch that goes on).
+  pure def pickToken(ts: Set[Conf], newestFirst: bool): Conf =
+    ts.fold({ d: NOBODY, a: -1, ln: -1 }, (acc, c) =>
+      if (acc.a < 0 or (newestFirst and c.a > acc.a) or (not(newestFirst) and c.a < acc.a)) c else acc)
   def mayLaunch(st: State, d: str): bool =
-    st.up.get(d) and not(st.stopping.get(d)) and not(st.launched.get(d)) and not(st.done) and
-    (if (st.record.get(d) >= 0)
-       (if (on("CONFIRM")) st.confirmedOk.get(d) else st.record.get(d) == st.attempt or not(st.dup)) and
-       // R-exist-check: no launch while an agent of that attempt is live (it only saves work).
+    st.up.get(d) and not(st.stopping.get(d)) and
+    (if (on("CONFIRM") and tokensOf(st, d) != Set())
+       // A confirmed launch goes on with its token; R-exist-check: not while an agent of that attempt
+       // is live (it only saves work).
+       not(on("R-exist-check") and st.live.exists(x => x.a == pickToken(tokensOf(st, d), true).a))
+     else if (not(on("CONFIRM")) and st.record.get(d) >= 0)
+       not(st.launched.get(d)) and not(st.done) and (st.record.get(d) == st.attempt or not(st.dup)) and
        not(on("R-exist-check") and st.live.exists(x => x.a == st.record.get(d)))
      else
+       st.record.get(d) == -1 and not(st.launched.get(d)) and not(st.done) and
        // R-down removed: the daemon launches on its own reading that X is open.
        not(on("R-down")) and st.view.get(d).known and st.view.get(d).holder == NOBODY and not(st.view.get(d).done))
 
@@ -231,12 +246,31 @@ module task_take {
     // CONFIRM: just before the launch Dispatch confirms that the team still has this attempt; it
     // records the launch number as the attempt's newest. If Dispatch cannot answer, nothing launches.
     else if (mv.kind == "confirm")
-      on("CONFIRM") and st.up.get(d) and st.dup and not(st.confirmedOk.get(d)) and not(st.launched.get(d)) and
+      on("CONFIRM") and st.up.get(d) and st.dup and not(st.launched.get(d)) and
+      not(st.tokens.exists(c => c.d == d and c.a == st.record.get(d))) and
       not(st.done) and not(st.stopping.get(d)) and st.holder == d and st.record.get(d) == st.attempt and
-      st.lnum.get(d) >= st.newestLn
+      st.lnum.get(d) >= newest(st, st.attempt)
     else if (mv.kind == "launch") mayLaunch(st, d)
     else if (mv.kind == "start") st.inflight.exists(x => x.d == d)
-    else if (mv.kind == "report") st.live.exists(x => x.d == d) and not(st.stopping.get(d))
+    // An agent reports only on work it did.
+    else if (mv.kind == "report") workers(st).exists(x => x.d == d) and not(st.stopping.get(d))
+    // A paused launch of an older token goes on.
+    else if (mv.kind == "launchStale") on("CONFIRM") and st.up.get(d) and tokensOf(st, d) != Set()
+    // AGENTASK: before it works, the agent asks Dispatch whether its launch is still its attempt's
+    // newest (ASKNEWEST) and whether its team still has X (ASKTEAM); ASKATTEMPT adds whether its
+    // attempt is X's current attempt. Until Dispatch answers, nothing happens.
+    else if (mv.kind == "ask") on("AGENTASK") and st.dup and unanswered(st, d) != Set()
+    // An agent with a yes starts work; any steps may come between the yes and the work. Without
+    // AGENTASK an agent works at once; without ASKWAIT it also works unanswered while Dispatch is down.
+    else if (mv.kind == "work")
+      st.live.exists(x => x.d == d and st.yes.contains(x.id) and not(st.working.contains(x.id))) or
+      (not(on("AGENTASK")) and unanswered(st, d) != Set()) or
+      (not(on("ASKWAIT")) and not(st.dup) and unanswered(st, d) != Set())
+    // An agent with a no does no work and exits.
+    else if (mv.kind == "quit") st.live.exists(x => x.d == d and st.no.contains(x.id))
+    // The daemon's core sees that its team no longer has X and drops its recorded start.
+    else if (mv.kind == "lost")
+      st.up.get(d) and st.dup and st.record.get(d) >= 0 and st.holder != d and agentsOf(st, d) == Set()
     else if (mv.kind == "endAgent") agentsOf(st, d) != Set() and st.stopping.get(d)
     // R-stop: a stopped team releases X only after its agents have ended, also after its own crash.
     else if (mv.kind == "release")
@@ -259,14 +293,10 @@ module task_take {
       st.up.get(d) and st.launched.get(d) and not(st.done) and
       (agentsOf(st, d) == Set() or not(on("R-seen")))
     // A person releases X when its daemon seems gone (a person cannot tell a pause from a crash).
-    // PERSON-check: only after the old agents have ended. FENCE: and only after the old daemon can
-    // start nothing more of what Dispatch confirmed to it (no unspent confirmation).
+    // PERSON-check: only after the old agents have ended. Unspent confirmations do not block it.
     else if (mv.kind == "personRelease")
       on("PERSON") and d == "D1" and st.dup and st.holder != NOBODY and
-      (not(on("PERSON-check")) or agentsOf(st, st.holder) == Set()) and
-      (not(on("FENCE")) or confsOf(st, st.holder) == Set())
-    // A person fences the old daemon's unspent confirmations: their launch starts nothing.
-    else if (mv.kind == "fence") on("PERSON") and d == "D1" and st.holder != NOBODY and confsOf(st, st.holder) != Set()
+      (not(on("PERSON-check")) or agentsOf(st, st.holder) == Set())
     // Rule 4: a team takes a check of X's finished attempt. DSET: once Dispatch has accepted a
     // failure, it refuses a take of a new check on that attempt. RETAKE: a released check of the
     // waiting set is not refused for the hold of its own round.
@@ -328,27 +358,48 @@ module task_take {
       else { ...st1, record: st1.record.set(d, an.a), lnum: st1.lnum.set(d, 0), launched: st1.launched.set(d, false) }
     }
     else if (mv.kind == "adopt")
-      { ...st, record: st.record.set(d, st.attempt), lnum: st.lnum.set(d, st.newestLn), launched: st.launched.set(d, false) }
+      { ...st, record: st.record.set(d, st.attempt), lnum: st.lnum.set(d, newest(st, st.attempt)), launched: st.launched.set(d, false) }
     else if (mv.kind == "confirm")
-      { ...st, confirmedOk: st.confirmedOk.set(d, true), newestLn: st.lnum.get(d),
-        confs: st.confs.union(Set({ d: d, a: st.attempt, ln: st.lnum.get(d) })) }
-    else if (mv.kind == "launch") {
-      val a = if (st.record.get(d) >= 0) st.record.get(d) else st.view.get(d).attempt + 1
-      { ...st, record: st.record.set(d, a), launched: st.launched.set(d, true), confirmedOk: st.confirmedOk.set(d, false),
-        inflight: st.inflight.union(Set({ d: d, a: a, ln: st.lnum.get(d), g: st.grant, id: st.nextId })),
-        nextId: st.nextId + 1 }
+      // The confirmation names the launch number; Dispatch stores it as the attempt's newest.
+      { ...st, newestOf: st.newestOf.put(st.attempt, st.lnum.get(d)),
+        tokens: st.tokens.union(Set({ d: d, a: st.attempt, ln: st.lnum.get(d) })) }
+    else if (mv.kind == "launch" or mv.kind == "launchStale") {
+      if (on("CONFIRM") and tokensOf(st, d) != Set()) {
+        val c = pickToken(tokensOf(st, d), mv.kind == "launch")
+        { ...st, launched: st.launched.set(d, true), tokens: st.tokens.exclude(Set(c)),
+          inflight: st.inflight.union(Set({ d: d, a: c.a, ln: c.ln, g: st.grant, id: st.nextId })), nextId: st.nextId + 1 }
+      } else {
+        val a = if (st.record.get(d) >= 0) st.record.get(d) else st.view.get(d).attempt + 1
+        { ...st, record: st.record.set(d, a), launched: st.launched.set(d, true),
+          inflight: st.inflight.union(Set({ d: d, a: a, ln: st.lnum.get(d), g: st.grant, id: st.nextId })),
+          nextId: st.nextId + 1 }
+      }
     }
+    else if (mv.kind == "ask") {
+      val x = one(unanswered(st, d), NO_AGENT)
+      val ok = (not(on("ASKNEWEST")) or x.ln == newest(st, x.a)) and (not(on("ASKTEAM")) or st.holder == x.d) and
+               (not(on("ASKATTEMPT")) or x.a == st.attempt)
+      if (ok) { ...st, yes: st.yes.union(Set(x.id)) } else { ...st, no: st.no.union(Set(x.id)) }
+    }
+    else if (mv.kind == "work") {
+      val ready = st.live.filter(x => x.d == d and st.yes.contains(x.id) and not(st.working.contains(x.id)))
+      val x = if (ready != Set()) one(ready, NO_AGENT) else one(unanswered(st, d), NO_AGENT)
+      { ...st, working: st.working.union(Set(x.id)) }
+    }
+    else if (mv.kind == "quit") {
+      val x = one(st.live.filter(y => y.d == d and st.no.contains(y.id)), NO_AGENT)
+      { ...st, live: st.live.exclude(Set(x)) }
+    }
+    else if (mv.kind == "lost") { ...st, record: st.record.set(d, -1), launched: st.launched.set(d, false) }
     else if (mv.kind == "start") {
       val x = one(st.inflight.filter(y => y.d == d), NO_AGENT)
       val key = { d: x.d, a: x.a, ln: x.ln }
       // The launch key (task, attempt, launch number): a second launch of a key starts no second agent.
       val dup2 = on("R-exist-key") and st.live.exists(y => y.a == x.a and y.ln == x.ln)
-      val stopped = on("FENCE") and st.fenced.contains(key)
-      { ...st, inflight: st.inflight.exclude(Set(x)), confs: st.confs.exclude(Set(key)),
-        live: if (dup2 or stopped) st.live else st.live.union(Set(x)) }
+      { ...st, inflight: st.inflight.exclude(Set(x)), live: if (dup2) st.live else st.live.union(Set(x)) }
     }
     else if (mv.kind == "report") {
-      val x = one(st.live.filter(y => y.d == d), NO_AGENT)
+      val x = one(workers(st).filter(y => y.d == d), NO_AGENT)
       { ...st, live: st.live.exclude(Set(x)), reports: st.reports.union(Set(x)) }
     }
     else if (mv.kind == "endAgent") {
@@ -373,10 +424,6 @@ module task_take {
       { ...st, launched: st.launched.set(d, false), lnum: st.lnum.set(d, st.lnum.get(d) + 1) }
     else if (mv.kind == "personRelease")
       { ...st, holder: NOBODY, grants: releaseGrants(st, st.holder), rev: st.rev + 1 }
-    else if (mv.kind == "fence") {
-      val cs = confsOf(st, st.holder)
-      { ...st, confs: st.confs.exclude(cs), fenced: st.fenced.union(cs) }
-    }
     else if (mv.kind == "checkTake")
       { ...st, checks: st.checks.set(k, { ...NO_CHECK, holder: d, on: st.attempt, live: st.checks.get(k).live }) }
     else if (mv.kind == "checkLaunch") {
@@ -408,7 +455,9 @@ module task_take {
       { kind: "deliverRelease", d: d, k: "" }, { kind: "deliverReport", d: d, k: "" }, { kind: "adopt", d: d, k: "" },
       { kind: "seeEnd", d: d, k: "" }, { kind: "confirm", d: d, k: "" }, { kind: "launch", d: d, k: "" },
       { kind: "start", d: d, k: "" }, { kind: "endAgent", d: d, k: "" }, { kind: "release", d: d, k: "" }])))
-      .concat([{ kind: "fence", d: "D1", k: "" }, { kind: "personRelease", d: "D1", k: "" }])
+      .concat(["D1", "D2"].foldl([], (acc, d) => acc.concat([
+        { kind: "ask", d: d, k: "" }, { kind: "work", d: d, k: "" }, { kind: "quit", d: d, k: "" }, { kind: "lost", d: d, k: "" }])))
+      .concat([{ kind: "personRelease", d: "D1", k: "" }])
       .concat(["K1", "K2"].foldl([], (acc, c) => acc.concat([
         { kind: "personReleaseCheck", d: "D1", k: c },
         { kind: "checkRelaunch", d: "D1", k: c }, { kind: "checkRelaunch", d: "D2", k: c },
@@ -461,7 +510,7 @@ module task_take {
 
   pure def crashed(st: State, d: str): State =
     { ...st, up: st.up.set(d, false), view: st.view.set(d, NO_VIEW), pending: st.pending.set(d, false),
-      launched: st.launched.set(d, false), confirmedOk: st.confirmedOk.set(d, false), faults: st.faults + 1 }
+      launched: st.launched.set(d, false), tokens: st.tokens.filter(c => c.d != d), faults: st.faults + 1 }
 
   /// (b1, b2) A daemon crashes: its memory is lost; its recorded start, launch number, request id
   /// and stop are kept.
@@ -494,7 +543,7 @@ module task_take {
 
   /// A failed round of another kind reopens X: a new attempt, and the team keeps X.
   pure def reopened(st: State): State =
-    { ...st, done: false, attempt: st.attempt + 1, newestLn: 0, reopens: st.reopens + 1, faults: st.faults + 1 }
+    { ...st, done: false, attempt: st.attempt + 1, reopens: st.reopens + 1, faults: st.faults + 1 }
   action reopen = all { s.done and s.holder != NOBODY and s.reopens < 1 and not(s.merged), s' = reopened(s) }
 
   /// X's agent ends without a report.
@@ -560,12 +609,15 @@ module task_take {
 
   // ---- properties ----
 
-  /// P1: no two live agents of X at once, across teams, attempts and launches; no check has two.
+  /// P1w: no two agents work on X at once, across teams, attempts and launches; no check has two
+  /// live agents.
+  val p1w = workers(s).size() <= 1 and CHECK_IDS.forall(c => s.checks.get(c).live <= 1)
+  /// P1 (a measure, expected to fail under AGENTASK): no two live agent processes of X at once.
   val p1 = s.live.size() <= 1 and CHECK_IDS.forall(c => s.checks.get(c).live <= 1)
   /// P1a: no attempt of X has two live agents.
   val p1a = s.live.forall(x => s.live.forall(y => x.a == y.a implies x == y))
   /// P2: from this state, the fixed fault-free schedule MOVE_LIST (Dispatch up, crashed daemons
-  /// restarting when RESTART is on, a person's fences and releases when PERSON is on) reaches X
+  /// restarting when RESTART is on, a person's releases when PERSON is on) reaches X
   /// done, X open, or X held by a team with a live agent within 30 steps.
   val p2 = finishes(s)
   /// P3: a report of an earlier grant changes nothing in Dispatch's result.
