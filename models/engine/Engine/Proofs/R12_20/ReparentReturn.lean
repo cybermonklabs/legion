@@ -193,6 +193,114 @@ def returnSegment (merge : OpaqueMerge.State) : Prefix Original 6 where
     · exact ⟨f, rfl, Or.inr (Or.inl trivial)⟩
     · omega
 
+def freshReturnDuty : ParentDutyKey := { duty with linkGeneration := 2 }
+
+private def queueReturn (s : RuleRunner.State) : RuleRunner.State :=
+  let eng := (fleet s).engine
+  advance s (.enqueue freshReturnDuty) { eng with pending := put eng.pending freshReturnDuty (some ⟨1, 2⟩) }
+
+private def commitReturn (s : RuleRunner.State) : RuleRunner.State :=
+  let eng := (fleet s).engine
+  advance s (.commit freshReturnDuty) { eng with owed := put eng.owed freshReturnDuty (some ⟨1, 2⟩) }
+
+private def authorReturn (s : RuleRunner.State) : RuleRunner.State :=
+  let eng := (fleet s).engine
+  advance s (.decide freshReturnDuty) { eng with parentChoices := put eng.parentChoices freshReturnDuty (some authorChoice) }
+
+private def decideReturn (s : RuleRunner.State) : RuleRunner.State :=
+  let eng := (fleet s).engine
+  advance s (.commitParentChoice freshReturnDuty) { eng with decisions := put eng.decisions freshReturnDuty (some .takeWork) }
+
+private def settleReturn (s : RuleRunner.State) : RuleRunner.State :=
+  let eng := (fleet s).engine
+  advance s (.commitParentEffect freshReturnDuty) { eng with parentEffects := put eng.parentEffects freshReturnDuty (some .takeWork) }
+
+def returnSettled (merge : OpaqueMerge.State) : RuleRunner.State :=
+  settleReturn (decideReturn (authorReturn (commitReturn (queueReturn (parentReturns merge)))))
+
+private theorem freshReturnCurrent (merge : OpaqueMerge.State) :
+    freshReturnDuty.current (world (parentReturns merge)) :=
+  ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
+
+set_option maxHeartbeats 1500000 in
+private theorem freshReturnWrites (merge : OpaqueMerge.State) :
+    let s := parentReturns merge
+    let q := queueReturn s
+    let o := commitReturn q
+    let a := authorReturn o
+    let d := decideReturn a
+    RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.enqueue freshReturnDuty)))) q ∧
+    RuleRunner.Step Original q .dispatch (.fleet (.base (.engine (.commit freshReturnDuty)))) o ∧
+    RuleRunner.Step Original o .agent (.fleet (.base (.engine (.decide freshReturnDuty)))) a ∧
+    RuleRunner.Step Original a .dispatch (.fleet (.base (.engine (.commitParentChoice freshReturnDuty)))) d ∧
+    RuleRunner.Step Original d .dispatch (.fleet (.base (.engine (.commitParentEffect freshReturnDuty)))) (settleReturn d) := by
+  dsimp only
+  have c := freshReturnCurrent merge
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · apply baseAdvance (s := parentReturns merge)
+      (.overdueChild _ freshReturnDuty 0 1 1 2 rfl c rfl (by change 1 ∉ [0]; decide) (by decide) (Or.inl rfl) rfl)
+      trivial trivial trivial trivial rfl rfl
+    · refine ⟨trivial, ?_⟩
+      intro entry _ written
+      have eq : (⟨1, 2⟩ : ParentDuty) = entry := Option.some.inj written
+      subst entry
+      exact ⟨⟨c, ⟨⟨3, ⟨0, 0⟩, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
+        Or.inl rfl, 0, rfl, by decide⟩, rfl, rfl⟩
+    · apply ordinaryDrain (s := parentReturns merge) rfl
+      · intro _ row found; exact ⟨row, found, rfl, rfl⟩
+      · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
+      · rintro _ ⟨kind, _⟩ h; cases kind <;> cases h
+  · apply baseAdvance (s := queueReturn (parentReturns merge)) (.commitDuty _ _ ⟨1, 2⟩ rfl c rfl rfl)
+      trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
+    apply ordinaryDrain (s := queueReturn (parentReturns merge)) rfl
+    · intro _ row found; exact ⟨row, found, rfl, rfl⟩
+    · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
+    · rintro _ ⟨kind, _⟩ h; cases kind <;> cases h
+  · apply baseAdvance (s := commitReturn (queueReturn (parentReturns merge)))
+      (.parentDecides _ _ ⟨1, 2⟩ _ authorChoice rfl c rfl rfl rfl ⟨rfl, rfl⟩ rfl)
+      trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
+    apply ordinaryDrain (s := commitReturn (queueReturn (parentReturns merge))) rfl
+    · intro _ row found; exact ⟨row, found, rfl, rfl⟩
+    · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
+    · rintro _ ⟨kind, _⟩ h; cases kind <;> cases h
+  · apply baseAdvance (s := authorReturn (commitReturn (queueReturn (parentReturns merge))))
+      (.commitParentChoice _ _ authorChoice _ rfl c rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
+      trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
+    apply ordinaryDrain (s := authorReturn (commitReturn (queueReturn (parentReturns merge)))) rfl
+    · intro _ row found; exact ⟨row, found, rfl, rfl⟩
+    · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
+    · rintro _ ⟨kind, _⟩ h; cases kind <;> cases h
+  · apply baseAdvance (s := decideReturn (authorReturn (commitReturn (queueReturn (parentReturns merge)))))
+      (.commitParentEffect _ _ .takeWork rfl c rfl rfl (by decide))
+      trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
+    apply ordinaryDrain (s := decideReturn (authorReturn (commitReturn (queueReturn (parentReturns merge))))) rfl
+    · intro _ row found; exact ⟨row, found, rfl, rfl⟩
+    · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
+    · rintro _ ⟨kind, _⟩ h; cases kind <;> cases h
+
+/-- The exact prefix of the refutation can now settle a different duty
+while preserving the child's clock and all of the old durable facts. -/
+theorem originalReturnReplaySettlesFreshDuty (merge : OpaqueMerge.State) :
+    let prefix := parentMatchedPrefix merge false
+    prefix.state 27 = personWaitingDelivered merge ∧
+    prefix.sender 27 = parentTailMail false ∧
+    RuleRunner.Path Original (prefix.state 27) (parentReturns merge) ∧
+    RuleRunner.Path Original (parentReturns merge) (returnSettled merge) ∧
+    (fleet (returnSettled merge)).engine.eligibleSince duty.child = some 0 ∧
+    (fleet (returnSettled merge)).engine.decisions duty = some .takeWork ∧
+    (fleet (returnSettled merge)).engine.cancelledChoices duty = some .childMoved ∧
+    (fleet (returnSettled merge)).engine.parentEffects duty = none ∧
+    (parentTailMail false).reply (.parent duty) = some (.parentCommitted ⟨1, 2⟩) ∧
+    (fleet (returnSettled merge)).engine.parentEffects freshReturnDuty = some .takeWork := by
+  have endPrefix := parentMatchedPrefixEnds merge false
+  obtain ⟨queue, owe, choose, decideFresh, settle⟩ := freshReturnWrites merge
+  refine ⟨endPrefix.1, endPrefix.2, ?_, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rw [endPrefix.1]
+    exact (cancelledParentChoiceStaysHistorical merge).1
+  · exact .next (.next (.next (.next (.next .initial queue) owe) choose) decideFresh) settle
+
+#print axioms originalReturnReplaySettlesFreshDuty
+
 #print axioms returnSegment
 
 #print axioms cancelledParentChoiceStaysHistorical
