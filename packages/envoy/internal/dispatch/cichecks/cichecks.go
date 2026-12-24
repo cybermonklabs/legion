@@ -259,7 +259,9 @@ type Querier interface {
 // ReadHeads reads, in one statement, the version that each repository's head row names
 // (ci_check_map_heads joined to ci_check_maps), its renames and workflows included, keyed by the
 // lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
-// absent, and the empty Map applies to it. No repository sends no statement.
+// absent, and the empty Map applies to it. So is a repository whose version names the window's or
+// the bot's own check where Parse refuses one, as an importer that did not refuse it stored it. No
+// repository sends no statement.
 func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
 	heads := map[string]Map{}
 	if len(repos) == 0 {
@@ -297,6 +299,9 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		if creatorLogin != nil && creatorID != nil {
 			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
 		}
+		if namesSelfDependent(read) {
+			continue
+		}
 		heads[repo] = read
 	}
 	if err := rows.Err(); err != nil {
@@ -318,6 +323,25 @@ func refuseSelfDependent(section, name string) error {
 		return fmt.Errorf("%s: %s: %q is the merge window's or the merge bot's own check, which proves no check", Path, section, name)
 	}
 	return nil
+}
+
+func namesSelfDependent(m Map) bool {
+	for name := range m.Apps {
+		if contracts.SelfDependentCheck(name) {
+			return true
+		}
+	}
+	for _, targets := range m.Checks {
+		if slices.ContainsFunc(targets, contracts.SelfDependentCheck) {
+			return true
+		}
+	}
+	for name := range m.Workflows {
+		if contracts.SelfDependentCheck(name) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkName(section, name string) error {
