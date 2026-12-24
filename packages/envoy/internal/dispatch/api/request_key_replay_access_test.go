@@ -115,7 +115,7 @@ func withoutElementsNaming(t *testing.T, body []byte, path []string, value strin
 
 // makeProjectPrivate gives project to alice and makes it private, so a full member its list does
 // not name, bob, may read nothing of it.
-func makeProjectPrivate(t *testing.T, database *store.Store, deps Deps, project string) {
+func makeProjectPrivate(t testing.TB, database *store.Store, deps Deps, project string) {
 	t.Helper()
 	by := model.Actor{Kind: "user", ID: "alice"}
 	accessWrite(t, database, "make "+project+" private", func(tx pgx.Tx) error {

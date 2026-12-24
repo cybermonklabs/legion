@@ -217,7 +217,7 @@ func (filteredEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).
 
 // filteredServerOptions is a server of the filtered fixture: walkTwinServerOptions, every slice of
 // more than one copy a dependent one, with filteredEmbedder.
-func filteredServerOptions(t *testing.T, database *store.Store) testServerOptions {
+func filteredServerOptions(t testing.TB, database *store.Store) testServerOptions {
 	t.Helper()
 	options := walkTwinServerOptions(t, database, nil)
 	options.embedder = filteredEmbedder{}
@@ -227,8 +227,9 @@ func filteredServerOptions(t *testing.T, database *store.Store) testServerOption
 // filteredBaseFilled is the template every filtered fixture clones: filteredSeeds' rows of each
 // kind, each comment and document with one window, every window embedded, search_items drained,
 // and every project's partition with its graphs built and recorded warm.
-func filteredBaseFilled(t *testing.T) storetest.Filled {
+func filteredBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
+	requireEagerUser(t, filteredBaseUsers)
 	return storetest.Filled{
 		Key: "filtered document and comment slices: far and near passing rows, failing rows, deleted passing rows and a hidden project",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -246,7 +247,7 @@ func filteredBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-func writeFilteredBase(t *testing.T, handler http.Handler, database *store.Store, deps Deps, served *server) error {
+func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store, deps Deps, served *server) error {
 	t.Helper()
 	ctx := context.Background()
 	type thread struct{ triage, backlog string }
@@ -313,7 +314,7 @@ func writeFilteredBase(t *testing.T, handler http.Handler, database *store.Store
 }
 
 // filteredUpload uploads markdown as login's document name on issue, and answers its id.
-func filteredUpload(t *testing.T, handler http.Handler, issue, login, name, markdown string) string {
+func filteredUpload(t testing.TB, handler http.Handler, issue, login, name, markdown string) string {
 	t.Helper()
 	response := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": name}, name,
 		"text/markdown", []byte(markdown), login)

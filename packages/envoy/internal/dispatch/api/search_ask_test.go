@@ -94,7 +94,7 @@ func rawResolution(t *testing.T, ask map[string]json.RawMessage) model.AskResolu
 	return resolution
 }
 
-func createSearchAsk(t *testing.T, handler http.Handler, issueKey, question string, labels ...string) string {
+func createSearchAsk(t testing.TB, handler http.Handler, issueKey, question string, labels ...string) string {
 	t.Helper()
 	options := make([]map[string]string, 0, len(labels))
 	for _, label := range labels {
@@ -110,7 +110,7 @@ func createSearchAsk(t *testing.T, handler http.Handler, issueKey, question stri
 	return decodeBody[model.Ask](t, response).ID
 }
 
-func answerSearchAsk(t *testing.T, handler http.Handler, askID string, body map[string]any) model.AskAnswer {
+func answerSearchAsk(t testing.TB, handler http.Handler, askID string, body map[string]any) model.AskAnswer {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", body, "alice")
 	if response.Code != http.StatusOK {

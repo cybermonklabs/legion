@@ -76,6 +76,7 @@ const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// first makes each filled template a test this run selects opens (eagerTemplates), and afterwards
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server), and through testnats.Main, which removes the shared NATS
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
@@ -93,7 +94,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	code := storetest.RunEager(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, eagerTemplates()...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -794,7 +795,7 @@ func newDispatchRequest(t testing.TB, method, target string, body any, login str
 	return request
 }
 
-func multipartRequest(t *testing.T, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
+func multipartRequest(t testing.TB, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, bodyType, err := apitest.MultipartUpload(fields, filename, contentType, content)
 	if err != nil {
@@ -863,7 +864,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 	}
 }
 
-func awaitBackgroundWrites(t *testing.T, srv *server) {
+func awaitBackgroundWrites(t testing.TB, srv *server) {
 	t.Helper()
 	idle := make(chan struct{})
 	go func() {

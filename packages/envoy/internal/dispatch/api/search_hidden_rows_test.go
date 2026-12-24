@@ -157,7 +157,7 @@ func (hiddenRowsEmbedder) Limits() embed.Limits { return new(embed.BedrockClient
 // that drain no queue (searchItemsWorkerRuns), so a read before the worker takes a write sees the
 // index as the write left it; a held clock and the gate's and the check's bounds at the shared
 // wait, so a verdict is the read's and not the machine's speed.
-func hiddenRowsServerOptions(t *testing.T, database *store.Store) testServerOptions {
+func hiddenRowsServerOptions(t testing.TB, database *store.Store) testServerOptions {
 	t.Helper()
 	return testServerOptions{
 		store: database, embedder: hiddenRowsEmbedder{}, searchItemsWorkerRuns: true, clock: clocktest.Held(),

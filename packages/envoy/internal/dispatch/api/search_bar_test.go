@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func searchComment(t *testing.T, handler http.Handler, issueKey, login, body string) string {
+func searchComment(t testing.TB, handler http.Handler, issueKey, login, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments",
 		map[string]any{"body": body}, login)

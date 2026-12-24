@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func uploadBase(t *testing.T, handler http.Handler, artifactID string) map[string]string {
+func uploadBase(t testing.TB, handler http.Handler, artifactID string) map[string]string {
 	t.Helper()
 	return map[string]string{"document": readDocumentPrecondition(t, handler, artifactID).Token}
 }
 
-func encodeUploadBase(t *testing.T, base map[string]string) string {
+func encodeUploadBase(t testing.TB, base map[string]string) string {
 	t.Helper()
 	encoded, err := json.Marshal(base)
 	if err != nil {
@@ -37,7 +37,7 @@ func uploadBaseField(t *testing.T, handler http.Handler, artifactID string) stri
 	return encodeUploadBase(t, uploadBase(t, handler, artifactID))
 }
 
-func uploadBaseNamed(t *testing.T, handler http.Handler, ownerPath, name string) map[string]string {
+func uploadBaseNamed(t testing.TB, handler http.Handler, ownerPath, name string) map[string]string {
 	t.Helper()
 	artifactID := artifactIDNamed(t, handler, ownerPath, name)
 	if artifactID == "" {

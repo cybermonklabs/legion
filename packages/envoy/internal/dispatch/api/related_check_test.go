@@ -215,12 +215,12 @@ func meaningServer(t *testing.T, embedder *fakeEmbedder) (http.Handler, *store.S
 	return handler, database, directServer(deps)
 }
 
-func meaningVerdictBound(t *testing.T) time.Duration {
+func meaningVerdictBound(t testing.TB) time.Duration {
 	t.Helper()
 	return sharedWaitBound(t)
 }
 
-func sharedWaitBound(t *testing.T) time.Duration {
+func sharedWaitBound(t testing.TB) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {

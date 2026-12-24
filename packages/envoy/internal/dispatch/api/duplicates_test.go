@@ -75,7 +75,7 @@ func requireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) 
 	return body
 }
 
-func nearCopyVerdictBound(t *testing.T) time.Duration {
+func nearCopyVerdictBound(t testing.TB) time.Duration {
 	t.Helper()
 	return sharedWaitBound(t)
 }

@@ -115,7 +115,7 @@ func issueEmbeddingText(title, spec string) string {
 	return title + "\n\n" + spec + "\n"
 }
 
-func processAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
+func processAllPending(t testing.TB, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	deps := embedqueue.Deps{Store: database, Embedder: embedder}
 	for {
@@ -183,7 +183,7 @@ func windowOwedItems(t *testing.T, database *store.Store) {
 	}
 }
 
-func windowOwedOwners(t *testing.T, deps Deps) {
+func windowOwedOwners(t testing.TB, deps Deps) {
 	t.Helper()
 	service, ok := documentServiceOf(deps.Docs)
 	if !ok {
@@ -1215,7 +1215,7 @@ func crowdOneItemsWindows(
 	}
 }
 
-func recordEmbeddingProjectKeyFill(t *testing.T, database *store.Store, done bool) {
+func recordEmbeddingProjectKeyFill(t testing.TB, database *store.Store, done bool) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
 		"update embeddings_project_key_backfill set done = $1", done); err != nil {
