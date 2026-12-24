@@ -20,10 +20,6 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 	}
 }
 
-// asking whether a start is a root architect's next move, catch_up.go's queuedRowCovers, asking
-// whether a queued row covers a ready claim, and admit's entryCovered, asking whether a queued
-// start covers a phase worker's entry. One body is what keeps them from reading the same rows
-// differently.
 func ActingStop(run record.RoleRun, root record.Issue) int64 {
 	lastStart := lastStartRow(run)
 	var stop int64

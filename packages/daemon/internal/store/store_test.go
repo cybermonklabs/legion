@@ -730,22 +730,25 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 
 func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
-	ctx := context.Background()
+	applied, err := store.pool.pg.Migrate(context.Background(), migrationsThrough(t, version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return applied
+}
+
+func migrationsThrough(t *testing.T, version int) []migrations.Migration {
+	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for i, migration := range all {
 		if migration.Version > version {
-			all = all[:i]
-			break
+			return all[:i]
 		}
 	}
-	applied, err := store.pool.pg.Migrate(ctx, all)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return applied
+	return all
 }
 
 func applyVersion(t *testing.T, store *Store, version int) {
