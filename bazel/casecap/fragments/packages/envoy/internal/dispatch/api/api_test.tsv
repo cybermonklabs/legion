@@ -226,7 +226,6 @@
 ["TestACreateUnderAClosedUnlistedParentTakesAListedChild"]	300
 ["TestACreateUnderAnIssueTakesNoOwnerLockOfIt"]	300
 ["TestACreatedIssueCountsItsSpecsTasks"]	300
-["TestACredentialRouteRelaysTheBrokersRetryAfter"]	300
 ["TestACredentialWithoutP0CannotGiveIt"]	300
 ["TestACursorTheLogNoLongerHoldsAnswers409"]	300
 ["TestACutAReadAnswersCarriesItsTreeAndStoresNone"]	300
@@ -1357,7 +1356,6 @@
 ["TestASnippetOfABranchIsReadAtTheCommitTheBranchNames"]	300
 ["TestASnippetOfABranchOfTwentyNamesIsReadAtThatBranch"]	300
 ["TestASnippetOfABranchWhoseNameHoldsASlashIsReadAtThatBranch"]	300
-["TestASnippetOfAFileGitHubCannotReadIsNoSnippet"]	300
 ["TestASnippetOfAFileOverTheBoundIsNoSnippet"]	300
 ["TestASnippetOfAPathThatHoldsASpaceIsRead"]	300
 ["TestASnippetPastTheFilesEndIsNoSnippet"]	300
@@ -1383,7 +1381,6 @@
 ["TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead"]	300
 ["TestASpecOfFrontMatterAndTheMostHeadingsIsTaken"]	300
 ["TestASpecSourceIsReadFromABranchTheAppReads"]	300
-["TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute"]	300
 ["TestAStartAfterTheLastEndCountsNoTime"]	300
 ["TestAStartAtTheLastEndCountsZeroTime"]	300
 ["TestAStartRefusesAProjectNoneHas"]	300
@@ -1666,7 +1663,6 @@
 ["TestAgentUsesEveryArchitectureSourceRoute"]	300
 ["TestAgentV2CreatesUnassignedIssueAndNamedAsk"]	300
 ["TestAgentsAnswer503ThroughTheSilenceWindow"]	300
-["TestAgentsCarryTheListenersMachineLabelWhereItNamesOne"]	300
 ["TestAgentsIncludeGroupedOpenAskCountsAndLastActivity"]	300
 ["TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL"]	300
 ["TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall"]	300
@@ -1858,7 +1854,6 @@
 ["TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind"]	300
 ["TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID"]	300
 ["TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob"]	300
-["TestAnExcerptLogsOneEventAndOneMissEventForEachCause"]	300
 ["TestAnExistingTokenCannotBeChangedToRead"]	300
 ["TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute"]	300
 ["TestAnIdentityFieldInTheBodyIsRefused"]	300
@@ -2400,9 +2395,6 @@
 ["TestCreateSessionGroupRefusesBadInput"]	300
 ["TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie"]	300
 ["TestCredentialCapabilitiesFollowTheBrokersMetadata"]	300
-["TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim"]	300
-["TestCredentialRouteForwardsBrokerSuccessBodyAndAuth"]	300
-["TestCredentialRouteRelaysRequestBodyVerbatim"]	300
 ["TestCredentialRouteTransportFailureIsAgentSecretsUnavailable"]	300
 ["TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential"]	300
 ["TestCredentialsThatNameNoProjectAreUnaffected"]	300
@@ -2719,7 +2711,6 @@
 ["TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit"]	300
 ["TestEveryGETThatWritesMakesItsWrite"]	300
 ["TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens"]	300
-["TestEveryGitHubRouteOfTheResultsReadHasAKeyRow"]	300
 ["TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority"]	300
 ["TestEveryKeyedAnswerNamesItsKey"]	300
 ["TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody"]	300
@@ -4388,7 +4379,6 @@
 ["TestTheShadowReportUsesTheQueueEntryProposal"]	300
 ["TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff"]	300
 ["TestTheShadowVerdictBelongsOnlyToTheTestedGroup"]	300
-["TestTheSignInListsPassApproveThrough"]	300
 ["TestTheSocketCheckSpendsNoAddressBucket"]	300
 ["TestTheSpecFormNamesNoRootItsReaderMayNotRead"]	300
 ["TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue"]	300

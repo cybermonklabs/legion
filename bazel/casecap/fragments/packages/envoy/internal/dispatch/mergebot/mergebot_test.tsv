@@ -182,7 +182,6 @@
 ["TestMergeBotStackLandsAfterASuccessOnEveryLayer"]	300
 ["TestMergeBotStackLandsAsOneJournalEntry"]	300
 ["TestMergeBotStackLandsOnlyWhereTheLastMergeLeftMain"]	300
-["TestMergeBotStackLandsPinnedToTheTopLayersTestedHead"]	300
 ["TestMergeBotStackLandsSquashed"]	300
 ["TestMergeBotStackLandsThroughItsTopLayerAlone"]	300
 ["TestMergeBotStackLandsWithNoMergeQueueAction"]	300

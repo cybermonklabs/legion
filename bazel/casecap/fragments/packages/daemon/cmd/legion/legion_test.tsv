@@ -533,11 +533,9 @@
 ["TestTheLauncherCommandServesEveryRoleOfARolesDirectory"]	300
 ["TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt"]	300
 ["TestTheLauncherCommandWritesNoURLCredentials"]	300
-["TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads"]	300
 ["TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads"]	300
 ["TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads"]	300
 ["TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads"]	300
-["TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads"]	300
 ["TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads"]	300
 ["TestTheLeakCheckHandsTheScriptItsLinesAndRef"]	300
 ["TestTheLineOfADryRunTheStepCannotReadNamesJJsError"]	300
@@ -567,7 +565,6 @@
 ["TestTheRelayHandlesResponseCopyFailures"]	300
 ["TestTheRelayKeepsSeparateTransportsForEachChildEnvironmentAndRoute"]	300
 ["TestTheRelayPreservesPayloadsHeadersAndRedirects"]	300
-["TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream"]	300
 ["TestTheRelayRecordsItsOwnTLSHandshakeTimeout"]	300
 ["TestTheRelayRecordsNoTrailerLineOfABodyPastItsReplayBound"]	300
 ["TestTheRelayRecordsNoTrailerLineOfABodyThatFailsToRead"]	300

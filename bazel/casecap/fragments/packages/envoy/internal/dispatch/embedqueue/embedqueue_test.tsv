@@ -58,7 +58,6 @@
 ["TestCoverageReadsTheSameRowsAtTwiceTheCorpus"]	900
 ["TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes"]	900
 ["TestEnqueueNotifiesOnlyWhenItWritesARow"]	900
-["TestEveryCountedTableCarriesItsCountingTrigger"]	900
 ["TestEveryWriteKeepsTheCounts"]	900
 ["TestFillFailedTellsATimeoutFromAStoppedLoop"]	900
 ["TestForeignRowsAnswersWhatMainsStatementAnswers"]	900

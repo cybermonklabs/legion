@@ -376,7 +376,6 @@
 ["TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket"]	270
 ["TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect"]	270
 ["TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole"]	270
-["TestARoleLaneRenewalCountsWhatAClientSendsAgainAsAMissedHeartbeat"]	270
 ["TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal"]	270
 ["TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering"]	270
 ["TestARoleLookupWithNoLiveHolderSaysWhetherTheRolesProjectAnswers"]	270

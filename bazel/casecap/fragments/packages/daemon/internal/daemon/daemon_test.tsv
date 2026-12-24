@@ -253,7 +253,6 @@
 ["TestAHeadReadThatLagsTheFirstPushHeardIsNotLearned"]	120
 ["TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose"]	120
 ["TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns"]	120
-["TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow"]	120
 ["TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline"]	120
 ["TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold"]	120
 ["TestAHeldProductionLookRechecksBeforeItsBound"]	120
@@ -375,7 +374,6 @@
 ["TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger"]	120
 ["TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo"]	120
 ["TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff"]	120
-["TestAMergeAtAnUnrecordedHeadIsRecordedFromARead"]	120
 ["TestAMergeReadJudgesTheKnownMergesPullRequest"]	120
 ["TestAMergeReadLogsEachReadOfItsIssueResults"]	120
 ["TestAMergeReadRecoversTheSnapshot"]	120
@@ -911,7 +909,6 @@
 ["TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep"]	120
 ["TestAnIdleReviewRoleLaunchesWithoutAPullRequest"]	120
 ["TestAnImplementerKeepsTheAttestationHeadFence"]	120
-["TestAnImpossibleControllerReservationLeavesTheImageProbeItsOwn"]	120
 ["TestAnIncompleteStartReadQueuesALadderWhenTheIssueRecordReadFails"]	120
 ["TestAnIntakePreparationCountsUnderItsOwnKind"]	120
 ["TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement"]	120
@@ -1238,7 +1235,6 @@
 ["TestPostMessageSendsTheRowsKeyOnEveryTry"]	120
 ["TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot"]	120
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
-["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
 ["TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe"]	120
 ["TestProductionLookHoldsWhenNothingCanReplaceItsPod"]	120
 ["TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate"]	120
@@ -1343,10 +1339,8 @@
 ["TestReviewerUsesTheBaseFromTheMatchingPullRequest"]	120
 ["TestReviewerWaitingForPullRequestStopsWhenIssueLeaves"]	120
 ["TestReviewerWaitsForPullRequestAndReceivesHeldMessage"]	120
-["TestRigActivityRefusalMatchesTheWorkerClient"]	120
 ["TestRoleHoldersExecutorRetriesARefusal"]	120
 ["TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork"]	120
-["TestRunBuildsTheRuntimeOverTheWorkerStream"]	120
 ["TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut"]	120
 ["TestRunExitsAtOnceWhenPostgresRefusesThePassword"]	120
 ["TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine"]	120
@@ -1368,15 +1362,12 @@
 ["TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview"]	120
 ["TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted"]	120
 ["TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead"]	120
-["TestSandboxOptionsCarryTheAgentSecretsBlock"]	120
-["TestSandboxOptionsCarryTheProjectsSlackChannels"]	120
 ["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120
 ["TestSiblingTestersAtTheirOwnCommitsFinish"]	120
 ["TestSiblingTestersOfDifferentNeedsFinish"]	120
 ["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120
 ["TestSlotAndRoleWaitsAreDatedAndNamed"]	120
 ["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120
-["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]	120
 ["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
 ["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120
 ["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120
@@ -1443,7 +1434,6 @@
 ["TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied"]	120
 ["TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing"]	120
 ["TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost"]	120
-["TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll"]	120
 ["TestTheClaimIndexBuildIsTriedAgainUntilItIsValid"]	120
 ["TestTheClaimIndexBuildsWhileTheDaemonServes"]	120
 ["TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot"]	120
@@ -1603,7 +1593,6 @@
 ["TestTheReleaseRowsNameEachLiveClaimAndSuspendIt"]	120
 ["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120
 ["TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt"]	120
-["TestTheRepositoryCacheReachesTheSandboxRuntime"]	120
 ["TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk"]	120
 ["TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterItsRootsNextChange"]	120
 ["TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsReady"]	120
@@ -1620,7 +1609,6 @@
 ["TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment"]	120
 ["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]	120
 ["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]	120
-["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120
 ["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]	120
 ["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]	120
 ["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120
@@ -1630,7 +1618,6 @@
 ["TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod"]	120
 ["TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd"]	120
 ["TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite"]	120
-["TestTheStartCallerHandsTheMergedHeadToTheTask"]	120
 ["TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne"]	120
 ["TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen"]	120
 ["TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow"]	120

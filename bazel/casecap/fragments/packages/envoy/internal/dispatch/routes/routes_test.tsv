@@ -18,7 +18,6 @@
 ["TestAnUnknownAPIPathWritesOneAccessLogLine"]	300
 ["TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld"]	300
 ["TestAssetCacheKeepsAtMostItsLimitEvictingTheLeastRecentlyUsed"]	300
-["TestAssetTestsGiveTheLogPackageItsOutputBack"]	300
 ["TestAuthAndOriginRefusalsCarryACode"]	300
 ["TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential"]	300
 ["TestAuthStartAsksGoogleForOfflineAccessInTheDomain"]	300
@@ -86,7 +85,6 @@
 ["TestSignInCallbackAnswersAnUnreadableKeySet503"]	300
 ["TestSignInCallbackBoundsItsCodeBeforeTheExchange"]	300
 ["TestSignInNamesThePersonByTheirUsernameNotTheEmailClaim"]	300
-["TestSignInRecordsProviderName"]	300
 ["TestSignInRefusesAUsernameNoProviderIssued"]	300
 ["TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog"]	300
 ["TestStaticHandlerAnswers500WhenACompressedCopyCannotBeRead"]	300

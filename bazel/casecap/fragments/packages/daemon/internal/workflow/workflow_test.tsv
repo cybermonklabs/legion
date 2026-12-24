@@ -120,7 +120,6 @@
 ["TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady"]	300
 ["TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill"]	300
 ["TestACorrectiveMergeReplacesItsRetainedMergeAssessment"]	300
-["TestACountPassRecoversAnUnrelatedStoredFinal"]	300
 ["TestACueQueuesThePendingBasisSeedAndChangesNothing"]	300
 ["TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep"]	300
 ["TestADecisionOnlyCarryFromOpenToOpenSendsNothing"]	300

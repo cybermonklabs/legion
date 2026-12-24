@@ -3,7 +3,6 @@
 ["TestALineIsWrittenOnceUntilItsCaseEnds"]	300
 ["TestALineOpenBeforeABootIsNotWrittenAgainAfterIt"]	300
 ["TestALoadWhoseReadFailsIsAnErrorAndKeepsNoStore"]	300
-["TestASentenceThatNamesABoundSaysItFromTheBoundsConstant"]	300
 ["TestAStoreThatDoesNotAnswerStallsNoOtherLine"]	300
 ["TestAnOpenTheStoreRefusedIsKeptAtTheCasesNextOpen"]	300
 ["TestCloseEndedDeletesAgainALineWhoseDeleteTheStoreRefused"]	300

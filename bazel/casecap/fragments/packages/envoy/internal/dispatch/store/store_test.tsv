@@ -138,7 +138,6 @@
 ["TestEveryStoredPullRequestReadsNoHeadRepository"]	1800
 ["TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin"]	1800
 ["TestEveryWriteOfAQuestionMapInputMovesItsKeys"]	1800
-["TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid"]	1800
 ["TestGitHubAuthorityConnectionBelongsToPrincipalAndGeneration"]	1800
 ["TestGitHubAuthorityDurableProofKeysAndStaleWriters"]	1800
 ["TestGitHubAuthorityEventGenerationRejectsConcurrentColdRead"]	1800
@@ -223,7 +222,6 @@
 ["TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent"]	1800
 ["TestMeaningVectorProjectCreateTakesNoParentLock"]	1800
 ["TestMeaningVectorProjectMoveRepairsConcurrentCopy"]	1800
-["TestMeaningVectorProjectRecreateAfterReset"]	1800
 ["TestMeaningVectorReembedMovesExistingVectorToNamedPartition"]	1800
 ["TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies"]	1800
 ["TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter"]	1800
@@ -389,20 +387,6 @@
 ["TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey"]	1800
 ["TestTheAddedAndMergedMigrationsAgreeInBothOrders"]	1800
 ["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]	1800
-["TestTheApplyOrderSeedWritesRowsIntoEveryTable"]	1800
-["TestTheApplyOrderTestAgreesOnARealPairOfTheSet"]	1800
-["TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText"]	1800
-["TestTheApplyOrderTestComparesARunVaryingColumnOnNull"]	1800
-["TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath"]	1800
-["TestTheApplyOrderTestFindsADivergentPair"]	1800
-["TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld"]	1800
-["TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas"]	1800
-["TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText"]	1800
-["TestTheApplyOrderTestLeavesOutTheBookkeeping"]	1800
-["TestTheApplyOrderTestNamesTheDivergentPairAmongTwo"]	1800
-["TestTheApplyOrderTestPassesACommutingPair"]	1800
-["TestTheApplyOrderTestPassesACommutingRunVaryingPair"]	1800
-["TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline"]	1800
 ["TestTheAskBlockMigrationsOweEveryStoredAsk"]	1800
 ["TestTheBlockEmbeddingMigrationsLockOneTableEach"]	1800
 ["TestTheBlockGrammarSeedOwesOlderText"]	1800
@@ -513,8 +497,6 @@
 ["TestTheRollbackScriptsOfD0sTriggersRemoveTheirCommitCost"]	1800
 ["TestTheRunTablesHoldTheirRules"]	1800
 ["TestTheRunnerVacuumsTheTablesItsBaselineRewrote"]	1800
-["TestTheSchemaDiffNamesWhatOnlyOneSideHolds"]	1800
-["TestTheSchemaDiffStopsAfterFortyLinesSayingHowManyMore"]	1800
 ["TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated"]	1800
 ["TestTheSpecCheckRunReadsDownMigrationDropsAnEmptyTable"]	1800
 ["TestTheSpecCheckRunReadsDownMigrationRefusesATableThatHoldsARead"]	1800
