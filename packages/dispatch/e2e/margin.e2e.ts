@@ -44,6 +44,58 @@ async function expandedConversationThread(page: Page, rootId: string): Promise<L
   return turn;
 }
 
+test("the Spec margin reads its thread and replies without downloading unanchored comments", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Margin reads",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Visible margin thread",
+  });
+  await createComment(issue.key, { body: "Visible margin reply", reply_to: root.id });
+  for (let index = 0; index < 12; index += 1) {
+    await createComment(issue.key, {
+      body: `Unanchored comment ${index}\n\n${"This comment belongs in Conversation. ".repeat(256)}`,
+    });
+  }
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const path = `/api/v1/issues/${issue.key}/comments`;
+    const reads: URL[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && url.pathname === path) reads.push(url);
+    });
+    const [answer] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" && new URL(response.url()).pathname === path
+      ),
+      page.goto(`/issues/${issue.key}/spec`),
+    ]);
+    expect(answer.ok()).toBe(true);
+    const card = marginCard(page, root.id);
+    await expect(card.getByText("Visible margin thread", { exact: true })).toBeVisible();
+    await card.getByRole("button", { expanded: false }).click();
+    await expect(card.getByText("Visible margin reply", { exact: true })).toBeVisible();
+    const bytes = (await answer.body()).length;
+    console.log(`Spec margin: ${reads.length} comment reads, ${bytes} decoded body bytes`);
+    expect(reads.map((url) => url.searchParams.get("artifact"))).toEqual([
+      issue.primary_artifact_id,
+    ]);
+    expect(bytes).toBeLessThan(50_000);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): two browser contexts, three document loads and three composer round trips.
 test("the selection bar comments, suggests, and asks on marks that both users see", async ({
   browser,

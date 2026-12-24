@@ -55,6 +55,7 @@ func secretClaimReportBody(t *testing.T, route string, token claim.Token, sessio
 }
 
 func TestSuspendedClaimRetainsLastLaunchSecretOnRetirement(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -82,6 +83,7 @@ func TestSuspendedClaimRetainsLastLaunchSecretOnRetirement(t *testing.T) {
 }
 
 func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -102,6 +104,7 @@ func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T
 }
 
 func TestUnauthenticatedClaimReportsGiveTheSameStoreFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	live, liveBoot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -154,6 +157,7 @@ func TestUnauthenticatedClaimReportsGiveTheSameStoreFailure(t *testing.T) {
 }
 
 func TestClaimReportsHideTerminalStateWithoutSecret(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	live, liveBoot := h.launch("LEGION-208", claim.RoleImplementer)
 	liveRegistration := h.registered(liveBoot, "ses_live")
@@ -203,6 +207,7 @@ func TestClaimReportsHideTerminalStateWithoutSecret(t *testing.T) {
 }
 
 func TestRetiredClaimReportsRequireTheLaunchSecret(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -243,6 +248,7 @@ func retiredBeforeTerminalHash(t *testing.T, h *harness) (claim.Token, claim.Reg
 }
 
 func TestTerminalClaimOwedRequiresSecretAndRecordedSession(t *testing.T) {
+	t.Parallel()
 	t.Run("retired", retiredClaimOwesNothingToItsSession)
 	t.Run("failed", failedClaimOwesNothingToItsSession)
 	t.Run("retired before the upgrade", func(t *testing.T) {
@@ -437,6 +443,10 @@ func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
 		{"owed", "/legion/v1/claims/owed", "could not read the claim of an owed request", "could not read the claim of the owed request",
 			func(token claim.Token, _ string) any {
 				return OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
+			}},
+		{"task", "/legion/v1/claims/task", "could not read the claim of a task request", "could not read the claim of the task request",
+			func(token claim.Token, _ string) any {
+				return ClaimTaskRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
 			}},
 		{"activity", "/legion/v1/claims/activity", "could not read the claim of a report", "could not read the claim of the report",
 			func(token claim.Token, _ string) any {

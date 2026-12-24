@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -24,6 +25,7 @@ type InboxDelivery struct {
 	Content string            `json:"content"`
 	Message string            `json:"message,omitempty"`
 	Blocks  []json.RawMessage `json:"blocks,omitempty"`
+	Carried string            `json:"carried,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -49,8 +51,20 @@ const (
 
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
+const inboxFallbackBase = "/tmp"
+
+func inboxBase(base string) string {
+	if base == "" {
+		base = os.TempDir()
+	}
+	if len(base)+len("/"+InboxLongestPath) < len(syscall.RawSockaddrUnix{}.Path) {
+		return base
+	}
+	return inboxFallbackBase
+}
+
 func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp(tempDir, inboxDirPrefix)
+	dir, err := os.MkdirTemp(inboxBase(tempDir), inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}
@@ -169,7 +183,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && (d.ID == "" || d.Content == ""):
 				refusal = malformedDelivery
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

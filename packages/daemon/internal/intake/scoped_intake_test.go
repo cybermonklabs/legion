@@ -377,11 +377,11 @@ func (cut cutMigrationStream) UpdateConsumer(ctx context.Context, config jetstre
 
 type cutScopedNaming struct{ consumerNaming }
 
-func (cut cutScopedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (cut cutScopedNaming) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	if config.Durable == "legion-go-CAPTURE-dispatch" {
 		return nil, errMigrationInterrupted
 	}
-	return cut.consumerNaming.open(ctx, config)
+	return cut.consumerNaming.open(ctx, config, checkExistingGap)
 }
 
 func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
