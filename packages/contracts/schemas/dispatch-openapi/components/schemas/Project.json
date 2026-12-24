@@ -4,6 +4,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "default_mode": {
+      "enum": [
+        "a1",
+        "a2"
+      ],
+      "type": "string"
+    },
     "default_repo": {
       "type": "string"
     },

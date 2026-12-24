@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "attempt": {
+      "type": "string"
+    },
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
@@ -12,6 +15,14 @@
     },
     "created_at": {
       "format": "date-time",
+      "type": "string"
+    },
+    "credit": {
+      "enum": [
+        "credited",
+        "held",
+        "late"
+      ],
       "type": "string"
     },
     "field_trees": {
@@ -36,7 +47,21 @@
     "issue_key": {
       "type": "string"
     },
+    "obligation_id": {
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "pass",
+        "fail",
+        "done"
+      ],
+      "type": "string"
+    },
     "phase": {
+      "type": "string"
+    },
+    "session_request_id": {
       "type": "string"
     },
     "step_session": {

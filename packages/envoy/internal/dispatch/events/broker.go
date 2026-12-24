@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -361,7 +362,9 @@ func Quiet(e model.Event) bool {
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType,
+		engineevent.EventWorkSessionRequested, engineevent.EventWorkObligationOpened,
+		engineevent.EventPullRequestFinalized, engineevent.EventIssueCloseBasis:
 		return true
 	case "ask.edited":
 		if quietAskEdit(e.Payload) {

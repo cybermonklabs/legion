@@ -2,9 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Dispatch engine requests",
   "anyOf": [
-    { "$ref": "#/$defs/EngineWorkDecisionRequest" },
-    { "$ref": "#/$defs/EngineDeliverySetRequest" },
-    { "$ref": "#/$defs/EngineProtectedBasesRequest" }
+    {
+      "$ref": "#/$defs/EngineWorkDecisionRequest"
+    },
+    {
+      "$ref": "#/$defs/EngineDeliverySetRequest"
+    },
+    {
+      "$ref": "#/$defs/EngineProtectedBasesRequest"
+    }
   ],
   "$defs": {
     "EngineWorkDecisionRequest": {
@@ -18,21 +24,41 @@
         "actions"
       ],
       "properties": {
-        "run_epoch": { "$ref": "engine-events.schema.json#/$defs/Epoch" },
-        "mode_epoch": { "$ref": "engine-events.schema.json#/$defs/Epoch" },
-        "expected_record_revision": { "$ref": "engine-events.schema.json#/$defs/Revision" },
+        "run_epoch": {
+          "$ref": "engine-events.schema.json#/$defs/Epoch"
+        },
+        "mode_epoch": {
+          "$ref": "engine-events.schema.json#/$defs/Epoch"
+        },
+        "expected_record_revision": {
+          "$ref": "engine-events.schema.json#/$defs/Revision"
+        },
         "obligation_ids": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+          "items": {
+            "$ref": "engine-events.schema.json#/$defs/UUID"
+          }
         },
-        "actions": { "type": "array", "items": { "$ref": "#/$defs/EngineDecisionAction" } }
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EngineDecisionAction"
+          }
+        },
+        "actor": {
+          "$ref": "#/$defs/EngineActor"
+        }
       }
     },
     "EngineDecisionAction": {
       "oneOf": [
-        { "$ref": "#/$defs/EngineSessionRequestAction" },
-        { "$ref": "#/$defs/EngineCloseAction" }
+        {
+          "$ref": "#/$defs/EngineSessionRequestAction"
+        },
+        {
+          "$ref": "#/$defs/EngineCloseAction"
+        }
       ]
     },
     "EngineSessionRequestAction": {
@@ -51,21 +77,55 @@
         "inputs"
       ],
       "properties": {
-        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "kind": { "const": "session_request" },
-        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
-        "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
-        "model": { "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
-        "work_label": { "type": "string" },
-        "agent_key": {
-          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/AgentKey" }, { "type": "null" }]
+        "action_id": {
+          "$ref": "engine-events.schema.json#/$defs/UUID"
         },
-        "brief": { "type": "string", "minLength": 1 },
-        "checkout": { "$ref": "#/$defs/EngineCheckout" },
+        "kind": {
+          "const": "session_request"
+        },
+        "task_id": {
+          "$ref": "engine-events.schema.json#/$defs/TaskKey"
+        },
+        "role": {
+          "$ref": "engine-events.schema.json#/$defs/RoleKey"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "work_label": {
+          "type": "string"
+        },
+        "agent_key": {
+          "anyOf": [
+            {
+              "$ref": "engine-events.schema.json#/$defs/AgentKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "brief": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checkout": {
+          "$ref": "#/$defs/EngineCheckout"
+        },
         "inputs": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+          "items": {
+            "$ref": "engine-events.schema.json#/$defs/UUID"
+          }
         }
       }
     },
@@ -74,12 +134,34 @@
       "additionalProperties": false,
       "required": ["repo", "ref", "commit", "base"],
       "properties": {
-        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
-        "ref": { "type": "string", "minLength": 1 },
-        "commit": {
-          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/CommitKey" }, { "type": "null" }]
+        "repo": {
+          "$ref": "engine-events.schema.json#/$defs/RepositoryKey"
         },
-        "base": { "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] }
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "engine-events.schema.json#/$defs/CommitKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
       }
     },
     "EngineCloseAction": {
@@ -87,9 +169,15 @@
       "additionalProperties": false,
       "required": ["action_id", "kind", "result"],
       "properties": {
-        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "kind": { "const": "close" },
-        "result": { "const": "verified" }
+        "action_id": {
+          "$ref": "engine-events.schema.json#/$defs/UUID"
+        },
+        "kind": {
+          "const": "close"
+        },
+        "result": {
+          "const": "verified"
+        }
       }
     },
     "EngineDeliverySetRequest": {
@@ -104,28 +192,69 @@
         "pull_requests"
       ],
       "properties": {
-        "run_epoch": { "$ref": "engine-events.schema.json#/$defs/Epoch" },
-        "mode_epoch": { "$ref": "engine-events.schema.json#/$defs/Epoch" },
-        "expected_record_revision": { "$ref": "engine-events.schema.json#/$defs/Revision" },
-        "verification_version": { "type": "integer", "minimum": 1 },
-        "delivers": { "enum": ["repository", "no_repository_change"] },
+        "run_epoch": {
+          "$ref": "engine-events.schema.json#/$defs/Epoch"
+        },
+        "mode_epoch": {
+          "$ref": "engine-events.schema.json#/$defs/Epoch"
+        },
+        "expected_record_revision": {
+          "$ref": "engine-events.schema.json#/$defs/Revision"
+        },
+        "verification_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "delivers": {
+          "enum": ["repository", "no_repository_change"]
+        },
         "pull_requests": {
           "type": "array",
-          "items": { "$ref": "#/$defs/EngineDeliveryPullRequest" }
+          "items": {
+            "$ref": "#/$defs/EngineDeliveryPullRequest"
+          }
+        },
+        "actor": {
+          "$ref": "#/$defs/EngineActor"
         }
       },
-      "if": { "properties": { "delivers": { "const": "no_repository_change" } } },
-      "then": { "properties": { "pull_requests": { "maxItems": 0 } } },
-      "else": { "properties": { "pull_requests": { "minItems": 1 } } }
+      "if": {
+        "properties": {
+          "delivers": {
+            "const": "no_repository_change"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pull_requests": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "pull_requests": {
+            "minItems": 1
+          }
+        }
+      }
     },
     "EngineDeliveryPullRequest": {
       "type": "object",
       "additionalProperties": false,
       "required": ["repo", "number", "task_id"],
       "properties": {
-        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
-        "number": { "type": "integer", "minimum": 1 },
-        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" }
+        "repo": {
+          "$ref": "engine-events.schema.json#/$defs/RepositoryKey"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "task_id": {
+          "$ref": "engine-events.schema.json#/$defs/TaskKey"
+        }
       }
     },
     "EngineProtectedBasesRequest": {
@@ -136,11 +265,16 @@
         "base_refs": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },
-    "EngineRequestKind": { "enum": ["work_decision", "delivery_set"] },
+    "EngineRequestKind": {
+      "enum": ["work_decision", "delivery_set"]
+    },
     "EngineRefusalReason": {
       "enum": [
         "not_custodian",
@@ -164,26 +298,70 @@
         "result"
       ],
       "properties": {
-        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "request_kind": { "$ref": "#/$defs/EngineRequestKind" },
-        "answer": { "enum": ["committed", "refused"] },
-        "reason": { "anyOf": [{ "$ref": "#/$defs/EngineRefusalReason" }, { "type": "null" }] },
-        "current_revision": { "$ref": "engine-events.schema.json#/$defs/Revision" },
-        "record_revision": { "$ref": "engine-events.schema.json#/$defs/Revision" },
+        "request_id": {
+          "$ref": "engine-events.schema.json#/$defs/UUID"
+        },
+        "request_kind": {
+          "$ref": "#/$defs/EngineRequestKind"
+        },
+        "answer": {
+          "enum": ["committed", "refused"]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineRefusalReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_revision": {
+          "$ref": "engine-events.schema.json#/$defs/Revision"
+        },
+        "record_revision": {
+          "$ref": "engine-events.schema.json#/$defs/Revision"
+        },
         "result": {
           "anyOf": [
-            { "$ref": "#/$defs/EngineWorkDecisionResult" },
-            { "$ref": "#/$defs/EngineDeliverySetResult" },
-            { "type": "null" }
+            {
+              "$ref": "#/$defs/EngineWorkDecisionResult"
+            },
+            {
+              "$ref": "#/$defs/EngineDeliverySetResult"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
-      "if": { "properties": { "answer": { "const": "committed" } } },
-      "then": { "properties": { "reason": { "type": "null" }, "result": { "type": "object" } } },
+      "if": {
+        "properties": {
+          "answer": {
+            "const": "committed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "null"
+          },
+          "result": {
+            "type": "object"
+          }
+        }
+      },
       "else": {
         "properties": {
-          "reason": { "$ref": "#/$defs/EngineRefusalReason" },
-          "result": { "type": "null" }
+          "reason": {
+            "$ref": "#/$defs/EngineRefusalReason"
+          },
+          "result": {
+            "type": "null"
+          }
         }
       }
     },
@@ -192,8 +370,15 @@
       "additionalProperties": false,
       "required": ["decision_id", "actions"],
       "properties": {
-        "decision_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "actions": { "type": "array", "items": { "$ref": "#/$defs/EngineDecisionActionResult" } }
+        "decision_id": {
+          "$ref": "engine-events.schema.json#/$defs/UUID"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EngineDecisionActionResult"
+          }
+        }
       }
     },
     "EngineDecisionActionResult": {
@@ -201,14 +386,27 @@
       "additionalProperties": false,
       "required": ["action_id", "request_id", "runtime_handle"],
       "properties": {
-        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "action_id": {
+          "$ref": "engine-events.schema.json#/$defs/UUID"
+        },
         "request_id": {
-          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+          "anyOf": [
+            {
+              "$ref": "engine-events.schema.json#/$defs/UUID"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "runtime_handle": {
           "anyOf": [
-            { "$ref": "engine-events.schema.json#/$defs/RuntimeHandleKey" },
-            { "type": "null" }
+            {
+              "$ref": "engine-events.schema.json#/$defs/RuntimeHandleKey"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       }
@@ -218,7 +416,10 @@
       "additionalProperties": false,
       "required": ["verification_version"],
       "properties": {
-        "verification_version": { "type": "integer", "minimum": 1 }
+        "verification_version": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     },
     "EngineReportFields": {
@@ -226,10 +427,18 @@
       "additionalProperties": false,
       "required": ["session_request_id", "attempt", "outcome", "evidence"],
       "properties": {
-        "session_request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "attempt": { "$ref": "engine-events.schema.json#/$defs/AttemptKey" },
-        "outcome": { "enum": ["pass", "fail", "done"] },
-        "evidence": { "$ref": "#/$defs/EngineReportEvidence" }
+        "session_request_id": {
+          "$ref": "engine-events.schema.json#/$defs/UUID"
+        },
+        "attempt": {
+          "$ref": "engine-events.schema.json#/$defs/AttemptKey"
+        },
+        "outcome": {
+          "enum": ["pass", "fail", "done"]
+        },
+        "evidence": {
+          "$ref": "#/$defs/EngineReportEvidence"
+        }
       }
     },
     "EngineReportEvidence": {
@@ -238,15 +447,41 @@
       "required": ["start_commit", "end_commit", "link", "pull_requests"],
       "properties": {
         "start_commit": {
-          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/CommitKey" }, { "type": "null" }]
+          "anyOf": [
+            {
+              "$ref": "engine-events.schema.json#/$defs/CommitKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "end_commit": {
-          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/CommitKey" }, { "type": "null" }]
+          "anyOf": [
+            {
+              "$ref": "engine-events.schema.json#/$defs/CommitKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
-        "link": { "anyOf": [{ "type": "string", "format": "uri" }, { "type": "null" }] },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pull_requests": {
           "type": "array",
-          "items": { "$ref": "#/$defs/EnginePullRequestHead" }
+          "items": {
+            "$ref": "#/$defs/EnginePullRequestHead"
+          }
         }
       }
     },
@@ -255,9 +490,16 @@
       "additionalProperties": false,
       "required": ["repo", "number", "head"],
       "properties": {
-        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
-        "number": { "type": "integer", "minimum": 1 },
-        "head": { "$ref": "engine-events.schema.json#/$defs/CommitKey" }
+        "repo": {
+          "$ref": "engine-events.schema.json#/$defs/RepositoryKey"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "head": {
+          "$ref": "engine-events.schema.json#/$defs/CommitKey"
+        }
       }
     },
     "EngineAttemptState": {
@@ -268,9 +510,28 @@
       "additionalProperties": false,
       "required": ["request_id", "attempt", "state"],
       "properties": {
-        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "attempt": { "$ref": "engine-events.schema.json#/$defs/AttemptKey" },
-        "state": { "$ref": "#/$defs/EngineAttemptState" }
+        "request_id": {
+          "$ref": "engine-events.schema.json#/$defs/UUID"
+        },
+        "attempt": {
+          "$ref": "engine-events.schema.json#/$defs/AttemptKey"
+        },
+        "state": {
+          "$ref": "#/$defs/EngineAttemptState"
+        }
+      }
+    },
+    "EngineActor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {
+          "const": "session"
+        },
+        "id": {
+          "$ref": "engine-events.schema.json#/$defs/SessionKey"
+        }
       }
     }
   }

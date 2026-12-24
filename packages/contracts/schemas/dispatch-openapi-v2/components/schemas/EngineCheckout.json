@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ref": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "ref",
+    "commit",
+    "base"
+  ],
+  "type": "object"
+}

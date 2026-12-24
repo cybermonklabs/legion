@@ -51,6 +51,8 @@ const (
 
 const requestKeyAgentToken = "agent-token"
 
+const keptRequestKey = `coalesce(recovery ? 'engine_answer', false)`
+
 var requestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
 
 var maskedBoundary = []byte("\x00boundary\x00")
@@ -724,7 +726,7 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
 		from request_keys
-		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
+		where login = $1 and idempotency_key = $2 and (created_at >= now() - make_interval(secs => $4) or `+keptRequestKey+`)
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -742,7 +744,7 @@ func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string)
 		select status is not null or coalesce(leased_at >= now() - make_interval(secs => $3), false)
 		       or committed_at is not null or recovery is not null
 		from request_keys
-		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
+		where login = $1 and idempotency_key = $2 and (created_at >= now() - make_interval(secs => $4) or `+keptRequestKey+`)
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -802,6 +804,7 @@ func (s *server) claimRequestKey(
 			if _, err := pool.Exec(ctx, `
 				delete from request_keys
 				where login = $1 and idempotency_key = $2 and created_at < now() - make_interval(secs => $3)
+				  and not `+keptRequestKey+`
 			`, login, key, contracts.IdempotencyKeyTTL.Seconds()); err != nil {
 				s.refuseKeyed(w, r, route, fmt.Errorf("expire an idempotency key: %w", err), nil)
 				return claim, true
@@ -842,7 +845,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4)
+		       created_at < now() - make_interval(secs => $4) and not `+keptRequestKey+`
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
@@ -1291,7 +1294,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | engineAnswerRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((
@@ -1456,6 +1459,7 @@ func (a *keyedAnswer) deliver() {
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `
 		delete from request_keys where created_at < now() - make_interval(secs => $1)
+			and not `+keptRequestKey+`
 	`, contracts.IdempotencyKeyTTL.Seconds())
 	return err
 }

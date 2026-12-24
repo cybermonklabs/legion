@@ -40,7 +40,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
 			"before enabling the setting. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
 			"does not exist and for a private project that it does not name. The event of proven_sessions false names " +
-			"its writer. A list, a default repository or a setting the project already holds changes " +
+			"its writer. Set default_mode to a1 or a2 for new issues; existing issues keep their mode. " +
+			"It needs the person scope. A proven session must be the project's operator. " +
+			"A list, a default repository or a setting the project already holds changes " +
 			"nothing and appends no event; another appends project.updated. A body that names none of the " +
 			"fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null " +
 			"default_repository clears it), a blank default_assignee, a step that is none of the three or is named " +
@@ -55,6 +57,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: settingsScope, Alternative: controllerRule},
 			{Where: authorityWhere{In: partBody, Name: "default_repository"}, Scopes: settingsScope},
 			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Scopes: settingsScope, Alternative: controllerRule},
+			{Where: authorityWhere{In: partBody, Name: "default_mode"}, Scopes: v2PersonScope},
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{

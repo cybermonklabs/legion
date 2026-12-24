@@ -499,6 +499,7 @@ var DispatchEventTypes = []string{
 	"github_repository.invalidated",
 	"handoff.recorded",
 	"issue.claimed",
+	"issue.close_basis",
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
@@ -522,6 +523,7 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
 	"references.published",
 	"result.recorded",
 	"result.retracted",
@@ -540,6 +542,8 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"work.obligation_opened",
+	"work.session_requested",
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a

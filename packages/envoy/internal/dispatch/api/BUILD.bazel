@@ -6,6 +6,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags engineanswerloss
 
 go_library(
     name = "api",
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/live",
+        "//packages/envoy/engineevent",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
@@ -119,6 +121,7 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dispatch/workrecord",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
@@ -260,6 +263,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/engineevent",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",

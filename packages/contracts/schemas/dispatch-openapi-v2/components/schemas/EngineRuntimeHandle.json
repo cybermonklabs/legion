@@ -1,0 +1,74 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "brief": {
+      "type": "string"
+    },
+    "checkout": {
+      "$ref": "#/components/schemas/EngineCheckout"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkReport"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "runtime_handle": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "work_label": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "runtime_handle",
+    "issue_key",
+    "request_id",
+    "run_epoch",
+    "mode_epoch",
+    "task_id",
+    "role",
+    "model",
+    "work_label",
+    "agent_key",
+    "brief",
+    "checkout",
+    "inputs"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,76 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "decision_id": {
+      "type": "string"
+    },
+    "holder": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineAttemptHolder"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reported": {
+      "type": "boolean"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "runtime_handle": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "work_label": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "decision_id",
+    "record_revision",
+    "task_id",
+    "role",
+    "model",
+    "work_label",
+    "agent_key",
+    "runtime_handle",
+    "run_epoch",
+    "mode_epoch",
+    "reported",
+    "holder"
+  ],
+  "type": "object"
+}

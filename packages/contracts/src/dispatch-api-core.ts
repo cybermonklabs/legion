@@ -302,6 +302,7 @@ export const ProjectSchema = z
   .strictObject({
     key: z.string(),
     name: z.string(),
+    default_mode: z.enum(["a1", "a2"]).optional(),
     open_asks: z.number().int().optional(),
     // kept for one release: contract-read-side
     gated_steps: z.array(z.enum(GATED_STEPS)).optional(),

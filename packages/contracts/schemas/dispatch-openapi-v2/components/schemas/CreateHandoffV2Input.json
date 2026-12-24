@@ -10,7 +10,26 @@
         }
       ]
     },
+    "attempt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "body": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "evidence": {},
+    "outcome": {
+      "enum": [
+        "pass",
+        "fail",
+        "done",
+        null
+      ],
       "type": [
         "null",
         "string"
@@ -18,6 +37,13 @@
     },
     "phase": {
       "type": "string"
+    },
+    "session_request_id": {
+      "format": "uuid",
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "step_session": {
       "type": [

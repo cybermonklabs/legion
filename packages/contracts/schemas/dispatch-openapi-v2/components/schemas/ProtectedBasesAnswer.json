@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_refs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "repo": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "repo",
+    "base_refs"
+  ],
+  "type": "object"
+}

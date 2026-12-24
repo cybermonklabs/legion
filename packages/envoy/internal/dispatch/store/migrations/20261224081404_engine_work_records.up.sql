@@ -60,6 +60,12 @@ create table work_obligations (
     unique (issue_key, kind, source_id)
 );
 
+create table repository_protected_bases (
+    repo text not null,
+    base_ref text not null,
+    primary key (repo, base_ref)
+);
+
 create table issue_close_basis (
     issue_key text primary key references issues(key) on delete cascade,
     basis_revision bigint not null,

@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "condition": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "condition",
+    "ref"
+  ],
+  "type": "object"
+}

@@ -115,6 +115,7 @@ type issueWriteCall struct {
 	outageEnd      *outageEndWrite
 	writeID        string
 	rankVisibility []byte
+	engineClose    func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) error
 }
 
 type issueWriteCallStep struct {
@@ -992,6 +993,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 			return call.outageEnd.queue(ctx, b)
 		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if call.engineClose != nil {
+		if err := call.engineClose(ctx, tx, ledger); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

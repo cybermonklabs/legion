@@ -9,6 +9,7 @@ alter table handoffs
     drop column outcome,
     drop column evidence;
 
+drop table repository_protected_bases;
 drop table issue_close_basis;
 drop table work_obligations;
 drop table work_delivery_sets;

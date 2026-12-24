@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "attempt": {
+      "type": "string"
+    },
     "claim": {
       "type": "string"
     },
@@ -8,11 +11,25 @@
       "format": "date-time",
       "type": "string"
     },
+    "request_id": {
+      "type": "string"
+    },
     "role": {
       "pattern": "^[a-z][a-z0-9-]{0,31}$",
       "type": "string"
     },
     "session": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "wanted",
+        "starting",
+        "running",
+        "waiting",
+        "failed",
+        "exhausted"
+      ],
       "type": "string"
     },
     "works_step": {

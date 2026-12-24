@@ -53,6 +53,7 @@ type PullRequestHead struct {
 	windowClaimRead          bool
 	windowClaimInRepo        bool
 	windowAttributionPending bool
+	leftQueue                bool
 }
 
 type headAttributionCheck struct {
@@ -414,6 +415,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionReason = again.reason
 		}
 	}
+	stateBefore, err := headStateBefore(ctx, tx, head.Repo, head.Number)
+	if err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
 	applied, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
@@ -452,6 +457,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := writeHeadLifetime(ctx, tx, head); err != nil {
 		return headWritten{}, err
 	}
+	var finalized []model.Event
+	if outcome := finalizedOutcome(head, stateBefore); applied && outcome != "" {
+		if finalized, err = finalizePullRequest(ctx, tx, broker, head, outcome); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
 	if seedsBranch {
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
@@ -470,7 +481,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
-	written.moved = append(moved, written.moved...)
+	written.moved = append(append(moved, written.moved...), finalized...)
 	return written, nil
 }
 
@@ -2653,6 +2664,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
+		leftQueue: payload["action"] == "dequeued",
 	})
 }
 
