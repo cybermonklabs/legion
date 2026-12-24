@@ -1,11 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { childBranchPage } from "../../__tests__/child-branch-fixture";
 import { ApiError, api } from "../../api/client";
-import type { IssueChild, IssueDetails } from "../../api/types";
+import type { IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ChildrenTab } from "./ChildrenTab";
 
@@ -81,35 +81,6 @@ const issue: IssueDetails = {
   updated_at: "2026-09-09T00:00:00Z",
 };
 
-function childPage(children: IssueChild[], cursor: string | null = null): IssueTreeRead {
-  return {
-    issue: issue.key,
-    comments_before: null,
-    converted: false,
-    cursor,
-    documents: null,
-    document_nodes: [],
-    nodes: children.map((child) => ({
-      attributes: {},
-      author: [],
-      child,
-      child_count: child.subtree_total - 1,
-      id: child.key,
-      kind: "issue",
-      made_at: null,
-      parent: { first_line: "", id: issue.key, kind: "issue", supertag: "issue" },
-      rank: null,
-      role: "tree",
-      state: "live",
-      supertag: "issue",
-      text: child.title,
-      visibility: "project",
-    })),
-    remaining: cursor === null ? null : 1,
-    tuples: [],
-  };
-}
-
 function renderChildren() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -125,7 +96,7 @@ function renderChildren() {
 
 test("ChildrenTab shows each child's subtree progress, activity, and PR link", async () => {
   const getChildren = spyOn(api, "getIssueChildBranch").mockResolvedValue(
-    childPage(issue.children ?? [])
+    childBranchPage(issue.key, issue.children ?? [])
   );
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
     new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
@@ -154,7 +125,9 @@ test("ChildrenTab shows each child's subtree progress, activity, and PR link", a
 });
 
 test("an issue with no children draws its empty state", async () => {
-  const getChildren = spyOn(api, "getIssueChildBranch").mockResolvedValue(childPage([]));
+  const getChildren = spyOn(api, "getIssueChildBranch").mockResolvedValue(
+    childBranchPage(issue.key, [])
+  );
   const view = renderChildren();
   try {
     await screen.findByText("No child issues");
@@ -176,9 +149,9 @@ test("a failed expansion says so, and Retry draws only that child's children", a
     title: "A grandchild",
   };
   const getChildren = spyOn(api, "getIssueChildBranch")
-    .mockResolvedValueOnce(childPage(issue.children ?? []))
+    .mockResolvedValueOnce(childBranchPage(issue.key, issue.children ?? []))
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "try again" }))
-    .mockResolvedValueOnce(childPage([grandchild]));
+    .mockResolvedValueOnce(childBranchPage(issue.key, [grandchild]));
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
     new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
   );

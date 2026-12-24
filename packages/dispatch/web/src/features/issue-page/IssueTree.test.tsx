@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
-import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
   EditorState,
@@ -24,6 +23,7 @@ import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { childBranchPage } from "../../__tests__/child-branch-fixture";
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
@@ -10158,19 +10158,7 @@ test("under a view whose slot is filled, an item's address beside the view's dra
 
 function answerNoChildPage(): void {
   answerRequests(
-    http.get("/api/v2/issues/:key/tree", () =>
-      Response.json({
-        comments_before: null,
-        converted: false,
-        cursor: null,
-        document_nodes: [],
-        documents: null,
-        issue: KEY,
-        nodes: [],
-        remaining: null,
-        tuples: [],
-      } satisfies IssueTreeRead)
-    )
+    http.get("/api/v2/issues/:key/tree", () => Response.json(childBranchPage(KEY, [])))
   );
 }
 
