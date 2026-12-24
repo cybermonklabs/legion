@@ -67,7 +67,7 @@ go_library(
 
 go_test(
     name = "claudebridge_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "acked_settled_test.go",
         "background_result_test.go",
@@ -139,6 +139,7 @@ go_test(
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
     embed = [":claudebridge"],
+    shards = 24,
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
