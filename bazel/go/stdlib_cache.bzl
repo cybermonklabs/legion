@@ -4,8 +4,8 @@ go_stdlib_cache builds it without cgo. go_cgo_stdlib_cache builds, with cgo thro
 cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test binary imports, and
 keeps the Zig runtime libraries its links build. with-tools.sh copies them into the test's own
 caches (the go_stdlib and go_stdlib_cgo tools). Each action runs once per target configuration and
-again when its key changes: the Go SDK, for the cgo cache also Zig, its lib directory and
-zig-cc.sh, or the script. go_cgo_stdlib_cache's outputs are reproducible: the same key gives the
+again when its key changes: the Go SDK or the script, for go_stdlib_cache also its source_program,
+and for the cgo cache also Zig, its lib directory and zig-cc.sh. go_cgo_stdlib_cache's outputs are reproducible: the same key gives the
 same bytes in any exec root or output base, so a rebuild elsewhere does not change the keys of the
 tests that read them.
 """
@@ -48,15 +48,21 @@ cp -L "$source" .
 #
 # Zig's outputs record the absolute paths of its lib directory and of its global cache, and the Go
 # cache keys of cgo packages hold CC's path, so the build runs under one fixed path with its own
-# copies of Zig and zig-cc.sh; flock keeps two builds on one machine from sharing it. A test still
+# copies of Zig and zig-cc.sh; flock keeps two builds on one machine from sharing it. That path is
+# in /tmp: under linux-sandbox, CI's strategy, each action has its own /tmp; under processwrapper or
+# local, /tmp is the host's, and builds from two output bases take turns on the lock. Another user
+# or program that took the same path would make the action fail (permission denied), not give it
+# other bytes. Remote execution needs a writable /tmp. A test still
 # compiles runtime/cgo: that package's key holds CC's path, which is in the test's runfiles, and
 # CGO_CFLAGS, to which the runner adds a define per model build (tools/models/internal/runner/
 # tree.go), and go's package index entries key on GOROOT's path and its files' mtimes. So a second
 # build, from GOROOT moved to another path, with another CC path and such a define, keeps of the Go
 # cache only the entries it used (go sets the mtime of an entry it uses once that mtime is an hour
 # old).
-# Zig's global cache is kept without its per-source ZIR (z/) and scratch (tmp/) directories, which
-# no runtime library lookup reads, and with the stat fields of its manifests zeroed: Zig 0.17.1
+# Zig's global cache is kept without its per-source ZIR (z/) and scratch (tmp/) directories (with
+# Go 1.27.3 and Zig 0.17.1, a test seeded without them added no new Zig output directory, where an
+# empty cache added 32), and with the inode and mtime of each manifest entry that is not
+# metadata_only zeroed (the size stays): Zig 0.17.1
 # (lib/std/Build/Cache.zig, Manifest.File) hashes a file again when its stat differs from the
 # entry's, keeps the entry when the digest still matches, and zeroes those fields itself for a
 # timestamp it cannot trust (setStat). An entry is size u64, inode u64, mtime i64, digest [16]u8,

@@ -54,7 +54,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The checkout is read-only inside the sandbox, so only a target outside it publishes there; a sandboxed test that runs what a Bun build writes takes that output as a build input instead: `bun_build` (`bazel/bun/defs.bzl`) for a package script, `bun_output` for a command that writes outside the checkout, as `//packages/pi-envoy:release`, `//packages/pi-legion:release` and `//packages/claude-envoy:plugin` do.
   A `bun_output` names in `tools` the programs of this repository's pins its command runs, which it puts first on the command's `PATH` under their own names: the two plugin packs name `//bazel/tools:jq`, so they rewrite the manifest with the pinned jq, not the host's.
 
-- `cc` makes the pinned Zig (`bazel/archives.MODULE.bazel`) the C compiler: `CC` is `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU (against glibc 2.28 on x86_64) with Zig's caches under `$TEST_TMPDIR/zig-cache`, and the tool sets `CGO_ENABLED=1`.
+- `cc` makes the pinned Zig (`bazel/archives.MODULE.bazel`) the C compiler: `CC` is `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU (against glibc 2.28 on x86_64) with Zig's caches under `$TEST_TMPDIR/zig-cache`, and the tool sets `CGO_ENABLED=1`, unless the target also names `go_stdlib` without `go` or `go_module_graph`: the wrapper then sets `CGO_ENABLED=0`.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
@@ -71,14 +71,18 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It and `go` both set the proxy's variable, so a target names one of them.
 
 - `go_stdlib` and `go_stdlib_cgo` seed the test's `GOCACHE` with what a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
-  The action runs once per target configuration, so once per architecture, and again on a cache miss of its key: the Go SDK, for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`, and the action's script.
+  The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
   `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`; a test elsewhere first widens that visibility.
   `go_stdlib`'s action runs `go build std` and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
-  `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, so its seed holds only that test binary's closure, built with cgo: on go1.27.3, 131 of the 383 standard packages, without `net`, `os/user`, `net/http` or `crypto/tls`.
+  `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, so it compiles only that test binary's closure, built with cgo: on go1.27.3, 131 of the 383 standard packages, without `net`, `os/user`, `net/http` or `crypto/tls`. Its seed keeps 130 of them, all but `runtime/cgo` (below).
   Its links also fill Zig's global cache with compiler_rt, the UBSan runtime and the glibc stubs; `tool_attributes` refuses a target that names it without `cc` and `go` (`tools_refusal`).
-  That action builds under one fixed path with its own copies of Zig and `zig-cc.sh`, runs Zig on one CPU, keeps only the Go entries that a second build used (from a moved `GOROOT`, with another `CC` path and `CGO_CFLAGS`, as a test builds), and drops Zig's per-source ZIR and zeroes the stat fields of its manifests, so the same key gives the same bytes in any exec root or output base.
+  That action builds under the fixed path `/tmp/legion-go-cgo-stdlib-cache`, which it locks with `flock` and removes, with its own copies of Zig and `zig-cc.sh`, and runs Zig on one CPU.
+  Under `linux-sandbox`, CI's strategy, each action has its own `/tmp`; under `processwrapper-sandbox` or `local`, `/tmp` is the host's, and builds from two output bases take turns on the lock; another user or program that took the same path would make the action fail with permission denied, not give it other bytes; remote execution needs a writable `/tmp`.
+  It keeps only the Go entries that a second build used (from a moved `GOROOT`, with another `CC` path and `CGO_CFLAGS`, as a test builds).
+  It keeps Zig's `b/`, `h/` and `o/` without the per-source ZIR (`z/`): with Go 1.27.3 and Zig 0.17.1 a test seeded without `z/` added no new Zig output directory, where an empty cache added 32.
+  In each manifest entry without the metadata-only flag it zeroes the inode and modification time (the size stays), and it fails on a manifest it cannot parse, so the same key gives the same bytes in any exec root or output base.
   The wrapper copies each seed, links dereferenced and with `--reflink=auto`, into the test's own cache (`GOCACHE`, and for `go_stdlib_cgo` also `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names), then makes the copy writable.
-  A copy, not links: go updates the modification time of each cache entry it uses, Zig creates and rewrites manifests, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
+  A copy, not links: go updates the modification time of a cache entry it uses once that time is more than an hour old, Zig creates and rewrites manifests, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
   The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
