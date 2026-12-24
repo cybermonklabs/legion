@@ -9,6 +9,7 @@ The adapter verifies the App signature for local installation calls and returns 
 It does not return the real GitHub token to Dispatch or to the driver.
 
 The adapter obtains a direct GitHub installation token from the implement App's agent-tier read profile, narrowed to the exact fixture repository.
+The token is opaque: the adapter rejects empty values, whitespace, control characters and broker proxy placeholders, but does not require a GitHub token prefix.
 Before serving it verifies GitHub lists exactly that one repository under the token.
 The adapter accepts authenticated GET requests under that repository and the token's repository list endpoint only.
 Requests to change GitHub state, requests outside the repository and redirects are not forwarded.
@@ -16,4 +17,4 @@ Authenticated reads forward the provider's status and body, with pagination link
 The relay still reads GitHub independently and transmits the observed pull request/check records to the real listener.
 The judge reads independently of both transports.
 
-`bun test scripts/e2e/lib/single-node-dispatch-github.test.ts` controls for rejecting a wrong signature, write grant, write method, foreign repository and unknown local token without contacting the provider, and confirms the accepted read returns the provider's body.
+`bun test scripts/e2e/lib/single-node-dispatch-github.test.ts` checks startup with an opaque broker token and controls for rejected broker credentials, wrong signatures, write grants, foreign repositories, writes and unknown local tokens without contacting the provider.

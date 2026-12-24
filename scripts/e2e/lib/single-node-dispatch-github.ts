@@ -170,7 +170,10 @@ async function release(repo: string, profile: string): Promise<Credential> {
     !selected ||
     !Number.isSafeInteger(selected.installation_id) ||
     selected.installation_id <= 0 ||
-    !/^ghs_[A-Za-z0-9_]+$/.test(selected.token) ||
+    typeof selected.token !== "string" ||
+    selected.token.length === 0 ||
+    /[\s\p{Cc}]/u.test(selected.token) ||
+    selected.token.startsWith("agent-secrets-placeholder-") ||
     !(Date.parse(selected.expires_at) > Date.now() + 60_000)
   )
     throw new Error(`the broker returned no live direct GitHub installation for ${repo}`);

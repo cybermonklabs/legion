@@ -1,10 +1,125 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { fixtureApp, fixtureClientId } from "./single-node-dispatch-github";
 
 const repo = "example/widgets";
 const local = "http://127.0.0.1:8080";
 const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const scratch = temporaryDirectories("single-node-dispatch-github");
+const opaqueBearer = "fixture.v2~opaque+/=";
+const providerReadMarker = "test provider read";
+
+async function startWithBearer(
+  token: string,
+  { expiresIn = 3_600_000, repositories = [repo] } = {}
+) {
+  const dir = scratch();
+  const publicKey = join(dir, "public.pem");
+  const preload = join(dir, "provider.ts");
+  await Promise.all([
+    writeFile(publicKey, key.publicKey.export({ type: "spki", format: "pem" })),
+    writeFile(join(dir, "agent-secrets"), "#!/bin/sh\nprintf '%s\\n' \"$FIXTURE_RELEASE\"\n", {
+      mode: 0o700,
+    }),
+    writeFile(
+      preload,
+      `
+const token = JSON.parse(process.env.FIXTURE_RELEASE).installations.example.token;
+let checked = false;
+globalThis.fetch = async (url, options) => {
+  if (String(url) !== "https://api.github.com/installation/repositories?per_page=2" ||
+      new Headers(options.headers).get("Authorization") !== "Bearer " + token) {
+    throw new Error("the adapter changed the provider request");
+  }
+  checked = true;
+  process.stderr.write(${JSON.stringify(`${providerReadMarker}\n`)});
+  return Response.json(JSON.parse(process.env.FIXTURE_REPOSITORIES));
+};
+Bun.serve = () => {
+  if (!checked) throw new Error("the adapter listened before verifying its repository");
+  return { port: 8080 };
+};
+`
+    ),
+  ]);
+  const proc = Bun.spawn(
+    [
+      process.execPath,
+      "--preload",
+      preload,
+      join(import.meta.dir, "single-node-dispatch-github.ts"),
+      repo,
+      "FIXTURE_READ",
+      publicKey,
+    ],
+    {
+      env: {
+        PATH: `${dir}:${process.env.PATH}`,
+        FIXTURE_REPOSITORIES: JSON.stringify({
+          total_count: repositories.length,
+          repositories: repositories.map((full_name, i) => ({ full_name, id: 99 + i })),
+        }),
+        FIXTURE_RELEASE: JSON.stringify({
+          installations: {
+            example: {
+              installation_id: 7,
+              token,
+              expires_at: new Date(Date.now() + expiresIn).toISOString(),
+            },
+          },
+        }),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 5_000,
+    }
+  );
+  const [status, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { status, stdout, stderr };
+}
+
+test("starts with an opaque broker bearer after verifying its exact repository", async () => {
+  const { status, stdout, stderr } = await startWithBearer(opaqueBearer);
+  expect(status, stderr).toBe(0);
+  expect(stderr).toContain(providerReadMarker);
+  expect(stdout).toContain("single-node Dispatch GitHub adapter on 127.0.0.1:");
+});
+
+test.each([
+  ["empty", ""],
+  ["whitespace", "fixture bearer"],
+  ["control", "fixture\x7fbearer"],
+  ["proxy placeholder", `agent-secrets-placeholder-${"a".repeat(32)}`],
+])("refuses a broker release with a %s bearer", async (_description, token) => {
+  const { status, stdout, stderr } = await startWithBearer(token);
+  expect(status).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).not.toContain(providerReadMarker);
+});
+
+test("refuses an expired broker release before reading GitHub", async () => {
+  const { status, stdout, stderr } = await startWithBearer(opaqueBearer, { expiresIn: -1 });
+  expect(status).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).not.toContain(providerReadMarker);
+});
+
+test.each([
+  ["another repository", ["example/other"]],
+  ["more than one repository", [repo, "example/other"]],
+])("does not listen when the broker token can read %s", async (_description, repositories) => {
+  const { status, stdout, stderr } = await startWithBearer(opaqueBearer, { repositories });
+  expect(status).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).toContain(providerReadMarker);
+});
 
 function jwt(privateKey = key.privateKey) {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
