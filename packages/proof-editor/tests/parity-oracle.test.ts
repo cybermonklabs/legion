@@ -38,7 +38,6 @@ beforeAll(async () => {
     clean[name] = join(root, name);
     cpSync(patched[name], clean[name], { recursive: true, dereference: true });
     const { version } = JSON.parse(readFileSync(join(patched[name], "package.json"), "utf8"));
-    // Reversing the installed patch recovers upstream's sources offline, without changing Bun's cache.
     const result = spawnSync(
       git,
       [

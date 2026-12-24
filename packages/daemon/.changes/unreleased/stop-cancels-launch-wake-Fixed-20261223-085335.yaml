@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A workflow start queued before a stop, close, or agent exit can no longer bring
+  a retired claim back, even after repeated launch failures. A start queued after
+  a stop or close request can still run if the retirement write lands later.
+time: 2026-12-23T08:53:35Z
+custom:
+    Issue: stop-cancels-launch-wake

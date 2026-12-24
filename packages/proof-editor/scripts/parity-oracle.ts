@@ -27,10 +27,6 @@ export const packages = [
 
 export type Tree = Record<string, string>;
 
-/**
- * Where each package the fuzz needs stands, resolved from `from` through the package that depends
- * on it, so the walk holds in this workspace's isolated layout and in the oracle's hoisted one.
- */
 export function locate(from: string): Tree {
   const at: Tree = {};
   const resolve = (name: string, source: string): string => {
@@ -79,7 +75,6 @@ export interface Dependency {
 }
 
 function packageAt(name: string, from: string): string | undefined {
-  // Manifests need not be exported, and type-only dependencies have no runtime entry to resolve.
   for (let directory = from; ; directory = dirname(directory)) {
     const candidate = join(directory, "node_modules", name);
     if (existsSync(join(candidate, "package.json"))) return realpathSync(candidate);

@@ -19,8 +19,6 @@ import message404Body from "./fixtures/message-404.json";
 import messageRootBody from "./fixtures/message-root.json";
 import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
 
-// The answers the server gave at the stack base (fixtures/README.md), and the ids it read them
-// by.
 const KEY = "PDFD720CB-1";
 const SECOND_KEY = "PDFD720CB-2";
 const ASK = askBody as unknown as AskRead;
@@ -40,17 +38,13 @@ const MESSAGE_404 = () => new ApiError(404, message404Body);
 
 type Route = "ask" | "comment" | "message";
 
-/** The three routes' reads, each answered when the row says, and the ids each was asked. */
 interface Routes {
   readonly asked: Readonly<Record<Route, string[]>>;
-  /** Has `route` answer with `body`, or refuse with `error`, then lets the page take it. */
   readonly answer: (route: Route, outcome: { body?: unknown; error?: unknown }) => Promise<void>;
-  /** Holds `route`'s next read until the row answers it again. */
   readonly again: (route: Route) => void;
   readonly restore: () => void;
 }
 
-/** One route's read, held until the row answers it. */
 interface Held {
   readonly promise: Promise<unknown>;
   readonly resolve: (body: unknown) => void;
@@ -94,15 +88,10 @@ function routes(): Routes {
   };
 }
 
-/** Whether a page the view holds has the id, as the view tells the lookup: undefined while a
- *  page that may hold it is out. */
 interface Pages {
   readonly held: boolean | undefined;
 }
 
-/** The lookup of `id` on `key`, over a query client with the app's own retry rules. A case
- *  draws it again with what the pages hold then (`rerender`). `beside` is drawn in the same
- *  render, before the lookup: another reader on the page, such as a reference to the record. */
 function lookUp(
   key: string,
   id: string,
@@ -130,8 +119,6 @@ function recordOf(lookup: ThreadLookup): string | undefined {
   return lookup.kind === "found" ? lookup.record.id : undefined;
 }
 
-/** Has `route` fail with a 5xx past the app's two retries, its 404's body under the status 503,
- *  while the other two routes answer 404, so the lookup draws the failed read. */
 async function failOn(lookups: Routes, route: Route): Promise<void> {
   const bodies = { ask: ask404Body, comment: comment404Body, message: message404Body };
   for (const other of ["ask", "comment", "message"] as const) {
@@ -143,7 +130,6 @@ async function failOn(lookups: Routes, route: Route): Promise<void> {
 
 let reads: Routes | undefined;
 let view: RenderHookResult<ThreadLookup, Pages> | undefined;
-/** The query client of the lookup drawn last, which a case refreshes as the app does. */
 let drawnClient: QueryClient | undefined;
 
 afterEach(() => {
@@ -219,13 +205,10 @@ describe("one route answers with a record of this issue and the other two answer
     const { id, body } = answers[route];
     view = lookUp(KEY, id);
     await jump(0);
-    // Each route is read once, all three at once, before any answers.
     expect(reads.asked).toEqual({ ask: [id], comment: [id], message: [id] });
     const others = (["ask", "comment", "message"] as const).filter((one) => one !== route);
     const order = [...others];
     order.splice(at, 0, route);
-    // The lookup draws the record once its route answers, whatever is still out, and until then
-    // it is reading, the 404s that came before it included.
     for (const [step, next] of order.entries()) {
       expect(recordOf(view.result.current)).toBe(step > at ? id : undefined);
       if (step <= at) expect(view.result.current.kind).toBe("reading");
@@ -255,8 +238,6 @@ test("a comment reply with a quote is read once more by its reply_to, whose thre
 });
 
 test("a quoting reply on an ask is read once more by its ask_id, whose thread gives its record", async () => {
-  // No captured fixture holds a quoting reply on an ask, so this case builds one from
-  // `fixtures/ask.json` and `fixtures/comment-quote-reply.json`.
   const askQuoteId = "a5c00000-0000-4000-8000-000000000001";
   const followUpId = "a5c00000-0000-4000-8000-000000000002";
   const quotedOnAsk = {
@@ -341,7 +322,6 @@ test("three 404s keep the line while a page that may hold the id is read again, 
   await reads.answer("comment", { error: COMMENT_404() });
   await reads.answer("message", { error: MESSAGE_404() });
   expect(view.result.current.kind).toBe("missing");
-  // Each event of the issue reads the list's pages again, and one of them may hold the id.
   view.rerender({ held: undefined });
   await jump(0);
   expect(view.result.current.kind, "the line went while a page was read again").toBe("missing");
@@ -361,13 +341,11 @@ test("neither a window focus nor a refresh of every read reads a route that answ
   await reads.answer("comment", { error: COMMENT_404() });
   await reads.answer("message", { error: MESSAGE_404() });
   try {
-    // The reader leaves the window and comes back to it, as a tab opened beside the page does.
     act(() => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
     });
     await jump(0);
-    // The event stream's reconnect refreshes every read the client holds (`refreshQueries`).
     await act(async () => {
       await drawnClient?.invalidateQueries();
     });
@@ -384,7 +362,6 @@ test("a 403 is not read again either", async () => {
   reads = routes();
   view = lookUp(KEY, ASK_ID);
   await jump(0);
-  // The message route's refusal is its 404's body under the status 403.
   await reads.answer("message", { error: new ApiError(403, message404Body) });
   await reads.answer("ask", { error: ASK_404() });
   await reads.answer("comment", { error: COMMENT_404() });
@@ -400,8 +377,6 @@ test("a route that fails with a 5xx draws the failed read with Retry, and Retry 
   await jump(0);
   await reads.answer("comment", { error: COMMENT_404() });
   await reads.answer("message", { error: MESSAGE_404() });
-  // The ask route's refusal is its 404's body under the status 503, which the app asks again
-  // twice before the read stands failed.
   await reads.answer("ask", { error: new ApiError(503, ask404Body) });
   await tick(2_000);
   const failed = view.result.current;
@@ -429,7 +404,6 @@ test("a failed read keeps its line and Retry while a page that may hold the id i
   await jump(0);
   await failOn(reads, "ask");
   expect(view.result.current.kind).toBe("failed");
-  // Each event of the issue reads the list's pages again, and one of them may hold the id.
   view.rerender({ held: undefined });
   await jump(0);
   expect(view.result.current.kind, "the failed read went while a page was read again").toBe(
@@ -454,8 +428,6 @@ test("a message event's refresh reads a failed message lookup no more, and its l
   await jump(0);
   await failOn(reads, "message");
   expect(view.result.current.kind).toBe("failed");
-  // A message event of the issue refreshes every message read under the issue's key, the
-  // lookup's among them (`api/event-refresh.ts`), and then the list's pages are read again.
   act(() => {
     void drawnClient?.invalidateQueries({ queryKey: ["issue-message", KEY] });
   });
@@ -520,8 +492,6 @@ test("a failed read is forgotten once a page holds the id: reading while a write
   await jump(0);
   await failOn(reads, "message");
   expect(view.result.current.kind).toBe("failed");
-  // A page the view reads holds the record, then a write moves it off that page while the page
-  // it joins is out (R14).
   view.rerender({ held: true });
   await jump(0);
   expect(view.result.current.kind).toBe("held");
@@ -554,7 +524,6 @@ test("a failed read is forgotten again each time a page comes to hold the id, so
   await jump(0);
   await failOn(reads, "message");
   expect(view.result.current.kind).toBe("failed");
-  // A page holds the record, then the pages answer without it, and the route sent again fails.
   view.rerender({ held: true });
   await jump(0);
   reads.again("message");
@@ -564,8 +533,6 @@ test("a failed read is forgotten again each time a page comes to hold the id, so
   await tick(2_000);
   expect(view.result.current.kind).toBe("failed");
   expect(reads.asked.message).toEqual(Array(6).fill(ROOT_ID));
-  // A page holds the record again, then a write moves it off that page while the page it joins
-  // is out (R14).
   view.rerender({ held: true });
   await jump(0);
   expect(view.result.current.kind).toBe("held");
@@ -583,23 +550,15 @@ test("a failed read is forgotten again each time a page comes to hold the id, so
 test("a failed read is forgotten once while a page holds the id, so a reference to the record reads a route that fails every time once more, and not over and over", async () => {
   jest.useFakeTimers();
   reads = routes();
-  // A reference to the ask drawn on the page (`RefLink`) reads it under the lookup's own key, and
-  // its read stays enabled once a page holds the id, where the lookup's own is not.
   view = lookUp(KEY, ASK_ID, { held: false }, () => useReferenceQuery(askQuery(ASK_ID)));
   await jump(0);
-  // The ask route's read stays refused with its 503 from here on, so every read of it fails.
   await failOn(reads, "ask");
   expect(view.result.current.kind).toBe("failed");
   expect(reads.asked.ask).toEqual(Array(3).fill(ASK_ID));
   view.rerender({ held: true });
   await jump(0);
   expect(view.result.current.kind).toBe("held");
-  // A round of reads, a try and the app's two retries 500 ms apart, ends within 1 s, so ten
-  // rounds would pass here.
   await tick(10_000);
-  // Three reads before a page held the id, a try and its two retries, and three more as the
-  // reference reads the forgotten failure again, once. That read's failure came after a page held
-  // the id, so it is not forgotten, and no read follows it.
   expect(
     reads.asked.ask,
     "the failing route was read again and again while a page held the id"

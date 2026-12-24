@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -36,17 +37,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Binary paths are rootpaths from the target's data, not programs from PATH.
 var (
-	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
-	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
-	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
+	serverPath   = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
+	infraPath    = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
+	calloutPath  = flag.String("calloutd", "", "Bazel data path of calloutd")
+	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
 )
 
-// binaries are the three programs supplied by the Bazel target.
 type binaries struct{ server, infra, callout string }
 
-// bazelBinary refuses missing data, including a plain go test invocation, rather than skipping.
 func bazelBinary(t *testing.T, flagName, path string) string {
 	t.Helper()
 	require.NotEmpty(t, path, "this test runs only under Bazel: -%s must name its data binary", flagName)
@@ -58,7 +57,6 @@ func bazelBinary(t *testing.T, flagName, path string) string {
 	return path
 }
 
-// identity distinguishes a static nkey user from a service admitted through the callout.
 type identity struct {
 	name   string
 	seeded bool
@@ -73,21 +71,19 @@ func (id identity) String() string {
 	return id.name + " service"
 }
 
-// serviceKinds gives every callout service its own account and token.
 var serviceKinds = []string{"topology", "jsread", "listener", "webhook-listener", "dispatch", "daemon"}
 
 const (
-	jsAPI          = "$JS.API."
-	revisionsInbox = natsgrant.ReplyRoot + ".rig"
-	dispatchHost   = "realhub-dispatch"
-	createSubject  = jsAPI + "CONSUMER.CREATE." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable + "." + topology.CIRevisionsSubjectPrefix + ">"
-	pullSubject    = jsAPI + "CONSUMER.MSG.NEXT." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable
-	directSubject  = jsAPI + "DIRECT.GET." + topology.CIRevisionsStream
-	getSubject     = jsAPI + "STREAM.MSG.GET." + topology.CIRevisionsStream
-	deleteSubject  = jsAPI + "CONSUMER.DELETE." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable
+	jsAPI         = "$JS.API."
+	dispatchHost  = "realhub-dispatch"
+	webhookHost   = "realhub-webhook-listener"
+	createSubject = jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable + "." + topology.CIEventsSubjects
+	pullSubject   = jsAPI + "CONSUMER.MSG.NEXT." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
+	directSubject = jsAPI + "DIRECT.GET." + topology.CIEventsStream
+	getSubject    = jsAPI + "STREAM.MSG.GET." + topology.CIEventsStream
+	deleteSubject = jsAPI + "CONSUMER.DELETE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
 )
 
-// hub holds one external three-member cluster. No linked server is started by this fixture.
 type hub struct {
 	bin      binaries
 	dir      string
@@ -96,18 +92,13 @@ type hub struct {
 	tokens   map[string]string
 	urls     []string
 	monitors []string
-	// confs are the members' configuration files, member i's at i, which a case rewrites before it
-	// sends the member its reload signal.
-	confs   []string
-	members []*cmdtest.Process
-	callout *cmdtest.Process
-	http    *http.Client
-	ctx     context.Context
+	confs    []string
+	members  []*cmdtest.Process
+	callout  *cmdtest.Process
+	http     *http.Client
+	ctx      context.Context
 }
 
-// newHub writes the cluster's keys, users and configurations into its own temporary directory.
-// NATS cannot inherit a listener, and every route must be known before the members start, so a
-// bind lost after LoopbackPorts returns retries the whole start on fresh ports and a fresh host.
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
@@ -131,11 +122,6 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		grant natsgrant.Permissions
 	}{
 		{"admin", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}},
-		{"revisions", natsgrant.Permissions{
-			Publish: []string{topology.CIRevisionsSubjectPrefix + ">", pullSubject,
-				"$JS.ACK." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable + ".>"},
-			Subscribe: []string{revisionsInbox + ".>"},
-		}},
 		{"topology", seededGrant},
 	}
 	var users []testnats.StaticUser
@@ -154,7 +140,6 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		require.NoError(t, os.WriteFile(path, []byte(rand.Text()+"\n"), 0o600))
 		h.tokens[kind] = path
 	}
-	// Register before starting processes: cmdtest's cleanups stop them before these final logs.
 	t.Cleanup(func() {
 		if h.callout != nil {
 			t.Logf("calloutd whole output:\n%s", h.callout.Output.String())
@@ -237,7 +222,6 @@ cluster {
 
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
 
-// startCallout lists all six kinds unless this is the missing-topology-entry control.
 func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 	t.Helper()
 	var entries []string
@@ -247,8 +231,10 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 		}
 		machine := "-"
 		switch kind {
-		case "listener", "webhook-listener":
+		case "listener":
 			machine = "realhub-" + kind
+		case "webhook-listener":
+			machine = webhookHost
 		case "dispatch":
 			machine = dispatchHost
 		}
@@ -277,7 +263,6 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 	})
 }
 
-// stopCallout waits for the exact process before replacing it, and keeps its whole log.
 func (h *hub) stopCallout(t *testing.T) {
 	t.Helper()
 	h.callout.Terminate(t)
@@ -286,8 +271,7 @@ func (h *hub) stopCallout(t *testing.T) {
 	h.callout = nil
 }
 
-// monitor reads a member's loopback-only HTTP monitoring endpoint without an environment proxy.
-func (h *hub) monitor(i int, path string, into any) error {
+func (h *hub) monitor(i int, path string, into any) (err error) {
 	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.monitors[i]+path, nil)
 	if err != nil {
 		return err
@@ -296,16 +280,72 @@ func (h *hub) monitor(i int, path string, into any) error {
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { err = errors.Join(err, response.Body.Close()) }()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("monitor returned %s", response.Status)
 	}
 	return json.NewDecoder(response.Body).Decode(into)
 }
 
-// route is one route connection of a member's /routez, with the fields this fixture reads.
-// Account names the account nats-server pins the route to, empty for a route of the pool, and
-// Subjects come only with ?subs=1.
+func (h *hub) metaLeader(t *testing.T, from int) string {
+	t.Helper()
+	var info struct {
+		Meta struct {
+			Leader string
+		} `json:"meta_cluster"`
+	}
+	require.NoError(t, h.monitor(from, "/jsz", &info))
+	require.NotEmpty(t, info.Meta.Leader, "member n%d's /jsz names no meta leader", from+1)
+	return info.Meta.Leader
+}
+
+func (h *hub) follower(t *testing.T) int {
+	t.Helper()
+	leader := h.metaLeader(t, 0)
+	for i := range h.monitors {
+		if fmt.Sprintf("n%d", i+1) != leader {
+			return i
+		}
+	}
+	t.Fatalf("every member is the meta leader %s", leader)
+	return -1
+}
+
+func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
+	t.Helper()
+	process := h.members[i].Cmd.Process
+	require.NoError(t, process.Signal(syscall.SIGSTOP))
+	t.Logf("$ kill -STOP <member n%d>", i+1)
+	var continued sync.Once
+	resume := func() {
+		continued.Do(func() {
+			if err := process.Signal(syscall.SIGCONT); err != nil {
+				t.Errorf("continue member n%d: %v", i+1, err)
+				return
+			}
+			t.Logf("$ kill -CONT <member n%d>", i+1)
+		})
+	}
+	var mu sync.Mutex
+	var timer *time.Timer
+	t.Cleanup(func() {
+		mu.Lock()
+		if timer != nil {
+			timer.Stop()
+		}
+		mu.Unlock()
+		resume()
+	})
+	return func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		if timer == nil {
+			t.Logf("member n%d continues in %s", i+1, d)
+			timer = time.AfterFunc(d, resume)
+		}
+	}
+}
+
 type route struct {
 	Rid        uint64    `json:"rid"`
 	RemoteName string    `json:"remote_name"`
@@ -314,7 +354,6 @@ type route struct {
 	Subjects   []string  `json:"subscriptions_list"`
 }
 
-// routes reads member i's route connections from /routez with query.
 func (h *hub) routes(i int, query string) ([]route, error) {
 	var info struct {
 		Routes []route `json:"routes"`
@@ -334,15 +373,6 @@ func (h *hub) routed(i int) (map[string]bool, error) {
 	return subjects, err
 }
 
-// awaitCluster requires a common meta leader that holds its two followers current and online,
-// primes the per-member JetStream reply wildcards and waits for those wildcards to reach every
-// route, and then waits until the leader places a three-copy stream while every route stays as it
-// was. The leader places copies only on members whose JetStream configuration and statistics it
-// holds, which reach it in each member's STATSZ and which /jsz does not show. A member also forgets
-// both when it registers the first route of a peer's pool (internal/topology's IsPeerOffline), as
-// each reconnect after a duplicate route does in a cluster's first seconds; until the peer's next
-// STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
-// (internal/testnats's statisticsHeld, required by Cluster.AwaitReady).
 func (h *hub) awaitCluster(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {
@@ -466,13 +496,8 @@ func (h *hub) awaitCluster(t *testing.T) {
 	})
 }
 
-// routeSettle is how long each route of every member must have stood before the placement probe.
 const routeSettle = 2 * time.Second
 
-// routeSet is every member's route connections, each as member, route id and peer, sorted, and
-// whether they are settled: each member routes to both of its peers, and each route started at
-// least routeSettle ago. The first route of a peer's pool that registers again resets the peer's
-// record on its member (internal/topology's IsPeerOffline).
 func (h *hub) routeSet() (string, bool, error) {
 	var set []string
 	for i := range h.monitors {
@@ -496,29 +521,12 @@ func (h *hub) routeSet() (string, bool, error) {
 	return strings.Join(set, " "), true, nil
 }
 
-// request sends one JetStream API request, bounded as testnats.ReadWithin bounds a read: only the
-// meta leader answers some requests, so one sent across a leader change gets no answer, and its
-// caller, inside testwait.Until, sends it again under the longer wait the ReadLimit has grown to.
-// The placement probe's create and delete go through it too, and were sent again on a lost answer
-// before: a create of the config the server already holds is answered as one, and after a delete
-// the server applied but did not answer, the probe's next round creates the stream again.
 func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
 	return testnats.ReadWithin(h.ctx, reads, func(ctx context.Context) (*nats.Msg, error) {
 		return conn.RequestWithContext(ctx, subject, body)
 	})
 }
 
-// reloadPoolSize rewrites member i's cluster block with a route pool of size connections, sends
-// the member its reload signal, and returns once each other member holds size pooled routes to it,
-// none of them one it held before. A member whose pool size changes closes each of its pooled
-// routes and dials them again (server/reload.go:3544-3570 of v2.15.4), and each peer registers the
-// first of them anew (internal/topology's IsPeerOffline). Each other member, not only one, so that
-// a request through any member reaches the meta leader and its answer comes back over routes in
-// place. A pooled route is one /routez names with member i's server name and no account, which
-// leaves out the route nats-server pins to the system account beside the pool
-// (server/opts.go:6276-6291). A member can hold none before the reload: a duplicate route closed in
-// the cluster's first second empties its pool until the peer dials again, behind a placement probe
-// that passed (awaitCluster).
 func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 	t.Helper()
 	pooled := func(member int) ([]uint64, error) {
@@ -560,7 +568,6 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 	}
 }
 
-// probe observes asynchronous errors on its connection, not just request timeouts.
 type probe struct {
 	conn   *nats.Conn
 	id     identity
@@ -581,8 +588,6 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 		p.inbox = natsgrant.TopologyInbox
 	case "jsread":
 		p.inbox = natsgrant.JSReadInbox
-	case "revisions":
-		p.inbox = revisionsInbox
 	}
 	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()),
 		nats.CustomInboxPrefix(p.inbox), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { p.errors <- err })}
@@ -603,7 +608,6 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 	return p
 }
 
-// body encodes a raw JetStream request body; nil means the empty request.
 func body(t *testing.T, value any) []byte {
 	t.Helper()
 	if value == nil {
@@ -627,7 +631,6 @@ func (p *probe) request(t *testing.T, subject string, value any) *nats.Msg {
 	return msg
 }
 
-// api also requires a successful JetStream API response before decoding its result.
 func (p *probe) api(t *testing.T, subject string, value, into any) {
 	t.Helper()
 	msg := p.request(t, subject, value)
@@ -641,15 +644,17 @@ func (p *probe) api(t *testing.T, subject string, value, into any) {
 	}
 }
 
-// refused passes only on an explicit asynchronous publish permission violation for this subject.
-// A reply, a different error, or the test deadline without that violation fails the case.
 func (p *probe) refused(t *testing.T, subject string, value any) {
 	t.Helper()
 	inbox := p.inbox + ".probe." + rand.Text()
 	replies := make(chan *nats.Msg, 1)
 	sub, err := p.conn.ChanSubscribe(inbox, replies)
 	require.NoError(t, err)
-	defer sub.Unsubscribe()
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("unsubscribe the probe's inbox %s: %v", inbox, err)
+		}
+	}()
 	require.NoError(t, p.conn.FlushWithContext(testnats.Context(t)))
 	data := body(t, value)
 	t.Logf("$ NATS request as %s, inbox %s: %s %s", p.id, p.inbox, subject, data)
@@ -672,34 +677,29 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-// dispatchPulls reports the grant at test time, including deny entries, rather than assuming
-// that a serving Dispatch either has or lacks a binding of the declared durable.
-func dispatchPulls() bool {
-	grant := natsgrant.Dispatch(dispatchHost)
-	admits := func(pattern string) bool { return bus.SubjectContains(pattern, pullSubject) }
+func webhookCreates() bool {
+	grant := natsgrant.WebhookListener(webhookHost)
+	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
 }
 
-// cleanEnvironment prevents an inherited credential, server or naming mode changing a case.
 func cleanEnvironment() []string {
-	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "NATS_") || strings.HasPrefix(entry, "ENVOY_CONSUMER_NAMES=")
-	})
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
 }
 
-// result keeps the shipped command's separate outputs, real exit code and wall time.
 type result struct {
 	stdout, stderr string
 	exit           int
 	elapsed        time.Duration
 }
 
-func runCommand(t *testing.T, path string, args, env []string) result {
+func runCommand(t *testing.T, path string, args, env []string, stderrLine func(string)) result {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), path, args...)
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var stdout bytes.Buffer
+	stderr := &lineWriter{line: stderrLine}
+	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	t.Logf("$ %s", cmd.String())
 	start := time.Now()
 	err := cmd.Run()
@@ -713,42 +713,44 @@ func runCommand(t *testing.T, path string, args, env []string) result {
 	return got
 }
 
-// calloutFlags lists the names of the flags calloutd takes, from the flag list its -h prints. Go's
-// flag package begins the line of each flag in that list with two spaces and a dash, and each line
-// of usage text with spaces and a tab. Every calloutd this test drives takes -services, so output
-// that lists no -services is no flag list: the case fails rather than reading it as a calloutd that
-// lacks a flag.
-func calloutFlags(t *testing.T, path string) []string {
-	t.Helper()
-	help := runCommand(t, path, []string{"-h"}, cleanEnvironment())
-	var names []string
-	for line := range strings.Lines(help.stdout + help.stderr) {
-		rest, ok := strings.CutPrefix(line, "  -")
-		if fields := strings.Fields(rest); ok && len(fields) != 0 {
-			names = append(names, fields[0])
-		}
-	}
-	require.Contains(t, names, "services", "calloutd -h printed no flag list")
-	return names
+type lineWriter struct {
+	kept    bytes.Buffer
+	line    func(string)
+	partial []byte
 }
 
-// topology runs every apply/check through the shipped program, with exactly one credential file.
-func (h *hub) topology(t *testing.T, word string, id identity, mode string, extra ...string) result {
+func (w *lineWriter) String() string { return w.kept.String() }
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.kept.Write(p)
+	if w.line == nil {
+		return len(p), nil
+	}
+	w.partial = append(w.partial, p...)
+	for {
+		end := bytes.IndexByte(w.partial, '\n')
+		if end < 0 {
+			return len(p), nil
+		}
+		w.line(string(w.partial[:end]))
+		w.partial = w.partial[end+1:]
+	}
+}
+
+func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) result {
 	t.Helper()
-	args := []string{"topology", word, "--servers", strings.Join(h.urls, ",")}
+	return h.topologyThrough(t, h.urls, nil, word, id, extra...)
+}
+
+func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
+	t.Helper()
+	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
 	if id.seeded {
 		args = append(args, "--seed-file", h.seeds[id.name])
 	} else {
 		args = append(args, "--token-file", h.tokens[id.name])
 	}
-	env := cleanEnvironment()
-	if mode != "" {
-		env = append(env, "ENVOY_CONSUMER_NAMES="+mode)
-		t.Logf("ENVOY_CONSUMER_NAMES=%s", mode)
-	} else {
-		t.Log("ENVOY_CONSUMER_NAMES is unset")
-	}
-	return runCommand(t, h.bin.infra, append(args, extra...), env)
+	return runCommand(t, h.bin.infra, append(args, extra...), cleanEnvironment(), stderrLine)
 }
 
 func (got result) want(t *testing.T, exit int, lines ...string) {

@@ -51,8 +51,8 @@
 // did not stamp a commit.
 //
 // fleet_commit is the commit of the latest server.started announcement that all live processes
-// serve one build. It is null before the first announcement or the process’s first read. It may
-// lag by one announcer pass (startup.Interval).
+// serve one build. It is null before the first announcement or the process’s first read. Each
+// announcement's insert wakes every process's announcer, which reads it then.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
@@ -88,7 +88,7 @@
 // successful read, and off if the process does not run the loop.
 //
 // All four loops are off without the App private key. Webhook redelivery and CI reconcile also
-// require NATS.
+// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -119,7 +119,7 @@
 // with the same App fails.
 //
 // One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one import of every enabled source, one delivery reconcile or one CI reconcile.
+// one import of every enabled source or one delivery reconcile.
 //
 // The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
 // command, the architecture source Refresh action and dispatch architecture-sync do not record
@@ -128,17 +128,14 @@
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
-// that cannot bind a CI record writer or has no repositories to read, or an import without enabled sources.
+// notes no failure also records nothing. Examples are a sweep before NATS connects or an import
+// without enabled sources.
 // This also includes delivery reconcile with no work in its head refresh or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
 // A separate context bounded by githubreads.recordTimeout writes the result.
 // A pass that meets its own deadline can still record its result.
 // A failed record write logs at ERROR and does not change the pass.
-//
-// A CI pass can be complete in ci_reconcile_passes and failed in github_read_attempts. The first
-// says how the pass ended. The second says whether its GitHub read failed.
 //
 // # What counts as a GitHub read failure
 //
@@ -190,12 +187,6 @@
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
-// The CI reconcile pass reads heads from the database. It uses REST to read their check runs and check suites.
-// It also reads commit statuses over REST if the repository token grants Commit statuses access.
-//
-// A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
-// The error is from the REST read. The pass can still record the check runs and suites.
-//
 // A merged pull request search names the page cursor and the first GitHub error if a 200 carries
 // errors.
 // The note includes page after "<cursor>": <message>.
@@ -208,11 +199,11 @@
 // Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
 // stops the sweep.
 //
-// CI reports a token lookup failure or a head that it cannot read, including an oversized response.
-// A malformed repository name is stamped read without a failure note.
-// The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
+// The delivery reconcile's CI-results repair reports a token lookup failure, a run listing or read
+// it cannot complete, including an oversized response. The App coverage check logs missing project
+// defaults in repositories_without_app and notes a failure on the delivery reconcile's attempt.
 // That check does not include repositories named only by an issue.
-// After a completed coverage check, it waits at least cireconcile.AppCheckInterval before checking again.
+// After a completed coverage check, it waits at least delivery.AppCheckInterval before checking again.
 //
 // A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
 // or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at
@@ -275,24 +266,46 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_mention_sends_held and envoy_dispatch_mention_send_held_oldest_seconds report the
-// count and oldest wait of mention sends behind an earlier event.
 // envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds do the same for fallback copies. These
+// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
+// fallback copies behind an earlier event. These
 // gauges omit owner labels because owner keys are private and unbounded.
 //
 // A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
 // its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
 // event logs dispatch outbox: publish event at ERROR.
 //
-// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements made
-// without a version guard. Dispatch accepts them until every deployed dispatch client sends a
-// version token. Each logs the artifact and document at INFO, not the caller.
-// Use the upload path and time to match the access log, which carries the caller and User-Agent.
+// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
+// readable documents made without a version guard. Dispatch accepts them until every deployed
+// dispatch client sends a version token. Each logs kind=replacement, the artifact and document
+// at INFO, not the caller. Use the upload path and time to match the access log, which carries
+// the caller and User-Agent.
 //
 // envoy_dispatch_file_replacements_unguarded_total counts the same unguarded replacements of files
 // and pictures, including dashboard uploads. It logs the artifact and file at INFO without the
 // caller.
+//
+// envoy_dispatch_document_repairs_total separately counts full-document uploads that repair a
+// document outside the Proof schema. Such a document has no version token to supply. Each repair
+// logs kind=repair, the artifact and document at INFO, not the caller. Repairs do not increase
+// envoy_dispatch_document_replacements_unguarded_total.
+//
+// Both document counters start at zero when the process starts. A scrape window that includes a
+// restart therefore counts each process's first replacement and first repair.
+//
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /readyz,
+// /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
@@ -313,6 +326,13 @@
 // envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
 //
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
@@ -338,6 +358,34 @@
 //
 // An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
 // three series. No label holds a repository, a path or a token.
+//
+// The github_api_rate_limit_used, remaining, limit, reset_timestamp_seconds, utilization_ratio
+// and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
+// fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
+// latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
+// The labels are installation (numeric), resource, source="response", and window_slot. Slots are
+// local to this process. Pair them with the reset value and the scrape target, never with a slot
+// from another process. Each reset stays for five minutes after it ends. window_overflow is 1
+// by installation, resource and source when a reset did not fit; the observed peak is then only
+// a lower bound. A 304 or GET /rate_limit does not update a slot. A GitHub idle reply (used zero)
+// cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
+// headers supplies no budget measurement.
+//
+// last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
+// resource, source and class (primary or secondary), independent of the window slots. The
+// installation label is omitted when unknown, and an unknown resource is labelled unknown.
+// Each refusal also writes a github_quota_refusal record without request or response contents.
+// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
+// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
+// A successful reply or an existing hold is not a refusal.
+// github_quota_inspection_gap records response identity and time when the body cannot be
+// classified. The observation still retains independently valid header evidence.
+// A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
+// process publishes (githubRatePass in githubrate_events.go): result stored (the notification
+// stream took it), duplicate (the stream held a message under its id already) or failed (no stream
+// confirmed a copy; the message's seq is then a gap a reader sees).
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to
