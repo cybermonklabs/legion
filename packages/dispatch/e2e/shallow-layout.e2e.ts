@@ -47,8 +47,6 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 
-const PARTS = 96;
-
 const LANES = 2;
 
 const SEEDED_AT_ONCE = 12;
@@ -79,6 +77,125 @@ const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
   "task-form-typed-check": POINTER_REFUSED,
   "task-form-typed-plan_task": POINTER_REFUSED,
 };
+
+const DRAWN_AT_BOTH_WINDOWS = [
+  "ask",
+  "ask-answered",
+  "ask-taking-several-answers",
+  "editor-frames-decision",
+  "editor-frames-plain",
+  "editor-frames-plan_role",
+  "editor-frames-reading",
+  "editor-frames-requirement",
+  "email-autolinks-in-a-spec",
+  "emphasis",
+  "emphasis-beside-another-marker",
+  "emphasis-rule-of-three",
+  "empty-footnote-definitions-in-quoted-items",
+  "empty-items-holding-the-next-line",
+  "empty-items-in-a-quote-after-indented-code",
+  "escaped-block-markers",
+  "escapes",
+  "explicit-url-space",
+  "explicit-url-title",
+  "fence-in-a-quote-unclosed-over-a-tab-line",
+  "fence-indented-in-a-quote-over-shorter-whitespace-lines",
+  "fence-indented-over-shorter-whitespace-lines",
+  "fenced-code-whitespace-lines-short-of-the-fence-indent",
+  "generated-indented-code-g21-g9305-round6",
+  "generated-indented-code-g22-g6373-round6",
+  "generated-indented-code-g22-g6776-round6",
+  "item-callout-code-ending-in-a-short-whitespace-line",
+  "item-callout-holding-two-paragraphs-after-an-empty-item",
+  "item-callout-holding-two-paragraphs-beside-an-unreferenced-definition",
+  "item-callout-paragraph-ending-in-a-blank-line",
+  "item-callout-quote-ending-in-a-blank-line",
+  "item-callouts-holding-an-unclosed-fence-before-a-lazy-line",
+  "item-definition-callout-opening-with-a-blank-line",
+  "item-fence-before-a-callout-after-blank-lines",
+  "item-nested-callouts-ending-in-a-blank-line",
+  "item-unclosed-callout-code-ending-in-a-short-whitespace-line",
+  "items-spaced-around-callouts-holding-an-unclosed-fence",
+  "lazy-lines-holding-only-an-html-tag",
+  "link-addresses-after-a-bracket-no-link-opens",
+  "link-delimiters",
+  "links",
+  "links-after-an-address-written-in-full",
+  "links-followed-by-a-word-or-an-email",
+  "list-item-code-blank-lines",
+  "list-item-headings-with-hard-breaks",
+  "list-item-opening-with-a-code-block-after-words",
+  "ordered-list-prefixes",
+  "quoted-callouts-holding-an-unclosed-fence",
+  "quoted-definition-fences-over-two-blank-lines",
+  "task-after-empty-blank-line",
+  "task-after-empty-box-only",
+  "task-after-empty-browser-code",
+  "task-after-empty-browser-table",
+  "task-after-empty-escaped",
+  "task-after-empty-full-item",
+  "task-after-empty-link",
+  "task-after-empty-ordered",
+  "task-after-empty-paragraph",
+  "task-after-empty-tab",
+  "task-after-empty-upper",
+  "task-after-empty-words",
+  "task-emptied-browser",
+  "task-emptied-go",
+  "task-eof-both",
+  "task-eof-both-nl",
+  "task-eof-space",
+  "task-eof-tab",
+  "task-eof-tab-nl",
+  "task-escaped-box",
+  "task-form-noblank-empty-first-item-then-words-checked",
+  "task-form-noblank-ordered-start-2-checked",
+  "task-form-noblank-ordered-start-2-unchecked",
+  "task-literal-box-checked-ordered-list",
+  "task-literal-box-checked-quote",
+  "task-literal-box-checked-rule",
+  "task-literal-box-go",
+  "task-literal-box-unchecked-bullet-list",
+  "task-literal-box-unchecked-callout",
+  "task-literal-box-unchecked-footnote-definition",
+  "task-literal-box-unchecked-heading",
+  "task-literal-box-unchecked-ordered-list",
+  "task-literal-box-unchecked-rule",
+  "task-markers",
+  "tasks",
+  "twice-quoted-item-callout-fence-ending-in-a-blank-line",
+  "typed-block-definitions-before-a-lone-tag-line",
+  "typed-block-in-a-quote-ending-in-blank-lines",
+  "typed-block-items-before-a-container",
+  "typed-block-opening-a-list-item-then-blank-lines",
+  "typed-block-with-a-server-attribute",
+  "typed-blocks-of-every-type",
+  "unclosed-fences-before-the-next-block",
+  "witness-L-plain-callout-siblings",
+  "witness-L-plain-none-siblings",
+  "witness-L-plain-ordered-list-only",
+];
+
+const anchorNames = new Set(DRAWN_AT_BOTH_WINDOWS);
+const corpusParts = SHALLOW.filter(({ name }) => anchorNames.has(name)).map((entry) => [entry]);
+if (
+  anchorNames.size === 0 ||
+  anchorNames.size !== DRAWN_AT_BOTH_WINDOWS.length ||
+  corpusParts.length !== anchorNames.size
+) {
+  throw new Error("the shallow corpus anchors must be distinct shallow corpus documents");
+}
+const otherDocuments = SHALLOW.filter(({ name }) => !anchorNames.has(name)).sort(
+  (a, b) => b.markdown.length - a.markdown.length
+);
+const partCount = corpusParts.length;
+for (let first = 0; first < otherDocuments.length; first += partCount) {
+  const reversed = (first / partCount) % 2 !== 0;
+  for (const [part, documents] of corpusParts.entries()) {
+    const entry = otherDocuments[first + (reversed ? partCount - 1 - part : part)];
+    if (entry !== undefined) documents.push(entry);
+  }
+}
 
 type Control = "parted" | "held" | "draws no list or quote" | "not run";
 
@@ -466,8 +583,7 @@ function readingFailures(readings: readonly ShallowReading[]): string[] {
   ];
 }
 
-for (let part = 0; part < PARTS; part += 1) {
-  const documents = SHALLOW.filter((_, index) => index % PARTS === part);
+for (const [part, documents] of corpusParts.entries()) {
   const title = `corpus documents that fit their column draw where the base does, part ${part + 1}`;
   // SLOW(>=2s): each corpus document opened at each viewport at the base and at kept viewports at
   test(title, async ({ browser }, testInfo) => {
