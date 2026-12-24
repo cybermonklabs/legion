@@ -409,17 +409,21 @@ func TestAConflictingUpdateIsSentOnce(t *testing.T) {
 
 type countedPublisher struct {
 	nats.JetStreamContext
-	conn  *nats.Conn
-	after func(n int, err error)
-	read  func(sent int)
-	off   atomic.Bool
-	mu    sync.Mutex
-	sent  []uint64
+	conn     *nats.Conn
+	starting func(n int)
+	after    func(n int, err error)
+	read     func(sent int)
+	off      atomic.Bool
+	mu       sync.Mutex
+	sent     []uint64
 }
 
 const offStreamPrefix = "offstream."
 
 func (p *countedPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if p.starting != nil {
+		p.starting(len(p.messages()) + 1)
+	}
 	if p.off.Load() {
 		out := *msg
 		out.Subject = offStreamPrefix + msg.Subject
