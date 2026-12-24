@@ -18,6 +18,8 @@ MARGIN_SECONDS = 3_600
 BOUND_SECONDS = DEADLINE_SECONDS - MARGIN_SECONDS
 DEFAULT_RESTORE_SECONDS = 7_200
 DEFAULT_AZURE_DEPLOYMENT = "embed-v-4-0"
+DEFAULT_SEARCH_ITEMS_REFRESH_TIMEOUT_SECONDS = 21_600
+ASSUMED_SEARCH_ITEMS_VACUUM_SECONDS = 3_600
 
 _AZURE_DEPLOYMENT = "DISPATCH_AZURE_EMBED_DEPLOYMENT"
 _VERTEX_LOCATION = "DISPATCH_VERTEX_LOCATION"
@@ -59,6 +61,8 @@ class Estimate:
     answer: str
     reasons: tuple[str, ...]
     whole_embedding_seconds_above_zero: bool
+    search_items_refresh_seconds: int = 0
+    search_items_vacuum_seconds: int = 0
 
 
 def embedder_kind(rows):
@@ -192,7 +196,8 @@ def _rate(rows, kind, entries, test):
     return None
 
 
-def estimate(builds, source, *, items, restore_seconds, rates, test):
+def estimate(builds, source, *, items, restore_seconds, rates, test,
+             search_items_refresh_timeout_seconds=DEFAULT_SEARCH_ITEMS_REFRESH_TIMEOUT_SECONDS):
     """Return an Estimate for ordered builds on a 'copy' or 'seeded' database.
 
     Pass the decoded embedder rate record as rates, or None if no record exists.
@@ -204,6 +209,9 @@ def estimate(builds, source, *, items, restore_seconds, rates, test):
     items = _item_count(items, "items")
     _number(restore_seconds, "restore_seconds")
     builds = tuple(builds)
+    rewrites = any(build.get("rewrites_search_items") for build in builds)
+    refresh = search_items_refresh_timeout_seconds if rewrites else 0
+    vacuum = ASSUMED_SEARCH_ITEMS_VACUUM_SECONDS if rewrites else 0
     sets, reasons = _inspect_builds(builds, source, test)
     preflight_ok = not reasons
     entries = ()
@@ -236,12 +244,12 @@ def estimate(builds, source, *, items, restore_seconds, rates, test):
     charges = [row.whole_embedding_seconds for row in results]
     total = None
     if preflight_ok and None not in charges:
-        total = math.fsum([restore_seconds, *charges])
+        total = math.fsum([restore_seconds, refresh, vacuum, *charges])
         if total > BOUND_SECONDS:
             reasons.append(f"Estimated time {total} s exceeds the {BOUND_SECONDS} s bound")
     return Estimate(restore_seconds, items, tuple(results), total, DEADLINE_SECONDS, MARGIN_SECONDS,
                     BOUND_SECONDS, "refused" if reasons else "admitted", tuple(reasons),
-                    any(seconds is not None and seconds > 0 for seconds in charges))
+                    any(seconds is not None and seconds > 0 for seconds in charges), refresh, vacuum)
 
 
 def format_estimate(result):
@@ -263,6 +271,9 @@ def format_estimate(result):
         if build.measured_items_per_minute is not None:
             lines.append(f"  Measured items/minute: {build.measured_items_per_minute}")
             lines.append(f"  Estimated tokens/item: {build.estimated_tokens_per_item}")
+    if result.search_items_refresh_seconds:
+        lines.append(f"Search items refresh wait seconds: {result.search_items_refresh_seconds}")
+        lines.append(f"Search items vacuum assumed seconds: {result.search_items_vacuum_seconds}")
     lines.extend((f"Sum seconds: {show(result.sum_seconds)}",
                   f"Deadline seconds: {result.deadline_seconds}",
                   f"Margin seconds: {result.margin_seconds}",

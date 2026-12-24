@@ -31,8 +31,8 @@ import copy_rates
 import copy_snapshot
 import quality_judge
 import quality_run
-from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_FILE_NAME, SET_PART, TABLES,
-                          file_part_prefix)
+from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_FILE_NAME, SEARCH_ITEMS_REFRESH_ERRORS,
+                          SET_PART, TABLES, file_part_prefix)
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
@@ -241,12 +241,12 @@ def _validate_script_files(files, field):
 
 def _validate_build(build, source):
     _object(build, "build", required=("name", "commit"), optional=(
-        "rows", "mark", "production_model", "scripts", "cache_upstream"))
-    build = {"rows": {}, "mark": False, "production_model": False, "scripts": [], **build}
+        "rows", "mark", "production_model", "scripts", "cache_upstream", "rewrites_search_items"))
+    build = {"rows": {}, "mark": False, "production_model": False, "scripts": [], "rewrites_search_items": False, **build}
     name, commit = build["name"], build["commit"]
     _string(name, "build.name")
     _check_commit(commit, f"{name}.commit")
-    for field in ("mark", "production_model"):
+    for field in ("mark", "production_model", "rewrites_search_items"):
         if type(build[field]) is not bool:
             raise Refused(f"{name}.{field}: expected a boolean")
     _validate_rows(build["rows"], name, source)
@@ -313,9 +313,10 @@ def load_spec(path, profile, *, env=None):
     raw = expand(_json(path), profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
         "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe",
-        "gate", "dry_run", "models_under_test"))
+        "gate", "dry_run", "models_under_test", "search_items_refresh_timeout_seconds"))
     spec = {"rates_issue": None, "set": None, "builds": [], "cache": None, "gateway_token": None,
-            "test": {}, "probe": None, "gate": None, "dry_run": None, **raw}
+            "test": {}, "probe": None, "gate": None, "dry_run": None,
+            "search_items_refresh_timeout_seconds": copy_rates.DEFAULT_SEARCH_ITEMS_REFRESH_TIMEOUT_SECONDS, **raw}
     source = spec["source"]
     _object(source, "source", required=("kind",),
             optional=("night", "list_only", "scale", "seed_commit", "round_trip", "plan_check"))
@@ -380,6 +381,13 @@ def load_spec(path, profile, *, env=None):
     if not isinstance(spec["builds"], list):
         raise Refused("builds: expected an array")
     spec["builds"] = [_validate_build(build, kind) for build in spec["builds"]]
+    rewrite_count = sum(build["rewrites_search_items"] for build in spec["builds"])
+    if rewrite_count > 1:
+        raise Refused("at most one build can set rewrites_search_items")
+    if rewrite_count and len(spec["builds"]) == 1 and source.get("round_trip", {}).get("prepare_vectors"):
+        raise Refused("the rewrite build cannot also boot to prepare vectors before the round-trip restore")
+    _int(spec["search_items_refresh_timeout_seconds"], "search_items_refresh_timeout_seconds",
+         maximum=copy_rates.DEADLINE_SECONDS)
     names = [build["name"] for build in spec["builds"]]
     if len(set(names)) != len(names):
         raise Refused("builds: build names must be unique")
@@ -510,22 +518,37 @@ def resolve_commits(spec, tree, runner):
 
 
 def order_builds(builds, main_commit):
-    """Put production's builds first and keep every other vector set consecutive."""
+    """Order production and shared-vector builds first, before a search-items rewrite."""
     production, other = [], {}
-    invalid = []
+    invalid, rewrite = [], None
+    keys = set()
     for build in builds:
+        if build.get("rewrites_search_items"):
+            rewrite = build
+            continue
         try:
             key = copy_rates.vector_set(build["rows"])
         except ValueError:
             # The estimator prints the identity refusal with the rest of the estimate.
             invalid.append(build)
             continue
+        keys.add(key)
         if build["production_model"]:
             production.append(build)
         else:
             other.setdefault(key, []).append(build)
     production.sort(key=lambda build: build["commit"] != main_commit)
-    return production + [build for group in other.values() for build in group] + invalid
+    ordered = production + [build for group in other.values() for build in group] + invalid
+    if rewrite is not None:
+        if not rewrite["mark"]:
+            try:
+                different = bool(keys - {copy_rates.vector_set(rewrite["rows"])})
+            except ValueError:
+                different = False
+            if different:
+                raise Refused(f"{rewrite['name']}: rewrites_search_items after a different embedder requires mark=true")
+        ordered.append(rewrite)
+    return ordered
 
 
 def _azure_path(profile):
@@ -542,7 +565,8 @@ def build_run_plan(profile, spec, builds, estimate, *, tool_commit, main_commit,
     source = spec["source"].copy()
     if "seed_commit" in source:
         source["seed_commit"] = _resolve_commit(source["seed_commit"], main_commit, tool_commit)
-    return {key: spec[key] for key in ("set", "record_issue", "cache", "gateway_token", "test", "probe")} | {
+    return {key: spec[key] for key in ("set", "record_issue", "cache", "gateway_token", "test", "probe",
+                                       "search_items_refresh_timeout_seconds")} | {
         "builds": plan_builds, "profile": job_profile, "tool_commit": tool_commit, "main_commit": main_commit,
         "main_build": main_build(spec, builds, main_commit), "session_id": session_id, "run_id": run_id,
         "source": source,
@@ -708,7 +732,8 @@ def estimate_run(spec, builds, tree, runner, client):
                if artifacts else copy_rates.DEFAULT_RESTORE_SECONDS)
     return copy_rates.estimate(builds, "copy" if kind == "export" else "seeded", items=items,
                                restore_seconds=restore if kind != "probe" else 0, test=spec["test"],
-                               rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None)
+                               rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None,
+                               search_items_refresh_timeout_seconds=spec["search_items_refresh_timeout_seconds"])
 
 
 def _local_cluster(run):
@@ -1086,7 +1111,7 @@ def record_restore_time(spec, record, scratch, publish):
 
 def _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, *, placement):
     builds = {build["name"]: {key: build[key] for key in (
-        "commit", "rows", "mark", "production_model", "identity", "sentinel_identity", "vector_set")}
+        "commit", "rows", "mark", "production_model", "identity", "sentinel_identity", "vector_set", "rewrites_search_items")}
         for build in plan["builds"]}
     snapshot = spec["source"].get("snapshot")
     refresh = None
@@ -1112,7 +1137,8 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready", "keyword_hits",
-             "search_indexes", "answers_indexed", "restored_search_items", "snapshot_provision", "skewed_items"}
+             "search_indexes", "answers_indexed", "restored_search_items", "snapshot_provision", "skewed_items",
+             "build_refused"}
     for row in records:
         kind = row["kind"]
         if kind == "probe_chunk":
@@ -1126,7 +1152,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
         record["skewed_items"] = [{"kind": "skewed_items", **refresh["skewed_items"]}]
     if spec["source"]["kind"] == "export" and paths:
         main = plan["main_build"]
-        if main is not None:
+        if (main, "keywords_only") in paths:
             saved = quality_run.read_saved_run(paths[main, "keywords_only"])
             record["keyword_control"] = {"build": main, "set_version": saved.header["set_version"], "queries": [
                 {"id": line["id"], "answered": quality_run.standing_request(line) is not None,
@@ -1144,7 +1170,16 @@ def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, qu
                 placement):
     with tempfile.TemporaryDirectory(prefix="copy-run-scoring-", dir=os.environ["TMPDIR"]) as directory:
         scratch = Path(directory)
-        paths = rebuild_saved_runs(records, plan["builds"], query_set, scratch)
+        builds = plan["builds"]
+        refusals = [row for row in records if row["kind"] == "build_refused"]
+        if refusals:
+            failure = refusals[0]
+            if (len(refusals) != 1 or not builds or not builds[-1].get("rewrites_search_items")
+                    or failure.keys() != {"kind", "build", "code"} or failure["build"] != builds[-1]["name"]
+                    or not isinstance(failure["code"], str) or failure["code"] not in SEARCH_ITEMS_REFRESH_ERRORS):
+                raise Refused("invalid search-items rewrite refusal in Job log")
+            builds = builds[:-1]
+        paths = rebuild_saved_runs(records, builds, query_set, scratch)
         items = write_seeded_items(records, scratch / "seeded-items.jsonl",
                                    seeded=query_set is not None and spec["source"]["kind"] == "seeded")
         record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths, placement=placement)
@@ -1161,6 +1196,10 @@ def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, qu
                         record["refresh"], scratch)
         for path in paths.values():
             publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
+        if refusals:
+            code = failure["code"]
+            out(f"{failure['build']}: {code}: {SEARCH_ITEMS_REFRESH_ERRORS[code]}")
+            return 1
         return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out)
 
 

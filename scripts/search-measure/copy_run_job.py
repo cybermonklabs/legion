@@ -150,6 +150,20 @@ class JobError(RuntimeError):
     """A failure whose message can go in the container log."""
 
 
+SEARCH_ITEMS_REFRESH_ERRORS = {
+    "search-items-refresh-missing": "public.search_items_refresh does not exist",
+    "search-items-refresh-timeout": "search_items_refresh did not finish within the wait limit",
+    "search-items-refresh-read": "could not read search_items_refresh",
+    "search-items-vacuum-failed": "VACUUM (FULL, ANALYZE) on search_items failed",
+}
+
+
+class SearchItemsRefreshError(JobError):
+    def __init__(self, build, code):
+        self.build, self.code = build, code
+        super().__init__(f"{build}: {code}: {SEARCH_ITEMS_REFRESH_ERRORS[code]}")
+
+
 def installed_versions(plan):
     versions = subprocess.check_output(
         ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *COPY_RUN_PACKAGES], text=True)
@@ -662,7 +676,8 @@ class CopyJob:
         if self.server is not None and self.server.poll() is not None:
             raise JobError(f"Build exited during {self.step} (status {self.server.returncode})")
 
-    def command(self, args, *, cwd=None, env=None, sql=None, capture=False, output=None, check=True, error_log=None):
+    def command(self, args, *, cwd=None, env=None, sql=None, capture=False, output=None, check=True, error_log=None,
+                deadline=None):
         with ((error_log or self.log).open("ab") as log, tempfile.TemporaryFile(dir=self.work) as out,
               tempfile.TemporaryFile(dir=self.work) as stdin):
             if sql is not None:
@@ -674,9 +689,14 @@ class CopyJob:
                                        stderr=log if output is None else subprocess.STDOUT, start_new_session=True)
             try:
                 while True:
+                    wait = 1
+                    if deadline is not None:
+                        wait = min(wait, deadline - time.monotonic())
+                        if wait <= 0:
+                            raise subprocess.TimeoutExpired(args, 0)
                     self.check()
                     try:
-                        status = process.wait(timeout=1)
+                        status = process.wait(timeout=wait)
                         break
                     except subprocess.TimeoutExpired:
                         pass
@@ -746,10 +766,10 @@ class CopyJob:
             self.binaries[key] = target
         return self.binaries[key]
 
-    def psql(self, sql, **variables):
+    def psql(self, sql, *, deadline=None, **variables):
         flags = [f"--set={key}={value}" for key, value in variables.items()]
         return self.command([PG_BIN / "psql", "-XqAt", "--no-password", "--set=ON_ERROR_STOP=1",
-                             self.database, *flags], sql=sql, capture=True)[1].strip()
+                             self.database, *flags], sql=sql, capture=True, deadline=deadline)[1].strip()
 
     def table_counts(self):
         # Every table of the public schema, the rows migrations write included.
@@ -1240,6 +1260,43 @@ class CopyJob:
                           "id": identifier, "owner": owner, "text": text})
         self.emit("items", items=items)
 
+    def refresh_search_items(self, build, *, interval=30):
+        name = build["name"]
+        deadline = min(self.deadline, time.monotonic() + self.plan["search_items_refresh_timeout_seconds"])
+        with self.stage("search-items-refresh", build=name):
+            try:
+                exists = self.psql("SELECT to_regclass('public.search_items_refresh') IS NOT NULL;",
+                                   deadline=deadline)
+                if exists != "t":
+                    if exists == "f":
+                        raise SearchItemsRefreshError(name, "search-items-refresh-missing")
+                    raise SearchItemsRefreshError(name, "search-items-refresh-read")
+                while True:
+                    if time.monotonic() >= deadline:
+                        raise SearchItemsRefreshError(name, "search-items-refresh-timeout")
+                    done = self.psql("SELECT coalesce(bool_and(done), false) FROM public.search_items_refresh;",
+                                     deadline=deadline)
+                    if time.monotonic() >= deadline:
+                        raise SearchItemsRefreshError(name, "search-items-refresh-timeout")
+                    if done == "t":
+                        break
+                    if done != "f":
+                        raise SearchItemsRefreshError(name, "search-items-refresh-read")
+                    time.sleep(min(interval, max(0, deadline - time.monotonic())))
+            except SearchItemsRefreshError:
+                raise
+            except subprocess.TimeoutExpired:
+                raise SearchItemsRefreshError(name, "search-items-refresh-timeout") from None
+            except JobError:
+                if time.monotonic() >= deadline:
+                    raise SearchItemsRefreshError(name, "search-items-refresh-timeout") from None
+                raise SearchItemsRefreshError(name, "search-items-refresh-read") from None
+        with self.stage("search-items-vacuum", build=name):
+            try:
+                self.psql("VACUUM (FULL, ANALYZE) public.search_items;")
+            except JobError:
+                raise SearchItemsRefreshError(name, "search-items-vacuum-failed") from None
+
     def serve(self, index, build, set_path, *, runs=None, last=False, prepare_only=False):
         name, commit = build["name"], build["commit"]
         tree, binary = self.trees[commit], self.binaries[(commit, "dispatch")]
@@ -1258,6 +1315,8 @@ class CopyJob:
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
             self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
             if not prepare_only:
+                if build.get("rewrites_search_items"):
+                    self.refresh_search_items(build)
                 # Only a build that answers the set or runs a script searches; the others skip the wait.
                 if not self.seeded and (set_path is not None or build["scripts"]):
                     self.wait_for_search_indexes(build, url)
@@ -1502,6 +1561,9 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
         finally:
             if job is not None:
                 job.close()
+    except SearchItemsRefreshError as error:
+        writer.write({"kind": "build_refused", "build": error.build, "code": error.code})
+        status = 1
     except JobError as error:
         writer.error(str(error), step=job.failed_step if job else step)
         status = 1

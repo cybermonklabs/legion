@@ -512,11 +512,12 @@ The command leaves these placeholders for the Job:
 | `rates_issue` | Issue holding `embedder-rates.json` and the versioned timing artifact `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
 | `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
-| `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
+| `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, `rewrites_search_items`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
+| `search_items_refresh_timeout_seconds` | How long a rewrite build may wait for `search_items_refresh.done`, in whole seconds from 1 to 43,200. Defaults to 21,600 (six hours). |
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
@@ -543,6 +544,12 @@ Set `production_model` for builds with production's model.
 These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
+Set `rewrites_search_items: true` for a build that rewrites `search_items` after boot.
+The command runs that build last and refuses a second rewrite build because it would see the first one's changes.
+If any earlier build uses a different embedder or embedded text version, set `mark: true` on the rewrite build so it cannot reuse the earlier build's vectors.
+After the rewrite build is healthy, the Job waits for `search_items_refresh` to report completion, then runs `VACUUM (FULL, ANALYZE) search_items` to rebuild the indexes before any search or named script.
+The estimate reserves the configured wait and assumes one hour for the vacuum until a measurement is available.
+If the table is missing, the wait expires, or the vacuum fails, the command saves the earlier builds' answers but refuses the run without scoring a comparison.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, an object `files`, and a boolean `snippet_safe` (default `false`), which lets an export run record the script's output.
 The command checks the script in the commit of its own build.
