@@ -211,13 +211,20 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 				}
 				t.Logf("%s: %s resumed %d rows, %d bytes, earliest seq %d, checkpoint seq %d",
 					m, sid, snap.Rows, snap.BytesRead, snap.MinSeq, snap.Head.CheckpointSeq)
-				if snap.Rows == 0 || snap.Head.CheckpointSeq == 0 || snap.MinSeq == 0 {
+				if snap.Rows == 0 || snap.Head.CheckpointSeq == 0 || snap.Checkpoint == nil || snap.MinSeq == 0 {
 					t.Errorf("%s: expected a checkpoint and at least one measured row", sid)
 					continue
 				}
-				if snap.MinSeq < snap.Head.CheckpointSeq {
-					t.Errorf("%s: resume read an event from before the newest checkpoint: %d < %d",
-						sid, snap.MinSeq, snap.Head.CheckpointSeq)
+				// A checkpoint covers up to the request seq of its newest answered reply, so the events
+				// after that seq, the reply among them, may come before the checkpoint's own seq.
+				cp, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				if snap.MinSeq <= cp.CoversToSeq {
+					t.Errorf("%s: resume read an event from before the newest checkpoint: seq %d, which checkpoint %d covers (to %d)",
+						sid, snap.MinSeq, snap.Head.CheckpointSeq, cp.CoversToSeq)
 				}
 				if size == 20 {
 					baseline[i] = snap.BytesRead
