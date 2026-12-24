@@ -256,7 +256,7 @@ func (tally *readOnlyTally) count(want string) {
 		tally.scopes++
 	case readWalkRuleRefusal:
 		tally.rule++
-	default:
+	case "":
 		tally.served++
 	}
 }
@@ -267,6 +267,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	caller := newBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
+	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
 
 	for _, token := range tokens {
 		var tally readOnlyTally
@@ -319,9 +320,14 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
 		}
 
-		if tally.walked == 0 {
-			t.Fatalf("%s: walked no row", token.name)
+		if tally.walked == 0 || tally.walked != mounted {
+			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
+		if classified := tally.readOnly + tally.cut + tally.scopes + tally.rule + tally.served; classified != tally.walked {
+			t.Fatalf("%s: classified %d of %d walked rows", token.name, classified, tally.walked)
+		}
+		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d scope refusals, %d caller-rule refusals, %d served",
+			token.name, tally.walked, tally.readOnly, tally.cut, tally.scopes, tally.rule, tally.served)
 	}
 }
 

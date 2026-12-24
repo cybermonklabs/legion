@@ -72,6 +72,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "bookmark_test.go",
+        "bookmark_template_test.go",
         "cache_packs_test.go",
         "cache_packs_tls_timeout_test.go",
         "checkout_test.go",
