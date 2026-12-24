@@ -1,20 +1,19 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library")
 
 go_library(
-    name = "eventstoreseed_lib",
+    name = "storestate_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/eventstoreseed",
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/eventstoreimage/helper",
-        "//packages/envoy/internal/testport",
     ],
 )
 
 go_binary(
-    name = "eventstoreseed",
-    embed = [":eventstoreseed_lib"],
+    name = "storestate",
+    embed = [":storestate_lib"],
     visibility = ["//bazel/clickhouse:__pkg__"],
 )

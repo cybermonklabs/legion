@@ -1,9 +1,8 @@
 kind: Fixed
 body: |-
   The listener's event-store route test no longer applies the event store's migrations in each run:
-  the `clickhouse_migrated` test service starts ClickHouse from a tar of the directories of a server that
-  a build action migrates once for each set of migrations, and the test's cases run as eight targets, one case each,
-  so a test on a node with slow disk syncs no longer runs out of its time.
+  its cases run as eight targets, one case each, on the `clickhouse_migrated` test service, so a test
+  on a node with slow disk syncs no longer runs out of its time.
 time: 2026-12-24T07:58:53Z
 custom:
   Issue: INFRA-9752

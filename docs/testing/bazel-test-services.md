@@ -52,7 +52,8 @@ Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedf
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
 
-`clickhouse_migrated` starts the event store's ClickHouse server from `//bazel/clickhouse:event_store_seed`, a tar of a server's directories to which a build action applied the store's migrations and made the reader logins, once for each set of migrations, and which `run-clickhouse.sh` unpacks before the server starts.
-It sets `TELEMETRY_CLICKHOUSE_MIGRATED=1`, so the first `telemetrytest.Start` in the test binary neither clears nor makes the store, and its test begins without the schema step.
-The server starts once around the whole binary, so a later `Start` in it, such as a repeat under `-test.count`, clears and makes the store as on an empty server, and that test's `Migrate` applies the migrations.
+`clickhouse_migrated` starts the event store's ClickHouse server from `//bazel/clickhouse:state_migrated`, the directories of a server to which a build action, `telemetrytest/cmd/storestate`, applied the store's migrations, once for each set of migrations.
+`clickhouse_before_starting_state` does the same with the migrations older than one version.
+Each sets `TELEMETRY_CLICKHOUSE_STATE`, so the first `telemetrytest.Start` in the test binary keeps that store instead of clearing it, and its `Migrate` applies nothing that the state holds.
+The server starts once around the whole binary, so a later `Start` in it, such as a repeat under `-test.count`, clears and makes the store as on an empty server.
 `clickhouse` starts an empty server, on which each test applies the migrations itself.

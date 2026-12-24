@@ -266,6 +266,7 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
+    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
 )
 
 # keep
@@ -384,9 +385,19 @@ go_binary(
 
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
+    "observation_fast_health": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.selfHealthIntervalBuild", "250ms"),
+    ],
     "observation_role_keep": [
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "20s"),
+    ],
+    "observation_paced_moves": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.selfHealthIntervalBuild", "1s"),
+        ("main.sessionAckWaitBuild", "12s"),
+        ("main.sessionPullExpiresBuild", "6s"),
     ],
 }
 
@@ -398,6 +409,24 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_fast_health",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_fast_health"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_paced_moves",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
 )
 
 # keep
@@ -448,6 +477,8 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_observation",
+    ":listener_test_observation_fast_health",
+    ":listener_test_observation_paced_moves",
     ":listener_test_observation_role_keep",
     ":listener_test_prompt",
     ":listener_test_short_budget",

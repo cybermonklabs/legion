@@ -17,7 +17,6 @@
     <memory_worker_use_cgroup>0</memory_worker_use_cgroup>
     <!-- Do not keep hundreds of idle threads between cases on a shared server. -->
     <max_thread_pool_free_size>32</max_thread_pool_free_size>
-    <keep_alive_timeout>3</keep_alive_timeout>
     <query_log>
         <database>system</database>
         <table>query_log</table>
