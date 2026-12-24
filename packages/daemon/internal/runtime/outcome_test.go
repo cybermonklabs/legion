@@ -6,14 +6,11 @@ import (
 	"testing"
 )
 
-// minted is a refusal carrying the member its minter gave it, as the stream's refusal does.
 type minted struct{ outcome Outcome }
 
 func (m minted) Error() string           { return "refused as " + string(m.outcome) }
 func (m minted) RefusalOutcome() Outcome { return m.outcome }
 
-// RefusalOutcome reads the member a refusal in the chain carries, wrapped or not, and an error
-// that carries none — a transport failure, a refusal with words alone — is OutcomeUnrecognised.
 func TestRefusalOutcomeReadsTheMintedMemberAndNothingElse(t *testing.T) {
 	for _, tc := range []struct {
 		name string

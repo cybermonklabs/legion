@@ -9,28 +9,16 @@ import (
 	"strings"
 )
 
-// natsModule is the module whose calls the census lists.
 const natsModule = "github.com/nats-io/nats.go"
 
-// requestSeeds are the methods of nats.go's *Conn that send a request and wait for its reply:
-// the REQ set grows from them (requestSet).
 var requestSeeds = []string{"Request", "RequestWithContext", "RequestMsg", "RequestMsgWithContext"}
 
-// requestSet is the REQ set, each member's key to the callee its lines print. It type-checks the
-// packages of nats.go that go list names from their source, each package of the module imported
-// as checked, and grows the set from requestSeeds to a fixed point: a function or a method of
-// the module joins when its body, its function literals included, calls a member and waits for
-// that call (waitedCalls: the call a go statement starts runs on a goroutine of its own, as
-// Connect's read loop and Subscribe's delivery loop do, and makes nothing a member), and a method
-// of an interface of the module joins when a type of the module implements that interface with a
-// method of the same name that is a member.
 func (c *census) requestSet() map[string]string {
 	if len(c.nats) == 0 {
 		return nil
 	}
 	world := c.newWorld(token.NewFileSet(), nil)
 	sources := map[string]*types.Package{}
-	// joins holds, for each function or method of the module, the members that make it one.
 	joins := map[string][]string{}
 	names := map[string]string{}
 	declared := map[string]bool{}
@@ -89,7 +77,7 @@ func (c *census) requestSet() map[string]string {
 			for i := range iface.NumMethods() {
 				method := iface.Method(i)
 				if !isNats(method) {
-					continue // error's Error, which an interface of the module embeds
+					continue
 				}
 				object, _, _ := types.LookupFieldOrMethod(pointer, false, method.Pkg(), method.Name())
 				if implementation, ok := object.(*types.Func); ok {
@@ -126,8 +114,6 @@ func (c *census) requestSet() map[string]string {
 	return set
 }
 
-// natsSites are the lines of checked's calls of nats.go, and of its methods taken as values, in
-// the files keep keeps (every file for nil), each line's text after prefix.
 func (c *census) natsSites(checked *checked, requests map[string]string, prefix string, keep func(file string) bool) []site {
 	var sites []site
 	add := func(pos token.Pos, kind, callee string) {
@@ -172,10 +158,6 @@ func (c *census) natsSites(checked *checked, requests map[string]string, prefix 
 	return sites
 }
 
-// waitedCalls calls visit for each call in node that the code holding it waits for: every call,
-// those of its function literals included, but the call a go statement starts, which runs on a
-// goroutine of its own; the calls of that call's arguments, which the go statement evaluates, are
-// waited for.
 func waitedCalls(node ast.Node, visit func(*ast.CallExpr)) {
 	ast.Inspect(node, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -194,8 +176,6 @@ func waitedCalls(node ast.Node, visit func(*ast.CallExpr)) {
 	})
 }
 
-// calledExpr is the expression a call names its function by, without parentheses or type
-// arguments.
 func calledExpr(call *ast.CallExpr) ast.Expr {
 	fun := ast.Unparen(call.Fun)
 	switch generic := fun.(type) {
@@ -207,8 +187,6 @@ func calledExpr(call *ast.CallExpr) ast.Expr {
 	return fun
 }
 
-// calleeOf is the function or method call calls, with the identifier that names it; nil for a
-// call of a function value, a conversion or a builtin.
 func calleeOf(info *types.Info, call *ast.CallExpr) (*types.Func, *ast.Ident) {
 	switch fun := calledExpr(call).(type) {
 	case *ast.Ident:
@@ -225,7 +203,6 @@ func calleeOf(info *types.Info, call *ast.CallExpr) (*types.Func, *ast.Ident) {
 	return nil, nil
 }
 
-// isNats reports whether fn is declared in a package of nats.go.
 func isNats(fn *types.Func) bool {
 	if fn.Pkg() == nil {
 		return false
@@ -234,8 +211,6 @@ func isNats(fn *types.Func) bool {
 	return path == natsModule || strings.HasPrefix(path, natsModule+"/")
 }
 
-// receiverOf is the base type of fn's receiver: the name of the named type that declares the
-// method, interface or concrete, with whether the receiver is a pointer; "" for a function.
 func receiverOf(fn *types.Func) (string, bool) {
 	recv := fn.Origin().Type().(*types.Signature).Recv()
 	if recv == nil {
@@ -254,8 +229,6 @@ func receiverOf(fn *types.Func) (string, bool) {
 
 func packageName(pkg *types.Package) string { return pkg.Name() }
 
-// keyOf is the key of a function or method in the REQ set: its package's path, the base type of
-// its receiver ("" for a function) and its name.
 func keyOf(pkg, recv, name string) string {
 	return pkg + " " + recv + " " + name
 }
@@ -270,7 +243,6 @@ func funcKey(fn *types.Func) string {
 	return keyOf(path, recv, fn.Name())
 }
 
-// calleeName is fn as REQ and LOCAL lines print it: pkg.Type.Method or pkg.Function.
 func calleeName(fn *types.Func) string {
 	fn = fn.Origin()
 	if recv, _ := receiverOf(fn); recv != "" {
@@ -279,8 +251,6 @@ func calleeName(fn *types.Func) string {
 	return fn.Pkg().Name() + "." + fn.Name()
 }
 
-// methodValueName is a method as VALUE lines print it: (*pkg.Type).Method, or (pkg.Type).Method
-// for a method of a value receiver or of an interface.
 func methodValueName(fn *types.Func) string {
 	fn = fn.Origin()
 	recv, pointer := receiverOf(fn)

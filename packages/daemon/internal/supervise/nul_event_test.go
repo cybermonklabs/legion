@@ -2,13 +2,6 @@ package supervise
 
 import "testing"
 
-// An event is a far side's or an agent's words, and Handle gives each one through the store's rule
-// before any row reads it (storetext.Strings), so no row cleans a field of an event itself. The
-// test pins that rule on a field no row cleans, an update round's id, which it builds with a NUL
-// and a byte that begins no UTF-8 sequence: both are U+FFFD in the claim in memory and in the claim
-// the store is handed, so a restart reads back the round the machine held. The worker's answer
-// names the round as the ask it read named it, and the ask is written from the round the claim
-// recorded, so that answer counts.
 func TestAnEventWithNULAndAnInvalidByteReachesTheClaimAsTheStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

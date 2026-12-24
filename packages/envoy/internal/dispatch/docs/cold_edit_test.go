@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A write to a document no room holds forks the stored document and loads no room while it runs:
-// a room beside the fork would hold a second copy of a heavy document until the write commits.
-// Its publish loads none either, which would hold the document with no reader in it
-// (audit finding 11): the write keeps no fork, its verdict on what it inserted is judged on the
-// store (nothing was lost), and the next read loads the room from the store, holding the write.
 // If this test fails because it is brittle, delete it.
 func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	t.Parallel()
@@ -80,12 +75,6 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	}
 }
 
-// The room a cold write's settlement loads stays resident as any room does (roomIdleTimeout), and
-// the writes after it publish into it, so a run of writes to a document no browser holds, each
-// settled before the next, loads the document once. Only the room a late departure's settlement
-// loads is retired as that settlement ends (retireSettlementRoom). The test's rooms are held
-// resident (holdRoomsResident), so its result does not depend on how long the machine takes to
-// settle.
 // If this test fails because it is brittle, delete it.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
@@ -135,11 +124,6 @@ func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persisten
 	return result, err
 }
 
-// A browser that opens a document and edits it while a cold write is in flight keeps its edit, and
-// so does the write: each lands exactly once, in the room and in the store. A room that loads while
-// the write reads the store is forked from instead of the copy that read made, so the write holds
-// no copy of the document beside the room's own; one that loads after the read meets the write at
-// its publish (LEGION-504).
 func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 	t.Parallel()
 	for _, during := range []bool{true, false} {

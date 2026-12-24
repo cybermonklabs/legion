@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `CreateArtifactInput` takes `delete_count`, the document's count of deletes an upload's content
+  was made at, and a Dispatch refusal's shape carries `delete_count`, which a text read's
+  `409 DOC_SCHEMA` names. The tools `dispatch_doc_edit`, `dispatch_artifact` and
+  `dispatch_edit_ask` take an optional `delete_count`; no `precondition` carries a count, and a
+  precondition naming a member it does not hold is refused. The Dispatch OpenAPI documents give `delete_count` to the request bodies of
+  the uploads to an issue or a project, the edit batches, rebuilds and ask rewords, and the
+  `OutsideSchemaText` refusal body to the document text reads; an agent's upload, whose
+  conversation holds no document, takes its own body, `JsonAgentArtifactUpload`, without it.
+time: 2026-12-16T11:52:34.710359822Z
+custom:
+    Issue: pr11021

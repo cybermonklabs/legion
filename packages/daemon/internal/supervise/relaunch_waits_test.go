@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// sendsWhole fails unless the process's next prompt, after do, is want whole.
 func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 	t.Helper()
 	sent := len(h.prompts())
@@ -23,39 +22,9 @@ func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 	}
 }
 
-// A sweep report that finds the claim's process running while the relaunch of a death died
-// decided of it still waits for its turn, in the wake pacing or behind the pause's gate, ends
-// that death, as a read does (reportedProcess), and the waiting relaunch goes with it (judge,
-// dropOutlivedRelaunch; dispatch://INFRA-1117/comment/80daf46d-7ffd-4020-b51f-63fedd02182e): the
-// wake is dropped, its place in the pacing or the gate's own stop of the claim is given up, and
-// the process is watched again (watchAgain), so the daemon replaces no live process and nothing
-// tells the death. Where the death took the task back, the task goes to the process again behind
-// the one sentence of a task sent again, no relaunch starts once the turn the dropped place
-// would have taken has passed, or once the pause has ended, and a turn that runs the task to its
-// result ends its sends, so the next task is its text alone: on the daemon that judged the death,
-// after a restart whose boot's replay parked the relaunch again, and over a relaunch the pause's
-// gate held. Those rows check the whole text of each prompt the process gets after the report. A
-// process still coming up gets back the registration deadline the park took from it. Where the
-// death put an earlier launch's untold record aside, TestAFalseDeathErasesNoEarlierEndStillUntold's
-// rows whose relaunch waits hold that the report puts that record back, untold, in its own words.
-// In every row the report clears the cause the death's relaunch left pending, in memory and in the
-// store (dropOutlivedRelaunch): the relaunch it named never launched. Over an agent already up it
-// sets the launch failures to 0, standing in for the ready of the relaunch it dropped; a process
-// still coming up keeps its count, which its own ready then sets to 0
-// (TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould).
-//
-// The negative controls: judge's order as it was, reportedProcess run before the launchWaits
-// guard and the wake left standing, fails every row, the claim still holding the relaunch; judge
-// dropping only a relaunch the pacing holds fails the pause's row the same way; relaunchDeath
-// marking no wake as the death's relaunch fails every row the same way; dropOutlivedRelaunch
-// leaving the gate's stop posted fails the pause's row at that stop; dropOutlivedRelaunch leaving
-// the cause pending fails every row at its check of it; dropOutlivedRelaunch without its reset
-// fails every row of an agent already up at its count; and the reset made whatever the kept
-// agent's state fails the row of a process still coming up at its count after the report.
 func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
-	// parked is the place in the pacing the death's relaunch waits at.
 	parked := func(t *testing.T, h *harness) *wakepace.Place {
 		t.Helper()
 		h.wantWaitingWake(WakeLaunch)
@@ -63,11 +32,6 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		defer h.m.mu.Unlock()
 		return h.m.wake.place
 	}
-	// report is the sweep's report of the process running, the agent still in any turn it is in.
-	// It fails unless the claim held the death's one launch failure and died pending before it,
-	// and unless the report dropped the relaunch and ended the death, with that cause cleared and
-	// failures launch failures left, in the claim and in the store, its record told by no
-	// delivery.
 	report := func(t *testing.T, h *harness, failures int) {
 		t.Helper()
 		if c := h.claim(); c.Budgets.LaunchFailures != 1 || c.PendingCause != CauseDied {
@@ -95,7 +59,6 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 			}
 		}
 	}
-	// running is report over a relaunch the pacing holds, and fails unless its place was given up.
 	running := func(t *testing.T, h *harness, place *wakepace.Place, failures int) {
 		t.Helper()
 		report(t, h, failures)
@@ -103,7 +66,6 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 			t.Fatal("the dropped relaunch still holds its place in the pacing, want the place given up")
 		}
 	}
-	// sentAgain fails unless the stored record names the pending task sent again, unmarked.
 	sentAgain := func(t *testing.T, h *harness) {
 		t.Helper()
 		if p, e := h.pending(), h.store.load(h.token).EndedWork; e.SentAgain != p.ID || p.Interrupted || p.OutOfMemory {
@@ -184,21 +146,8 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 	})
 }
 
-// A report that finds the claim's process running drops only the relaunch the death it ends
-// raised, which that raise marked on its wake (wake.deathRelaunch, relaunchDeath). A launch raised
-// over the same death for a reason of its own — the stale-plugin refresh lane's relaunch
-// (refreshPlugin) or a stale registration's (staleRegistration), over a death whose own relaunch
-// the lifecycle recheck refused — is kept at its place, and its turn replaces the process onto
-// this daemon's plugin: the report ends the death and nothing of what that launch was raised for,
-// since a stale plugin's process stays stale.
-//
-// The negative control is judge's guard without the mark, reading the waiting launch and the
-// charge alone: both rows fail, the claim holding no wake after the report.
 func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *testing.T) {
 	t.Parallel()
-	// overARefusedRelaunch is a ready claim whose process the runtime reported gone: the death is
-	// decided, its relaunch refused by the lifecycle recheck, so the claim stands over the process
-	// with no wake, and the daemon speaks a plugin contract that process does not.
 	overARefusedRelaunch := func(t *testing.T) *harness {
 		t.Helper()
 		h := pacedHarness(t, wakeRate)
@@ -214,9 +163,6 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 		h.m.deps.PluginContract = refreshContract
 		return h
 	}
-	// kept is the sweep's report of the process running over the launch of kind that waits: it
-	// fails unless the report ends the death and keeps the launch, and that launch's turn replaces
-	// the process onto this daemon's plugin.
 	kept := func(t *testing.T, h *harness, kind WakeKind) {
 		t.Helper()
 		waiting := h.wantWaitingWake(kind)
@@ -256,23 +202,8 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 	})
 }
 
-// A relaunch the pause's gate held that a running report dropped (dropOutlivedRelaunch) takes the
-// gate's own stop of the claim with it, so the live claim is the pause's own stop's to end: the
-// request the daemon's pause_stop row sends, and sends again while the claim holds it (By
-// released, the pause's id, no deadline). That request stops the claim through the pause's stop
-// transaction: an idle claim at once, and a claim in a turn at that turn's end, whether the stop
-// came after the report or was held before it, since the drop leaves a held stop standing. The
-// claim holds no task, so the stop owes the role no launch: none is owed for the relaunch the
-// report dropped, and no launch starts while the pause stands. (A claim that still holds the task
-// a death took back is owed a launch for that task at the resume, decision 6: holdsTask.)
-//
-// The negative controls: dropOutlivedRelaunch leaving the relaunch on the machine fails every row,
-// the stop owing the role that launch; and dropOutlivedRelaunch dropping a held suspension with
-// the relaunch fails the row whose stop was held before the report, the claim left running.
 func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDropped(t *testing.T) {
 	t.Parallel()
-	// gated stands the claim idle, or in a turn of its own over no task, while the project is
-	// paused: its process is reported gone, and the pause's gate holds the death's relaunch.
 	gated := func(t *testing.T, inTurn bool) (*harness, *stopTransaction) {
 		t.Helper()
 		h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
@@ -292,8 +223,6 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 		}
 		return h, stops
 	}
-	// running is the sweep's report of the process running, which ends the death and drops the
-	// relaunch with the gate's stop.
 	running := func(t *testing.T, h *harness) {
 		t.Helper()
 		h.conn.SetStreaming(true)
@@ -303,15 +232,12 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 			t.Fatal("the report left the death charged or the gate's stop posted, want both gone with the dropped relaunch")
 		}
 	}
-	// held is the pause's own stop meeting the claim in its turn: held for the turn's end.
 	held := func(t *testing.T, h *harness) {
 		t.Helper()
 		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the pause's stop of the claim in its turn answered %v, want it held for the turn's end", err)
 		}
 	}
-	// stopped fails unless the claim is suspended for the pause through its stop transaction,
-	// owing no launch, and nothing starts once the probe interval has passed.
 	stopped := func(t *testing.T, h *harness, stops *stopTransaction, starts int) {
 		t.Helper()
 		h.wantState(StateSuspended)
@@ -352,37 +278,9 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 	})
 }
 
-// A task a false death took back goes to the process a read found running behind the one
-// sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until a turn
-// runs it to its result, the process is let go or the task retires
-// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). The mark names the task's
-// id, which the task keeps: a provider error that ends the turn of the task sent again takes the
-// task back (takeBackPending), so the ladder's send carries the sentence, then the provider's,
-// and a send that rewrites the task for news of the approved design the record no longer reads as
-// it did (currentNews, rewritePending) keeps it too, so the rewritten task carries the sentence. A
-// second false death before the task's turn keeps the mark: in the turn the process was in, on the
-// record that death writes (recordEnd); in no turn, cutting off nothing, on the record of the
-// first death it types (retype), the agent then answering the task's prompt busy, which takes the
-// task back; and through the read that ends it, which took nothing back (reportedProcess). Each
-// row checks the whole text of each prompt the process gets after the first read, and that the
-// result of the turn that runs the task ends the mark, in the claim and in the store, while the
-// task is still the claim's until that turn ends, so a restart between the two reads no mark back;
-// and the next task is its text alone. A newer task that takes the place of the task sent again
-// while the provider error's ladder holds it retires that task with no result to end the mark, and
-// the retirement ends it.
-//
-// The negative controls: recordEnd writing its record without the mark fails the row in the turn,
-// and recordEnd clearing the mark, as it did, fails both rows of a second false death; retype
-// clearing the mark fails the row in no turn; reportedProcess naming only a task its own death
-// took back fails both rows of a second false death; promptResulted leaving the mark at the turn's
-// result fails every row that runs the task to its result, and promptResulted clearing it without
-// writing it fails, at the store, each of those rows whose result ends no run of provider errors,
-// which writes the claim anyway; and retirePending leaving the mark fails the newer task's row.
 func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
-	// diesAgain is a second death of the process, read neither way, whose relaunch the lifecycle
-	// recheck refuses, so the claim stands over the process it judged dead.
 	diesAgain := func(t *testing.T, h *harness, ended runtime.Locator) {
 		t.Helper()
 		h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -394,8 +292,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 			t.Fatalf("the second death left deathCharged=%v over the record %+v, want it decided", c.DeathCharged, c.EndedWork)
 		}
 	}
-	// named fails unless the claim and the store each hold a task and name sent again the id
-	// want gives for it: the task's own, or "" for none.
 	named := func(t *testing.T, h *harness, after string, want func(p Delivery) string) {
 		t.Helper()
 		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
@@ -409,9 +305,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 	}
 	itsOwn := func(p Delivery) string { return p.ID }
 	none := func(Delivery) string { return "" }
-	// ran is the result and then the end of the turn of the task sent again, a restart between
-	// the two where restart is, and fails unless the result ended the mark in the claim and in the
-	// store, the task still held, and the next task goes as its text alone.
 	ran := func(t *testing.T, h *harness, restart bool) {
 		t.Helper()
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true})
@@ -423,8 +316,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 		named(t, h, "the next task", none)
 	}
-	// errored is a claim whose process a read found running over the death that took its task
-	// back, the task sent again and its turn ended in a provider error, the ladder holding it.
 	errored := func(t *testing.T) *harness {
 		t.Helper()
 		h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
@@ -465,8 +356,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		h.reach(StateReady)
 		h.must(newsStart("outbox:41", 41))
 		h.must(StreamTurnStart{Claim: h.token})
-		// The death takes the task back from its turn, and the lifecycle recheck refuses its
-		// relaunch at its turn, so the claim stands over the process the read then finds running.
 		store := &unansweredCheckLaunchStore{memStore: h.store}
 		h.m.deps.Store = store
 		h.observe(runtime.Gone)
@@ -477,7 +366,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		readRunning(t, h)
 		was := h.pending().ID
 		named(t, h, "the read", itsOwn)
-		// The record moves before the task's next send: the item that send renders changed.
 		answer.task, answer.news = text, []byte(narrowed)
 		sendsWhole(t, h, sentAgainTask+text, StreamTurnEnd{Claim: h.token})
 		if h.pending().ID != was {
@@ -503,8 +391,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 			t.Fatalf("the second death left the record %+v, want the first death's record typed as this death's, cutting off nothing and told by no delivery", e)
 		}
 		readRunning(t, h)
-		// The agent answers the prompt of the task sent again busy, in a turn of its own, whose
-		// end sends the task again.
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
@@ -512,20 +398,8 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 	})
 }
 
-// The drop of a death's waiting relaunch by a report that finds the process running clears only a
-// cause that relaunch left pending (dropOutlivedRelaunch, Claim.PendingCause). The end of a start
-// by Oh My Pi's own lookup that never registered is one the policy charges nothing (endOutcome,
-// Charges): its relaunch recorded no cause, and the cause pending is the earlier death's that this
-// start is the relaunch of, so the drop leaves it, and the start, still coming up, keeps that
-// death's launch failure until its own ready. A death whose relaunch did leave its cause pending is
-// TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath's.
-//
-// The negative controls: dropOutlivedRelaunch clearing died pending whatever the policy says of the
-// end fails this test, and so does its reset made whatever the kept agent's state.
 func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T) {
 	t.Parallel()
-	// pending fails unless the claim and the store each count failures launch failures and hold
-	// cause pending.
 	pending := func(t *testing.T, h *harness, when string, failures int, cause FailureCause) {
 		t.Helper()
 		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
@@ -535,8 +409,6 @@ func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T
 			}
 		}
 	}
-	// running is the sweep's report of the process running while the death's relaunch waits,
-	// which ends the death and drops the relaunch.
 	running := func(t *testing.T, h *harness) {
 		t.Helper()
 		h.wantWaitingWake(WakeLaunch)
@@ -564,47 +436,8 @@ func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T
 	pending(t, r.harness, "after the report", 1, CauseDied)
 }
 
-// A report that finds an agent already up running while the relaunch of the death it ends waits
-// drops that relaunch and sets the launch failures to 0, standing in for the ready of the launch
-// it dropped (dropOutlivedRelaunch,
-// dispatch://INFRA-1117/comment/ef5d798e-5e76-4e5a-92ef-616545f4567c): had that relaunch run, its
-// agent's ready would have set them to 0, where the agent kept in its place, already up, says no
-// ready that resets anything (reready). So three false deaths of an idle claim that holds
-// nothing, each overruled by the sweep while its relaunch waits behind another claim's wake, leave
-// the claim idle over its one process with no launch failure, no death and no cause pending, in
-// the claim and in the store, where each death would otherwise leave one more launch failure
-// counted and the third would fail the claim at launch_failure_limit. The reset reads no raise, so
-// a restart reaches it whether the boot's replay charges the death's launch failure or finds it
-// counted where a write while the relaunch waited stored it beside died pending
-// (deathLaunchFailureCharged); a ready from the process while the relaunch waits has reset the
-// count already; and a launch failure left over from before the false death, which a running read
-// kept (TestARunningVerdictBeforeTheBootsReplayGivesNothingBack), goes with the death's
-// own, as the ready of the dropped relaunch would have taken both.
-//
-// The roll edge is the order the reviewer traced
-// (dispatch://INFRA-1117/artifact/roll-edge-trace-md): a claim recording a session and no file
-// holds n launch failures with died pending, as the earlier release stored them, and the fence
-// refuses the registration of the process that release started, which marks its end charged
-// nothing (markRollEdge). Its false death behind another claim's wave decides the death and parks
-// an uncharged relaunch (relaunchAfterFailure); a restart loses the mark; the boot's replay reads
-// the end as a charged death, finds its charge in died pending and charges nothing; the process
-// registers again, refused, which marks its end charged nothing again; and the sweep finds it
-// running. That process has sent no ready, and can send none: a ready needs a registration the
-// fence took (StateRegistered), and that registration records the session's file (register), after
-// which the end of the process is read as a death the policy charges (processOutcome), not the
-// uncharged end the trace's death is. So the trace reaches only a kept agent still coming up, and
-// the drop leaves the count at n, never below 0 in any write the store takes, and a second cycle
-// of the same steps leaves it there; a kept agent that sent a ready is the other rows'.
-//
-// The negative controls: dropOutlivedRelaunch without its reset fails every row but the ready's
-// and the roll edge's, at its count after the first report; the one-decrement give-back in its
-// place, read off died pending, fails the leftover row at its count, 1 where 0, and the roll
-// edge's at its first cycle, 0 where n; and the reset made whatever the kept agent's state fails
-// the roll edge's at its first count after the report.
 func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.T) {
 	t.Parallel()
-	// counts fails unless the claim, and the store where stored is, count failures launch failures
-	// and no death, with cause pending.
 	counts := func(t *testing.T, h *harness, when string, stored bool, failures int, cause FailureCause) {
 		t.Helper()
 		of := map[string]Claim{"the claim": h.claim()}
@@ -618,8 +451,6 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 			}
 		}
 	}
-	// marked fails unless the claim holds the death's relaunch waiting in the pacing, marked as
-	// the death's.
 	marked := func(t *testing.T, h *harness) {
 		t.Helper()
 		h.wantWaitingWake(WakeLaunch)
@@ -630,8 +461,6 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 			t.Fatal("the death's waiting relaunch is not marked as the death's, want it marked")
 		}
 	}
-	// overruled is the sweep's report of the process running, which fails unless it drops the
-	// relaunch and leaves the claim over the process it recorded, the death over, nothing started.
 	overruled := func(t *testing.T, h *harness) {
 		t.Helper()
 		alive, starts := h.locator(), h.starts(h.token)
@@ -701,8 +530,6 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 	t.Run("a launch failure left over from an earlier death a running read ended, then a false death", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateIdle)
-		// The earlier death's relaunch is refused at its turn by the lifecycle recheck, so its
-		// charge stays with no wake to drop, and a read finds the process running.
 		queueAhead(h, 1)
 		store := &unansweredCheckLaunchStore{memStore: h.store}
 		h.m.deps.Store = store
@@ -739,8 +566,6 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 					negative = append(negative, c.Budgets)
 				}
 			}
-			// refused is the registration of the earlier release's process on its older contract,
-			// which the fence refuses and which marks the end of that process charged nothing.
 			refused := func(t *testing.T) {
 				t.Helper()
 				if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
@@ -770,24 +595,8 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 		})
 }
 
-// A running verdict, a read at a caller's request (ReadProcess) or the sweep's report, that comes
-// after a restart and before the boot's replay of a decided death gives nothing back
-// (dispatch://INFRA-1117/comment/3859c597-2267-417b-a57d-be9738fdfebc).
-// The verdict ends the death (reportedProcess), so the replay finds no death decided and raises no
-// relaunch (relaunchRecordedDeath); no wake holds the relaunch the restart lost, so no drop stands
-// in for its ready (dropOutlivedRelaunch). The launch failure a task's write stored while that
-// relaunch waited stays counted, with died pending, in the claim and in the store, until the next
-// ready clears both, and nothing starts.
-//
-// It pins behaviour that dispatch://INFRA-1117 left as it found it, so it has no negative control
-// of that change. A regression would have to change relaunchRecordedDeath's first case, which
-// returns over a claim whose running verdict cleared Claim.DeathCharged, or write the count where
-// no wake is dropped: a budget write in reportedProcess, ReadProcess or relaunchRecordedDeath,
-// which TestOutcomeSourceHoldsThePolicyAtItsSites refuses unless budgetResets lists it.
 func TestARunningVerdictBeforeTheBootsReplayGivesNothingBack(t *testing.T) {
 	t.Parallel()
-	// counts fails unless the claim and the store each count one launch failure and no death,
-	// with died pending and no death decided.
 	counts := func(t *testing.T, h *harness, when string) {
 		t.Helper()
 		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
@@ -828,15 +637,6 @@ func TestARunningVerdictBeforeTheBootsReplayGivesNothingBack(t *testing.T) {
 	}
 }
 
-// The boot's replay of a recorded end from outside the pod raises that end's launch as the end
-// itself raised it, through launch itself (relaunchRecordedDeath, launchAfter), and never as a
-// death's relaunch (relaunchDeath): the wake it parks behind the restart's wave is not marked as
-// one (wake.deathRelaunch), since no death raised it. A sweep's report of the process running
-// leaves that launch at its place, and its turn replaces the process.
-//
-// The negative control is that branch raised through relaunchDeath again: the wake is marked as a
-// death's relaunch, and the row fails at the mark. The report keeps the launch under the control
-// too, since judge reads no charged death over an end decided from outside the pod (chargedDeath).
 func TestTheBootsReplayOfAnEndFromOutsideThePodMarksNoDeathsRelaunch(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -869,11 +669,6 @@ func TestTheBootsReplayOfAnEndFromOutsideThePodMarksNoDeathsRelaunch(t *testing.
 	}
 }
 
-// A death's relaunch that runs at once and then waits at its issue pod's gate behind another
-// role's load (askPod), for its pod's start rather than its turn, is dropped by no report. The
-// launch let the dead process go before it parked, and the death's charge with it (launchNow,
-// letGo), so the sweep's report that finds that process running is dropped as stale (fence) and
-// decides nothing: the start stays parked, and the grant starts it.
 func TestADeathsRelaunchParkedAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
 	t.Parallel()
 	h := podHarness(t, "")
@@ -883,7 +678,6 @@ func TestADeathsRelaunchParkedAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
 	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 	h.wantStarts(first.token, 1)
 	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}, 1)
-	// parked is whether the second's machine holds a start parked at the gate.
 	parked := func() bool {
 		second.m.mu.Lock()
 		defer second.m.mu.Unlock()

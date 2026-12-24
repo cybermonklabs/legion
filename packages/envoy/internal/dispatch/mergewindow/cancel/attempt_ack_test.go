@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// A connection can lose the acknowledgement after Postgres committed the attempt
-// record. The same worker must recover that unknown record, not keep it attempting
-// under its healthy owner until the event is handed to CI with no POST.
 func TestLostAttemptRecordAcknowledgementIsReconciledBeforeRetry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

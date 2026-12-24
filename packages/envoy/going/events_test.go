@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError checks each constructor against the
-// generated vocabulary: the frame's name, the JSON its data is written as, and whether a reader
-// stops on it. A wait frame writes the moment its wait ends in RFC 3339 and UTC, whatever zone
-// it was given in, and nothing for the zero time, the wait having ended.
 // If this test fails because it is brittle, delete it.
 func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 	hit := going.Hit{Kind: "issue", ID: "INFRA-1279", Title: "Answer a question", Href: "/issues/INFRA-1279"}
@@ -61,8 +57,6 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 	}
 }
 
-// TestHitKeyNamesAHitAcrossKinds: an id is unique only within its kind, so two hits of different
-// kinds that share an id have two keys.
 func TestHitKeyNamesAHitAcrossKinds(t *testing.T) {
 	issue := going.Hit{Kind: "issue", ID: "42"}
 	comment := going.Hit{Kind: "comment", ID: "42"}

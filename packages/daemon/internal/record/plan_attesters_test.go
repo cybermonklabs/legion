@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// attestersPlan is a plan whose steps attest across tasks: a and b implement; c, which needs both
-// and implements nothing, tests and reviews them and ends in the owner's acceptance, which attests
-// nothing; d, which needs a, implements and reviews its own work; e, which needs c and a, tests the
-// implementations it reads through them; and f opens with a critic before its implementer, which
-// attests nothing, and a reviewer after it.
 func attestersPlan(attestations bool) *StoredPlan {
 	return &StoredPlan{TaskAttestations: attestations, Tasks: []PlanTask{
 		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
@@ -25,12 +20,6 @@ func attestersPlan(attestations bool) *StoredPlan {
 	}}
 }
 
-// Each task's attesters are the steps the engine's own rule (AttestedInputs) says attest it, and
-// no other: asked of every step of every task, a step attests a task exactly where the task's
-// attesters name that step. On the plan with attesting steps that is a and b by c's tester and
-// reviewer and e's tester, d by its own reviewer, f by its reviewer after its implementer, and none
-// of c, e or the acceptance. With the run's task attestations off the engine attests nothing, and
-// every task's attesters are [], none required, never nil.
 func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
 	t.Parallel()
 	agree := func(t *testing.T, p *StoredPlan, attesters map[string][]PlanAttester) {

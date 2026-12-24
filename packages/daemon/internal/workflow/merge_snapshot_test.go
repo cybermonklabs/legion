@@ -17,28 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// The tests of an incomplete merge snapshot (record.Merge.Complete): a merge a release before
-// recorded on the pull request's row alone, which the entry into verifying and the boot complete
-// from that row (completeSnapshotFromRow), and GitHub's answer for the pull request the snapshot
-// names, which the close read carries (intake.MergeSnapshotRead, mergeSnapshotRead). Each drives
-// the waitRig of close_wait_test.go.
-
-// rootsMerge is the merge of the root's pull request #42 as GitHub reports it: its final head
-// headOne, its merge commit waitRootMerge into main of waitRepo, at waitMergedAt.
 var rootsMerge = record.Merge{Number: waitRootNumber, Head: headOne, SHA: waitRootMerge, Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}
 
-// mergedRowOf is key's pull request from legion/<key> on waitRepo as a release before left it
-// merged: the row alone, naming merge's number, final head, merge commit, base and merged_at, each
-// left empty where merge names none.
 func mergedRowOf(key string, merge record.Merge) record.PullRequest {
 	return record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: waitRepo, Number: merge.Number, Branch: claim.IssueBranch(key),
 		Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, Failing: []string{}}
 }
 
-// seedOnRow records key, the root of a tree of its own that runs, standing at at with status, its
-// pull request's row row, and snapshot as its merge snapshot where snapshot names a pull request.
-// The row is recorded once the issue is and before the seed at at starts any run of it, so each
-// run names it from its start and keeps it once it ends (record.Store.StartRun).
 func (r *waitRig) seedOnRow(key string, at phase.Phase, status string, row record.PullRequest, snapshot record.Merge) {
 	r.t.Helper()
 	issue := record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: "LEGION",
@@ -58,10 +43,6 @@ func (r *waitRig) seedOnRow(key string, at phase.Phase, status string, row recor
 	}
 }
 
-// seedRetroOnRow records the root standing in retro, as TestAMergeInRetroWaitsWhenTheIssueReachesMerging
-// leaves it once its merge came, with its merger's row, its approved gate and its implementer's
-// claim; but its merge stands as a release before recorded a merge made outside merging: on its
-// pull request's row row alone, beside snapshot where that names a pull request.
 func (r *waitRig) seedRetroOnRow(row record.PullRequest, snapshot record.Merge) {
 	r.t.Helper()
 	r.seedOnRow(waitRoot, phase.Retro, "retro", row, snapshot)
@@ -70,8 +51,6 @@ func (r *waitRig) seedRetroOnRow(row record.PullRequest, snapshot record.Merge) 
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer)})
 }
 
-// retroCompletes is the root's retro completing, which moves it into merging on its merged pull
-// request, and so into verifying.
 func (r *waitRig) retroCompletes() {
 	r.t.Helper()
 	if result := r.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer), Generation: waitGeneration,
@@ -80,9 +59,6 @@ func (r *waitRig) retroCompletes() {
 	}
 }
 
-// githubAnswers applies GitHub's answer for the pull request issue's incomplete snapshot names, as
-// the close read carries it at the issue's generation: merged or not, from head branch, with merge
-// in the snapshot's fields.
 func (r *waitRig) githubAnswers(issue string, merged bool, branch string, merge record.Merge) {
 	r.t.Helper()
 	if result := r.fact(intake.MergeSnapshotRead{Issue: issue, Generation: waitGeneration, Merged: merged, Branch: branch, Merge: merge}); result.Refusal != nil {
@@ -90,7 +66,6 @@ func (r *waitRig) githubAnswers(issue string, merged bool, branch string, merge 
 	}
 }
 
-// snapshotIs fails the test unless key's merge snapshot is want, its time included.
 func (r *waitRig) snapshotIs(key string, want record.Merge, why string) {
 	r.t.Helper()
 	got := r.issue(key)
@@ -99,27 +74,20 @@ func (r *waitRig) snapshotIs(key string, want record.Merge, why string) {
 	}
 }
 
-// logTo gives the rig's engine a log of its own, and answers it.
 func (r *waitRig) logTo() *testlog.Buffer {
 	logged := &testlog.Buffer{}
 	r.engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	return logged
 }
 
-// logsAbout says whether logged holds a line at level that names issue and whose field key reads
-// value, as the text handler writes them (loggedLine).
 func logsAbout(logged *testlog.Buffer, level, issue, key, value string) bool {
 	return loggedLine(logged.String(), "level="+level, "issue="+issue+" ", key+"="+strconv.Quote(value)) != ""
 }
 
-// beforeMergeNoResult is a before_merge check of the root's Verification document as the results
-// read answers it: compared with the root's merged pull request at head, where it has no result.
 func beforeMergeNoResult(id, head string) dispatch.CheckBlock {
 	return beforeMergeAnswered(id, head, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
 }
 
-// beforeMergeAnswered is beforeMergeNoResult where the check stands with answer and reason. A fail
-// names its deciding result result-<id>.
 func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 	number := waitRootNumber
 	basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head, PullRequest: &number, Merged: true}
@@ -131,13 +99,6 @@ func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
 }
 
-// GitHub's answer fills what the merged row could not. A row that names the merge commit and no
-// base or merged_at leaves the snapshot without them at the entry, and an after_merge check's basis
-// on main then counts for nothing: the read stays unread for its merge commit, and no production
-// check opens. GitHub's answer for that pull request (intake.MergeSnapshotRead), which the close
-// read applies before it reads the checks, fills the base and the merged_at, and keeps the final
-// head and merge commit the snapshot names though GitHub's differ. The read after it counts, and the
-// production check opens at the snapshot's merge commit.
 func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -169,12 +130,6 @@ func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	}
 }
 
-// A snapshot that names its pull request, merge commit, base and repository and no final head
-// leaves a before_merge check unread: the close reads such a check at the merge's final head
-// (record.CloseFacts.checkAtMergeHead), which the snapshot does not name. The head is filled from
-// the merged row at the entry into verifying, or, where the row names none either, from GitHub's
-// answer, and the close then reads the check at that head: it waits for the check's result there,
-// and no longer for a read.
 func TestTheCloseReadsABeforeMergeCheckAtTheFilledHead(t *testing.T) {
 	t.Parallel()
 	noHead := rootsMerge
@@ -218,25 +173,18 @@ func TestTheCloseReadsABeforeMergeCheckAtTheFilledHead(t *testing.T) {
 	})
 }
 
-// GitHub's answer for the pull request an incomplete snapshot names (intake.MergeSnapshotRead)
-// fills the fields the snapshot lacks only where it answers a merge of the issue: of the pull
-// request the snapshot names, at the generation the read began at, merged, from a branch of the
-// issue, and into no other issue's pull request branch (LEGION-210's here). Every other answer
-// writes nothing and is logged with why, a warning where GitHub answers no merge of the issue. An
-// answer that writes fills only what the snapshot lacks and keeps every field it names. The
-// control is an answer that fills the base the snapshot lacked.
 func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T) {
 	t.Parallel()
 	const other, otherNumber = "LEGION-210", 44
 	noBase := rootsMerge
 	noBase.Base = ""
+	ontoOther := rootsMerge
+	ontoOther.Base = claim.IssueBranch(other)
 	for _, tc := range []struct {
-		name     string
-		snapshot record.Merge
-		answer   func(read *intake.MergeSnapshotRead)
-		want     record.Merge
-		// level, field and said are the line the engine logs: at level, naming the issue, its field
-		// reading said.
+		name               string
+		snapshot           record.Merge
+		answer             func(read *intake.MergeSnapshotRead)
+		want               record.Merge
 		level, field, said string
 	}{
 		{name: "control: GitHub answers the pull request merged from the issue's branch into main", snapshot: noBase,
@@ -252,8 +200,8 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 			answer: func(*intake.MergeSnapshotRead) {}, want: record.Merge{},
 			level: "INFO", field: "msg", said: "workflow: GitHub's answer is of another pull request than the incomplete merge snapshot names now; the snapshot stays as it stands"},
 		{name: "GitHub's base is the branch of another issue's pull request", snapshot: noBase,
-			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: noBase,
-			level: "WARN", field: "reason", said: fmt.Sprintf("GitHub answers pull request #42 merged into legion/%s, the branch of %s's pull request #%d", other, other, otherNumber)},
+			answer: func(read *intake.MergeSnapshotRead) { read.Merge.Base = claim.IssueBranch(other) }, want: ontoOther,
+			level: "INFO", field: "msg", said: "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request"},
 		{name: "GitHub answers the pull request from another issue's branch", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) { read.Branch = claim.IssueBranch(other) }, want: noBase,
 			level: "WARN", field: "reason", said: fmt.Sprintf("GitHub answers pull request #42 from branch \"legion/%s\", which is no branch of %s", other, waitRoot)},
@@ -284,12 +232,6 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 	}
 }
 
-// GitHub's answer for the pull request an incomplete snapshot names fills what the snapshot lacks
-// where the pull request is one the issue links, whatever branch it is on: LEGION-208's snapshot
-// names the merge of acme/deploy#6990 by its repository, number and final head alone, and GitHub
-// answers that pull request merged from fix/deploy, no issue's branch, onto main. Where the issue
-// does not link it, and where GitHub's answer is of that number in another repository, though from
-// the issue's own branch, nothing is written.
 func TestGitHubsAnswerCompletesTheSnapshotOfALinkedPullRequestOnAnyBranch(t *testing.T) {
 	t.Parallel()
 	snapshot := record.Merge{Number: deployLink.Number, Head: "head-6990", Repo: deployLink.Repo}

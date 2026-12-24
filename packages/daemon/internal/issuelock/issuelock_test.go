@@ -5,13 +5,6 @@ import (
 	"time"
 )
 
-// Accepting answers true for an issue only while an acceptance of it holds its lock: not while a
-// plain writer holds it, not for another issue, and not once the acceptance has released it. A
-// plain writer of the issue waits for the acceptance, and a writer of another issue does not.
-//
-// The writer of LEGION-1 is seen waiting through Waiting, which the set calls only once it found
-// the issue's mutex held, so the test times no window: either the writer takes the lock while the
-// acceptance holds it, which fails at once, or it is seen blocked on that lock.
 func TestAcceptingHoldsOnlyWhileAnAcceptanceHoldsTheIssue(t *testing.T) {
 	waiting := make(chan string, 1)
 	locks := Locks{Waiting: func(issue string) { waiting <- issue }}

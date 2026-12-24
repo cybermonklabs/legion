@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-const ToolRows = ".github/ci-tools.yaml"
-
 type Model struct {
 	ID, Kind, Dir string
 	Code          []string
@@ -26,10 +24,6 @@ type Model struct {
 	root          string
 }
 
-// LinkTargets returns every repository path the resolution of each of paths passes through, where
-// that differs from the path itself. Validation and the scratch copy follow such a link, so each
-// link in the chain and its end are as much the model's as the path that names them. A model not
-// read from a manifest has none.
 func (m Model) LinkTargets(paths []string) []string {
 	if m.root == "" {
 		return nil
@@ -41,10 +35,6 @@ func (m Model) LinkTargets(paths []string) []string {
 	return targets
 }
 
-// NestedLinkTargets returns the repository path each symlink inside the model's directories resolves
-// to: its dir, and each directory among its code, inputs, fault patches and generator files. It walks
-// them as the scratch copy reads them: through linked directories that stay in the repository, leaving
-// out what the copy leaves out, and stopping at a directory link that forms a cycle.
 func (m Model) NestedLinkTargets() []string {
 	if m.root == "" {
 		return nil
@@ -112,8 +102,6 @@ func (m Model) linkTargets(p string) []string {
 	return targets
 }
 
-// SkippedInCopy reports a directory entry that the scratch copy leaves out: version control and build
-// state, which no check reads.
 func SkippedInCopy(name string) bool {
 	return name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake"
 }
@@ -123,7 +111,10 @@ type Quint struct {
 	Tests                     []string
 }
 
-type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
+type Lean struct {
+	Exe, Proofs, AxiomsScript, ExeEnv string
+	Cgo                               bool
+}
 type Property struct {
 	Name, Kind, Theorem, GoTest, Stage, Timeout string
 	Temporal                                    bool
@@ -136,7 +127,6 @@ type GoTest struct {
 	Parallel                         int
 }
 
-// Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
 type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
@@ -154,14 +144,11 @@ type Depth struct {
 	Legs                 []Leg
 }
 
-// Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
-// decide.
 type Leg struct {
 	Name   string
 	Stages []string
 }
 
-// Leg returns the leg of the depth named name.
 func (d Depth) Leg(name string) (Leg, bool) {
 	i := slices.IndexFunc(d.Legs, func(l Leg) bool { return l.Name == name })
 	if i < 0 {
@@ -177,14 +164,11 @@ type Search struct {
 	Timeouts                                              map[string]string
 }
 
-// FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
-// decides each planted fault by its FaultWitness, with the depth's simulate seed.
 type FaultModule struct {
 	Main, Module   string
 	Samples, Steps json.Number
 }
 
-// Models returns the validated settings used by the runner, in manifest order.
 func (m Manifest) Models() []Model {
 	root, err := filepath.EvalSymlinks(m.root)
 	if err != nil {
@@ -199,7 +183,8 @@ func (m Manifest) Models() []Model {
 		return Model{
 			ID: o.text("id"), Kind: o.text("kind"), Dir: o.text("dir"), Code: texts(o, "code"),
 			Quint: Quint{Main: q.text("main"), Module: q.text("module"), Tests: texts(q, "tests"), TestBackend: q.text("test_backend")},
-			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
+			Lean: Lean{Exe: l.text("exe"), Proofs: l.text("proofs"), AxiomsScript: l.text("axioms_script"),
+				ExeEnv: l.text("exe_env"), Cgo: l.get("cgo") == true},
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
 					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}

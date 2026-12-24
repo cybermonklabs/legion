@@ -7,15 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 )
 
-// NewIssueRank ranks a new issue of project, under the project's board rank lock (Lock). With no
-// parent, which the caller also passes for a parent of another project, it goes after its project's
-// last issue. A child goes right after the lowest-ranked open (not done) issue of its parent's
-// subtree in the project, else right after the parent, and before the issue that followed that
-// place. The walk goes through done issues, so an open issue under a done one still anchors; only
-// the anchor skips them. No issue already ranked moves.
-//
-// Keep this read to one statement: it runs inside create's xid window, which
-// TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
 func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (string, error) {
 	if parent == "" {
 		last, err := readRank(q.QueryRow(ctx, lastStatement, project, ""), "")

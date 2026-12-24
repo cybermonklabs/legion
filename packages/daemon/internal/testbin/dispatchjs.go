@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// DispatchJS is the bundle of the real `dispatch` command (packages/envoy-client/bin/dispatch.ts)
-// that LEGION_TEST_DISPATCH_JS names, which a test runs with the pinned Bun as `bun <bundle> …`.
-// Under Bazel the variable is the rlocationpath of //packages/envoy-client:dispatch_js, the
-// directory `bun run build:dispatch-cli` writes dispatch.js into, resolved under TEST_SRCDIR; in a
-// build Job on the worker image it names that image's bundle itself
-// (/opt/legion/pi-envoy/dist/dispatch.js). A name that holds no bundle fails the test. A run
-// without the variable skips, except on GitHub Actions, as binary does for the pinned tools.
 func DispatchJS(t *testing.T) string {
 	t.Helper()
 	path := os.Getenv("LEGION_TEST_DISPATCH_JS")

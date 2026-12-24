@@ -522,12 +522,11 @@ holds a negative case.
 
 ## In the split ci.yaml: a failure the group did not cause
 
-Two commands run inside the split workflow, on a merge group and on the bot's staging push. Only a
-merge group lands on their pass: the bot still splits a staging group whose run concluded failure
-(`internal/dispatch/mergebot/staging.go`).
-
-`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`),
-built from the change base, so a group whose tree does not compile still gets its file.
+`failed-targets` runs after a failure in a test leg of a merge group, a staging push,
+or a manual run of `main`. The leg script (`.github/scripts/leg-failed-targets.sh`)
+builds the writer from the comparison base. This lets it write the file even when the
+tested tree does not compile. The base must include a writer that accepts `--tree`
+and `--outputs`.
 It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,
 from `bazel-cache verdict`'s report (each target's status and the packages the command deleted),
 one `bazel query` file per failed target and ci.yaml's executed files, following every symlink
@@ -535,7 +534,25 @@ those paths cross or hold. The leg uploads it as `bazel-failed-<check run id>`. 
 file is written, complete or not: a file that cannot show every failed target and the files it
 reads says why, and nothing lands on it.
 
-`untouched` runs in ci-ok (`.github/scripts/ci-ok-untouched.sh`):
+The file records the leg's canonical Bazel command options and lists defects of the leg
+separately from those of each target. `--tree FILE` marks targets that a Bazel query shows depend
+on `//:tree` or `//:gazelle_sources`. `--outputs DIR` reads each target's `test.log`:
+`<n>.label` identifies the target, `<n>.log` holds its output, and `<n>.cut` means
+the log is incomplete. The writer records one part per Gazelle diff hunk, Biome
+diagnostic or failed Go test case, and one part for the
+whole output of other targets. The leg copies at most 8 MiB per log and marks longer logs
+as cut. It copies no sharded or missing log. A missing or cut log, or a line the parser
+cannot place, yields no records. Named paths come only from Gazelle or Biome records
+of a marked target.
+To fit the reader's size limit, the writer drops records and named paths before it drops
+any target. If needed, it also drops the other optional version-2 evidence. Without
+`leg_defects`, the reader uses the file's `complete` value as written.
+
+CI's graph checks run the collector's query against the real build graph. They require
+marks for Gazelle and Biome and no mark for `//:bazel_pins`. Run the focused check with
+`bash .github/scripts/ci-leg.test.sh --failed-targets-graph` in a checkout with Bazel.
+
+`untouched` runs in ci-ok on merge groups and staging pushes (`.github/scripts/ci-ok-untouched.sh`):
 
 ```sh
 bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <run id> \
@@ -547,6 +564,29 @@ group by (`mergebotgithub.RunFailuresOf`), each failed leg's file, and `git diff
 the head in the checkout, and passes only when `mergebot.FindCause` finds the group's change
 reaching no failed target of a complete run with no job cancelled. ci-ok then passes the run with
 the test legs still failed. `--from-file untouched.json` replays a reading.
+
+## Replay a staging failure
+
+```sh
+go run ./cmd/merge-bot-check cause --repo cybermonklabs/legion --run "$run" \
+  --members "$first_pr@$first_head,$second_pr@$second_head"
+```
+
+Use the pull request numbers and full head commit IDs in the staging report.
+Run the replay before a departed member pushes to its branch: a changed head
+makes the result UNKNOWN.
+
+The command uses `GH_TOKEN` to read GitHub and `DISPATCH_URL` and `DISPATCH_TOKEN`
+to read the staging record. It reads attempt 1 by default. The staging report
+records base evidence only for attempt 1, so any other `--attempt` gives UNKNOWN.
+The output lists failures left out with their base attempts, the members that
+reach the remaining failures, and the cause verdict. It starts no workflow run.
+
+The staging response's `pushes[].base_runs` lists the base attempts that the bot
+compared, including attempts whose records differed. The `goal` audit reads
+only those attempts, applies the comparison again, and judges the remaining
+failures. If a recorded file cannot be read, the audit reports UNKNOWN instead
+of using a newer attempt.
 
 ## Record and replay
 

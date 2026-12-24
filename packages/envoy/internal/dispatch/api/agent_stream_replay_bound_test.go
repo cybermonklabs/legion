@@ -7,13 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withheldReplay is a session whose answer to a replay never comes: its Replay hands the context
-// it is given to asked and waits for that context to end.
 type withheldReplay struct {
 	agentstream.Source
 	asked chan<- context.Context
@@ -25,18 +23,6 @@ func (w withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame
 	return nil, ctx.Err()
 }
 
-// A replay whose answer never comes ends at agentStreamReplayTimeout on the server's clock,
-// whatever context the viewer's socket gave it, and answers replayUnanswered, neither
-// replayNoResponder nor an answer, since a slow answer is not a missing one (replayAgentStream).
-// This is the bound of Dispatch's agent-stream replay that internal/measurebounds' replay row
-// cannot see: that row calls the transport's Replay under a context of its own.
-//
-// The server's clock is a fake that only the test moves, and the test runs in a synctest bubble.
-// When the replay asks the session, the test reads that its wait has not ended and carries no
-// deadline, that it has not answered, and that it has armed only its bound on the fake. Idle then
-// lets the bubble's clock pass the whole bound while the fake stands still, and the test reads the
-// same state again. Only then does it move the fake to the bound, where the wait ends at its
-// deadline and the replay answers replayUnanswered.
 func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -44,8 +30,6 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 		bound := fake.Now().Add(agentStreamReplayTimeout)
 		asked := make(chan context.Context, 1)
 		done := make(chan replayAnswer, 1)
-		// Every way out of the test ends the withheld replay, so a failure reads by its name and
-		// not as a bubble whose goroutine never ends.
 		viewer, leave := context.WithCancel(t.Context())
 		defer leave()
 		go func() {
@@ -53,15 +37,11 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 			done <- replay.state
 		}()
 		replaying := testwait.Receive(t, "the replay to ask the session", asked)
-		// The fake's deadline context reports its parent's Deadline, and the parent here has none,
-		// so a deadline here is one of another clock that can end the wait before the bound.
 		if deadline, set := replaying.Deadline(); set {
 			t.Fatalf("the replay's wait for the session carries a deadline at %s, which can end it before its bound %s", deadline, agentStreamReplayTimeout)
 		}
 		stillWaiting := func(when string) {
 			t.Helper()
-			// These come before the bound's check: a replay that ended early disarms its bound as
-			// it returns, and would then read as one that armed none.
 			if err := replaying.Err(); err != nil {
 				t.Fatalf("%s, the replay's wait for the session ended with %v before its bound %s", when, err, agentStreamReplayTimeout)
 			}

@@ -6,12 +6,11 @@ import (
 	"testing"
 )
 
-// A fetch can leave a commit visible after origin deletes its branch. Each row starts with such
-// a head and a newer main on origin, so the read must distinguish them from local work.
 func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		add     func(f *workFixture) string // Returns the expected commit ID if known before the read.
+		add     func(f *workFixture) string
 		commits int
 		changed bool
 	}{
@@ -21,14 +20,10 @@ func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
 			f.jj(f.ws, "commit", "-R", f.ws, "-m", "work the remote does not hold")
 			return f.commit("@-")
 		}},
-		// A change in the working copy makes the working-copy commit hold work, so the read lists
-		// that commit and counts it, beside Changed (as TestWorkspaceWorkReadsTheIssuePodLayout's
-		// fixture 4 reads it).
 		{name: "one_working_copy_change", commits: 1, changed: true, add: func(f *workFixture) string {
 			f.write("change.txt")
 			return ""
 		}},
-		// The clone made this side head, unlike the visible head a fetch left behind.
 		{name: "side_head", commits: 1, add: func(f *workFixture) string {
 			head := f.sideHead()
 			f.requireVisibleHead(head, "the side head jj new left")
@@ -39,6 +34,7 @@ func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			deleted := f.mergedBranchTheRemoteDeleted()
 			f.mainMovedOnTheRemote()
@@ -64,10 +60,6 @@ func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
 	}
 }
 
-// mergedBranchTheRemoteDeleted is another issue's branch as the pod's clone meets it: a second
-// clone pushes it with a file of its own, the pod's clone fetches it, and the remote deletes it,
-// as GitHub deletes a pull request's branch after its merge. The pod's clone fetches again and
-// keeps the branch's commit as a visible head with no bookmark. It answers that commit.
 func (f *workFixture) mergedBranchTheRemoteDeleted() string {
 	f.t.Helper()
 	other := filepath.Join(f.root, "other-issue")
@@ -85,9 +77,6 @@ func (f *workFixture) mergedBranchTheRemoteDeleted() string {
 	return head
 }
 
-// mainMovedOnTheRemote moves the remote's main past the issue's branch and has the pod's clone
-// fetch it: main's newer commits are on the remote, under main@origin, and are no work of the
-// issue's.
 func (f *workFixture) mainMovedOnTheRemote() {
 	f.t.Helper()
 	main := filepath.Join(f.root, "main-mover")

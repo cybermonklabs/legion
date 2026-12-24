@@ -16,8 +16,6 @@ const (
 	liveHeapWindow
 )
 
-// memoryWindow owns one server on one clone. Its operation includes any settlement wait that
-// belongs to the reading. The caller reads peak and anything the operation wrote only after join.
 type memoryWindow struct {
 	name    string
 	harness *memoryHarness
@@ -32,8 +30,6 @@ type memoryWindow struct {
 	err    error
 }
 
-// measureWindow holds the lease until the closing reading and the log check have both run. A
-// failure in a test-goroutine operation also releases the lease before the test's cleanup runs.
 func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error) (peak int64, err error) {
 	release, err := p.holdBlockIndexLease()
 	if err != nil {
@@ -57,8 +53,6 @@ type memoryWindowGroup struct {
 
 func atOnce(t *testing.T) *memoryWindowGroup { return &memoryWindowGroup{t: t} }
 
-// start launches every process before any worker waits for readiness. The test goroutine is
-// then free to build the next snapshot while these windows run.
 func (g *memoryWindowGroup) start(windows ...*memoryWindow) {
 	g.t.Helper()
 	for _, w := range windows {
@@ -71,8 +65,6 @@ func (g *memoryWindowGroup) start(windows ...*memoryWindow) {
 	}
 	g.windows = append(g.windows, windows...)
 	for _, w := range windows {
-		// On a fatal test error, cancellation ends the worker's requests. Join before the
-		// earlier cleanups stop the process or close the database its lease belongs to.
 		g.t.Cleanup(func() {
 			if !w.joined {
 				testwait.Receive(g.t, "the "+w.name+" window to end during cleanup", w.done)
@@ -101,7 +93,6 @@ func (g *memoryWindowGroup) join(w *memoryWindow) {
 	w.joined = true
 }
 
-// waitFor joins one window so a caller can reuse its database without waiting for its peers.
 func (g *memoryWindowGroup) waitFor(w *memoryWindow) {
 	g.t.Helper()
 	if w.joined {
@@ -114,7 +105,6 @@ func (g *memoryWindowGroup) waitFor(w *memoryWindow) {
 	}
 }
 
-// wait joins all windows still running before reporting any of their errors.
 func (g *memoryWindowGroup) wait() {
 	g.t.Helper()
 	var failed bool

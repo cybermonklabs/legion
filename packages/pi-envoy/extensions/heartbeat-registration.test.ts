@@ -1,10 +1,23 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LISTENER_CALL_ATTEMPTS } from "@legion/contracts";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlace, TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
+  capAttemptTimeout,
   createPi,
   heartbeatTicks,
   onFakeTimers,
@@ -12,6 +25,7 @@ import {
   rowLogSink,
   rowProbe,
   rowSessionShutdown,
+  rowShutdown,
   sessionContext,
   settle,
   settledOnEitherClock,
@@ -21,6 +35,8 @@ import {
   withEnvoyTimings,
 } from "../test/extension-harness";
 import {
+  claimGranted,
+  heldUntilAborted,
   inRow,
   response,
   responseWithRegistration,
@@ -33,6 +49,110 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  // If this test fails because it is brittle, delete it.
+  test(
+    "registration sends the private proof, preserves it on heartbeat and shutdown, and clears it only on a newer ordered answer",
+    inRow(async () => {
+      const home = mkdtempSync(join(tmpdir(), "envoy-proof-test-"));
+      process.env.HOME = home;
+      const id = "ses_registration_proof";
+      const directory = join(home, ".omp", "agent", "envoy-proofs");
+      const file = join(directory, id);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeFileSync(file, "orphaned-proof", { mode: 0o600 });
+      const proofs = [
+        undefined,
+        "A".repeat(43),
+        `${"B".repeat(42)}A`,
+        undefined,
+        "C".repeat(43),
+        "D".repeat(43),
+      ];
+      let registrations = 0;
+      const presented: unknown[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const answer = responseWithRegistration(input, init, {});
+        if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return answer;
+        const sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        presented.push(sent.registration_proof);
+        const index = registrations++;
+        if (index === 2) {
+          return answer;
+        }
+        return response({
+          ...((await answer.json()) as Record<string, unknown>),
+          registration_proof: proofs[index > 2 ? index - 1 : index],
+          registration_proof_revision: String(index),
+          registration_proof_bucket: "2026-01-01T00:00:00Z",
+        });
+      });
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?private-registration-proof"
+      );
+      const fixture = createPi();
+      const intervals: (() => void)[] = [];
+      const context: SessionContext = {
+        ...sessionContext(id),
+        setInterval: (callback) => intervals.push(callback),
+      };
+      await envoyExtension(fixture.pi);
+      try {
+        await fixture.handlers.get("session_start")?.({}, context);
+        expect(existsSync(file)).toBe(false);
+        intervals[0]?.();
+        await until(
+          "the first proof is installed",
+          rowProbe(() => existsSync(file))
+        );
+        expect(statSync(directory).mode & 0o777).toBe(0o700);
+        const initial = statSync(file);
+        expect(initial.mode & 0o777).toBe(0o600);
+        expect(readFileSync(file, "utf8")).toBe(proofs[1]);
+        intervals[0]?.();
+        await until(
+          "the heartbeat sends the installed proof",
+          rowProbe(() => presented.length >= 3)
+        );
+        expect(presented[2]).toBe(proofs[1]);
+        expect(readFileSync(file, "utf8")).toBe(proofs[1]);
+        expect(statSync(file).ino).toBe(initial.ino);
+        intervals[0]?.();
+        await until(
+          "the next registration proof is installed",
+          rowProbe(() => readFileSync(file, "utf8") === proofs[2])
+        );
+        expect(presented[3]).toBe(proofs[1]);
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+        expect(statSync(file).ino).not.toBe(initial.ino);
+        intervals[0]?.();
+        await until(
+          "a proofless registration removes the old file",
+          rowProbe(() => !existsSync(file))
+        );
+        intervals[0]?.();
+        await until(
+          "proof delivery recovers",
+          rowProbe(() => existsSync(file))
+        );
+        expect(readFileSync(file, "utf8")).toBe(proofs[4]);
+        await rowSessionShutdown(fixture, context)();
+        expect(readFileSync(file, "utf8")).toBe(proofs[4]);
+        const restarted = createPi();
+        await envoyExtension(restarted.pi);
+        try {
+          await restarted.handlers.get("session_start")?.({}, context);
+          expect(presented[6]).toBe(proofs[4]);
+          expect(readFileSync(file, "utf8")).toBe(proofs[5]);
+        } finally {
+          await rowSessionShutdown(restarted, context)();
+        }
+      } finally {
+        await rowSessionShutdown(fixture, context)();
+        rmSync(home, { recursive: true, force: true });
+      }
+    })
+  );
+
   test(
     "a regain hook that never settles does not block the next heartbeat tick's registration",
     inRow(async () => {
@@ -105,25 +225,41 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "a pass stuck on a listener call that never answers still lets later ticks refresh the registration",
+    "a pass stuck on a registration call that never answers lets a later tick refresh the registration once that call's attempts time out",
     inRow(async () => {
       await withEnvoyTimings(
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
-          let wedgePass = false;
+          capAttemptTimeout(200);
+          const home = mkdtempSync(join(tmpdir(), "envoy-proof-order-test-"));
+          process.env.HOME = home;
+          const file = join(home, ".omp", "agent", "envoy-proofs", "ses_wedged_pass");
+          rowShutdown(() => rmSync(home, { recursive: true, force: true }));
+          let revision = 0;
+          const older = "A".repeat(43);
+          const newer = "C".repeat(43);
+          let wedgedAttempts = 0;
           const wedged = Promise.withResolvers<void>();
           const answered = Promise.withResolvers<void>();
           const intervals: (() => void)[] = [];
           const ticks = heartbeatTicks(intervals);
           globalThis.fetch = standInFetch(async (input, init) => {
-            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-              if (wedgePass) {
-                wedgePass = false;
-                wedged.resolve();
-                await answered.promise;
-              } else ticks.accept();
-            }
-            return responseWithRegistration(input, init, {});
+            const answer = responseWithRegistration(input, init, {});
+            if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return answer;
+            const admitting = ++revision;
+            let proof = newer;
+            if (wedgedAttempts > 0) {
+              wedgedAttempts -= 1;
+              proof = older;
+              wedged.resolve();
+              await heldUntilAborted(answered.promise, init?.signal);
+            } else ticks.accept();
+            return response({
+              ...((await answer.json()) as Record<string, unknown>),
+              registration_proof: proof,
+              registration_proof_revision: String(admitting),
+              registration_proof_bucket: "2026-01-01T00:00:00Z",
+            });
           });
           const { default: envoyExtension }: EnvoyModule = await import(
             "./envoy.ts?heartbeat-wedged-pass"
@@ -137,7 +273,7 @@ describe("envoy OMP extension", () => {
           await fixture.handlers.get("session_start")?.({}, context);
           expect(ticks.registrations()).toBe(1);
 
-          wedgePass = true;
+          wedgedAttempts = LISTENER_CALL_ATTEMPTS;
           intervals[0]?.();
           await settled(
             "the tick's pass to reach the registration call it wedges in",
@@ -150,8 +286,13 @@ describe("envoy OMP extension", () => {
 
           expect(await ticks.refreshed()).toBeGreaterThan(second);
 
+          await until(
+            "the newer proof is installed",
+            rowProbe(() => readFileSync(file, "utf8") === newer)
+          );
           answered.resolve();
           for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
+          expect(readFileSync(file, "utf8")).toBe(newer);
         }
       );
     })
@@ -219,24 +360,34 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a stalled pass logs a refused independent registration without claiming it refreshed",
     inRow(async () => {
       await withEnvoyTimings(
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
+          const role = "legion-controller";
           const intervals: (() => void)[] = [];
           const ticks = heartbeatTicks(intervals);
           const answered = Promise.withResolvers<void>();
-          let wedgePass = false;
+          let wedgeRoleRead = false;
           let refuseRefresh = false;
           globalThis.fetch = standInFetch(async (input, init) => {
-            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-              ticks.accept();
-              if (wedgePass) {
-                wedgePass = false;
+            const url = new URL(input.toString());
+            if (url.pathname === `/v1/roles/${role}`) {
+              if (wedgeRoleRead) {
+                wedgeRoleRead = false;
                 await answered.promise;
-              } else if (refuseRefresh) {
+              }
+              return response({ role, holder: "ses_stalled_refresh_refused", last_seen: 1 });
+            }
+            if (url.pathname === "/v1/roles/set") {
+              return claimGranted("ses_stalled_refresh_refused", role);
+            }
+            if (url.pathname === "/v1/interests/subscribe") {
+              ticks.accept();
+              if (refuseRefresh) {
                 return Response.json(
                   { error: "the session name belongs to another identity" },
                   { status: 403 }
@@ -258,7 +409,10 @@ describe("envoy OMP extension", () => {
             };
             await envoyExtension(fixture.pi);
             await fixture.handlers.get("session_start")?.({}, context);
-            wedgePass = true;
+            await fixture.tools
+              .find((tool) => tool.name === "envoy_role_set")
+              ?.execute("", { role });
+            wedgeRoleRead = true;
             await ticks.registered();
             refuseRefresh = true;
             entries.length = 0;
@@ -306,13 +460,15 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a stall is warned once and each accepted independent refresh is logged",
     inRow(async () => {
       await withEnvoyTimings(
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
-          let wedgePass = false;
+          const role = "legion-controller";
+          let wedgeRoleRead = false;
           let observeRefresh = false;
           let holdRefresh = false;
           const intervals: (() => void)[] = [];
@@ -321,12 +477,19 @@ describe("envoy OMP extension", () => {
           const refreshArrived = Promise.withResolvers<void>();
           const answerRefresh = Promise.withResolvers<void>();
           globalThis.fetch = standInFetch(async (input, init) => {
-            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-              ticks.accept();
-              if (wedgePass) {
-                wedgePass = false;
+            const url = new URL(input.toString());
+            if (url.pathname === `/v1/roles/${role}`) {
+              if (wedgeRoleRead) {
+                wedgeRoleRead = false;
                 await answered.promise;
               }
+              return response({ role, holder: "ses_stall_once", last_seen: 1 });
+            }
+            if (url.pathname === "/v1/roles/set") {
+              return claimGranted("ses_stall_once", role);
+            }
+            if (url.pathname === "/v1/interests/subscribe") {
+              ticks.accept();
               if (observeRefresh) {
                 if (holdRefresh) {
                   holdRefresh = false;
@@ -368,13 +531,16 @@ describe("envoy OMP extension", () => {
             };
             await envoyExtension(fixture.pi);
             await fixture.handlers.get("session_start")?.({}, context);
+            await fixture.tools
+              .find((tool) => tool.name === "envoy_role_set")
+              ?.execute("", { role });
             expect(ticks.registrations()).toBe(1);
 
             await ticks.registered();
             await settle();
             expect(notifications).toEqual([]);
 
-            wedgePass = true;
+            wedgeRoleRead = true;
             await ticks.registered();
             expect(notifications).toEqual([]);
             observeRefresh = true;

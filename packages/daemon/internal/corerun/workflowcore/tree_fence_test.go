@@ -33,8 +33,6 @@ func seedOtherTree(t *testing.T, r *rig) {
 func TestComposedApplyReplaysItsResultUnderItsTreeFence(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	// Fresh workflow events also read the roots of other trees that rest on this issue.
-	// A repeat reads the kept result without reloading the workflow state.
 	r.apply(report.Key, workflow.NewReport(0, report))
 	attempts := 0
 	err := store.TransactScoped(t.Context(), r.facts, "apply a workflow report", treelock.ForTrees(issueKey), func(ctx context.Context, tx pgx.Tx) error {
@@ -58,7 +56,7 @@ func TestComposedApplyReplaysItsResultUnderItsTreeFence(t *testing.T) {
 
 func TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	seedOtherTree(t, r)
 
 	stop := errors.New("do not retry this test's write")

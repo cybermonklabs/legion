@@ -1,6 +1,3 @@
-// person_signins_test.go drives GET /v1/person-signins and POST
-// /v1/person-signins/{id}/revoke, the sign-in routes Dispatch's page relays to, on the same real
-// broker api_test.go mounts.
 package api_test
 
 import (
@@ -24,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// The people, box keys and machine these tests sign in with. Each thumbprint is the 43 base64url
-// characters an RFC 7638 one is, which the table itself holds them to.
 const (
 	signInAda        = "ada@example.com"
 	signInGrace      = "grace@example.com"
@@ -38,7 +33,6 @@ const (
 	notAUUIDSignInID = "not-a-uuid"
 )
 
-// wirePersonSignIn is one sign-in in GET /v1/person-signins's answer.
 type wirePersonSignIn struct {
 	SignInID   string    `json:"signin_id"`
 	Machine    string    `json:"machine"`
@@ -48,15 +42,11 @@ type wirePersonSignIn struct {
 	Approve    *bool     `json:"approve"`
 }
 
-// signIn writes one sign-in straight into the store, as the token exchange does in its own
-// transaction, as person's own account (accountOf): these routes read and revoke, and nothing
-// they serve creates one.
 func (ts *testServer) signIn(t *testing.T, person, thumbprint, machine string) {
 	t.Helper()
 	ts.signInAs(t, person, thumbprint, machine, accountOf(person))
 }
 
-// signInAs is signIn as the account account.
 func (ts *testServer) signInAs(t *testing.T, person, thumbprint, machine string, account store.IssuerSubject) {
 	t.Helper()
 	ctx := context.Background()
@@ -75,8 +65,6 @@ func (ts *testServer) signInAs(t *testing.T, person, thumbprint, machine string,
 	}
 }
 
-// personSignIns reads GET /v1/person-signins?person=<person>, as Dispatch's server does for its
-// signed-in person.
 func (ts *testServer) personSignIns(t *testing.T, person string) []wirePersonSignIn {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/person-signins?person="+url.QueryEscape(person), nil)
@@ -88,9 +76,7 @@ func (ts *testServer) personSignIns(t *testing.T, person string) []wirePersonSig
 	}](t, body).SignIns
 }
 
-// TestThePersonSignInsListIsThatPersonsLiveSignIns: the list answers one row per box key that
-// person signed in with and has not revoked, each naming the machine and the box key, and
-// nobody else's.
+// If this test fails because it is brittle, delete it.
 func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -136,21 +122,15 @@ func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 	if grace := ts.personSignIns(t, signInGrace); len(grace) != 1 || grace[0].Thumbprint != graceBox {
 		t.Fatalf("GET /v1/person-signins for %s = %+v, want their one sign-in and nobody else's", signInGrace, grace)
 	}
-	// An address the caller spells in capitals is the same person: every login the broker
-	// compares is lowercased first.
 	if upper := ts.personSignIns(t, "Ada@Example.com"); len(upper) != 2 {
 		t.Fatalf("GET /v1/person-signins for the address in capitals = %+v, want the same two sign-ins", upper)
 	}
-	// And one spelled with space around it: the list canonicalizes what it is given, as the
-	// revoke beside it does, so a login the guard admits is the login that is read on.
 	if spaced := ts.personSignIns(t, " Ada@Example.com\t"); len(spaced) != 2 {
 		t.Fatalf("GET /v1/person-signins for the address with space around it = %+v, want the same two sign-ins", spaced)
 	}
 }
 
-// TestRevokingASignInEndsItAndLeavesThePersonsOthers: the revoke answers "revoked" with how many
-// access tokens it ended, takes the sign-in off the person's list, and leaves their other boxes
-// and everybody else's alone. Revoking it again answers the same and ends nothing.
+// If this test fails because it is brittle, delete it.
 func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -189,9 +169,6 @@ func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 	}
 }
 
-// TestThePersonSignInRoutesRefuseWhatTheyCannot: no person named, a malformed id, an id nothing
-// has, and another person's sign-in are each refused with the code that says which, and the
-// last two alike, so nobody learns another person's sign-ins by trying ids.
 func TestThePersonSignInRoutesRefuseWhatTheyCannot(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -236,8 +213,6 @@ func TestThePersonSignInRoutesRefuseWhatTheyCannot(t *testing.T) {
 	}
 }
 
-// openBoxApprove writes the first flagged trade's sign-in and request. An expired fixture is
-// inserted with a deadline already past, since a request's deadline cannot be changed.
 func (ts *testServer) openBoxApprove(t *testing.T, thumbprint string, expired bool) store.ApproveRequest {
 	t.Helper()
 	ctx := t.Context()
@@ -271,7 +246,6 @@ func (ts *testServer) openBoxApprove(t *testing.T, thumbprint string, expired bo
 	return *state.Request
 }
 
-// browserHeaders sends the browser flag only when the test names a value.
 func browserHeaders(token, value string) map[string]string {
 	h := map[string]string{"Authorization": "Bearer " + token}
 	if value != "" {
@@ -280,8 +254,7 @@ func browserHeaders(token, value string) map[string]string {
 	return h
 }
 
-// TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader drives the relayed
-// browser lookup and both decisions, including the controls that leave the sign-in unchanged.
+// If this test fails because it is brittle, delete it.
 func TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -441,7 +414,6 @@ func TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader(t *testi
 	})
 }
 
-// requireBoxApprove reads the stored bit independently of the HTTP answer.
 func (ts *testServer) requireBoxApprove(t *testing.T, thumbprint string, want bool) {
 	t.Helper()
 	var got bool

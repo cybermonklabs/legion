@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// chunkLossRig is one bucket of a row of TestEveryChunkCallLostWithItsConnectionAnswersTheLoss:
-// kv is its handle on a client that connects through a hold (testnats.ReplyHold), so the row can
-// lose the reply of one call with its connection, and raw a handle on a connection of the row's
-// own, past the hold, that reads what the bucket holds.
 type chunkLossRig struct {
 	hold   *testnats.ReplyHold
 	conn   *nats.Conn
@@ -64,17 +60,14 @@ func newChunkLossRig(t *testing.T, uri, bucket string) *chunkLossRig {
 	return &chunkLossRig{hold: hold, conn: conn, bucket: bucket, kv: kv, raw: raw, ctx: testwait.Context(t)}
 }
 
-// chunkLossRecord is past one message of kvchunktest.MaxPayload, so a write lays it out in chunks.
 var chunkLossRecord = []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
 
-// write writes chunkLossRecord under key, its head a put.
 func (r *chunkLossRig) write(key string) (kvchunk.Written, error) {
 	return kvchunk.Write(r.ctx, r.kv, key, chunkLossRecord, nil, kvchunk.Layout{}, func(_ context.Context, _ bus.KeyValue, head []byte) (uint64, error) {
 		return r.kv.Put(key, head)
 	}, time.Now, slog.Default(), "record", nil)
 }
 
-// stored writes chunkLossRecord under key and requires it stored in chunks.
 func (r *chunkLossRig) stored(t *testing.T, key string) kvchunk.Written {
 	t.Helper()
 	written, err := r.write(key)
@@ -84,11 +77,6 @@ func (r *chunkLossRig) stored(t *testing.T, key string) kvchunk.Written {
 	return written
 }
 
-// lose holds the replies to the requests on prefix, runs call, waits until the hold has withheld
-// its reply, cuts the connection, and returns call's answer, which must come while the hold still
-// refuses every reconnect: a call that answered only once its connection was back never answers,
-// and the row gives up. Then it restores the hold and waits for the client to reconnect, for what
-// the row does next.
 func (r *chunkLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	t.Helper()
 	held := r.hold.Hold(prefix)
@@ -113,7 +101,6 @@ func (r *chunkLossRig) lose(t *testing.T, prefix string, call func() error) erro
 	return err
 }
 
-// requireLoss requires err to be the loss of a request with its connection.
 func requireLoss(t *testing.T, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -121,16 +108,6 @@ func requireLoss(t *testing.T, what string, err error) {
 	}
 }
 
-// Every call kvchunk makes of a bucket (bus.BoundedOn) whose reply the drop of its connection lost
-// answers its caller the loss while the connection is still down, and the caller's next call, once
-// the connection is back, does what the lost one did not: Read answers the loss of a chunk's read
-// (its caller, a store's decode or a session's principal clear, answers it in turn), Write the
-// loss of a chunk's create and of its head and deletes none of its chunks, since what it sent may
-// have landed, Delete logs the loss at WARN and leaves its chunks to the collection, Collect
-// answers it with nothing collected, and PurgeMarkers answers the loss of its stream's open and of
-// a purge. Each row's hold withholds one reply, then cuts the connection and refuses every
-// reconnect until the call has answered, so a call that waited for the reconnect never answers and
-// the row gives up.
 func TestEveryChunkCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\njetstream {}\n", kvchunktest.MaxPayload), []string{"-js"}, true)
@@ -244,8 +221,6 @@ func TestEveryChunkCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	}
 }
 
-// markers stores a chunked record and deletes each of its chunks past the hold, and returns their
-// keys, each of whose newest message is now a delete marker.
 func (r *chunkLossRig) markers(t *testing.T) []string {
 	t.Helper()
 	keys := r.stored(t, "marked").Layout.Keys()
@@ -257,7 +232,6 @@ func (r *chunkLossRig) markers(t *testing.T) []string {
 	return keys
 }
 
-// purged requires PurgeMarkers, made again once the connection is back, to purge every one of keys.
 func (r *chunkLossRig) purged(t *testing.T, keys []string) {
 	t.Helper()
 	if purged, err := kvchunk.PurgeMarkers(r.ctx, r.kv, keys); err != nil || purged != len(keys) {
