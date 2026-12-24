@@ -6,7 +6,7 @@ tags:
   - kubectl
   - evidence
 date: 2026-10-25
-status: active
+status: superseded in part — CI no longer scans pull request text for deployment names; leave out namespace and policy names when quoting operator output
 module: legion-worker
 related_issues:
   - "INFRA-386"

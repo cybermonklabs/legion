@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       upload-pages-artifact:
-        description: Upload the built site for the private-name scan and GitHub Pages.
+        description: Upload the built site as the GitHub Pages deployment artifact.
         type: boolean
         default: false
 
@@ -58,23 +58,10 @@ jobs:
             ${{ steps.docs-outputs.outputs.path }}/docs/site/media/.work/harness
           include-hidden-files: true
           if-no-files-found: ignore
-      - name: Check the built site has no private name or internal host
+      - name: Check third-party notices
         env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
           SITE: ${{ steps.docs-outputs.outputs.path }}/docs/site/dist
-        run: |
-          set -euo pipefail
-          test -s "$SITE/THIRD_PARTY_NOTICES.txt"
-          .github/scripts/check-private-names.sh "$SITE"
-      - if: inputs.upload-pages-artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: docs-site-dist
-          path: ${{ steps.docs-outputs.outputs.path }}/docs/site/dist
-          include-hidden-files: true
-          overwrite: true
-          retention-days: 1
-          if-no-files-found: error
+        run: test -s "$SITE/THIRD_PARTY_NOTICES.txt"
       - if: inputs.upload-pages-artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

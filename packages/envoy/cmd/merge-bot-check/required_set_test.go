@@ -201,7 +201,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"lacks-ci", "stage-d-b", withoutCheck("ci"), 1, "ruleset lacks required check ci"},
 		{"ci-other-app", "cutover", checkFrom("ci", new(legionAppID)), 1, "ruleset accepts ci from App 5341240, not App 15368"},
 		{"ci-any-app", "cutover", checkFrom("ci", nil), 1, "ruleset accepts ci from any App, not only App 15368"},
-		{"known-private-names", "cutover", withCheck("private-names", githubActionsAppID), 0, ""},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
 			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID})
@@ -286,11 +285,9 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		code       int
 		fault      string
 	}{
-		{"ci is required", workflow, nil, 0, ""},
-		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
-			withCheck("private-names", 15368)(r)
-			withCheck("Dispatch verification", 5341305)(r)
-		}, 0, ""},
+		{"ci and optional merge-bot", workflow, nil, 0, ""},
+		{"optional check from its own App", workflow, withCheck("Dispatch verification", 5341305), 0, ""},
+		{"rejects a retired required check", workflow, withCheck("private-names", githubActionsAppID), 1, "extra required check private-names"},
 		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
 		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
@@ -331,6 +328,18 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 
 func TestRequiredSetSeparatesPullRequestAndMainPushJobs(t *testing.T) {
 	t.Parallel()
+	current, err := os.ReadFile("../../../../.github/workflows/ci.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeName, named, ok := strings.Cut(string(current), "\n    name: ")
+	if !ok {
+		t.Fatal("current workflow has no job name to replace")
+	}
+	_, afterName, ok := strings.Cut(named, "\n")
+	if !ok {
+		t.Fatal("current workflow has no lines after its job name")
+	}
 	const workflow = `
 on:
   pull_request:
@@ -353,6 +362,9 @@ jobs:
 		code       int
 		fault      string
 	}{
+		{"current workflow accepts ci as the required check", string(current), 0, ""},
+		{"draft guard without a job name", beforeName + "\n" + afterName, 1, `job "ci" must use the conditional name when it skips drafts`},
+		{"draft guard with a literal job name", beforeName + "\n    name: ci\n" + afterName, 1, `job "ci" must use the conditional name when it skips drafts`},
 		{"main cache job does not count on a pull request", workflow, 0, ""},
 		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 1, `unexpected job "extra"`},
 		{"main cache job routed to pull requests", strings.Replace(workflow, "github.event_name == 'push'", "github.event_name == 'pull_request'", 1), 1, `job "main-cache" must run only on main push`},
@@ -444,7 +456,6 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRequiredSetLiveRead(t *testing.T) {
 	t.Parallel()
 	const notProtected = `{"message":"Branch not protected","status":"404"}`

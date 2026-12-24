@@ -40,7 +40,6 @@ var cutoverChecks = map[string]cutoverCheck{
 
 var pullRequestCutoverChecks = map[string]cutoverCheck{
 	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
-	mergebot.PrivateNamesCheck:           {app: githubActionsAppID},
 	checknames.MergeBotCheck:             {app: legionAppID},
 	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
@@ -380,10 +379,20 @@ func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, push
 		}
 		switch job {
 		case mergebot.CICheck:
-			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mergebot.CICheck) {
+			const pullRequest = "github.event_name == 'pull_request'"
+			const nonDraft = pullRequest + " && !github.event.pull_request.draft"
+			const nonDraftName = "${{ " + nonDraft + " && 'ci' || 'ci (not run)' }}"
+			condition := fields.values["if"]
+			draftGuard := yamlStringIs(condition, nonDraft)
+			name := fields.values["name"]
+			if draftGuard {
+				if !yamlStringIs(name, nonDraftName) {
+					out.fail("%s job %q must use the conditional name when it skips drafts", ciWorkflowPath, job)
+				}
+			} else if name != nil && !yamlStringIs(name, mergebot.CICheck) {
 				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mergebot.CICheck)
 			}
-			if hasPush && !yamlStringIs(fields.values["if"], "github.event_name == 'pull_request'") {
+			if hasPush && !draftGuard && !yamlStringIs(condition, pullRequest) {
 				out.fail("%s job %q must run only on pull_request", ciWorkflowPath, job)
 			}
 		case mainCache:

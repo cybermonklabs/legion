@@ -10,13 +10,10 @@ on:
         description: Main commit admitted by the production release gate
         type: string
         required: true
-    # required: GitHub refuses a call that does not pass them, at startup.
+    # required: GitHub refuses a call that does not pass it, at startup.
     secrets:
       DEPLOY_KEY:
         description: The release Environment's deploy key, which release_publish's tag push uses
-        required: true
-      PRIVATE_NAME_TERMS:
-        description: The release Environment's private-name list, which release_names checks the notes against
         required: true
   workflow_dispatch:
     inputs:
@@ -778,34 +775,10 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries release_publish writes into the release body.
-  release_names:
-    needs: release_build
-    if: always() && needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.release_build.outputs.notes == 'true'
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.release_build.outputs.notes == 'true'
-        with:
-          artifact: envoy-release-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
   release_publish:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
-    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets]
+    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
@@ -966,7 +939,7 @@ jobs:
       # Check for a tag moved outside the production group before publishing the built version.
       - name: Confirm the version
         id: confirm
-        if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success' && needs.dispatch_grant.result == 'success'
+        if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.dispatch_grant.result == 'success'
         env:
           VERSION: ${{ needs.release_build.outputs.version }}
           GH_TOKEN: ${{ github.token }}

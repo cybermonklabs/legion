@@ -98,7 +98,7 @@ jobs:
       group: ${{ inputs.publish && format('worker-image-{0}', inputs.release_sha || github.sha) || format('worker-image-probe-{0}', github.run_id) }}
       cancel-in-progress: false
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait
       BUILT_SHA: ${{ inputs.release_sha || github.sha }}
     outputs:
       ref: ${{ steps.record.outputs.ref }}

@@ -30,9 +30,6 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		if job.Status != "completed" {
 			return RunIncomplete
 		}
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		class := cievidence.Conclusion(job.Conclusion).Class()
 		switch class {
 		case cievidence.ClassPass, cievidence.ClassNoResult:

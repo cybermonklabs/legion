@@ -1396,8 +1396,7 @@ if not builds:
 def docker_inputs(dockerfile: str, context: str) -> list[tuple[str, Sequence[str]]]:
     """What a build of dockerfile from context reads, each with the files it stands for: the
     Dockerfile, the .dockerignore that shapes the context and each COPY, ADD and RUN bind mount
-    source, read by the one Dockerfile grammar that check-image-build-inputs.sh reads too
-    (workflow_paths.py). An instruction this check cannot read is a problem of its own."""
+    source (workflow_paths.py). An instruction this check cannot read is a problem of its own."""
     specific = f"{dockerfile}.dockerignore"
     general = posixpath.normpath(posixpath.join(context, ".dockerignore"))
     ignore_file = next((p for p in (specific, general) if Path(p).is_file()), None)
