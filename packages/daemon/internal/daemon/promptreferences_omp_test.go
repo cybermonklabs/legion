@@ -24,18 +24,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The load probe resolves every task agent and skill Legion's prompts name through the real Oh My
-// Pi's own agent and skill discovery, on the lane the probed Oh My Pi loads the plugins by: a pod's
-// two explicit roots beside its discovery, or a pane's installed plugins. Only the real binary shows
-// that the probe's imports of that discovery work and see what the launch sees, the profile's skill
-// settings included, since a session drops a skill they disable or ignore. The profile's one model
-// is an operator's provider nothing listens on, so no credential the machine carries decides the
-// run (no probe here makes a model call). The Envoy plugin is the test fixture's, publishing the
-// interface as the real one does; the real one loads in TestTheRealPluginsOnTheRealOhMyPi. Every
-// path the test hands Oh My Pi sits under testbin.OMPDirForChild rather than the caller's TMPDIR: Bun,
-// which Oh My Pi runs on, loads no module from a path holding a '?', so under such a TMPDIR the
-// pinned Oh My Pi loads neither its natives nor a plugin. A plugin under such a path still cannot
-// load, and its error then names Bun's limit.
 func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
@@ -128,13 +116,6 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 	}
 }
 
-// The plugins this checkout releases, packed as the release packs them and installed into a
-// pane's profile on the real Oh My Pi. With pi-envoy alone — every session that is not a Legion
-// pane — the probe reads no Legion marker and the Envoy interface at version 11, and the gate
-// refuses, naming the pi-legion release to install; with both, it reads pi-legion loaded,
-// speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
-// the two packages ship between them. Only the real bundles show that the symbol strings the probe
-// reads are the ones the entries write.
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)

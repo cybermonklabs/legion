@@ -112,18 +112,6 @@ func newOneStartRig(t *testing.T) oneStartRig {
 	return oneStartRig{pool: pool, issue: issue, engine: engine, runner: runner, sup: sup, rt: rt, token: token, provisioned: &provisioned}
 }
 
-// One outbox row does the whole start of a phase worker: it brings the worker's process back and
-// gives it the task of the phase it is starting, in one row and one run of the executor.
-//
-// The daemon used to write two rows for a start (workflow.StartOrOwe): a task-less relaunch row
-// claimable at once, which started the process, and a second row that carried the task and
-// waited for the issue's admission slot. A worker could therefore run a whole turn with nothing
-// to do (INFRA-1573). The assertion that shows that behaviour is theOneStartRow's, which every
-// case here begins with: before this change the planner's completion left two start rows for the
-// implementer and this test stopped there.
-//
-// Each case drives the executor on the row the transition wrote, as the package's other start
-// cases do, and reads what the claim holds afterwards.
 func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

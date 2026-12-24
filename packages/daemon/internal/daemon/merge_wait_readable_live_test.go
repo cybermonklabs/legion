@@ -1,48 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the one thing that tells a head that stopped from a head that is
-// moving: the `mergeWait` object an issue's view of GET /legion/v1/state carries while its review
-// round waits on GitHub's answer about merging the pull request's head (api.MergeWaitView, built
-// by projection's mergeWaitView over classify.RoundWaitsOnMergeState). The object names the head
-// the round waits on, the merge state the record holds for it, when that state was last read
-// (record.PullRequest.StateReadAt), when GitHub last moved the pull request, how many of the
-// fence's check runs are the head's own, and the head and state the architect and the reviewer
-// were told the round was stuck at. scripts/e2e/merge-wait-readable.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// The step the proof exists for is the second: a read that only confirms the state already
-// recorded still moves `stateReadAt`, so a head read a minute ago reads differently from one
-// nothing has read for a day. A daemon whose confirming read applied nothing would leave the two
-// one picture, which is what the proof's control (the early return in applyMergeability put back)
-// shows by failing at that step.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration, the
-// real store and its migrations, the real HTTP API, the real intake consumers, the real review
-// round and its stuck notice, the real merge-state ladder (daemon's readMergeStates) and the real
-// state build. Facts enter only as production's do: GitHub envelopes on the ENVOY_NOTIFICATIONS
-// stream for the CI settlements, the reviews, the push, the synchronize and the pushes onto the
-// base that ask the daemon to read a head again. Every assertion is a read of GET
-// /legion/v1/state — of the decoded object for what it says, and of the body's own keys for what
-// it leaves off, which is what the negative control holds.
-//
-// What the proof stands in for lies outside the rule. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is mergeWaitGitHub, a REST stand-in for
-// the two pull requests the proof drives, whose answer for a head — `mergeable`,
-// `mergeable_state`, `head.sha`, `base.ref` and `updated_at` — the steps set between them, and
-// which can be made to answer nothing at all for a head, the state a round is in before its first
-// answering read. Dispatch is the board the package's whole-daemon live proofs share
-// (liveDispatch, in live_proof_test.go), and Envoy's listener the package's noticeListener. The
-// two Apps' tokens are workflowTokenRecorder's placeholders, which is also where the review App's
-// login comes from: appLoginsAtBoot asks the lease for it and gets `legion-review[bot]`, the
-// reviewAppLogin this package already spells (pull_request_reads_test.go). The fake runtime
-// launches whatever claim a move starts, and the proof acts as one role, the reviewer: the
-// operator resumes each released reviewer claim, the proof registers each launch of it under the
-// session the claim kept, as its pane does, and submits each review through the daemon's review
-// submission route with that claim's grant, which posts it as the review App on the stand-in's
-// reviews route (githubReviews) and records it as the reviewer's. The seeded reviewer runs retain
-// their entry tasks and step rows, so the review handler and the state projection read the same
-// round.
 package daemon
 
 import (
@@ -109,13 +66,6 @@ type mergeWaitReviewer struct {
 	sh              *shim
 }
 
-// TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive drives the six steps of the proof
-// against one booted daemon, in the order each step's state follows from the last: the wait
-// appearing on an approved head GitHub will not merge from, a read that confirms that answer and
-// moves nothing but the stamp, a read that changes the answer, a push that moves the head and the
-// approval that follows it, the two issues the same state carries no wait for at all, and the
-// answer that ends the wait.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive(t *testing.T) {
 	r := newMergeWaitReadableLive(t)

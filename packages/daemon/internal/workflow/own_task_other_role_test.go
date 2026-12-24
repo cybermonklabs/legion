@@ -176,16 +176,6 @@ func TestAConflictNoticeOfATaskOfAnotherRoleUsesItsOwnPullRequest(t *testing.T) 
 	})
 }
 
-// A retry of a task held for a failed claim starts its worker told the pull request of its own
-// task: task a, `implementer`, runs at its step, task b, `reviewer`, runs at its review, and c,
-// `tester`, which needs both, waits. b took the branch legion/LEGION-208.b, whose pull request is
-// #45, and a the issue's own, whose pull request is #42, which stepRoot seeds on that branch. The
-// claim of b's reviewer fails: b is held at its review and a runs on. The owner's retry releases b
-// and starts its reviewer again, told b's #45.
-//
-// The fault it catches is a retry whose task is composed from the issue's pull request (its
-// control: scopePullRequest reading the pull request on the issue's own branch, under which the
-// reviewer is told a's #42).
 func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

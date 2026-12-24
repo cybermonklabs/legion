@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The engine names, in the working copy line each task opens with, the directory the runtime the
-// daemon runs starts the issue's agents in: the pod's WorkspaceDir under Kubernetes, its
-// VirtualWorkspaceDir where runtime.kubernetes.sandbox.virtual names the issue, the pane's
-// under tmux, for the repository the issue's record names
-// (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
-// TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// Every role's task, the reviewer's included, names that same workspace. A task on a branch of its
-// own asks for the name of its working copy, <KEY>.<part>, in place of the key, and gets that
-// name's directory beside the issue's, lower-cased as the issue's is (workspace.Location). If the
-// recorded repository cannot be parsed, or the record holds none, the task names only the branch.
-// For a launch with no repository, tmux supplies a directory and Sandbox does not.
 func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Implementing}

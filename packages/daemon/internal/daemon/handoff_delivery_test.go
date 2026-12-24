@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A conflict notice and a merge-queue removal wait for a live holder rather than handing off
-// to a stopped session. The retried publishes keep the same dedupe key.
 func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleMerger} {

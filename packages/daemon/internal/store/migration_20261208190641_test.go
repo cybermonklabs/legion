@@ -49,7 +49,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 		records := record.NewStore()
 		for at, key := range slices.Sorted(maps.Keys(held)) {
 			pr := held[key]
-			// Each issue holds a distinct pull request under the repository-and-number key.
 			pr.number = 42 + at
 			if pr.read != nil {
 				read := *pr.read

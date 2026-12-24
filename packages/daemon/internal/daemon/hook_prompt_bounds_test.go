@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A hook prompt past its hour, or to a role whose claim failed, is never published, even to a role
-// a live session holds: the row ends undelivered with the message on the issue before anything
-// wakes or publishes. The control is a row one minute old to a held role, which is delivered once.
-// A released role whose wake is coming holds the row past its hour
-// (TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome), and so does a launch
-// the wake pacing parked two hours out (TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod).
 func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -65,12 +59,6 @@ func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) 
 	}
 }
 
-// A message row that a post already tried is no open window, though it is held for its retry: a
-// prompt that ends then opens a message of its own, so a post that Dispatch committed but whose
-// answer was lost, and that the retry finds already posted, leaves no prompt unreported. The
-// control is the first message row on its retry backoff, which the row holds before the second
-// prompt ends. The head before this rule added the second prompt to the tried row, whose retry
-// then found the post made and finished, so no post named the second prompt.
 func TestAMessageRowAPostTriedIsNoOpenWindow(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
@@ -125,11 +113,6 @@ func (s *heldMessageBarrier) NameUndeliveredHookPrompt(ctx context.Context, tx p
 	return posts, opened, nil
 }
 
-// Two prompts of one role on one issue that end at the same moment, each in its own transaction,
-// open one message window, not two: the first transaction's look for a window holds that window's
-// lock until it commits, so the second looks after it and finds the first's row. The first opens
-// the window and waits at the barrier; the second must not reach the barrier while it waits.
-// The control is the same two finishes one after the other, which open one window.
 func TestTwoPromptsThatEndTogetherOpenOneWindow(t *testing.T) {
 	t.Parallel()
 	for _, concurrent := range []bool{false, true} {
@@ -189,14 +172,6 @@ func TestTwoPromptsThatEndTogetherOpenOneWindow(t *testing.T) {
 	}
 }
 
-// The message window of one role's undelivered prompts is found by the data its row carries, the
-// role and the prompts it names, and never by its words. A window whose body holds other words,
-// as a release that words the message otherwise writes it, still takes the role's next prompt,
-// and a held message that opens and closes with this release's words but carries no such data is
-// no window and is left as it is. Each half is the other's control: a lookup that took any held
-// message of the issue would add the prompt to the second, and one by the words would miss the
-// first. The head that found the window by its first sentence added the second prompt to the
-// message with no data.
 func TestAHookPromptWindowIsFoundByItsDataAndNotByItsWords(t *testing.T) {
 	t.Parallel()
 	runner, _, pool := hookRunner(t, &holderPublisher{})

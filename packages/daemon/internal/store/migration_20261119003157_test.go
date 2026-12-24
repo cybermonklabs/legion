@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// conflictReadsVersion is the version of the migration this file tests, so the tests can migrate
-// through everything before it whatever lands beside it.
 const conflictReadsVersion = 20261119003157
 
-// The phase_ended rows queued before 20261119003157 are what it deletes: each tells a role its
-// phase ended on a conflict, a move this release no longer makes. A row of another kind queued
-// beside them stays.
 func TestTheConflictReadsMigrationDeletesTheQueuedPhaseEndedRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,7 +50,6 @@ func TestTheConflictReadsMigrationDeletesTheQueuedPhaseEndedRows(t *testing.T) {
 	t.Logf("the migration deleted the two queued phase_ended rows and kept the notice beside them")
 }
 
-// The migration adds two nullable columns without changing existing pull request data.
 func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

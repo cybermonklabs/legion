@@ -394,6 +394,9 @@ func replayNamedSubtests(t *testing.T) {
 		}
 		r.pull.moveTold(r.moved)
 		b.stop()
+		if _, err := b.pool.Exec(t.Context(), `update pull_requests set merge_state = 'unknown', mergeability = 'UNKNOWN' where issue = $1 and number = $2`, r.key, r.number); err != nil {
+			t.Fatalf("record the merge-state read still owed after the restart: %v", err)
+		}
 		b.boot(nil)
 		testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "#"+r.key+" at the head the start's read follows", func() bool {
 			return r.record().Head == "moved"

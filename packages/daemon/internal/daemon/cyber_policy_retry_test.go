@@ -26,9 +26,6 @@ func heldForCyberPolicy(c supervise.Claim, cause supervise.FailureCause) supervi
 	return c
 }
 
-// The controller keeper retries a failed controller after a wait that doubles (controllerKeeper),
-// whatever failed it: a controller the daemon before held for a cyber-policy refusal, which its
-// keeper retried no more, is launched again at the keeper's first look.
 func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	t.Parallel()
 	token := claim.ControllerToken("legion")
@@ -60,14 +57,6 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 	}
 }
 
-// A start row the workflow or admission writes for a failed or retired claim retries it (the
-// outbox's start): the next phase start of a role, a child architect's next phase start, a
-// re-admission's start, the sweep's start of a root architect, and a row an older daemon wrote for
-// the held phase's retry, which carries ResendEntry. Each retries a claim the daemon before held
-// for a cyber-policy refusal as any other, resuming its recorded session, and tells the workflow
-// nothing: the row finishes, the claim launches once on ses-refused, and no failure is applied
-// again. The daemon before finished each such row without acting, and for a start of the issue's
-// phase applied the claim's failure again to hold the issue for its architect.
 func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	t.Parallel()
 	for _, cause := range releasedCauses {
@@ -130,14 +119,6 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	}
 }
 
-// The release before stored a claim it held for OpenAI's cyber-policy refusal as `provider_error`
-// beside claims.held_for `cyber_policy`, and wrote the held phase's retry, a start someone decided,
-// with the outbox key `decided`. This release's record.SuperviseRequest has no field for that key,
-// and the outbox decodes a row strictly, so the row is refused and kept to run again while it
-// carries the key: the control. Migration 20261205174728_release_cyber_policy_holds clears held_for
-// and takes the key off every supervise row. The daemon booted on the migrated store then reads the
-// claim back failed under `provider_error` with its session, and the start runs at its next attempt
-// and retries the claim, resuming that session.
 func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

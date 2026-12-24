@@ -43,26 +43,6 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	return e.started(ctx, tx, s, role, sent, entry.Entry.Entry, startMarks{resend: true, freshSession: freshSession})
 }
 
-// SendOwedEntry sends role the work of the entry its run stands on, at that entry, for a claim
-// that is behind it. run is that run, read by the caller: the admission pass weighs the claim
-// against the entry of the open run of the role's step and hands it here, so the run the rule was
-// weighed against is the run whose work is sent (admit's owedEntryRoles).
-//
-// The run's entry task is that work (record.RunEntry.Task): the text the transition composed and
-// wrote on the run in the same transaction as the number it raised (enter), so it is sent as it
-// stands, but for its working copy line, which every send of a worker's task writes again for the
-// repository the process it goes to works (WorkingCopyAtSend).
-//
-// A run carrying no task is sent the phase's resume task instead (ResumeTask), which says to carry
-// the work on rather than beginning it. Two runs are in that state: one the upgrade to the entry
-// left with no task, since the release before it recorded none, and one a re-admission reset
-// (Engine.ClearGeneration). The reviewer's resume task names its round from the reviewer's row
-// where the task stands and the run's entry (namingTheReviewRound).
-//
-// It is exported for admission, which repairs a slot whose worker has no task with it
-// (resumeSlottedWorkers) and sweeps the claims left behind their role's entry: every other way
-// back into a phase is a transition with a task of its own. Its start carries no mark, which is
-// what a sweep's and a ready's start carry; a door that marks its start calls sendOwedEntry.
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run) error {
 	return e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{})
 }

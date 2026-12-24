@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// RoundWaitsOnMergeState is the one account of a review round that waits on GitHub's answer about
-// merging its head, which the engine reads to decide whether to ask GitHub for that answer
-// (workflow's reviewRound) and the state build reads to decide whether the issue's view carries a
-// mergeWait object (projection's mergeWaitView). Every way it answers false is here, since a row
-// that drifts is a daemon that reads where its state says it does not, or the reverse.
-//
-// The fixture is an answer that ends a round: MERGEABLE, every check run of the head concluded, no
-// check running, no review requested. Each row that waits changes one thing of it, so no row can
-// pass on a part the fixture leaves out; each row that is false for a reason of the round, not of
-// of the answer, uses a draft head, which would otherwise wait.
 func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNotMergeFrom(t *testing.T) {
 	const issue, head = "LEGION-208", "h2"
 	reviewing := record.Issue{Key: issue, Tree: issue, Phase: phase.Reviewing}
@@ -70,8 +60,6 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		{"a clean read from a different head", reviewing, approved("h1"), withRead(true, "h0", "main", ""), false},
 		{"a clean read for a different base", reviewing, approved("h1"), withRead(true, "h1", "other", ""), false},
 		{"a clean read for a different task", reviewing, approved("h1"), withRead(true, "h1", "main", "other"), false},
-		// The push event reached the daemon before the synchronize that moves the head, so the
-		// approval is of code on its way out (CodeOnItsWay).
 		{"an approval of a head a push is on its way from", reviewing, approved(head),
 			with(record.MergeStateDraft, func(pr *record.PullRequest) { pr.Pushes = []record.ClassifiedPush{{SHA: "h3", Before: head}} }), false},
 		{"an approval of a head GitHub reports clean", reviewing, approved(head), pullRequest(record.MergeStateClean), false},
@@ -81,12 +69,10 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 			with(record.MergeStateUnknown, func(pr *record.PullRequest) { pr.State = record.PullRequestMerged }), false},
 		{"an approval of the head of a closed pull request", reviewing, approved(head),
 			with(record.MergeStateDraft, func(pr *record.PullRequest) { pr.State = record.PullRequestClosed }), false},
-		// GitHub answered `dirty` twice, a minute apart: the record holds the head conflicting.
 		{"an approval of a head held in a confirmed conflict", reviewing, approved(head),
 			with(record.MergeStateDirty, func(pr *record.PullRequest) { pr.ConflictingHead = head }), false},
 		{"an approval of a dirty head whose first conflicting read waits for its second", reviewing, approved(head),
 			with(record.MergeStateDirty, func(pr *record.PullRequest) { pr.ConflictRead = &record.ConflictRead{Head: head, Base: "main"} }), true},
-		// What holds the head is a rule the daemon cannot read past; the merger's enqueue answers it.
 		{"an approval of a blocked head that is MERGEABLE, its checks concluded and no review asked for", reviewing, approved(head), pullRequest(record.MergeStateBlocked), false},
 		{"an approval of a blocked head whose first conflicting read waits", reviewing, approved(head),
 			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.ConflictRead = &record.ConflictRead{Head: head, Base: "main"} }), true},
@@ -116,16 +102,6 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 	}
 }
 
-// MergeOutcomeOf tells the round that waits quietly from the one whose architect and reviewer are
-// told, and names what holds a told head: a head with no answer the round can decide on, or a
-// check of it still running, waits quietly, for the read or the settlement that is on its way; a
-// head whose own checks are over and that only a push, a person or GitHub's own computation will
-// clear is told of. A `blocked` or `unknown` head is judged on the evidence the read that recorded
-// its state wrote, so an older read's evidence - a rollback's leftover - is no evidence. GitHub's
-// `mergeable` null is told once a null read of the run comes at least NullMergeableFloor after the
-// run's first, read to read - so the climb's second read 30 seconds after a push to the base, and
-// a read that failed at 90 s, tell nothing - or once the first is NullMergeableTellAfter old by the
-// clock, beside `blocked` and `unknown` alike.
 func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 	const head = "h2"
 	none, one := 0, 1
@@ -137,7 +113,6 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 		change(&pr)
 		return pr
 	}
-	// null is a run of that many null reads of the head, the first at read and the latest span after it.
 	null := func(reads int, span time.Duration) func(*record.PullRequest) {
 		return func(pr *record.PullRequest) {
 			pr.Mergeability, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince = record.MergeabilityUnknown, record.HeadChecksUnread, reads, read
@@ -162,17 +137,12 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 		{"blocked with no rollup read", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksUnread }), read, MergeWaitsQuietly},
 		{"blocked with no count read", base(func(pr *record.PullRequest) { pr.ReviewsRequested = nil }), read, MergeWaitsQuietly},
 		{"blocked with no settlement of the head", base(func(pr *record.PullRequest) { pr.CheckRuns = nil }), read, MergeWaitsQuietly},
-		// Evidence a release before 20261124130001 left beside a read of its own, at a new head or
-		// the same one: none open and nothing running, of an older read. It is read as unread.
 		{"blocked with an older read's evidence", base(older), read, MergeWaitsQuietly},
 		{"blocked with an older read's review request", base(func(pr *record.PullRequest) { older(pr); pr.ReviewsRequested = &one }), read, MergeWaitsQuietly},
 		{"blocked with a first null read", base(null(1, 0)), read.Add(time.Minute), MergeWaitsQuietly},
-		// A second null read 30 seconds after the first is the climb after a push to the base,
-		// meeting GitHub's routine recompute: below the floor it tells nothing.
 		{"blocked with a second null read below the floor", base(null(2, 30*time.Second)), read.Add(30 * time.Second), MergeWaitsQuietly},
 		{"blocked with a second null read just below the floor", base(null(2, floor-time.Second)), read.Add(floor - time.Second), MergeWaitsQuietly},
 		{"blocked with a second null read at the floor", base(null(2, floor)), read.Add(floor), MergeWaitsToldNullMergeable},
-		// A read that failed at 90 s answered no null: the floor is measured between the reads.
 		{"blocked with null reads at 0 and 30 s and a fact at the floor", base(null(2, 30*time.Second)), read.Add(floor), MergeWaitsQuietly},
 		{"blocked with a first null read the bound old", base(null(1, 0)), read.Add(NullMergeableTellAfter), MergeWaitsToldNullMergeable},
 		{"blocked with a first null read just inside the bound", base(null(1, 0)), read.Add(NullMergeableTellAfter - time.Second), MergeWaitsQuietly},
@@ -202,8 +172,6 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 	}
 }
 
-// A reader reads GitHub again for `unknown`, and for a `blocked` answer missing a part of what the
-// round decides it on; it stops at every other answer.
 func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 	none := 0
 	complete := func(change func(*record.PullRequest)) record.PullRequest {
@@ -233,16 +201,6 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 	}
 }
 
-// A push to no commit (GitHub's zero commit of either length: 40 zeros, or 64 in a SHA-256
-// repository) is GitHub's deletion of the branch. It names no code, so it is never on its way
-// (CodeOnItsWay), whether the record holds the pull request open or merged, and the path does not
-// run through it to a push that makes the branch again. A release before the deletion guard stored
-// the deletion as it stored any push. With nothing else on its way, an approval of the head stands
-// (ApprovalStands), and an approval of another head is set aside (ApprovalSetAside), since nothing
-// more is coming. A real push from the head is on its way in either state, beside a deletion or not.
-// A merged record holds one only where its merge did not name the head, and that push can be the
-// code that merged. While a push is on its way no approval stands, and none is set aside, since the
-// push's new head decides the round.
 func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 	const head, other = "h2", "h1"
 	deletion := record.ClassifiedPush{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}

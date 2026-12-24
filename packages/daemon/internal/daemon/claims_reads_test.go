@@ -30,7 +30,6 @@ from generate_series(1, 5100) as n, (select case when k = 0 then 'other' when k 
 on conflict (token) do nothing;
 analyze`
 
-// Each whole-state view uses one shown-claims statement, not a project history read.
 func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

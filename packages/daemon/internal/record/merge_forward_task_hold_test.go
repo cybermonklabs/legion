@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A merged pull request that ranks first on the merging task's branch does not finish its merge
-// while the applicable run still names an open pull request. The merger's run names #41, onto a
-// non-default base, then ends; #42 merges onto the default base and wins the branch ranking.
-// FillIdleClaimsAt must leave the merger owed its turn, as workflow.PhaseFinished does, and read
-// the merge as finished only once #41 itself merges. Before the task has any run, the same branch
-// rows keep the pre-run lookup and #42 finishes merging.
 func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 	t.Parallel()
 	for _, ran := range []bool{false, true} {

@@ -1,56 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
-// last run had no retro, Legion runs that retro after the close, in the way it runs a production
-// check after a merge. The retro task of an open issue whose pull request merged names
-// report_defect for an unmet requirement and omits the root architect's role topic.
-// After the close, each retro's agent gets one task. The task says that the issue is closed,
-// that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
-// and where a finding goes. The retro completes with a plan
-// rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
-// issue's status stays as the close left it; and an issue whose last run had its retro, or that
-// Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against, through the run
-// lib/live-daemon-proof.sh makes around every whole-daemon live proof.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging). Facts enter only by the transports production has: the
-// Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes, its worker
-// stream, GitHub's pull-request events, and the runtime's own report of a process. A step reads
-// GET /legion/v1/state, the operator's claim listing, the prompts each claim's process was given,
-// what the daemon wrote to the Dispatch stand-in (the step rows and the plan ratings
-// liveDispatch keeps, and every status it set), the launches the fake runtime was asked for, and
-// the daemon's own PostgreSQL.
-//
-// What the proof stands in for lies outside the change. Dispatch is liveDispatch, the board the
-// package's whole-daemon live proofs share (dispatch_board_test.go), fronted by linkedDispatch for
-// the blocked_by links the driver gave an issue; GitHub is stepRecordsGitHub, which holds the pull
-// request of each branch the driver opens and merges; Envoy's listener for the daemon's notices is
-// the package's noticeListener; and no agent runs: each claim is launched by the package's fake
-// runtime, and the driver plays each claim over the daemon's own worker stream and HTTP routes, as
-// a pane's shim and its agent do (retroAgent). The one real Envoy is the listener of
-// packages/envoy/cmd/listener, built with testbuild.EnvoyBinary and run on the proof's
-// nats-server beside the stand-ins (startIdleRigListener): it owns the notification stream, and
-// it is the one component that sees a message published to a role topic no live session holds and
-// reports the wake the daemon acts on, so the root's retro agent sends its finding through it.
-//
-// The driver names no production symbol of this change: it reads what the daemon records of a retro
-// through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were
-// given and the claims the runtime launched, and three tables through SQL: run_retros, for an
-// issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
-// as on main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
-// reserved (treeCleanup), and outbox, for the linger_close row a park queues, which it brings due
-// with the issue's linger_until (endLinger), for the linger_close rows that name the end of a
-// tree's last retro after a close (retrosEndedRows), which it brings due with that end and the
-// tree's run_retros ends moved an hour back (passHourAfterRetros), and for a retro phase's start
-// row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
-// branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
-// (dispatch_board_test.go), which the script's negative control lays over main with it
-// (scripts/e2e/docs/retro-after-close.md).
-//
-// Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
-// <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
-// step did.
 package daemon
 
 import (
@@ -131,12 +80,6 @@ type retroLive struct {
 	lastMember       string
 }
 
-// TestTheRetroRunsAfterTheCloseLive drives the proof's steps against one booted daemon: steps 1 to 9,
-// 17, 18, 14, 19 and 20, then the root's (11) and the member's retro it leaves open (10), then 21,
-// then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
-// INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
-// review rounds 1 to 4, which the architect made steps of the proof.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	fixtureenv.Live(t)

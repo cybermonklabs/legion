@@ -105,18 +105,6 @@ func (r *podUpdateRig) retryLaunch() {
 	}
 }
 
-// The defect R4 names: an issue whose only claim's launch is refused for want of its pod's round,
-// with no process recorded anywhere in that pod. The claim's retries are refused every minute,
-// and it keeps waiting on the same pod through them. The sweep opens the round over that pod,
-// asks the claim nothing and waits on no answer of it, and replaces the pod through the locator
-// the refusal named. The claim's next try comes up in the pod that replaced it, which has drifted
-// from nothing, and the controller is told nothing: the round ended before its bound.
-//
-// No role process runs in the pod, so the replacement reads the workspace through the pod's
-// launcher, as a replacement by issue does (readPodWorkspace, R7 of #5285), and never through the
-// waiting claim. The read finds nothing that origin does not hold, so the replacement goes on:
-// its line names the launcher's read and the waiting implementer under
-// waitingOnThePodNotWaitedFor, and nobody is told, since nothing went with the pod.
 func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -180,14 +168,6 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	}
 }
 
-// A launch refused for want of its pod's round leaves its claim launching with no process, which
-// the store reads as a claim that may still run in the pod (claimMayRun). After a project's pause,
-// a hold that stands only for such a claim, whose launch waits on the round over this very pod,
-// kept that round from opening, and the launch was refused every minute for ever: the hold waited
-// for the role to be ready, and the role for the round. The round reads such a hold as it reads one
-// over an unused pod (podHolds.awaited): it opens over the held pod, reads every head of the disk
-// through the pod's launcher, and replaces the pod through the waiting claim. The replacement ends
-// the pause's hold as `deleted`, and the claim's next try comes up in the pod that replaced it.
 func TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -271,20 +251,6 @@ func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
 	}
 }
 
-// The round over a held pod that only its own waiting launch keeps reads every head of the disk
-// first, as TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps shows, and a read that
-// finds work origin lacks, or fails, keeps the pod and its disk and ends the round. The launch still
-// waits for a round to replace the pod, and no role can run in the kept pod, so nothing ends the
-// keep by itself: the round tells the controller, by an update-stalled notice that names the pod,
-// the waiting role and what the read found (recordPodKept), and the sweep opens no other round over
-// the pod while that read stands and the controller was told of it (podHolds.keptForWaitingLaunch),
-// so the project's round limits and the launcher are not spent on a read that finds the same.
-//
-// Each row holds one transition. A silent keep of the pod that told nobody, recorded before the
-// launch waited, holds no round back: the round opens, and its keep tells the controller. The
-// architect's notice of the same pod keeps no controller notice back. A read that fails is tried
-// again once pods.DeclineUnreadRetry has passed, and its keep tells nothing new where the read
-// fails again, and tells again where it now finds work. Sweeps that find nothing new tell nothing.
 func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testing.T) {
 	t.Parallel()
 	work := roundUnpushed.Commits[0]
@@ -395,10 +361,6 @@ func (r *podUpdateRig) declines(decline store.IdleReleaseDecline) {
 	}
 }
 
-// A second claim of the issue records a process in the pod while the first claim's launch waits
-// on it. The round goes through that process as every round does: the second claim is asked and
-// the pod waits on its answer, and the pod is replaced through its process, not through the
-// waiting claim's locator. The waiting claim is recorded in the round and asked nothing.
 func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -478,18 +440,6 @@ func wantReadThroughTheTester(t *testing.T, rig *podUpdateRig, line map[string]a
 	}
 }
 
-// The round's pod holds the tester's process, and the implementer's process died there before
-// its relaunch was refused, so its launch waits on the pod. It is a member of the round with a
-// session that has not answered. No role was asked to push what its worker left on the pod's
-// disk, as no role is asked for a claim the round passed over. The replacement through the
-// tester's process reads the workspace through the tester first, as every replacement reads it
-// (readPodWorkspace, R7 of #5285). The read finds an unpushed commit, and the round is over a
-// drift that breaks the pod, so the replacement takes the pod all the same, and one workspace-taken
-// notice to the issue's architect names the implementer with its state, and the commit
-// (notAskedToPush). The implementer's own retry cannot replace the pod here: a launch keeps a pod
-// that a claim records a process in, and the tester records one (roundPodEndsAtLaunch,
-// keepAtLaunch). So this replacement is the one that names the implementer, and it names it only
-// where its read found work or failed, as it names a claim the round passed over.
 func TestPodUpdateReadsTheWorkspaceForAWaitingClaimBesideAProcess(t *testing.T) {
 	t.Parallel()
 	rig, line := replacedThroughAProcessBesideAWaitingClaim(t,
@@ -503,8 +453,6 @@ func TestPodUpdateReadsTheWorkspaceForAWaitingClaimBesideAProcess(t *testing.T) 
 	}
 }
 
-// The same round over a workspace whose read finds no work: the replacement reads the workspace
-// through the tester, and nobody is told, since the read found nothing that went with the pod.
 func TestPodUpdateWritesNothingWhereTheReadForAWaitingClaimFindsNoWork(t *testing.T) {
 	t.Parallel()
 	rig, line := replacedThroughAProcessBesideAWaitingClaim(t, runtime.WorkspaceWork{Head: passedOverHead}, podUpdateExchangeDrift, claim.RoleImplementer)
@@ -514,18 +462,6 @@ func TestPodUpdateWritesNothingWhereTheReadForAWaitingClaimFindsNoWork(t *testin
 	}
 }
 
-// The waiting member is the planner, and beside it two claims failed, the implementer and the
-// reviewer: claims with a session that the round neither asks nor waits for (notWaitedFor). The
-// group is read in the order of the claims' tokens, which end in the role, so the implementer comes
-// before the planner and the reviewer after it. The replacement through the tester's process reads
-// the workspace, the read finds work, the round is over a drift that breaks the pod, and the one
-// workspace-taken notice to the issue's architect names each of the three once, in the group's
-// order: the implementer, the planner, the reviewer. A list that named the claims the round did not
-// wait for and then the waiting members, or the waiting members first, would name the planner last
-// or first.
-//
-// The controls are the notice's list built as either of those two lists joined: this test then
-// fails, and its message names the planner last, or first.
 func TestPodUpdateNamesEachClaimItDidNotWaitForInTheGroupsOrder(t *testing.T) {
 	t.Parallel()
 	failed := func(role claim.Role) podUpdateRole {
@@ -539,21 +475,6 @@ func TestPodUpdateNamesEachClaimItDidNotWaitForInTheGroupsOrder(t *testing.T) {
 		holdName(t, claim.RolePlanner)+" (launching)", holdName(t, claim.RoleReviewer)+" (failed)")
 }
 
-// The implementer answered the round in the pod, and then its process died there and the runtime
-// refused its relaunch for want of the pod's round (diesRefused): a member of the round with a
-// session whose launch waits on the pod, and that answered. The round passed over no claim. The
-// implementer's retry of its launch is in its decision while the sweep decides the replacement:
-// the runtime holds that retry inside Resume (holdNextResume), and the machine has published the
-// claim with its answer. The replacement's decision reads such a claim as one that has not
-// answered (masked), but the round waits for no answer of a claim whose launch waits on the pod,
-// so the replacement is made at this sweep. The read of the workspace is made before every
-// replacement (readPodWorkspace, R7 of #5285), through the tester, and it finds work; the round is
-// over a drift that breaks the pod, so the replacement takes the pod all the same. The keep, the
-// line and the architect's notice read the claim as it holds its answer (noticeGroup): the
-// implementer answered, so it pushed its work, and no claim is left that the round did not wait
-// for and that had not answered. So the line names no claim under notWaitedFor or
-// waitingOnThePodNotWaitedFor, the architect's workspace-taken notice names no role, and the issue
-// is written nothing.
 func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -615,16 +536,6 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 	wantToldTaken(t, rig)
 }
 
-// The replacement's log line names each claim with a session that the round did not wait for
-// (replacePodForRound). The issue has two such claims. The implementer's process died and the
-// runtime refused its relaunch for want of the pod's round, so its launch waits on the pod and it
-// has no process to answer. The planner failed, so the round asks it nothing. The round waits for
-// neither of them: it replaces the pod before its bound, through the locator the refusal named,
-// and its one line names the planner in notWaitedFor and the implementer in
-// waitingOnThePodNotWaitedFor.
-//
-// The control is a line with one of the two fields empty: this test then fails and names that
-// field.
 func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -655,21 +566,6 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 	wantField(t, lines[0], "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 }
 
-// The round passed over a claim the daemon suspended, and no claim records a process in the pod,
-// so the pod is replaced through the claim whose launch waits on it (podProcess). No role process
-// runs in the pod to read the issue's workspace through: the waiting claim runs none there, and
-// the Sandbox runtime refuses a read through a claim that records no process (its
-// runningClaimConn). So the pod's launcher reads it, as before a replacement by issue
-// (readPodWorkspace, R7 of #5285), and no read goes through the waiting claim. The read finds an
-// unpushed commit, and the round is over a drift that breaks the pod, so the replacement takes the
-// pod all the same. Its line names the launcher's read, and names the claims as every replacement
-// through ReplacePod does. The one workspace-taken notice to the issue's architect names what the
-// replacement by issue and at a launch name (lostClaims): each member that did not answer the
-// round, the waiting implementer, whose worker died in the pod with what it did not push, and the
-// suspended planner, in the group's order.
-//
-// The negative controls are #4392 before its fix, where the round read the workspace through the
-// waiting implementer, and the read failed.
 func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -727,13 +623,6 @@ func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 	return notice
 }
 
-// The architect's workspace-taken notice names its roles under one sentence (toldTakenRoles),
-// whatever the read before the replacement found (workspaceTakenMessage). Every replacement reads
-// the workspace before it is made (readPodWorkspace, R7 of #5285): through a role's process where
-// one runs in the pod, and through the pod's launcher where none does, by issue, at a launch, or
-// through a claim whose launch waits on the pod. So no replacement makes no read, and the notice
-// has no second sentence for one that made none: the claims it names, whoever replaced the pod,
-// are roles that had not answered and whose process did not run in the pod.
 func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 	t.Parallel()
 	planner := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RolePlanner), Issue: podUpdateIssue, Role: claim.RolePlanner,
@@ -780,10 +669,6 @@ func registeredIn(c supervise.Claim, set supervise.RegisteredPods) supervise.Cla
 	return c
 }
 
-// The group's pod, and the drift read of it, take a claim's awaited pod where it records no
-// process: it is the pod the round opens over, two claims that record it and a process in it are
-// one pod, and an awaited pod other than a process's is two pods, a replacement in flight. Its
-// drift is read through the awaited locator, which carries the claim's own token.
 func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -828,30 +713,6 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 	})
 }
 
-// The round's answer set, and whom it names, by the one fact that names a claim
-// (workOnRoundPod): its work may be on the round's pod's disk. A claim whose launch waits on the
-// round's own pod is one the round is posted to — with a session or without, since it may be the
-// issue's only claim — and one the replacement waits on no answer of, since it has no process in
-// that pod. Where an agent of it registered in that pod and it has not answered, the gone-pod
-// report names it as having lost what it left unpushed, as any member (lostClaims), as do the
-// part of that report whose launch waits on the pod (lostWaitingClaims) and the message of a
-// replacement through a process in the pod (notAskedToPush): its process can have died in that
-// pod before its relaunch was refused, or it lost the session its agent registered there. The
-// replacement's line names it too (unwaitedOnThePod), and also where it does not record the round
-// yet, which no report names, since that claim is no member. With an answer to the round, it
-// pushed its work before the pod went, and none names it. With a session registered in another
-// pod only, or no registration at all, its work is on no disk of this pod, and none names it.
-//
-// An end names every member that had not answered whose set is unknown, as a restart leaves it
-// (supervise.RegisteredPods.Unknown), with a session or with none, and whether or not its launch
-// waits on the round's pod. A claim with a session that waits on another pod, and every claim
-// with no process that waits on none, is weighed as any claim is. A claim the daemon suspended is
-// passed over and waited for by nobody (roundAsks, dispatch://INFRA-4109 R1), and named where an
-// agent of it registered in the round's pod. Where an earlier pod mounted the same kept volume,
-// the store marks the round's pod as holding earlier work. Every claim with a session or a pod
-// in its set is then named, wherever its agents registered, since the kept volume holds the
-// shared workspace. A claim with neither is not named. A claim with no session that waits on
-// another pod is not a way to find this round's pod, so the round is not posted to it.
 func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	t.Parallel()
 	round := podUpdateRound
@@ -950,12 +811,6 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	}
 }
 
-// The pod is replaced through a claim whose launch waits on it where no claim records a process
-// there, through the locator the runtime's refusal named; a process in the pod is still the one
-// the pod is ended through, whichever claim comes first, and a claim waiting on another pod is no
-// way to this one. podProcess answers the claim itself, and the runtime is asked through it at
-// the process it records or the pod its launch waits on (podKnown). Each row writes that locator
-// from the pod and the generation it built its claim with (runningIn, waitingOn).
 func TestTheRoundReplacesThePodThroughAClaimWhoseLaunchWaitsOnIt(t *testing.T) {
 	t.Parallel()
 	round := podUpdateRound
@@ -998,23 +853,6 @@ func TestTheRoundReplacesThePodThroughAClaimWhoseLaunchWaitsOnIt(t *testing.T) {
 	}
 }
 
-// The implementer is the issue's only claim, with no session, queued for its first launch, and the
-// runtime refuses that launch for want of the pod's round, so its launch waits on the pod and no
-// role process runs there. The sweep opens the round over that pod and posts it to the
-// implementer as a way to the pod (postedClaims). Before the sweep replaces the pod through it,
-// the implementer's own retry runs. The Sandbox runtime asks the daemon whether the round over a
-// live pod is over before it refuses a launch for the identity (relaunch.go asks RoundPodEnds
-// before dispatchCredential), the daemon answers yes (roundPodEndsAtLaunch), and the launch
-// replaces the pod as the round's own replacement and starts the role in a new pod. The round then
-// ends as a launch's replacement (endRoundALaunchReplaced).
-//
-// The implementer never had a worker in the round's pod: no agent of it registered a session
-// there, so its machine's set of registered pods (supervise.Claim.RegisteredPods) does not hold
-// that pod and workOnRoundPod answers no. Nothing of it was on that pod's disk, and the issue
-// is written nothing about it, as where the sweep replaces the pod through the same claim
-// (TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember, its row where the sweep replaces
-// the pod through a waiting claim that never registered there). What it records at the
-// end, a process in the new pod and no wait on the round's pod, decides nothing.
 func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued})
@@ -1087,16 +925,6 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 	}
 }
 
-// Two claims of the issue, the implementer and the tester, both with no session and queued for
-// their first launch, are refused for want of the pod's round, so both launches wait on the pod
-// and no role process runs there. The round is posted to both as a way to the pod (postedClaims).
-// The implementer's retry replaces the round's pod (roundPodEndsAtLaunch). Then the tester's retry
-// runs, before the sweep that ends the round: the round's pod is gone, so its launch comes up in
-// the pod that replaced it. The round ends as a launch's replacement (endRoundALaunchReplaced).
-//
-// Neither claim ever had a worker in the round's pod: no agent of either registered a session
-// there, so workOnRoundPod answers no for both, and the issue is written nothing about
-// either. By the end both record a process in the new pod, which decides nothing.
 func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheReplacement(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -1184,20 +1012,6 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 	}
 }
 
-// The tester runs in the round's pod with a session. The implementer, with no session and queued
-// for its first launch, is refused for want of the pod's round, so its launch waits on that pod.
-// The round opens, asks the tester and is posted to the implementer as a way to the pod. Before
-// the tester answers, the pod dies for a failure of its own, with no daemon restart: the tester is
-// relaunched by its session into the pod that replaced it, and the implementer's next retry comes
-// up there too. The sweep ends the round as one whose pod went (endRoundWhosePodWent,
-// podWentWithoutItsRound).
-//
-// An agent of the tester registered a session in the round's pod and the tester had not
-// answered, so the message names it (workOnRoundPod). No agent of the implementer
-// registered there: it was refused for the round's pod while it had no session, so the message
-// names it nothing, although by the end it records a process in the pod that replaced the round's
-// (docs/kubernetes/the-disk-dies-with-its-pod.md: every end of a round names a role that had not answered only where that
-// role's unpushed work may be on the round's pod's disk).
 func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,

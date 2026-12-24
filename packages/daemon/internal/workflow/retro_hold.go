@@ -101,20 +101,6 @@ func (w heldParentWait) reason() string {
 	return intake.HeldParentWaitsForTree(w.parent.Key, w.from, w.parent.Tree, w.lingers)
 }
 
-// StartHeldRetro starts the retro of parent where it is held before it (record.HoldForChildren),
-// none of the three holds on its acceptance holds it (acceptanceHeld) and its tree runs
-// (record.TreeRunning), in the transaction whose settle or admission pass finds it so, and answers
-// whether it started it; every other issue it leaves as it stands. Where a hold still holds the
-// parent, its owner is told it if no notice of the run has named it yet (tellRetroHeld). A tree
-// that runs nothing, one whose root lingers or waits in the line for its tree to open, starts no
-// retro, as it runs no transition: the promotion or the reopen that runs it again writes its root,
-// and that settle starts the retro. The settle reads each held parent of each tree the fact wrote
-// that the workflow core does not settle (settleBeside). The admission pass reads, with nobody
-// acting, a held parent of its project whose holds its own facts show changed or gone (admit's
-// childrenWaits), because the end of a hold over a Dispatch child, a child closed, moved to icebox
-// or moved out from under the parent, never released or not, and the start of one, change the
-// daemon's mirror of Dispatch alone, which no settle of the engine reads. The release itself is
-// releaseHeld.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil
@@ -148,12 +134,6 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{})
 }
 
-// ReleaseHeldStep makes the release of task id of issue, held before its retro for its children,
-// that the workflow core decided (its settle's releaseHeldRetro), whose save wrote the task free of
-// its hold where it stands: the rest of the release, as StartHeldRetro makes it (releaseHeld), its
-// start naming owed, the core's owe_task or the start obligation of the core's wait for a busy
-// agent, and its opening generation; a zero owed names none. agentWaitSince is the moment that
-// wait's await_agent holds the start from, zero for any other owed (StartStep).
 func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, owed record.ObligationRef, obligationGeneration uint64,
 	agentWaitSince time.Time,
 ) error {

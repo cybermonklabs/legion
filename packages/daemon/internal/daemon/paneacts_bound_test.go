@@ -32,21 +32,6 @@ func boundRowState(t *testing.T) string {
 	return state
 }
 
-// Every act the daemon makes as the pane user waits on that user's helper, and each ends at its
-// op's bound whatever its caller's context: the outbox's provision, review preparation, removal
-// and state read, the codegraph warm-up, the boot's clone credential fix-up, the gate op, the
-// boot's probe of the switch and each launch's run of that probe again. Each row holds one act to
-// a helper the pane user stopped with SIGSTOP and to one that writes a line with no end: the act
-// answers within the bound, its error names the op and the bound, and the helper is gone. The
-// callers' contexts are the background one, as the outbox's lane and the boot's are: no deadline
-// of theirs ends the act.
-//
-// The launch's session search and carry are the tmux runtime's rows
-// (TestTheSessionSearchAndCarryEndAtTheirBound), the capability reads' run the capabilities
-// package's (TestARunAsThePaneUserEndsAtItsBound), and the gate as the boot and each launch run
-// it, which ends at a tighter bound of its own, TestALaunchsRunOfTheGateEndsAtItsOwnBound and
-// TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound.
-//
 //nolint:paralleltest // it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 	ctx := context.Background()
@@ -183,11 +168,6 @@ read reply || exit 1
 printf '%s\n' '{"kind":"done"}'
 `
 
-// A helper the pane user stopped with SIGSTOP once it held a repository's store lock holds that
-// lock, its act and a second provision of the same repository only to its op's bound: the stopped
-// act then fails naming the op and the bound, its helper is gone, the lock is free again, and the
-// second provision, which waited for the lock, takes it and finishes.
-//
 //nolint:paralleltest // the stopped act's op has a bound of its own (paneusertest.Bound), and the second act, started once the first holds the lock, has the product's.
 func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	product := *paneuser.Bounds[paneuser.OpWorkspace]
@@ -226,9 +206,6 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	}
 }
 
-// An act whose helper asks for a store lock that another act holds waits for it only until its
-// own context ends: it then fails, its helper is told to stop, and the lock it never took is not
-// taken from the act that holds it. Once that act lets go, the lock is free.
 func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	t.Parallel()
 	store := newHeldStore()

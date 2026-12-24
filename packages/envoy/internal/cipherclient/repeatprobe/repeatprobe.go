@@ -1,18 +1,3 @@
-// packages/envoy/internal/cipherclient/repeatprobe/repeatprobe.go
-//
-// Package repeatprobe writes, for the tests of a reader of external_account credentials files, the
-// X.509 credentials files that repeat a key at each level such a reader decodes: the credentials
-// file's credential_source, the source's certificate, the certificate's two ways to name its
-// certificate configuration, and the configuration's cert_configs, workload, cert_path and
-// key_path. Each repeat is spelt as the key is, in upper case, and in a Unicode case fold where
-// the key has a letter with one (ſ for s, the Kelvin sign for k), with and without a null between
-// the two, so every way Go's JSON decoder reads two keys as one is tried.
-//
-// Beside them it writes an enterprise certificate proxy's certificate configuration, whose signer
-// only creates a file to mark that it ran. A test points GOOGLE_API_CERTIFICATE_CONFIG at it, so
-// that a default certificate configuration is the proxy's too: a reader that hands one of these
-// files to Google's library, where the library then reads the proxy's configuration, starts the
-// signer.
 package repeatprobe
 
 import (
@@ -33,14 +18,12 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// Surface is the files every input names.
 type Surface struct {
 	Workload, Proxy, Ran string
 	Cert, Key            string
 	dir, signer          string
 }
 
-// Input is one credentials file that repeats a key, and what it repeats.
 type Input struct {
 	Name       string
 	Credential []byte
@@ -48,7 +31,6 @@ type Input struct {
 
 const pkcs11 = `{"module":"/nowhere","slot":1,"label":"key"}`
 
-// New writes a Surface in dir.
 func New(dir string) (Surface, error) {
 	s := Surface{
 		Workload: filepath.Join(dir, "workload_config.json"), Proxy: filepath.Join(dir, "proxy_config.json"),
@@ -96,8 +78,6 @@ func (s Surface) config(sections string) string {
 
 type choice struct{ what, value string }
 
-// Inputs writes every input, each a credentials file whose security token service is tokenURL and
-// whose impersonation URL is impersonationURL, and the certificate configurations they name.
 func (s Surface) Inputs(tokenURL, impersonationURL string) ([]Input, error) {
 	q := strconv.Quote
 	top := `"type":"external_account","audience":"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/x509",` +

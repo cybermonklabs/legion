@@ -14,22 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Walk is the line of phases one task of an issue's run walks, and where that task stands on it. A
-// run with plan rows (record.Store.Plan at the issue's generation) walks the line of each of its
-// tasks' steps (walkLine, on record.Line): each step runs as the phase of its role, step for a role
-// the issue's plan defines, then, where the task is the one that merges (Merges), Legion's own merge,
-// with the retro beside it as a task of no phase, for a run whose record says it walks the retro
-// beside the merge (RetroBesideMerge), and Legion's own retro and merge otherwise: a run whose row
-// of run_retros holds retro_beside_merge false, as migration 20261201090000 wrote it on every row
-// it found, walks that line to its end. A task that does not merge ends at its last step on both
-// lines. A run with none, which is every issue that ran before plan rows existed, walks today's
-// line, phase.Order, as the steps of the task default (record.TodaysSteps), with Stored false, and
-// its table is Table, row for row. A behaviour that differs from today reads Stored and
-// RetroBesideMerge, and a line with no retro and no merge reads Merges too; the steps of every
-// line are read the same way (placeOnWalk).
-//
-// Line and Steps are read only: an unstored walk's Line is phase.Order itself, and its Steps are
-// record.TodaysSteps itself.
 type Walk struct {
 	Stored            bool
 	Task              string
@@ -58,12 +42,6 @@ func todaysWalk() Walk {
 	return Walk{Task: defaultTask, Steps: record.TodaysSteps, Line: phase.Order, Merges: true}
 }
 
-// LineOf is the line of phases of task, a task of issue's run (Walk.Line, scopeOn), as store holds
-// it in tx, and today's line for a run with no plan rows. It is the one order a reader outside the
-// engine names a task's steps in, such as the news of an approved design, whose answer for the
-// agent of a task's acceptance names the phases a move back reaches (acceptingAnswer): the task is
-// named, since the issue's phase names the least finished task of a plan of several. A task the
-// plan does not hold is an error.
 func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, task string) ([]phase.Phase, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -114,14 +92,6 @@ func (w *Walk) walkLine(besideMerge bool) {
 	w.Line = record.Line(w.Steps, w.Merges)
 }
 
-// PlaceOf is the first place of w's line that runs as p, the place of the first position of the
-// line that holds p (record.PlaceOn): the step of the line that runs as p, at its place from 1, or
-// the retro or the merge at place 0 only where the line holds them, which the line of a task that
-// does not merge does not. A phase the line does not hold has no place. The line of the retro
-// beside the merge holds the merge and no retro, whose retro is no phase of it but runs, and is
-// recorded, at the task's retro place, so the retro's place is the task's there too
-// (RetroBesideMerge). Two steps that run as step are two places, so a reader of where the task
-// stands reads placeIn, and PlaceOf serves a phase that stands once in its line.
 func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	merges := slices.Contains(w.Line, phase.Merging)
 	switch {
@@ -221,14 +191,6 @@ func (w Walk) afterSteps() phase.Phase {
 	return phase.Retro
 }
 
-// MovesBack says whether row moves w's task back by the task's own order: whether the row's
-// ToPlace ranks below its FromPlace (record.TaskPlace.Rank), an earlier step by its place, every
-// step before the retro, the retro before the merge. So a move from step 3 back to step 2 goes back
-// though both run as step, and a task in another order than today's counts its move back from
-// testing to reviewing (the steps `implementer reviewer tester`), and not the review's approval
-// from reviewing to testing, which moves it on. A walk with no plan rows walks today's line,
-// phase.Order, whose places rank its phases in that order, so its answer for each row of its
-// table is phase.MovesBack's of the row's two phases.
 func (w Walk) MovesBack(row Row) bool {
 	return row.ToPlace.Kind != "" && row.ToPlace.Rank() < row.FromPlace.Rank()
 }
@@ -409,19 +371,6 @@ func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 	return nil
 }
 
-// ReleaseHeldTasks writes each held task of issue's run (record.TaskHeld) free of its hold, with no
-// hold reason and no unknown origin of one (record.Store.ReleaseTask): running again at its place
-// where it stands at an act, and waiting at no act for its first act where it stands at none, in
-// task id order; a run with no plan rows holds none. Each write that ends issue's hold with no task
-// of its own and without a move of its task makes it, in its transaction and before the write of
-// the issue: the adoption into another tree (moveIntoTree) and admission's re-admission at a new
-// generation. The writes that end the hold of one task release that task alone, on its scope: the
-// retry (retryPhase), which takes a task held at no act back into a wait for its first step
-// (waitAtNoAct), and the start of a retro held for children (StartHeldRetro, releaseTask). A move
-// of the task (moveTask) needs none, since a move of a held task ends its hold
-// (record.Store.MoveTask). So a task held with its issue, as store migration
-// 20261204000100_task_held holds the running task of each issue held at the upgrade, does not stay
-// held once the issue's hold has ended.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -438,15 +387,6 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 	return nil
 }
 
-// WriteIssue writes issue, the issue itself and never a scope of one of its tasks, which a step
-// handler writes through putScope: the aggregate write of the workflow and of admission, and no
-// other code of either package writes an issue. It gives no phase: it writes the issue where the
-// one function puts it (derivedStanding, over the plan read in the caller's transaction, after any
-// move of a task, and over the issue's own states the caller set: OwnState, Awaiting,
-// ChildrenWait). The caller's copy of the phase names where it stands in one thing alone: whether
-// its change has merged (record.ChangeMerged, the copy in verifying or at done), which decides the
-// hold of a plan whose two or more tasks record no needs (record.SinksHold); a caller that
-// moves the issue past its merge writes that copy, or its own state, and the write reads it.
 func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	_, err := e.writeIssue(ctx, tx, issue)
 	return err

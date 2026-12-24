@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A status row queued while the issue stood in accepting with Dispatch at its sign-off's retro —
-// the status repair's needs_review — runs after the sign-off's fact has recorded the acceptance.
-// Dispatch shows the retro the daemon records, so the row writes nothing: written, it would show
-// the issue unaccepted while the daemon records it accepted. The control is the same row while the
-// record still holds the issue in accepting, which writes.
 func TestAStatusRowWritesNothingOverAnAcceptanceTheRecordHolds(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -65,16 +60,6 @@ func (d *lateLanding) PostMessage(ctx context.Context, key, body, idempotencyKey
 	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
 }
 
-// The set-back an act queues before its request (the API's queueSetBack) settles the request from
-// Dispatch alone, and never sends it again under its key, whose answer Dispatch keeps for a day:
-//   - Dispatch still at the request's sequence, at the status before it: the request may still be
-//     in flight, so the row posts a fence, after which no request fenced on that sequence lands, and
-//     judges the read after it: a request that landed just before the fence is set back, and one
-//     that did not leaves nothing to write;
-//   - Dispatch past the request's sequence, at the request's status, a day later and with no key
-//     the row could read: the request landed, and its status is set back;
-//   - Dispatch past the request's sequence, at the status before it: the request never lands, and
-//     nothing is written.
 func TestASetBackSettlesItsRequestFromDispatchAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -108,9 +93,6 @@ func TestASetBackSettlesItsRequestFromDispatchAlone(t *testing.T) {
 	}
 }
 
-// A set-back left standing over a close the record holds writes nothing (overAcceptance). The
-// control is a set-back left standing over a close the record does not hold (a refused close whose
-// write back failed), which writes the old status back.
 func TestASetBackOverACloseTheRecordHoldsWritesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -139,12 +121,6 @@ func TestASetBackOverACloseTheRecordHoldsWritesNothing(t *testing.T) {
 	}
 }
 
-// A set-back the lane leased, and that waits on its issue's lock while the act holds it, is
-// dropped meanwhile: by the act's taken close (DropStatusWrites), or by the route once nothing is
-// left to undo (DropOutboxRows). Once the lock is free, the row reads its own lease and finishes
-// with no Dispatch read and no error. Dispatch's issue read fails, so a run that reads Dispatch at
-// all answers that read's error. The case fails with no lease check, and with the check read before
-// the lock, which sees the lease the drop has not yet ended.
 func TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -199,11 +175,6 @@ func TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 	}
 }
 
-// A status row of an issue whose acceptance holds its lock waits for the acceptance to end before
-// it reads or writes anything of Dispatch, so it never writes between the acceptance's own write
-// and its fact. The row is seen blocked on the issue's lock through issuelock.Locks.Waiting, so
-// the test times no window: either the row runs while the acceptance holds the lock, which fails
-// at once, or it is seen waiting on that lock.
 func TestAStatusRowWaitsForAnAcceptanceOfItsIssue(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -251,11 +222,6 @@ func TestAStatusRowWaitsForAnAcceptanceOfItsIssue(t *testing.T) {
 	}
 }
 
-// A close_root's own done event, through the handlers a live delivery runs (the mirror, the engine
-// and admission), leaves the root in the workflow at the status the record holds, with Dispatch's
-// done observed: admission stops at the sequence the engine recorded and writes no done over the
-// record. The close's fact then decides, and takes the tree out of the workflow. The control is a
-// person's done, which leaves the tree on its event.
 func TestACloseRootsOwnDoneEventKeepsTheTreeThroughAdmission(t *testing.T) {
 	t.Parallel()
 	for _, daemonWrote := range []bool{true, false} {

@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A boot under a pane user refuses the state directory of a daemon that provisioned before the
-// pane user was set: those clones and workspaces belong to the daemon's own Unix user, the helper
-// that provisions now is another user, and a provision into them would fail halfway through a
-// repository. The refusal names the setting, the directory it found and the one `chown -R` that
-// puts it right, and the boot re-owns nothing itself. The same state directory boots with no pane
-// user, where every clone is the daemon's own as it always was. A retired review clone under
-// `reviews` is no part of it: the daemon removes one in its own process under either mode
-// (outbox.removeWorkspace), so the last row boots under the pane user with one left there.
 func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -105,18 +97,6 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 	})
 }
 
-// A boot after the remedy takes the volume as it stands. The `chown -R` the refusal names hands
-// the pane user what lies below the rows of the state directory's own table — the clones under
-// `repos/github.com` and the issue workspaces — and never a row itself:
-// a row is the daemon's own directory, which it makes and gives its mode and its group at every
-// boot (paneuser.PrepareStateDir), and one handed to the pane user could take neither from a
-// daemon that no longer owns it and would be renamed aside by the next boot as an entry a pane
-// left, stranding every clone below it. So after the remedy the ownership refusal passes, every
-// row keeps its name, and the tree the helper owns below it is untouched.
-//
-// This pod has one user, so the pane user that owns what lies below the rows is stood in by an
-// account whose uid is this process's own, which owns what this test made; the rows the boot
-// makes are this process's as well, which is the daemon's own user.
 func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -167,10 +147,6 @@ func makeDir(t *testing.T, dir string) {
 	}
 }
 
-// `legion config check` refuses the state directory the boot refuses under a pane user, in the
-// boot's own words: a shared clone or an issue's workspace an earlier daemon made as its own user,
-// whose `.git` or `.jj` belongs to that user. Both make the refusal in the one read they share
-// (readTmux), before anything is written, so the check leaves the state directory as it found it.
 func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -216,23 +192,6 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 	}
 }
 
-// A pane cannot stop a boot with what it leaves below the clones and the workspaces, and `legion
-// config check` passes the same volume. The pane user writes the layout these stand in, so it may
-// put a symlink at a shared clone's name, at an issue's workspace, or at the owner's directory
-// above a clone, leading to a directory that
-// holds a `.git` or a `.jj` of the daemon's own user; and it may move a directory of the daemon's
-// that it writes to a clone's name, empty, or with another of them renamed `.git` inside it. None
-// of these is a clone an earlier daemon made, so the boot goes on, and each entry stays where the
-// pane left it with nothing it leads to or holds changed: the boot follows no symlink, re-owns
-// nothing and renames nothing there. An entry the boot meets and passes is named in its log; one
-// inside the layout the daemon makes under a pane user is not met at all, since that layout is
-// what a pane may have moved. The last row is no pane's doing: a symlink at a clone's name in a
-// directory an earlier daemon made, as an operator's link to a clone on another disk would be,
-// which the boot follows no more than a pane's.
-//
-// This pod has one user, so the pane user is stood in by an account whose uid is not this
-// process's, and what the test leaves as the pane would belongs to the daemon's user: a symlink
-// or a directory of the daemon's own, which is the harder case for the boot to pass.
 func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")

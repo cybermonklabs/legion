@@ -2,8 +2,6 @@ package workflow
 
 import "cmp"
 
-// reviewedHead keeps the given review run's head under its claim and entry, before an ensuing move
-// can start another agent. The next task can only name a commit spelled as a head.
 func reviewedHead(row Row, entry Run, r Report) Row {
 	if entry.Role != r.Role || !entry.ReviewType || !entry.Given || r.Entry != entry.Entry {
 		return row
@@ -16,8 +14,6 @@ func reviewedHead(row Row, entry Run, r Report) Row {
 	return row
 }
 
-// isHead is reviewround.IsHead, the one spelling of a head GitHub reports, which
-// TestIsHeadIsReviewroundsSpelling holds the two to.
 func isHead(commit string) bool {
 	if len(commit) != 40 {
 		return false

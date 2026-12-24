@@ -1,13 +1,5 @@
 //go:build e2e
 
-// The reads part two of dispatch://INFRA-175's c-live (approved_version_news_sessions_live_test.go,
-// built with -tags e2e) makes of a session's transcript and of the comments on an issue, the word
-// each of its runs ends with, and the steps it makes and the picks of them: which steps and arms a
-// pick makes and the plan of them the script reads, which Envoy card counts as a holder told of a
-// new version, which call of the architect's counts as its own envoy_publish to that holder's role
-// topic, which comment counts as a parent's approving review of a child's new version, which tool
-// result is the plugin refusing a daemon answer, and which word a run's line prints, which the
-// script counts.
 package daemon
 
 import (

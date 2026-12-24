@@ -34,6 +34,7 @@ func TestAReviewApprovalSurvivesOnlyACleanMergeOfItsBase(t *testing.T) {
 		{name: "clean base merge", answer: &clean, advances: true},
 		{name: "author commit", answer: &dispatch.ForwardMergeAnswer{Read: true, ConflictMerges: []string{}, BaseMergesOnly: new(false)}},
 		{name: "unavailable read", answer: &dispatch.ForwardMergeAnswer{Reason: "the conflict worker could not read the new head"}},
+		{name: "answer for another head", answer: &dispatch.ForwardMergeAnswer{Read: true, To: headThree, ForwardMergeOnly: true, ConflictMerges: []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,7 +67,10 @@ func TestAReviewApprovalSurvivesOnlyACleanMergeOfItsBase(t *testing.T) {
 				if read == nil || read.From != headOne || read.Head != head || !forwardReadOwed(t, pool, read.ForwardMergeRead) {
 					t.Fatalf("forward read = %+v; want an owed read of %s..%s", read, headOne, head)
 				}
-				answer.From, answer.To, answer.Base = headOne, head, headEarlier
+				answer.From, answer.Base = headOne, headEarlier
+				if answer.To == "" {
+					answer.To = head
+				}
 				mustSpend(t, "record the forward read", apply("forward-read", intake.ForwardMergeComputed{
 					Issue: issue, Read: read.ForwardMergeRead, Answer: answer,
 				}))
@@ -87,6 +91,9 @@ func TestAReviewApprovalSurvivesOnlyACleanMergeOfItsBase(t *testing.T) {
 			}
 			if !tc.advances {
 				assertPhase(t, pool, phase.Reviewing)
+				if pr := recordedPR(t, pool, issue); classify.ApprovalStands(pr, headOne) {
+					t.Fatalf("invalid proof carried approval from %s to %s: %+v", headOne, head, pr.ForwardRead)
+				}
 				if notices := reviewStuckNotices(t, pool); len(notices) != 1 {
 					t.Fatalf("review-stuck notices = %+v; want the stale approval reported once", notices)
 				}

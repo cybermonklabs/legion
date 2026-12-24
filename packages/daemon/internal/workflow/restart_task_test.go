@@ -52,17 +52,6 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 	return held
 }
 
-// A person's todo on a root held because its owner stopped its task starts the task again at its
-// first step, in one transaction (startAtFirstStep): the hold is cleared, the task runs at step 1 with
-// its stop's reason gone, the issue stands in the phase of step 1, and that step's role is
-// started at a raised entry with a task that names why; the task's pass rises by one, and no
-// pair, round or hook is counted. The step the stop ended is not ended again, and the start of
-// step 1 is written. The Dispatch status of step 1's phase is written over the todo Dispatch
-// shows. A todo on a root held for the issues beneath it leaves the hold, writes back over the todo
-// the status the record keeps, and one log line says why. A task that is done, or left the workflow
-// with its issue, after a person moved its stopped root to done or to backlog has nothing left to
-// start: a todo on it is refused nothing and starts nothing. The twin: a todo on a root with no plan
-// rows that a failed claim holds puts back the phase the hold is from and starts its role, as today.
 func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	t.Parallel()
 	t.Run("a task stopped at testing starts again at step 1", func(t *testing.T) {
@@ -256,19 +245,6 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 	assertWalksAt(t, pool, engine, key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 }
 
-// A todo on a root held for its stopped task starts the task again at its first step whatever role
-// that step names, a role the plan defines among them: of the plan `critic implementer`, the
-// critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
-// it, and the person's todo restarts a at step 1, starting the critic again with the restart's
-// reason. The gate's start of the critic was never sent, so the restart's start takes its place in
-// the queue (Store.EnqueueStart): the one start of the critic left is the restart's, of step at
-// entry 2. The role is read on the task's walk at its first step (startAtFirstStep,
-// Walk.endingRole), the step's own role.
-//
-// The fault it catches is a restart that starts no worker where the first step's phase names no
-// role (its control: startAtFirstStep reading the role of the phase alone, recordtest.LineRole(first),
-// which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
-// at entry 1 with no restart reason, and the test fails).
 func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
@@ -310,21 +286,6 @@ func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	}
 }
 
-// Each release out of held puts the issue back in a phase and, after the start of that phase's
-// worker, queues the reconcile of the tree's news as a move does (queueMovedNews): a hold owes the
-// issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design
-// approved while it was held would reach the holder of the phase entered with no change set
-// recorded, which that start cannot carry. The three releases are the restart of a stopped task
-// at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
-// (retryPhase), here a person's todo on a root on today's plan that a failed claim holds; and
-// the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
-// record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
-// control, a holder that took the approved version, which is owed nothing and queues no
-// reconcile. The holder each release starts is the implementer, and what it took is its own
-// record: the restart and the retro bring it back to its task, where it keeps the record its first
-// entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
-// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
-// before the release, so the count is the release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -403,23 +364,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 	}
 }
 
-// A restart of a stopped task names one pull request at its start: the one its new run records.
-// Task a of the plan `implementer tester` works the issue's own branch, where #42 stands open onto
-// release/a at head-x before the gate opens, so the implementer's run of step 1 names #42 from its
-// start to its end; the owner then stops a at step 2. After the stop, #46 opens on the same branch
-// onto main, the issue's default branch, at head-y: the ranking of the task's own pull request
-// prefers it (record.Store.PullRequestOfTask), while the ended runs keep #42, the pull request
-// they worked on. A person's todo restarts a at step 1 (startAtFirstStep), and the run that start
-// opens records #46 (record.Store.PullRequestOfRun). So the run's entry task and the implementer's
-// queued start each name sjawhar/legion#46 and no other pull request, the run and its step's start
-// record each start at head-y, and the ended implementer run still names #42. Each outcome is read
-// where it is kept, in a subtest of its own, so one that fails hides none of the others.
-//
-// The fault it catches is a restart that composes its task and its start commit on the pull
-// request an ended run names while its new run records the one its branch ranks first (its
-// control: startAtFirstStep handing its start the pull request the guard of open children read
-// from the latest run of the stopped place, childrenHoldingTaskStart, under which the task names
-// #42 and both start commits are head-x, while the run records #46).
 func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 	t.Parallel()
 	const (
@@ -516,10 +460,6 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 	})
 }
 
-// A restart held on open children keeps the pull request selected when its task was composed.
-// Opening a preferred branch peer during the wait changes neither the kept bytes nor the head
-// and identity of the run the return starts. The negative control is the return selecting a
-// fresh branch row instead of the saved snapshot: its text still names X, but its run names Y.
 func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 	t.Parallel()
 	const (
@@ -624,11 +564,6 @@ func startRecordsHead(t *testing.T, pool *pgxpool.Pool, root record.Issue, run r
 	t.Fatal("the return wrote no start record for its run")
 }
 
-// A task's first start (startReady, firstStartPull) names no own pull request in its text, but it
-// resolves its row before it composes its given work, so the given work, its saved selection,
-// start commit and run share X. A later child wait keeps X even once Y ranks first. Its control is
-// composing the given work before the first start resolves its row: the saved selection is then
-// unknown, and the return selects Y.
 func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *testing.T) {
 	t.Parallel()
 	const (
@@ -710,9 +645,6 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 	startRecordsHead(t, pool, root, run, writes, headX)
 }
 
-// A first start keeps its explicit provenance through a persisted join or agent wait and
-// resolves its selection only when it starts. A legacy unknown start with the same admitted
-// origin keeps its saved text and unknown snapshot instead of becoming a first start.
 func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t *testing.T) {
 	t.Parallel()
 	for _, wait := range []record.StepWait{record.StepWaitJoin, record.StepWaitAgent} {
@@ -802,8 +734,6 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 	}
 }
 
-// A carried waiting start keeps the explicit first-start marker with the rest of its work.
-// A fresh generation, a move and a stop each leave no such provenance behind.
 func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -876,12 +806,6 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 	}
 }
 
-// A task's first step that comes due while an open Dispatch child holds it (startReady,
-// holdFirstStep) resolves its row before it composes the held work: the wait keeps text naming
-// no pull request of its own beside known X. Once Y ranks first and the child closes, the return's
-// run records X, starts at X's head and sends the kept bytes. Its control is holdFirstStep
-// composing on no read and saving an unknown selection: the return then takes the legacy path,
-// and its run records Y.
 func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	t.Parallel()
 	const (

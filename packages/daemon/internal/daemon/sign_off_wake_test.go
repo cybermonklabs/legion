@@ -120,6 +120,12 @@ func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string)
 func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.t.Helper()
 	key := r.rootIn(phase.Accepting)
+	r.signOffIntoMerging(key)
+	return key
+}
+
+func (r *priorityWakeRig) signOffIntoMerging(key string) {
+	r.t.Helper()
 	owner := mustClaimToken(r.t, key, claim.RoleArchitect)
 	seedAcceptanceRun(r.t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
 	engine := r.engine()
@@ -127,7 +133,6 @@ func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.wantPhase(key, phase.Retro, "the owner's sign-off")
 	r.completeRetro(key, "sha-"+key, engine)
 	r.wantPhase(key, phase.Merging, "the retro's completion")
-	return key
 }
 
 func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
@@ -387,32 +392,6 @@ func (s *owingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	return s.Store.PutClaim(ctx, c)
 }
 
-// The merger's start that the first move into merging after the owner's sign-off owes waits in the
-// pacing's first queue, ahead of a backlog of displaced relaunches in the second, wherever the
-// owner's acceptance stands in the task, on either line of the retro, and whether the start creates
-// the merger's claim or brings back a retired one. Its wake line names the first queue and the
-// reason "sign-off"; every other line names the second and no reason.
-//
-// With no plan rows the acceptance is the last step before the retro and the merge, and a tester's
-// and a reviewer's phase starts of two other issues run beside the merger's, the tester's before it
-// and the reviewer's after it: the merger launches at the earliest held turn, ahead of all 22.
-// Negative control: without the mark the start launches 22nd from the second queue, and its line
-// names the queue "other" and no reason.
-//
-// On the plan `implementer acceptance:owner reviewer` the reviewer's approval passes the task's last
-// step after the sign-off: on the line of the retro beside the merge that pass starts the merger,
-// and on the line before it the retro's completion does.
-//
-// A retired merger is marked before the start brings it back, so its launch takes the first queue
-// both when a free token launches it at once, with no turn waited, and when it waits behind the
-// backlog. Negative control: with no mark written on a retired claim the free token's launch
-// names the queue "other" and no reason.
-//
-// A start whose record of its row against the merger's claim the database did not take fails,
-// owing that write, and runs again: the store answers the mark it holds though its own last start
-// row is behind, and the machine, which records the row, reads the mark as standing, so the merger
-// launches first. Negative control: a mark answered only where the store's last start row is the
-// row leaves the machine unmarked, and the merger launches last.
 func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 	t.Parallel()
 	t.Run("no plan rows", func(t *testing.T) {
@@ -460,8 +439,9 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 	t.Run("a retired merger with a free token", func(t *testing.T) {
 		t.Parallel()
 		r := newSignOffWakeRig(t)
-		key := r.signedOffIntoMerging()
+		key := r.rootIn(phase.Accepting)
 		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
 		r.clock.advance(testWakeInterval)
 		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
 		testwait.Eventually(t, "the retired merger's launch", func() bool { return len(r.rt.launches()) > 0 })
@@ -479,8 +459,9 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 		t.Parallel()
 		r := newSignOffWakeRig(t)
 		displaced := r.displacedRelaunches(20)
-		key := r.signedOffIntoMerging()
+		key := r.rootIn(phase.Accepting)
 		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
 		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
 		r.wantWaitingInThePacing(merger)
 
@@ -522,31 +503,6 @@ func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
 	})
 }
 
-// The merger's start after the owner's sign-off keeps the first queue when the daemon restarts, or
-// the project's pause ends, before its launch runs.
-//
-// A restart: the merger's launch waits in the pacing beside a rule resume whose work was owed an
-// hour before the merger's task was queued, so the owed order alone would launch that resume
-// first. The boot's pass places the merger in the first queue from the claim the store holds
-// (placeRelaunches): it launches first, and its wake line names the first queue with the reason
-// "sign-off". Negative control: without the mark the pass places the merger in the second queue
-// behind the resume, and it launches second.
-//
-// A pause: 20 displaced relaunches wait in the second queue, and the project is paused through the
-// daemon's pause service; the merger's start, which the workflow queued before the pause, then
-// runs as a row leased before the pause began runs, and the pause's gate holds the merger's launch
-// with no place in the pacing. The resume's release of that launch joins the first queue
-// (supervise's letOutHeldLaunch): the merger launches at the earliest held turn, ahead of the 20,
-// with the reason "sign-off". Negative control: without the mark the release joins the second
-// queue behind the 20, and the merger launches last.
-//
-// A pause that begins while the merger's launch waits in the pacing stops the claim with that
-// launch owed, and the stop's start row of the merger carries the sign-off's mark on
-// (workflow.PauseWakeRow): run after the resume, it marks the claim for its own row and the merger
-// launches first, ahead of the 20; run after a restart that followed the resume, it launches
-// ahead of the rule resume the boot relaunched. Negative control: a pause's start that carries no
-// mark runs a newer start row against the claim, which ends the sign-off's mark, and the merger
-// launches last.
 func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart", func(t *testing.T) {
@@ -645,22 +601,6 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 	})
 }
 
-// A pause's start of the merger carries the sign-off's mark on only for the work of the start
-// whose launch the pause stopped. Here the pause stops the merger's waiting launch, and while its
-// start row waits for the resume the issue leaves merging, or leaves it and enters it again with
-// no new sign-off. Run after the resume, the row marks nothing: the merger's launch waits in the
-// second queue behind the 20 displaced relaunches, and its line names no reason. Negative control:
-// a pause's start that marks the claim whatever work the issue stands on launches the merger first,
-// with the reason "sign-off".
-//
-// The machine judges that work again, from the record as the daemon wires it (stepStands), where
-// the launch's park ends. The pause's start runs while the work holds and marks the claim, and its
-// launch waits first in the pacing; then the issue leaves merging, or leaves and enters it again
-// unsigned, which moves the merger's entry on. At the launch's turn the machine finds that work
-// left: nothing launches for it, the mark ends, and the 20 go first. The unmarked start of the next
-// entry into merging then launches the merger from the second queue, naming no reason. Negative
-// controls: a pause's start that brings the claim back for no phase, or a judge that reads the
-// phase and not the mark's entry, launches the merger first, with the reason "sign-off".
 func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

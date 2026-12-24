@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Stop a real daemon run at the outbox's existing finish seam: the conflict reader's merge
-// transaction has committed, but its read row has not settled. Its next boot uses the same
-// PostgreSQL database, retries that durable row and keeps the same one close read.
 func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)

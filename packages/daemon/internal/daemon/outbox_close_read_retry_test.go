@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A failed close read keeps its own outbox row on the retry backoff, writes no version of
-// close-wait.md, and adds no second read. Its successful retry restores the full stored wait,
-// including the check's since, without publishing a version.
 func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

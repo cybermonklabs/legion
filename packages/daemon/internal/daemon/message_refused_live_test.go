@@ -1,35 +1,5 @@
 //go:build e2e
 
-// The live proof of the listener's refusal of a message to one role (RIG.md): the daemon ends an
-// outbox row of each of the eight kinds that publish to a role (record.OutboxKind.WaitsForRole) at
-// the run the real Envoy listener refuses its message for the message itself, with the one ERROR
-// line finishRefused writes (messageRefusedLine) and no retry, and the outbox goes on delivering
-// after them. scripts/e2e/message-refused-rig.sh builds this driver and runs it on
-// lib/live-rig.sh's run, on the driver's stand-in model (rigModelStandin), which a hosted runner
-// can run with no secret.
-//
-// One root in merging holds three live panes: its merger, seeded mid-launch with a task a model
-// answers in one turn, its architect, seeded mid-launch with no task, as an architect's start
-// leaves it, and the project's controller, which the daemon launches itself (`controller:
-// daemon`). Every row addressed to a worker goes to the merger, the notice to the architect and
-// the controller notice to the controller.
-//
-// Each large row carries one field padded past the max payload the rig's nats-server answers its
-// clients (Conn.MaxPayload), so the listener's forward of it to its holder is refused whole and
-// answered 413 (bus.ErrTooLarge), which the publisher reads as notify.ErrMessageRefused. The
-// padding stays under the listener's own bound on a request's body (listenerBodyLimit), so the
-// 413 is NATS's refusal and not the HTTP cap, and the step that reads the answers holds each one
-// to the listener's text of NATS's refusal. The front's record of every publish and the real
-// listener's answer to it (rigPublishes) is what the steps count, so a run whose publishes never
-// reach the listener, or reach it and are answered otherwise, cannot pass.
-//
-// A negative control runs on a copy of the head in which permanentRefusal does not call
-// messageRefused: each large row is then retried on its backoff, and the run fails at three named
-// assertions, while the small role message of the last step is still delivered:
-//
-//   - the-listener-answers-each-large-publish-413-once at 413-once;
-//   - each-large-row-leaves-the-outbox at row-left;
-//   - the-daemon-logs-each-refusal-once-at-error-and-no-failure at refusal-line.
 package daemon
 
 import (
@@ -72,16 +42,6 @@ const (
 	refusedRoundReasons = "the live proof of the listener's refusal opens this round so that an update ask has a round to ask about"
 )
 
-// TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive puts on the daemon's outbox one row
-// of each of the eight kinds that publish to a role, each larger than the max payload of the rig's
-// NATS and each set up to reach its publish, and then one small role message. It holds that the
-// real listener answers each large publish 413 with NATS's refusal, once; that each large row
-// leaves the outbox after that run; that the daemon's log holds messageRefusedLine at ERROR once
-// for each large row, naming its row, its kind, its issue, its attempts and the refusal, and no
-// `outbox row failed` line of it; and that the small role message reaches the merger's session.
-// Its control is a copy of the head in which permanentRefusal does not call messageRefused, which
-// fails at 413-once, row-left and refusal-line (the file header says how).
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
 	p := &refusalProof{}

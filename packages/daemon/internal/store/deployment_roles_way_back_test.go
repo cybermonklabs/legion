@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// deploymentRolesWayBackSource is the operator's outbox cleanup procedure.
-// Read its SQL directly so the behavioral test executes the operator's statements, not a copy.
 const deploymentRolesWayBackSource = "../../../../docs/rollbacks/20261130141605_deployment_roles.md"
 
 func deploymentRolesWayBack(t *testing.T) string {
@@ -41,16 +39,11 @@ func deploymentRolesWayBack(t *testing.T) string {
 	return body
 }
 
-// deploymentRolesWayBackFor is the block as an operator who rolls project back runs it: with
-// project's key in place of rollingBackProject.
 func deploymentRolesWayBackFor(t *testing.T, project string) string {
 	t.Helper()
 	return strings.ReplaceAll(deploymentRolesWayBack(t), rollingBackProject, project)
 }
 
-// tokenRoleBeforeTheRoles is the release before's claim.Token.Role: a token names a role where it
-// ends in one of Legion's six after a hyphen (its Token.Cut), or where it is a project
-// controller's, `legion-<project>-controller`.
 func tokenRoleBeforeTheRoles(token string) bool {
 	for _, role := range claim.Roles {
 		if strings.HasSuffix(token, "-"+string(role)) {
@@ -95,8 +88,6 @@ func decodeDeploymentRolesRow(row record.OutboxRow) (record.OutboxPayload, error
 	return record.DecodeOutboxPayload(row)
 }
 
-// catchUpIssueBeforeTheRoles is record.CatchUpIssue as the release before declares it: every field
-// of this release's shape but StepRole.
 type catchUpIssueBeforeTheRoles struct {
 	Key    string      `json:"key"`
 	Parent string      `json:"parent,omitempty"`
@@ -105,50 +96,22 @@ type catchUpIssueBeforeTheRoles struct {
 	Status string      `json:"status"`
 }
 
-// stateFieldsBeforeTheRoles is every field a state change may name in the release before (its
-// stateevent.Fields): this release's fields but stepRole.
 var stateFieldsBeforeTheRoles = []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot,
 	record.StateFieldWaitingOn, record.StateFieldClaim}
 
-// orderBeforeTheRoles is the release before's phase.Order, the seven phases of its line, which
-// holds no step.
 var orderBeforeTheRoles = []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting,
 	phase.Retro, phase.Merging}
 
-// movePairBeforeTheRoles is the release before's phase.IsMovePair, which its validateOutboxPayload
-// holds a hook prompt's move to: from and to are two different phases of its line
-// (orderBeforeTheRoles).
 func movePairBeforeTheRoles(from, to phase.Phase) bool {
 	return from != to && slices.Contains(orderBeforeTheRoles, from) && slices.Contains(orderBeforeTheRoles, to)
 }
 
-// decodedStrictly is the error of decoding payload into into with DisallowUnknownFields, as the
-// release before decodes every payload.
 func decodedStrictly(payload []byte, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(into)
 }
 
-// refusedBeforeTheRoles is the release before's refusal of row, nil where it takes it, in each way
-// that release refuses a row this release queues: a controller notice of the kind pod-wait-held,
-// which it does not know (its validateOutboxPayload: "unknown controller notice kind"); a catch-up
-// issue naming stepRole, a key its CatchUpIssue does not have; a merge-forward hold or a landed to
-// a role outside Legion's six, which its MergeForwardReaches names for neither; a pause's stop, a
-// phase-ended message, a hook prompt or an update ask to a role outside the six (its claim.IsRole,
-// which holds the six alone); a hook prompt of a move that leaves or reaches step, whatever role it
-// goes to (its phase.IsMovePair: movePairBeforeTheRoles); a task's stop, a suspension, an idle
-// release or a tree's close of a role outside the six, whose claim its outbox derives from the
-// row's role
-// (claim.NewToken, which holds the six alone) and fails at every attempt, since its
-// permanentRefusal ends no supervise row; a state change naming the field stepRole, or a claim
-// change of a role outside the six (its stateevent.Change.Validate); and a conflict notice
-// addressed to a claim whose token ends in no role of the six (its validateOutboxPayload, through
-// its claim.Token.Role: tokenRoleBeforeTheRoles), which its run retries at every attempt.
-// It refuses as well, by the same derivation of the claim of the row's role, an issue's close, a
-// stopped task's retirement and a start that names no phase (a wake's, a cancelled release's
-// resume) of a role outside the six; a start of such a role that names a phase it finishes without
-// acting, since the issue has left that phase once it is finished or stopped.
 func refusedBeforeTheRoles(row record.OutboxRow) error {
 	var named struct {
 		Kind     record.NoticeKind `json:"kind"`
@@ -195,21 +158,12 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 		if named.Op == "pause_stop" && !claim.IsBuiltin(named.Role) {
 			return fmt.Errorf("a pause's stop names its pause and the role it stops; it names role %q", named.Role)
 		}
-		// The release before's executor of these ops (its outbox.supervise and reservedTreeClose)
-		// derives the claim of the row's role, and its claim.NewToken refuses a role outside the
-		// six. Its permanentRefusal ends no supervise row, so the row is retried on its backoff for
-		// ever, with its failure logged at each attempt.
 		switch named.Op {
 		case "step_stop", "suspend", "release", "tree_close":
 			if !claim.IsBuiltin(named.Role) {
 				return fmt.Errorf("derive claim for outbox row %d: claim token: %q is not a role", row.ID, named.Role)
 			}
 		}
-		// Every other op of the release before's outbox.supervise reaches the same derivation once
-		// its generation fence passes: an issue's close and a start that names no phase, since its
-		// phase fence holds only a row that names a phase, and a stopped task's retirement (its
-		// retireStoppedTask), and its claim.NewToken refuses a role outside the six. A start that
-		// names a phase finishes at that fence once the issue has left the phase.
 		if !claim.IsBuiltin(named.Role) && (named.Op != "start" || named.Phase == "") {
 			return fmt.Errorf("derive claim for outbox row %d: claim token: %q is not a role", row.ID, named.Role)
 		}
@@ -250,9 +204,6 @@ type deploymentRolesQueued struct {
 	waiting bool
 }
 
-// The project that rolls back, and another project on the same database whose daemon stays on
-// this release; the role of the deployment the rows name, LEGION-241's checker, and a second one
-// on another issue of the tree; and the daemon run the state rows name.
 const (
 	deploymentRolesRollingBack            = "LEGION"
 	deploymentRolesStaying                = "OTHER"
@@ -261,33 +212,6 @@ const (
 	deploymentRolesRun                    = "0b9f5c2e-4f1d-4c8a-9d57-2f3a6e8b1c40"
 )
 
-// deploymentRolesWayBackRows is project's pending rows as this release queues them, of its issue
-// project-311: for each kind the way back clears, a row that names a role of the deployment and
-// one that names none. A pod-wait-held notice to the controller, which the way back deletes, and
-// a held one. A catch-up whose tree has two issues at a role's step, which the way back strips of
-// their stepRole, and one whose tree has none at step. A merge-forward review at step, waiting to
-// retry, which the way back keeps with its retry state, and one in retro. A merge-forward hold and
-// a landed, a pause's stop, a phase-ended message, a hook prompt and an update ask to checker,
-// which the way back deletes, and each of them to one of Legion's
-// six. A task's stop, a suspension, an idle release and a tree's close of checker, which the way
-// back deletes, and a task's stop of the implementer. A hook prompt to the implementer on
-// step-implementing and one to the tester on reviewing-step, which the way back deletes though
-// each goes to one of Legion's six. A state change into checker's step and one of checker's
-// claim, which the way back deletes, and one of the implementer's claim and one of a phase and a
-// slot. A conflict notice to checker's claim at step, which the way back deletes, and one to the
-// tester's claim in testing.
-// Beside these, a row of each other variant this release queues with checker or with step: an
-// issue's close, a retirement of the task of checker's stopped step and a wake's start of checker,
-// which names no phase, which the way back deletes; and, which it keeps, a phase start of checker
-// at step, a start that brings checker back while its issue stands in implementing and one that
-// brings the implementer back at step, a phase-finished notice of checker's step, a provider-errors
-// notice to the controller of checker, a merge-forward ask and a withdrawal to the implementer at
-// step, a hook prompt to the implementer whose counts name a move of step, a role message to
-// checker's claim that is no conflict notice, an idle release's workspace check read through
-// checker and a left pod's close
-// check that stops checker, a step record of checker's step, a plan record whose task names
-// checker, a message naming the undelivered hook prompts to checker, and a state change of a phase
-// out of step alone.
 func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 	issue := project + "-311"
 	checker := deploymentRolesRole
@@ -537,8 +461,6 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	return problems
 }
 
-// The rollback must leave rows the earlier decoder accepts and must not touch the other project.
-// The controls remove each statement and project predicate in turn.
 func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	for _, q := range deploymentRolesWayBackRows(deploymentRolesRollingBack) {

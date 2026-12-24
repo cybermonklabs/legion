@@ -3,8 +3,91 @@
 Run `python3 tools/instruction-analysis/instruction_analysis.py --help` for the command list.
 Each command has its own `--help`.
 
-Run `bazel test //tools/instruction-analysis:unittest_test` from the repository root to test the tool with synthetic data.
+Run `bazel test //tools/instruction-analysis:unittest_test //tools/instruction-analysis:ledger_unittest_test` from the repository root to test the tool with synthetic data.
 Do not put live input or output in this checkout.
+
+## Reconstruct instruction context
+
+Run `instruction_analysis.py ledger build --start <UTC time> --end <UTC time> --host <source host> --out-dir <new private directory>`.
+Repeat `--host` for each source. Start is included and end is not. Earlier records can establish context for a turn inside the window.
+The build reads `tq` first. To fill development-box gaps from journals, supply `--local-host <host>` and `--local-root <journal directory>` together.
+Add `--local-read-rate <bytes per second>` to stream complete inventoried local files one at a time without the default file-size cap. Read under the box's low-priority CPU and I/O settings. Skipped or unreadable entries do not prove absence.
+For store-only journals, recorded text proves loading only when the retained entries link it to the assistant turn. A detached read or snapshot does not prove that the turn received it.
+Only after a live read succeeds under an authorized read-only account, supply `--legion-services <json file>` to fill remote gaps. The object maps transcript hosts to libpq service names.
+Use `--episodes <episodes.jsonl>` to select session files from a diagnosis. Add `--episode-turns-only` to write just their recorded assistant lines.
+Set `--exposures <jsonl>` to supply verified prompt blocks from a delivered exposure or request capture. Each row needs `host`, `session_id`, `raw_file`, `raw_line` and `blocks`. The journal's base prompt does not prove the text of an overridden turn.
+Use `--recorded-prompts <jsonl>` for prompt and digest entries exported from a completed local read. These rows name the source host, session, file and physical line. `--digest-donors <jsonl>` supplies complete recorded `blocks` keyed by `digest` from compatible journal records. A matching digest supplies exact text; conflicting or missing donors do not. A base digest cannot fill an unresolved turn override.
+`--git-mappings <jsonl>` can annotate an exact observed file version. Each row maps a recorded `source_prefix` to an `origin` and a local `checkout`. Do not map dotfiles: their versions and change times come only from recorded text and its first observation.
+Context resets drop earlier skills. Compaction retains an older passage only when the retained records or the summary show it. A later patch that removes a skill's text does not restore the original from another copy.
+
+The ledger writes five files:
+
+- `turns.jsonl` joins the source journal line to the assistant turn and records the default state for unread passages.
+- `passages.jsonl` uses the transcript-store writer schema. An explicit loaded row overrides the default. The `@prompt` and `@skill` rows give the defaults for their scopes; `unknown` is not `not_loaded`. A passage observed in both scopes is absent only when both defaults say so. A turn that the ledger cannot find is unknown.
+- `catalog.jsonl` supplies passage text, file and content hash. `observations.jsonl` records the document version, scope, position, evidence and observation time on the turn that carried it. Screens derive scope and version changes from the discovery observations, not the shared catalog.
+- `receipt.json` counts sessions, turns, passage rows and gaps. It records the byte size and SHA-256 of each output. Only a completed build produces it.
+Use `--gzip` to write the four JSON Lines files with a `.gz` suffix. The receipt names their logical files and verifies the compressed bytes; both commands accept this format.
+
+Run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --endpoint <HTTPS origin>/v2/passages-write/ --token-file <projected token file>` in the authorized analysis job.
+Use its projected token for the `transcript-store` audience. The store proxy verifies the identity and selects the writer login; the job does not receive a database password.
+This command only inserts into the passages table; it does not make an incomplete store import complete.
+The loader validates the data file against the adjacent completion receipt before sending any bytes.
+
+To recover hypotheses when actual context is unavailable, run `instruction_analysis.py ledger reconstruct --session-baselines <jsonl> --git-mappings <jsonl> --out-dir <new private directory>`.
+The baseline rows name `host`, `session_id`, `raw_file`, `cwd` and `started_at`. The Git mapping can name a `ref`; it otherwise uses the locally recorded `origin/main`.
+Add `--role-pins <jsonl>` only for sessions with an evidenced release pin. Each pin names the same session key, repository `origin`, exact `git_commit`, its provenance `source` and the release's role `files` or known role name. A configured project pin is not a pod's observed image.
+This command reads repository `AGENTS.md` and `ARCHITECTURE.md` as of session start and role files at the pinned daemon commit. Its separate `reconstruction.jsonl` is not evidence that a passage reached the model.
+
+## Screen instruction passages
+
+Run `instruction_analysis.py screens --ledger-dir <completed ledger directory> --episodes <episodes.jsonl> --labels <locked screen-outcomes.jsonl> --seed <recorded seed> --out-dir <new private directory>`.
+Each label row names `episode_id`, `kind`, `outcome`, `host`, `session_id`, `raw_file` and `decisive_raw_line`. Outcomes are `yes`, `no`, or `UNKNOWN`; a missing decisive line is not a clean turn.
+Use the locked relabel's flat outcome export, not the initial diagnosis's nested label records.
+Screens use the seeded discovery half of sessions. `held-out.json` names the sessions not used to choose a passage.
+`screens.json` records the contrasts and their denominators. `passage-packets.jsonl` keeps the most-loaded text for a writing review.
+Optionally supply `--reconstruction <reconstruction.jsonl>` to screen Git candidates separately. These candidates never enter the comparisons of loaded, absent and unknown context.
+The screens rank suspects, not causes. Keep the source and label coverage beside any ranking, including comparison groups too small or incomplete to estimate.
+
+## Score an action and replay a request
+
+Run `instruction_analysis.py scorer requirement --input <file> --out <file> --trace <file>` to build a rubric.
+The input is JSON with a kind `definition` and a list of development `corrections`.
+Use `scorer validate --requirement <file> --input <file> --seed <integer> --out <file> --trace <file>` on a separate set of 20 failing and 20 applicable clean actions.
+Its input is JSON Lines with `id`, `expected` (`violates` or `satisfies`), `context`, and `action`.
+Give the preceding task and tool evidence in `context`. Omit the correction and any later events.
+Use the same action format for validation and replay: the first visible text block or proposed tool call. Give text as written. Give a tool call as JSON with `name` and `arguments`. Do not label a later block as the first action.
+
+Run `instruction_analysis.py rerun --help` for the launch, collect, score, and report commands.
+Set the gateway inputs used by `diagnose`. Provide a Cloud Storage reader credential as `ANALYSIS_CAPTURE_TOKEN_FILE` or `ANALYSIS_CAPTURE_TOKEN` for the exact-capture lane.
+Run Opus and Fable with the pinned batch dependencies in `requirements-batch.txt`.
+If the batch endpoint rejects a current provider option that live requests accept, `launch --live-anthropic-reason <reason>` keeps the option and records the live route. Use the same transport for qualification and comparison.
+Keep study input, capture pointers, responses and scores in a private directory outside the checkout.
+
+A study JSON object names `kind`, `name` (the passage and its version), `discovery_sessions`, `requirement`, `validation`, and `episodes`.
+Each episode gives its `episode_id`, `session_id`, `journal` (JSON Lines path), decisive assistant `entry_id`, `context`, and `tier`.
+Use `verified`, `reconstructed`, or `current-settings`. For the latter two give the exact prompt `proof` and provider `provider_options` for the stated tier. For `current-settings`, give `settings_source` as well.
+For native Anthropic reconstruction, pass `--native-omp-root <path>` to `rerun launch`. Supply a trusted [Oh My Pi release checkout](https://github.com/cybermonklabs/oh-my-pi/tree/ecd0e6103bd76d2b817c9241a34673c9f2a6592b) with its dependencies installed. Use the same checkout for qualification and comparison.
+Provide `decisive_raw_line`, the last physical line of the decisive journal record, and proof with `prompt_sha256` and the exact `loaded_passages`. The native path requires Linux network namespace isolation and Bun. Use `--native-bun` if Bun is not on `PATH`.
+Compute `prompt_sha256` from the UTF-8 bytes of `JSON.stringify` on the exact array of recorded system prompt blocks, in order.
+The native reader keeps the recorded compaction summary and later messages, applies recorded patches and prunes, and uses Oh My Pi's tool schema conversion. It neither restores earlier history nor runs any tool. Do not treat its output as a verified capture.
+To test the native reader with synthetic journals, run `python3 -m unittest native_replay_test` from this directory. Set `NATIVE_REPLAY_OMP_ROOT` and `NATIVE_REPLAY_BUN` to the checkout and executable to exercise native parsing and schema conversion.
+Each case names its `lead` and `unrelated` passage as `{path, text}`, where `path` is a list of JSON keys and array indices into the provider's instruction or message text. Include one `rewording`, and for the first two tiers include the original `correction` for the positive control.
+
+Use `launch --phase fidelity` for the `reconstructed` and `current-settings` tiers. Collect and score its 20 unchanged attempts, then give its `scores.jsonl` to `launch --phase comparison --fidelity <file>`. Use the same gateway, kept headers, scorer context, and seed for both phases. The comparison receives fresh attempts.
+Run `collect` on an existing run directory to read each pending batch once. Run `score` after all responses arrive. If launch stops partway, keep that directory and collect its known batch receipts. Do not resubmit an ambiguous batch.
+`report` writes sample counts, results, and intervals separately for each evidence tier. Pass repeated `--run-dir` options to report a declared family of comparison runs with the same samples per arm. The report identifies the passages included in the correction for multiple comparisons. A single directory cannot adjust for other studies.
+For a separate preservation panel, provide `preservation` cases, `preservation_requirement`, and a passing `preservation_validation` for that rubric. Use `launch --phase preservation`. The report needs evidence that the unchanged arm preserves the original behavior.
+The runner records proposed tool calls as actions. It does not execute them.
+
+## Validate clarity measures
+
+Run `clarity fit --input <tuning.jsonl> --terms <terms.json> --out <lock.json>` on twenty failing and twenty clean actions. The terms file is a JSON array of internal names. Each action row gives `id`, `expected`, `action_kind`, and `action`. For tool sends, it may also give exact `recorded_files` or a verified `delivered_text` receipt. The reader never opens a path from a tool call.
+Use `clarity validate --input <held-out.jsonl> --lock <lock.json> --out <report.json>` on a separate panel. Unread actions count as errors. The report gives both class accuracies and their intervals.
+
+Run `pairwise prepare --cases <cases.jsonl> --model <id> --seed <integer> --requests <requests.jsonl> --key <key.jsonl>` with independently verified original and repaired answers. Give each case an `id`, `context` rows with `role` and `text`, `original` and `fixed`. Use the actual delivered text for tool sends.
+Submit only the request rows with `ReviewGateway.create_batch(list(read_rows(requests_path)))`. Save the resulting batch ID privately. Do not submit again to check progress. Keep the key out of model input.
+After `gateway.batch_status(batch_id)` returns `ended`, save the bound replies with `write_rows(replies_path, collect(gateway, batch_id, read_rows(requests_path), read_rows(key_path)))`. Import `collect` from `pairwise_measure`, `read_rows` and `write_rows` from `sources`, and construct the gateway with `ReviewGateway.from_environment(trace_path)`.
+Run `pairwise report --requests <requests.jsonl> --key <key.jsonl> --replies <replies.jsonl>` to print the validation in JSON. The controls use identical answers. An incomplete or failing validation does not qualify a judge for causal scoring.
 
 ## Check claims against tool results
 

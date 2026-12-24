@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An operator's spawn — a claim of an issue the daemon keeps no record of — that the pause stops
-// owing a launch is launched by the resume itself, once, through the wake pacing
-// (projectPause.Resumed). No start row can carry its launch, since the outbox's start reads the
-// issue's record, and no wake reaches an issue with no record, so without the resume's own launch
-// the claim would stay suspended until an operator resumed it (R4 of dispatch://INFRA-3759: a
-// resume launches each session that the pause held something for, once). The spawn's task, which
-// its agent never took, is delivered at the launch's ready.
 func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -96,21 +89,6 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 	}
 }
 
-// A claim of another project's issue is an operator's spawn the daemon keeps no issue record of,
-// so the resume launches it only for the work the pause held for it, as it launches every such
-// spawn (resumeOwedSpawns), and only through the wake pacing: one the pause met launching with its
-// task untaken is stopped owing a launch and launched once after the resume, and one the pause
-// found ready with nothing held is stopped owing nothing and stays stopped (R4 of
-// dispatch://INFRA-3759: each other stopped session stays stopped until its next wake).
-//
-// The same holds where the database the daemon shares with another project's daemon holds that
-// daemon's record of the issue (the issues table holds every project's issues, under its
-// project). That record is not this daemon's (projectRecords.Issue): a start row built from it
-// would be keyed by an issue whose rows the other project's daemon runs, so the stop queues none,
-// and the resume finds the spawn as one with no record of its own and launches it. A message to
-// the spawn the resume left stopped wakes it no more than a message to any operator's spawn does
-// (workflow's wakeReleased): it takes no resume of the role, which would refuse every later wake
-// of it, and queues no start keyed by the other project's issue.
 func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -190,7 +168,8 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			if lines := r.linesOf(supervise.WakeRanMessage, owed); len(lines) == 0 || lines[len(lines)-1]["paced"] != true {
 				t.Fatalf("the owed spawn's launch after the resume wrote %v, want a wake line that says paced", lines)
 			}
-			time.Sleep(time.Second)
+			r.settled(owed)
+			r.settled(idle)
 			if got := len(r.rt.launchesOf(owed)) - owedBefore; got != 1 {
 				t.Fatalf("the spawn owed a launch was launched %d times after the resume, want once", got)
 			}
@@ -229,37 +208,6 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 	}
 }
 
-// An update round's bound counts the pause's hold of its pod on to the let-out of the last launch
-// the pause held for a role of the pod (decision 12 of dispatch://INFRA-3759, and the let-out of
-// decision 14): a role whose launch waits its turn in the wake pacing can answer no round, so a
-// round that counted from the hold's end would replace the pod, and delete its disk with that
-// role's unpushed work, before the role could take a turn. Pod P holds an idle worker and an
-// architect in a turn, both in a round with 30 seconds of grace left when the pause begins.
-// Eight other issues hold an idle worker each. The pause stops every worker and holds P's pod,
-// while P's architect runs its turn on in it. Each other worker is given a held
-// wake (a listener's report, as k2's are). P's worker is given one too, or, in the two hook
-// cases, a hook's prompt the pause holds, which wakes it only when the row runs after the
-// resume (wakeForDelivery) and is marked with the pause all the same. The resume marks every row
-// its pause holds (record.OutboxRow.HeldByPause, store.Store.TakePodWake), including the hook
-// prompt already due when the pause began. P's row is held under a lease until every other
-// worker has reserved its turn, so the pacing lets P's worker
-// out last, eight turns of 7.5 seconds after the resume, past the round's remaining grace.
-// The other wakes carry role messages, so they wait in the pacing's first queue
-// (dispatch://INFRA-5682 R1), and so does P's held wake. A hook's prompt carries none. Its
-// launch would wait in the second queue and be let out at that queue's first turn, three turns
-// in: so in those two cases the listener reports a message
-// for P's worker once its launch waits, which moves it to the back of the first queue, behind
-// every other worker's. The resume ends P's hold, since P's architect is live in the pod.
-//
-// The round's pod keeps a process through P's architect, whose turn runs through the pause, as
-// k4's pod 6 does: a role the rig relaunches runs in no pod (the fake runtime records a tmux pane),
-// so a round whose only process in its pod was a relaunched role would wait for a process and
-// replace nothing.
-//
-// A round bound that ends the hold at resume would replace P's pod while P's worker still waits
-// in the pacing. A resume that did not mark the rows its pause held would also replace the pod
-// in the last case, whose wake reads the pause that stood at the row's due time
-// and finds none.
 func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -275,8 +223,11 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const others, left = 8, 30 * time.Second
-			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
-			r.o.orphanSweep = time.Second
+			r := newPauseDaemonRig(t, func(cfg *config.Config) {
+				cfg.AdmissionCap = others + 10
+				cfg.ControllerWakeInterval = time.Hour
+			})
+			r.o.orphanSweep = 250 * time.Millisecond
 			P := r.issue(1)
 			worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
 			pausedAt := r.clock.Now().UTC()
@@ -392,17 +343,6 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 	}
 }
 
-// A wake a pause held is marked with its pause (decision 15 of dispatch://INFRA-3759), and so is
-// the wake of a delivery the pause held. A notice for an architect the pause stopped waits as its
-// outbox row, and wakes the architect only when it runs after the resume (wakeForDelivery). The
-// pause holds the row whatever its due time, and the resume marks it with the pause
-// (record.OutboxRow.HeldByPause), so the wake is a held wake of that pause, which pairs with no
-// release (store.Store.TakePodWake), as a wake the workflow takes while the project is paused is:
-// for a notice that fell due while the pause stood, and for one already due when the pause began,
-// the backlog of an outage. Before the first fix the wake was recorded as the wake of the issue's
-// latest release, with no pause, and the release records counted the pause's wait as that
-// release's; before the second, the wake of a notice due before the pause still was, since the
-// wake read the pause that stood at the row's due time.
 func TestANoticeThePauseHeldWakesItsArchitectWithThatPause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -448,19 +388,6 @@ func TestANoticeThePauseHeldWakesItsArchitectWithThatPause(t *testing.T) {
 	}
 }
 
-// A role the pause stopped owing nothing stays stopped after the resume until its next wake. A role
-// message the pause held for it is published once the resume lets its row run, and the outbox
-// wakes nothing for a role message, so the Envoy listener's report of the publish is the role's
-// wake, through the workflow, after the pause has ended. That wake finds no open pause and reads no
-// row's mark, and is that pause's held wake all the same: the role's newest stop is the pause's
-// and newer than the issue's newest release and the role's last ready, which is what kept the role
-// down (store.PodRecords.PauseOfWake, store.StoppingPauseTx). So its resume is a role message's
-// wake that names the pause and pairs with no release, as the wake of a delivery the pause held
-// does (TestANoticeThePauseHeldWakesItsArchitectWithThatPause), and the task its start row gives
-// the role says that the pause stopped its session (workflow.WakeTask). Before the first fix the
-// wake read the open pause alone, found none, and was recorded as the wake of the issue's latest
-// release. Before the second the outbox took a delivery's wake of the role for the held message
-// and resumed it with no task, and the listener's report then took no wake.
 func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -471,13 +398,14 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
 	}
+	trace := r.traced()
 	r.boot()
 
 	pause := r.pauseProject()
 	r.awaitState(worker, supervise.StateSuspended, "the pause stops the idle implementer")
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: "The checks of your head settled."})
 	r.envoy.hold(worker)
-	time.Sleep(time.Second)
+	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was published %d times while the project was paused, want it held", len(sent))
 	}
@@ -512,17 +440,6 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	}
 }
 
-// The bound of a held role message's wait through the listener's gone answer for the role the
-// pause stopped (TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume): it
-// waits only while that role can come back for it (outbox.heldMessageOwed). An operator's
-// suspension of the stopped role while the project is paused takes the suspension over from the
-// pause's release (supervise.SuspendedByOperator), and nothing of the daemon's brings that role
-// back, so once the resume lets the row run it takes main's path: it is published, the listener
-// answers that the role's session is gone, and the row ends undelivered, with no launch and no
-// wake.
-//
-// The negative control is the wait counted whatever the claim's state: the row waits for a role
-// that is not coming back, and the test fails where it waits for the row to end.
 func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -546,7 +463,10 @@ func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivere
 	testwait.Eventually(t, "the held role message for the role the operator suspended to end after the resume", func() bool {
 		return r.count(`select count(*) from outbox where id = $1`, message) == 0
 	})
-	time.Sleep(time.Second)
+	if starts := r.startRows(issue, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("the held role message's end left the starts %v of %s's implementer, want none", starts, issue)
+	}
+	r.settled(worker)
 
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was taken %d times for a role the operator suspended, want none", len(sent))
@@ -562,14 +482,6 @@ func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivere
 	}
 }
 
-// The wake of a role the pause stopped owing nothing is that pause's whichever path takes it
-// (store.PodRecords.PauseOfWake), a delivery's as a listener's: the pause, not a release, kept the
-// role down. A notice queued after the resume carries no pause's mark, and its wake of the stopped
-// architect reads the pause that stopped it, so the resume names that pause and pairs with no
-// release, as the listener's wake of such a role does
-// (TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake). Before the fix the
-// delivery wake read its row's mark alone, found none, and was recorded as the wake of the release
-// from before the pause.
 func TestANoticeQueuedAfterTheResumeWakesAnArchitectThePauseStoppedWithThatPause(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -603,14 +515,6 @@ func TestANoticeQueuedAfterTheResumeWakesAnArchitectThePauseStoppedWithThatPause
 	}
 }
 
-// The resume launches an operator's spawn of another project's root architect that the pause
-// stopped owing a launch (resumeOwedSpawns), and that launch's ready reads the root's record by
-// key (workflow's claimReady). On a database shared with another project's daemon that record is
-// that daemon's, and it is no record of this daemon's: the daemon's records answer it as none
-// (projectRecords.Issue). A catch-up built from it would be a row keyed by an issue whose rows the
-// other project's daemon runs, and its drop of the root's queued catch-ups would delete that
-// daemon's own. So after the resume the relaunched spawn's ready queues no row keyed by the other
-// project's issue and deletes none of that daemon's rows.
 func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsReady(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -689,7 +593,10 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 		state := r.claim(token).State
 		return state == supervise.StateReady || state == supervise.StateWorking || state == supervise.StateIdle
 	})
-	time.Sleep(2 * time.Second)
+	readyFact := terminalEventID(relaunched, supervise.StateReady)
+	testwait.Eventually(t, "the relaunched spawn's ready fact "+readyFact+" applied", func() bool {
+		return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
+	})
 
 	after := rowsOf()
 	if _, kept := after[theirs]; !kept {
@@ -704,18 +611,6 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 	}
 }
 
-// A fact of a claim of another project's issue that the resume launched again reads the issue's
-// record by key, as its ready does: the claim's failure (workflow's claimFailed), the loss of the
-// session it recorded (sessionLost), a fault of the session store at its start
-// (sessionStoreFault) and a memory guard's kill of one of its processes (memoryGuardKill). On a
-// database shared with another project's daemon that record is that daemon's, and this daemon's
-// records answer it as no record (projectRecords.Issue). So each fact is applied as a fact of a
-// claim of an issue the daemon keeps no record of: it tells nobody and writes nothing of the
-// other project's record, it queues no row keyed by that project's issue and deletes none of that
-// daemon's, and a memory guard's kill is logged as one that names an issue the daemon does not
-// record. The spawn is of the root's architect, as the operator's spawn of a tree's root makes
-// one, so its failure is one that would tell the tree's architect and the controller were the
-// record this daemon's.
 func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t *testing.T) {
 	t.Parallel()
 	const issue = "OTHERPROJECT-9"
@@ -809,15 +704,6 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 	}
 }
 
-// A role-holder change of an operator's spawn of another project's issue — its agent's ready — and
-// the pause's stop of it touch no role_holders_publish row of that issue. That row is keyed by the
-// issue, which the other project's daemon records, so only that daemon's outbox runs it and this
-// daemon's never does (record's DueRows reads the rows of its own project's keys): a row this
-// daemon writes there is a row of another project's issue, and a write that meets that daemon's
-// own row while that daemon runs it changes the lease that daemon holds. The pause's stop
-// suspends the spawn as released, which keeps its session and its role (supervise.HoldsRole), so
-// its claim write changes no holder and queues no publication of any issue; the test holds that
-// the stop leaves that daemon's row and its lease as they stood.
 func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfThatProject(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -868,7 +754,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	before := r.outboxRows(issue)
 	r.pauseProject()
 	r.awaitState(token, supervise.StateSuspended, "the pause stops the ready spawn")
-	time.Sleep(time.Second)
+	r.settled(token)
 
 	if n, lease := holderRows(); n != 1 || lease != theirLease {
 		t.Errorf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",

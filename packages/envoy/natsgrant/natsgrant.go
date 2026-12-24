@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -133,6 +134,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	return grant
 }
 
@@ -394,7 +396,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry), configuresStream(entry):
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
@@ -743,6 +745,7 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
+	publish = append(publish, bus.DirectSendOriginSubject)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -771,8 +774,6 @@ func Dispatch(machineID string) Permissions {
 		jsAck+bus.Stream+"."+durable+".>",
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
-	// The info of ClickHouse's durable, which each pass of Dispatch's github_rate messages reads
-	// before it publishes (githubrateevents.DurableReads); no other call on that durable.
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
@@ -835,12 +836,7 @@ func Session(sessionID string) (Permissions, error) {
 // SessionToken reports whether id is one NATS subject token that names nothing but itself:
 // non-empty, and holding no '.', '*', '>', whitespace or control character.
 func SessionToken(id string) bool {
-	if id == "" {
-		return false
-	}
-	return !strings.ContainsFunc(id, func(r rune) bool {
-		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
-	})
+	return native.ValidSubjectToken(id)
 }
 
 // MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a
@@ -900,9 +896,6 @@ func Daemon() Permissions {
 	}
 }
 
-// githubRateLane is every github_rate subject, each of the three forms contracts.GithubRateSubject
-// builds: notifications.envoy.github_rate.<account>._, notifications.envoy.github_rate._app.<app id>
-// and notifications.envoy.github_rate._none.<program>.
 const githubRateLane = contracts.GithubRateTopicPrefix + ">"
 
 // Host is the grant of a host's one NATS user, which its listener and every session on the host

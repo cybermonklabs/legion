@@ -195,10 +195,6 @@ func sameCheckFact(got, want intake.Fact, check record.ProductionCheck) bool {
 	return got == want
 }
 
-// A check start is the one start a lingering tree runs: it reaches the implementer the linger
-// suspended, resumes it, and delivers the look's task, where a phase start on the same tree finishes
-// without acting. The delivery names no phase, so nothing drops it for the phase the issue has left,
-// the row's id is its delivery's, and the delivery keeps the look id the row gives.
 func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -229,12 +225,6 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 
 const noLookIDReason = "the row gives no look id: an older daemon queued it"
 
-// A check start whose look id is not the one the check holds for its look finishes without acting,
-// logged with why: a row with no look id, which an older daemon queued and whose task gives none;
-// a row with another id; a row of a look for which the check holds no id; and a row that gives the
-// id the check holds for the look before (CurrentLookID is "" for each of the last two). The
-// implementer stays as it was, with nothing queued to it and no start recorded against it, the
-// row is done, and the look stays open. No line of the log carries a look id or the row's task.
 func TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -300,9 +290,6 @@ func TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing(t *testing
 	}
 }
 
-// A check start finishes without acting once its look is no longer the open one: the look ended (its
-// bound, a report), a later look started, or the check closed. The implementer stays as it was, and
-// no start is recorded against it.
 func TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen(t *testing.T) {
 	t.Parallel()
 	closed := time.Now()
@@ -337,10 +324,6 @@ func TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen(t *testing.T) {
 	}
 }
 
-// A check start of an issue that runs again finishes without acting: a root reopened inside its
-// linger (admit's readmit) stands in `admitted` with the status of the reopen, and the look its
-// row would start would resume the implementer and relaunch the Sandbox under the run. The row's
-// check is still open at its look, so the check alone would let it start.
 func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -364,12 +347,6 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	}
 }
 
-// A check start of an issue waiting in verifying runs its look: the issue is in the workflow, so
-// RunsAgain is what decides it, and RunsAgain is false in verifying (record.RunsAgain). This is the
-// row checkLookHolds gates, and the one place the difference between RunsAgain and InWorkflow is
-// visible: under InWorkflow alone the issue would read as running again and the row would finish
-// without acting, so the looks of every waiting issue would stop. The workflow package cannot see
-// it, since its tests read the check and the start row inside the fact and never run this row.
 func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -396,11 +373,6 @@ func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
 	}
 }
 
-// A suspension of the implementer that holds — the operator's or the controller's — holds a phase
-// start on the row's backoff until a resume lifts it; a look cannot
-// wait that long, so the check start finishes without acting and ends the look as one nobody
-// reported, of the check the row's issue holds, with the hold as its cause named by its holder,
-// so the look's retry says whose resume it waited on.
 func TestACheckStartOnAHeldImplementerEndsTheLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -466,12 +438,6 @@ func recordedBoot(t *testing.T, pool *store.Pool) int64 {
 	return id
 }
 
-// The boot's repair of the open production checks runs only at a boot after a release change
-// (a boot replays nothing it does not owe). The project's newest boot
-// before this one ran release before, and this boot runs release now. The same release booting
-// again leaves an older daemon's open look as it stands, with no look id and no start queued; a
-// changed release over that broken shape gives the look its id and queues its new task; a changed
-// release over a check whose look holds its id writes nothing.
 func TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -524,13 +490,6 @@ func TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange(t *testing.T) {
 	}
 }
 
-// The open-checks repair a release change owes is not lost to a first boot of the release that
-// stopped before the repair ran, as when its open of the uncounted runs failed or the process was
-// killed between the two: the release the next boot reads is written by the repair's own
-// transaction (repairOpenChecks), not by the record of the boot (recordBoot). The project last
-// booted release v1. A boot of v2 records itself and stops; the next boot of v2 repairs the older
-// daemon's open look, giving it its id and queueing its new task. The control: a boot of v2 after
-// that one, whose repair ran, repairs nothing, though the look stands broken again.
 func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -583,14 +542,6 @@ func reissueRow(t *testing.T, pool *store.Pool, issue string) int64 {
 	return id
 }
 
-// The boot's new task of a look an older daemon opened (record.SuperviseRequest.LookReissue,
-// workflow's RepairOpenChecks) that meets a hold of the implementer, the operator's or the
-// controller's, waits for the resume as a phase start does (R6 of dispatch://INFRA-3518): the row
-// waits on its backoff, the implementer stays held with nothing queued to it and nothing resumed,
-// no fact ends the look, and the look stays open at look 1 with the id the boot gave it. Once the
-// holder resumes the implementer, the row's next run gives it the look's new task, which carries
-// that id. A start of a new look ends its look on the same hold instead
-// (TestACheckStartOnAHeldImplementerEndsTheLook).
 func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 	t.Parallel()
 	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
@@ -646,11 +597,6 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 	}
 }
 
-// A start row of a look that an older daemon queued gives no look id, so it never starts the look,
-// whether it runs before the boot's start row of that look or after it: it finishes without acting,
-// logged with why, and the boot's row (record.SuperviseRequest.LookReissue) resumes the implementer
-// once and gives it the look's new task, the one task of the look that reaches the claim
-// (R4 and R6 of dispatch://INFRA-3518).
 func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T) {
 	t.Parallel()
 	const olderTask = "Production check of LEGION-208: root.\nLook 1, woken by the merge. Then report with the legion tool's handoff_complete and a verdict."
@@ -705,10 +651,6 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 	}
 }
 
-// The boot gives the open look of an issue that runs again an id and a start row too, and that row
-// finishes at the look's fence (checkLookHolds) as every start of a look of an issue the run holds
-// does: the implementer stays as the run left it, with nothing queued and nothing resumed, and the
-// look stays open, its id kept, for the run's own end to decide.
 func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -743,10 +685,6 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	}
 }
 
-// A check start of a check a later merge replaced — its row names the first check's OpenedAt, and
-// the issue's check is the second, at a look 1 of its own — finishes without acting: the
-// implementer stays as it was, with no start recorded against it, since the look the row would
-// start is the first check's, ended long before, and the second's look 1 has a start row of its own.
 func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -790,10 +728,6 @@ func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 	}
 }
 
-// A check_look row ends the look it names as its bound; a check_bound row brings the check's bound
-// due. Each is applied through the workflow's handlers: the look's under the event of the check
-// and the look, so the row run again is a duplicate, and the bound's under the row's, so a bound
-// the workflow deferred as a new row applies afresh.
 func TestCheckLookAndCheckBoundRowsApplyTheirFacts(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -838,16 +772,6 @@ func TestCheckLookAndCheckBoundRowsApplyTheirFacts(t *testing.T) {
 	}
 }
 
-// A look's bound counts no time a project's pause held the check's role, nor the time that role's
-// launch then waited its turn in the wake pacing: a look that began before the end of the
-// project's latest pause counts its two hours (workflow.CheckLookBound) from the later of that end
-// and the role's last ready where that ready is after the end, and nothing while the role's claim
-// is still coming up. The look began an hour into a three-hour pause, so the row of its bound fell
-// due at the pause's end and runs at the resume. With the role launching, as behind the resume's
-// queue, the row waits a whole bound out and the look stays open; a ready of the role before the
-// pause counts for nothing. With the role ready eleven minutes after the end, the row waits until
-// that ready and the bound, and then ends the look, leaving the checker live for messages and
-// naming its next look a bound out. Ordinary idle release decides the unused pod.
 func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -940,14 +864,6 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 	}
 }
 
-// The bound of a look a pause held counts from the ready of the claim that works the check
-// (record.CheckWorker), not from the ready of the role's own claim. The check carries no
-// Generation, only the OpenedGeneration its run opened it at, and at that generation the
-// implementer's step of the check's task ran on the numbered agent implementer-2, whose run has
-// ended. implementer-2 came ready eleven minutes after the pause ended; the role's own claim was
-// last ready before the pause. So the row waits a bound from implementer-2's ready. Reading the
-// check's Generation alone, or the role's open run whatever the generation, finds no run, falls
-// back to the role's own claim, and makes the row due a bound from the pause's end.
 func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1030,9 +946,6 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 	}
 }
 
-// A check_look row of no open check — none recorded, or one closed since — and one of a check a
-// later merge replaced (its OpenedAt another than the issue's check's) each finish without acting:
-// the look they would end is not the issue's check's.
 func TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1076,12 +989,6 @@ func TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing(t *testing.T) {
 	}
 }
 
-// A second production check of the same issue — a rerun's, after the first closed and its merge
-// opened another — counts its looks from one again, and its look 1 has a bound row of its own
-// (workflow.startLook). That row must end that look: the first check's look 1 ended at its own
-// bound long before, and nothing clears processed_events between the two checks, so the event the
-// row applies under must tell the two checks apart. Otherwise a silent implementer keeps its pod
-// for the whole of the rerun's check, the cost the look bound exists to remove.
 func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1120,9 +1027,6 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	}
 }
 
-// A row whose effect waits for a known moment (wait.Until: a lingering tree's close waiting for a
-// member's production check, bounded at a time the record holds) runs again at that moment rather
-// than on its backoff; a moment already past is the backoff's.
 func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -1157,11 +1061,6 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 	}
 }
 
-// A check_wake row applies the wake it carries — the look it was named at, the check instance it
-// names and its reason — through the workflow's handlers. The same row run again is a duplicate
-// and applies nothing; the row the workflow queues again while the issue runs is a row of its
-// own, so its apply is fresh rather than this one's duplicate, as a deferred bound's is
-// (checkBound).
 func TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1201,9 +1100,6 @@ func TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh(t *testing.T) {
 	}
 }
 
-// A check_wake row of a check with a look to start starts it through the workflow: the look the
-// row names is the check's, with no look open, so the next look opens with a start row of its
-// own, woken by the row's reason. A row of a check a later merge replaced starts nothing.
 func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1341,14 +1237,6 @@ func (r *lookRetirement) noSecretLogged() {
 	}
 }
 
-// A `retire_look` row (workflow's retireLook) retires the task the claim of the check's role
-// holds only when it is that look's task and the look fence the daemon wires (record.LookHolds)
-// rejects it: the same task stays while its look holds, and the testing task of a new run and a
-// task a turn has taken stay too. A send of the task in flight keeps the row, which retires the
-// task once the send has settled. A reported row counts the look served and clears the prompt
-// budgets whatever the claim holds, and ends in the same state whichever of it and the close's
-// row runs first. The row runs on a claim suspended, failed or idle, and a role this daemon holds
-// no claim of finishes it. No line the row logs carries the look id or the task.
 func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 	t.Parallel()
 	spent := supervise.Budgets{PromptFailures: 2, PromptRetires: 1}

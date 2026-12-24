@@ -1,10 +1,3 @@
-// Each launch's role profile on the daemon's records and answers: the claim_launches row of the
-// launch, the daemon's answers about the claim — the operator's claims route, which reads the
-// claim's machine (supervise.Machine.View), and the state route's claim view, which reads the
-// store — and the record of each run of the step the claim's agent works, as Dispatch holds it.
-//
-// Each row walks one issue on the whole daemon over the real Dispatch (stepRecordsRig), its
-// planner playing the agent. New launches always record rebuilt; old stored rows stay readable.
 package daemon
 
 import (
@@ -32,9 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every new process records rebuilt, while held or refused tries add no launch row.
-// Relaunches on the same catalog keep one step run. Old launch rows and Claude Code transcripts
-// retain their historical profile, and a legacy Claude Code transcript is never resumed.
 func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch with no setting", func(t *testing.T) {

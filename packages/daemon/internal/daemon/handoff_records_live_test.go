@@ -1,38 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the handoff records of sjawhar/legion#2354: a phase's handoff is a
-// record on the Dispatch issue, which the daemon writes from the report a worker's one completion
-// carries, under the session the worker's claim registered. scripts/e2e/handoff-records.sh builds
-// this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the record path is stood in for. Dispatch is the real server: this driver builds
-// packages/envoy's cmd/dispatch and runs it, as packages/dispatch/e2e/run-server.sh does, on a
-// database of its own on LEGION_TEST_PG_DSN's server, with NATS off and the agent token the daemon
-// and the CLI present; it stops it and starts it again on the same database and port for A10. The
-// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonLogging),
-// booted with dispatch_url at that server, so every Dispatch read and write it makes - the issue
-// list, its status writes and messages, and the record each completion's report becomes - goes to
-// the real routes. The worker side is the daemon's own routes (registration, grants and POST
-// /legion/v1/handoff/complete) and the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts
-// under bun) run as a claim's registered session, which writes A6's records, Dispatch's own, and
-// reads records back. The plugin side a completion's commit comes from is the real
-// `findHandoffReport` (packages/pi-shared/src/handoff-record.ts), which the `completion head`
-// step runs under bun through scripts/e2e/completion-head.ts, as the pane's plugin runs it.
-//
-// What is stood in for lies outside the records. The broker is a native nats-server the script
-// starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
-// (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
-// one open pull request of the branch that completes rounds here at the head its implementer last
-// pushed, answers A7's pull request, whose base the reviewer's launch reads, and the reads of the
-// repository's role file each launch makes (answerRoleFileRead), and nothing else).
-// The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
-// listener is the package's noticeListener, and no agent runs: each claim is launched by the
-// package's fake runtime, which provisions its workspace
-// in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
-// (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
-// relaunches are seeded through the store, as every daemon test seeds its fixture; every
-// assertion is a read of GET /legion/v1/state, of a route's answer, of what the CLI printed, of
-// Dispatch's own routes, or of the task a started worker's shim was prompted with.
 package daemon
 
 import (
@@ -94,10 +61,6 @@ type handoffRecordsLive struct {
 	renewHead                                   handoffRecordsHead
 }
 
-// TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
-// A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
-// completion last.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -697,6 +660,9 @@ func liveCLICheckout(t *testing.T) string {
 }
 
 func dispatchCLI(root string) string {
+	if plugins := proofPluginsDir(); plugins != "" {
+		return filepath.Join(plugins, "claude-envoy", "dist", "dispatch.js")
+	}
 	return filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
 }
 

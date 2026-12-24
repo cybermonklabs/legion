@@ -266,8 +266,7 @@ func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noRea
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r := newPauseRig(t, claim.RoleArchitect)
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 	service, err := pause.New(pause.Options{Store: r.st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
@@ -483,11 +482,6 @@ var writerRows = []writerRow{
 	{name: "boot: the reconcile", prepare: reconciled},
 }
 
-// TestEveryTreeWriterTakesTheSharedBarrier holds the project barrier exclusive and calls each
-// writer on a tree no other transaction holds: the writer's transaction waits behind the holder,
-// so it takes part in the barrier whatever its tree key does. Its control, for each row, is the
-// same writer with no barrier held, which returns at once; and a plain transaction, which takes
-// no barrier, is answered as one that does not wait, so the check can fail.
 func TestEveryTreeWriterTakesTheSharedBarrier(t *testing.T) {
 	t.Parallel()
 	t.Run("control: a plain transaction does not wait", func(t *testing.T) {

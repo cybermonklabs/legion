@@ -92,13 +92,6 @@ func (r *podUpdateRig) wantForgottenLaunch() {
 	}
 }
 
-// dispatch://INFRA-4109 spec v19 R8: a claim that a project's pause still keeps holds the round
-// whether or not it records a session, and the round names it where the round ends without its
-// answer. Each case starts from forgottenOwedLaunch: the implementer is launching with no session
-// and no process, the pause still owes it a launch, and the tester answered and runs in the pod.
-// The round asks no claim with no session (roundAsks), so the round's two sets do not hold the
-// implementer. What names it is the set of claims that have not answered (unansweredClaims), or
-// the members that a gone pod took work from (lostClaims).
 func TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession(t *testing.T) {
 	t.Parallel()
 	t.Run("past the bound the replacement names it as unanswered", func(t *testing.T) {
@@ -139,19 +132,6 @@ func TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-4109 review round 6 (spec R1 and R8): past the bound, a round that passed over
-// a claim reads the issue's workspace beside a launch that a project's pause still owes and that
-// has not come up. The members are those of forgottenOwedLaunch and a reviewer that the daemon
-// suspended before it answered: the implementer is launching with no session and no process, the
-// tester answered and runs in the pod, and the round passes over the reviewer, which keeps its
-// session. The read of the workspace finds nothing. Before the bound the implementer
-// holds the replacement (R8). At the bound the pod is replaced once, through the tester's process.
-// The replacement reads the workspace before it is made (R7 of #5285), past the
-// bound too, and neither the reviewer the round passed over nor the implementer whose launch the
-// pause owes stops the read: the replacement's line names the read the tester made and the reviewer
-// the round did not wait for. R8 keeps the pod for the implementer before the bound only, so the
-// bound's line names the implementer as unanswered. The read here finds nothing, so nobody is told
-// (a read that finds work keeps the pod: round_unread_disk_test.go).
 func TestALiveRoundReadsTheWorkspaceBesideTheLaunchAPauseOwesThatForgotItsSession(t *testing.T) {
 	t.Parallel()
 	const reviewer = claim.RoleReviewer

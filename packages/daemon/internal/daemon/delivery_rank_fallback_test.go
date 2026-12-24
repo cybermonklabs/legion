@@ -93,8 +93,6 @@ func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
 	return waiting
 }
 
-// A decision Dispatch serves orders the line, and the pass starts its first issue: RANK-2, which
-// neither key order, board rank alone nor the order before the reader release starts first.
 func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	t.Parallel()
 	w := rankLineAtBoot(t, quietLogger())
@@ -127,12 +125,6 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	})
 }
 
-// A Dispatch that answers the route with 404 (dispatch.ErrNoDeliveryRankRoute) runs a release
-// before the reader release. The daemon logs that it takes the order before that release, records
-// the read unread, and starts the line in that order: RANK-3 first, of the two P1 roots the one
-// higher on the board, and RANK-2 then waits ahead of RANK-1, whose P3 puts it last although it
-// is the highest on the board. At the commit before the fallback the daemon records the read
-// unread and starts nothing.
 func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -169,9 +161,6 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	}
 }
 
-// A read that Dispatch does not answer, or answers that it could not read the decision, records
-// the read unread with its reason and starts nothing: only the missing route takes the order
-// before the reader release.
 func TestADeliveryRankReadThatFailsOtherwiseStartsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

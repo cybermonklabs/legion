@@ -29,22 +29,6 @@ func agentModelPlugin(t *testing.T, dir string) string {
 	})
 }
 
-// The load probe resolves the model of every task agent Legion's prompts dispatch as the task tool
-// resolves a subagent's, and the gate refuses, naming the agent, the files that dispatch it, and
-// why, each way the tool would run the agent on another model or none: its role not configured, a
-// model no available provider serves, a model whose key does not work while the parent's does (the
-// tool's silent fallback to the parent's model), and a model whose key does not work at all. A key
-// the environment supplies, as a worker's shim exports one from the providers Secret, counts. A
-// build-time probe skips the check, and a key command slower than the 2 s Oh My Pi gives the
-// probe's shutdown handler still answers. The operator's override counts only when it expands to a model,
-// as the task tool takes it, and an agent that declares no model runs on the session's own and is
-// not judged. On the daemon's own role prompts, against the two releases this checkout packs, the
-// probe passes a route that gives every role Legion's shipped agents name a model, and a release
-// that ships one skill of the role table less is refused. The profile's providers listen nowhere,
-// so no model is called and no credential the machine carries decides the run. Each row's
-// directory, with its home and test plugins, sits under testbin.OMPDirForChild, and the packed releases
-// under pluginDir (promptreferences_omp_test.go). Neither holds a '?' or a '\': Bun, which Oh My
-// Pi runs on, loads no module from a path holding a '?' and reads a '\' as a separator.
 func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
@@ -165,11 +149,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 	}
 }
 
-// A Sandbox pod runs on the role prompts the daemon inlines from its own snapshot, not those the
-// image's `legion` embeds, so the image's probe resolves what the daemon's prompts name
-// (ImageProbe.RoleReferences, `legion probe-image --role-references`): an agent only the daemon's
-// prompts dispatch, which the image's plugin lacks, is refused naming the daemon's prompt file,
-// though the image's own prompts never name it.
 func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)

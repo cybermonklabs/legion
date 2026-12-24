@@ -592,49 +592,6 @@ func insertAtEnd(markdown string) map[string]string {
 	return map[string]string{"op": "insert", "after": "end", "markdown": markdown}
 }
 
-// k1 (dispatch://INFRA-3320, R1, R2, R4 and R8). A root R that ran as a tree of its own, set under
-// P, whose primary document marks P1 to P3 and a person approved at its latest version, registers
-// its spec step on that approval: the step opens at the registration, R plans, nobody is asked,
-// and every reader names the basis and no person's approval of R's own document. The cap is 8, so
-// that each run's R and P hold a slot of their own.
-//
-//  1. R is labelled, set todo and admitted, and its architect launched: R ran as a root.
-//  2. P, marking P1 to P3, is approved by the person at its latest version, labelled and admitted.
-//  3. P is set as R's parent: the message on R and the child-status notice to P's architect name
-//     R1's path. R's Verification document's one check serves P2.
-//  4. The negative control: P gains a version the person has not approved, and R's registration
-//     on it is refused BASIS_NOT_APPROVED; R's step stays unregistered, R stays admitted, and R
-//     holds no new message. The person approves that version.
-//  5. P's architect registers P's own gate, open on the person's approval.
-//  6. R's architect registers on P's approved version with a reason. The call is held after its
-//     Dispatch reads (callHold): R's step is still unregistered and no fact applied. Its
-//     gate seed is held as well (outboxHold).
-//  7. Released, the call answers 200 and the step opens before its seed runs: R plans, nobody is
-//     asked, the design-approved notice names P's document and version, one message on R records
-//     the opening whole, the state and R's record name the basis, the view fact reads P, the
-//     planner's task carries the view sentence, R's catch-up names the basis, P's architect is
-//     told once that R rests on it, P's catch-up names R, P's first phase waits while R is open,
-//     and no notice queued on R or on P and no role message of R's tree says a person approved
-//     R's document. The seed then runs and leaves the step open.
-//  8. R is taken to done: P's architect is told again, and P's first phase starts.
-//  9. The repeats, each read as steps 7 and 8 read the first case (readAncestorOpening): P's
-//     approval carried by Dispatch in the person's name; P labelled and on the backlog, no live
-//     tree while R opens, so the link of R under P posts no message on R and queues no notice to
-//     an architect of P's tree, no resting-root row is queued and no architect of P catches up
-//     until P is admitted, whose architect then holds the start task of P's first generation while
-//     the record names R as resting on P; and R holding the person's approval of
-//     v2 of its own document while at v4, where no reader names v2: not the state, the message, a
-//     notice queued on R or a role message of its tree.
-//
-// Where the rig reaches no phase — the implementer's, the tester's and the reviewer's tasks, the
-// production check's task, the merger's start — the workflow and record tests do:
-// TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements and
-// TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements (internal/workflow), and
-// TestABasisOpeningTakesTheRegistrationsMomentInTheLine (internal/record: GateOpen, the tree's gate
-// and its first opening, which the merger's start reads, and TreeGate.OpenedAt). A caller below
-// entry 20261125161152 (gate-basis) is TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis
-// (internal/api): the rig runs no pod and no caller of it states a contract below this daemon's
-// own, so no caller here is narrowed.
 func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	t.Parallel()
 	pause, held := &callHold{}, &outboxHold{}
@@ -845,39 +802,6 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 	}
 }
 
-// k2's rig half (dispatch://INFRA-3320, R1 and R2). The daemon opens a step on a basis only for a
-// root that is a view on the nearest reviewed ancestor, on a person's approval of that ancestor's
-// latest version, named in the call, where the ancestor carries legion and has not been accepted,
-// for the latest version of a root's document whose newest review is no changes request and which
-// has a Verification document beside it, with a reason inside its bound. Every case is the world
-// k2's negative control names with that one case put in: P labelled, in progress and unrecorded,
-// marking P1 to P3 and P:4 (whose id a reference percent-encodes) in its primary document, which
-// the person approved at its latest version; R a root that ran, under P, with no requirement block
-// and one check serving P2; and a reason of exactly 1,000 characters. Each refusal is its own code
-// naming what Dispatch shows, and R's record and its Dispatch issue are as they were before the
-// call; that world itself opens the step first, so each refusal comes from its case. A case that
-// needs a check Dispatch refuses to write (CheckBlockPointers) is built as the verification file
-// says: the check is written while R's parent is the issue it names, or before the named block of
-// P is retyped or deleted in a version the person then approves.
-//
-// The cases the rig cannot build are the fake client's and the workflow's: an approval a session
-// or Dispatch itself gave, and the criteria step, in TestBasisGateRefusals and
-// TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument (internal/api); a check that
-// serves a paragraph block of P's primary document, in TestBasisGateRefusals (internal/api), since
-// every API route of the scratch Dispatch that writes R's Verification document refuses a
-// `serves` pointer it introduces at a block that is no requirement (pmdoc.CheckBlockPointers), and no
-// route gives a paragraph an id its writer chose (a paragraph's id is minted, and a retype keeps
-// an id only into a typed block, pmdoc.RetypeBlock), so no check can come to name a paragraph the
-// way kn comes to name a callout; and R waiting on a person, in
-// TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep (internal/workflow).
-// P's live text after its approved version cannot be written on the rig, since every route of the
-// scratch Dispatch that writes a document writes a version; the fake client holds it, in
-// TestBasisGateRefusals and TestBasisGateOpenings (internal/api), where the view is judged at the
-// approved version and not at the live text.
-//
-// The drop seam (overrides.dropConsumedEvent) makes each registration's read the approval's only
-// carrier: the latest approval opens the step with no basis, and an older approval is kept by a
-// registration on a basis and by one with none. Each drop is counted after the event is consumed.
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -1236,23 +1160,6 @@ func statusWriteOf(row record.OutboxRow) (record.StatusWrite, bool) {
 	return write, ok
 }
 
-// c5's first half (R1 across projects): a registration is refused once another project's daemon
-// accepts the ancestor, at both moments that follow the ancestor's sign_off. OTHR-1 carries legion,
-// marks two requirement blocks, holds the person's approval of its latest spec and stands in
-// accepting in OTHR's daemon, with no child. LEGION-1, labelled and admitted in LEGION's daemon,
-// has a spec that is a view on OTHR-1 and a Verification document whose one check serves OTHR-1's
-// first block, written while LEGION-1 stood under OTHR-1, since Dispatch takes a check's pointer
-// only at a block of an issue above it; LEGION-1 then has no parent, so OTHR-1's retro write meets
-// no open child. OTHR's architect signs OTHR-1 off, and at the subtest's seam of OTHR's daemon the
-// proof puts LEGION-1 under OTHR-1 and LEGION's architect registers LEGION-1's spec step on OTHR-1's
-// approved version: (a) after the sign-off's Dispatch status write and before its fact
-// (afterSignOffStatusWrite), and (b) after the fact and before the outbox's retro row
-// (beforeOutboxStatusWrite). Each asserts that its seam ran, that the registration answers 409
-// BASIS_ACCEPTED, and that LEGION-1's gate records nothing.
-//
-// In (b) OTHR's daemon drops the event of OTHR-1's own retro write: applied before the fact, that
-// event would record the retro Dispatch shows, and the fact would then queue no retro row at all,
-// which is no window but no seam either. Dropped, the fact always queues the row the seam holds.
 func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *testing.T) {
 	t.Parallel()
 	for _, seam := range []string{"afterSignOffStatusWrite", "beforeOutboxStatusWrite"} {
@@ -1344,21 +1251,6 @@ func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *tes
 	}
 }
 
-// R1 across projects against the daemon's own status repair: a controller tick that runs while a
-// sign-off stands between its Dispatch write and its fact writes nothing over that write. OTHR-1
-// stands in accepting in OTHR's daemon, and LEGION-1 is a view on it, set up as in the test above.
-// OTHR's architect signs OTHR-1 off, and at the seam after the sign-off's retro write and before
-// its fact (afterSignOffStatusWrite) the proof waits for OTHR's record to hold the event of that
-// write, in accepting with Dispatch at retro, which the repair reads as a status to correct to
-// needs_review, and then runs one real controller tick. The tick must queue no status write of
-// OTHR-1 off retro, and Dispatch must keep retro. That is read as a fact, not timed: the tick's
-// writes are rows its own transaction queues, which has committed once the daemon counts the tick
-// applied, and each status row takes the issue's lock, which the sign-off holds here, before it
-// reads or writes Dispatch. Once the sign-off has answered and OTHR's daemon records OTHR-1 in
-// retro, Dispatch must still show retro and LEGION's architect's registration on OTHR-1's approved
-// version must be refused 409 BASIS_ACCEPTED. A retro row of OTHR's outbox is held at its seam
-// (beforeOutboxStatusWrite) until then, so the proof reads Dispatch as the acceptance left it, and
-// not as a later row repaired it.
 func TestARepairTickDuringASignOffWritesNothingOverItsAcceptance(t *testing.T) {
 	t.Parallel()
 	legion, other := crossProjectRigs(t, 2)
@@ -1508,18 +1400,6 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	return nil
 }
 
-// c5's second half (R1 across projects): sign_off and close_root refuse an open child of another
-// project filed after the last controller tick, naming it, and each takes the issue once that
-// child is in icebox: the sign-off moves it to retro, and the close writes it done and lingers
-// its tree. LEGION-1 stands in accepting after a tick, Dispatch showing needs_review; OTHR-1, in
-// triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
-// triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
-// Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
-// with Dispatch's parent status rule in no project (DISPATCH_PARENT_STATUS_RULE_PROJECTS), as the
-// scratch Dispatch runs it. With the rule in LEGION, Dispatch refuses a done over any issue below
-// that is not done, an iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers
-// SIGNOFF_CHILD_OPEN naming that issue, which
-// TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt (internal/api) holds.
 func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *testing.T) {
 	t.Parallel()
 	ticks := make(chan time.Time)
@@ -1599,13 +1479,6 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	t.Logf("the close of %s was taken with %s in icebox", admitted.Key, under.Key)
 }
 
-// The real daemon over a real Dispatch: a person closes an issue in accepting, and parks an
-// admitted root in icebox, and the daemon's consumer has not applied either event (it drops each,
-// so the record still holds what it held). The architect's sign_off and close_root then find, in
-// Dispatch, a status past the newest event the record took, which is no status the daemon holds
-// or last saw: each answers 409 ISSUE_CHANGED naming it and writes nothing. Written over, the
-// person's done would be reopened as retro, and the close's event, once applied, would take the
-// record out of the workflow while Dispatch kept the retro.
 func TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -1658,16 +1531,6 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied(t *te
 	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
 }
 
-// c4's basis half (R1 across projects): a step waiting on the open approval request of an
-// ancestor of another project opens at the controller tick after the person approves, and a
-// changes request on that version reaches the root's own architect at the next tick while the
-// step stays open. OTHR-1 carries legion, marks two requirement blocks, and its approval request
-// is open on the person; LEGION-1, labelled, admitted and a view under OTHR-1, registers its spec
-// step on OTHR-1's requested version, and the step is pending. LEGION's daemon drops every event of
-// OTHR-1, so neither the person's approval nor their changes request moves anything until a tick
-// reads OTHR-1 again. Nothing of it is keyed by OTHR-1 in LEGION's outbox: OTHR's daemon runs
-// OTHR-1's tree. That half can fail only where the daemon records OTHR-1, which this rig's daemon
-// never does; TestAGateSeedTellsNoArchitectOfAnotherProject holds the case where it does.
 func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 	t.Parallel()
 	ticks := make(chan time.Time)

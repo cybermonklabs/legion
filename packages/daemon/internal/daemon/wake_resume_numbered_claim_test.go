@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A wake of a numbered agent of a role (`…-implementer-2`) is stamped and awaited on the resume of
-// its own claim, read by the claim's token and not by the role (pod_resumes.claim): the two daemon
-// reads of a woken claim's resume reach the numbered claim's resume and leave the role's own
-// claim's resume, open for another wake, untouched. stampPodResume (reached from podResume) stamps
-// the ready and the first turn on the numbered claim's resume; wakeComing answers true while the
-// numbered claim's resume is open and false once it has its first turn, and the role's own claim's
-// open resume does not make the numbered claim's wakeComing answer true.
 func TestAWakeOfANumberedAgentIsStampedAndAwaitedOnItsOwnResume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

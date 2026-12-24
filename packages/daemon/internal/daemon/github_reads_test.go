@@ -168,8 +168,6 @@ func noticeReasons(t *testing.T, pool *store.Pool, kind string) []string {
 	return reasons
 }
 
-// A per-issue read records mergeability without changing the issue's phase.
-// Only the first conflicting read queues confirmation.
 func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -224,14 +222,6 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 	}
 }
 
-// GitHub returns its merge state beside the tri-state mergeability. A blocked or behind head can
-// be MERGEABLE just like a clean one. Recording these answers does not move an issue that is
-// already in merging.
-//
-// It records when that answer was in hand with it (record.PullRequest.StateReadAt), from the
-// reader's own clock, and the next read moves the stamp although it answers the very same state:
-// what the column records is the read, so a head read a minute ago reads differently from one
-// nothing has read for a day (applyMergeability).
 func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -288,13 +278,6 @@ func mergeabilityFacts(facts *outboxFactHandler) []intake.PullRequestMergeabilit
 	return reads
 }
 
-// A read of a pull request carries the base commit GitHub's answer names, which the workflow logs
-// with the read (workflow.MergeStateReadLine): the per-issue read's GET /pulls/{number} applies its
-// `base.sha` on the mergeability fact beside the base branch, whatever GitHub answered - clean,
-// conflicting, or not computed yet. A REST answer of a
-// `blocked`, MERGEABLE head is replaced by the GraphQL answer the read asks next
-// (readWholeAnswer), so its fact carries that answer's `baseRefOid`, here a newer base commit than
-// the REST answer named.
 func TestAPullRequestReadCarriesTheBaseCommitGitHubNames(t *testing.T) {
 	t.Parallel()
 	blocked := func(base string) pullAnswer {

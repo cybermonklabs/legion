@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A role whose turn ended with its pod running out of memory is told so with the task it is sent
-// again: the agent is given no reason by the kubelet that killed its container, so the task's
-// prompt carries the note and the pointer to the reference that says what an issue pod does not
-// run. The note belongs to the task the end cut off and to nothing else, so the role that held no
-// task is sent nothing. It survives a restart of the daemon, because the end is written on the
-// delivery in the store and the daemon that relaunches the role may not be the one that saw the
-// end: this test posts the end to one daemon and reads the prompt the next one sends.
 func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) {
 	t.Parallel()
 	const task = "Continue Workflow. Issue: LEGION-484. Phase: implementing."

@@ -1,6 +1,5 @@
 //go:build e2e
 
-// Shared fixture for the live conflict tests.
 package daemon
 
 import (

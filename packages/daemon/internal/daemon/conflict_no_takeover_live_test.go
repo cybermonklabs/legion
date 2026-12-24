@@ -1,7 +1,5 @@
 //go:build e2e
 
-// Two GitHub reads confirm the conflict. The tester receives one role notice
-// and can still complete the same task at the tested head.
 package daemon
 
 import (
@@ -27,9 +25,6 @@ type conflictNoTakeoverLive struct {
 	suspends  int
 }
 
-// TestAConflictKeepsThePhaseAndTakesNoTurnOverLive checks that the tester receives one
-// conflict notice and finishes its original task without interruption.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	r := newConflictNoTakeoverLive(t)

@@ -33,17 +33,6 @@ func neutralRun(name string, id int64) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, Conclusion: record.RunSkipped, GitHubConclusion: "neutral"}
 }
 
-// The suites a pull request holds back for the merge queue skip on its head, and the CI message
-// names each of them skipped, by the word GitHub gave it, beside the checks that ran, each by its
-// own word, and says once, after the checks, that a skipped check ran nothing on this head
-// (dispatch://INFRA-4135 R1). The seven are the ones GitHub concluded skipped at
-// cybermonklabs/legion#3981's head fb63391ff0d3 (`gh api --paginate
-// "repos/cybermonklabs/legion/commits/fb63391ff0d3/check-runs?filter=latest&per_page=100"`),
-// beside build and lint, which GitHub concluded success, and advice, which it concluded neutral.
-// The settlement is the one the decoder reads from a listener of an earlier release, which grouped
-// a neutral run passed: the seven in its skipped group, advice in none, and each run with its word.
-// The listener now groups advice skipped too, which the CI message names neutral all the same
-// (TestANeutralSkippedRunIsNamedNeutralInTheRolesText).
 func TestASettlementNamesAHeldBackSuiteSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -65,12 +54,6 @@ func TestASettlementNamesAHeldBackSuiteSkipped(t *testing.T) {
 		`"envoy-go-race-api" skipped, "envoy-go-race-docs" skipped, "envoy-smoke" skipped, "lint" success; `+skippedSaid))
 }
 
-// A draft pull request's CI runs almost nothing: at cybermonklabs/legion#4180's head 061ca442
-// GitHub's 52 check runs are 46 skipped, 2 failure and 4 success (`gh api --paginate
-// "repos/cybermonklabs/legion/commits/061ca442/check-runs?filter=latest&per_page=100"`), and the
-// message the daemon sent for that head named the skipped ones succeeded. The CI message names each
-// of the 52 by its word, in name order - the 46 skipped, CodeQL and ci-ok failure, the four Analyze
-// jobs success - and says once that a skipped check ran nothing on this head.
 func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 	t.Parallel()
 	skipped := []string{"airlock-lean", "broker-client", "broker-multiprocess", "browser-image", "cancel-started", "changes",
@@ -123,10 +106,6 @@ func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 	}
 }
 
-// A listener of an earlier release sends neither a skipped group nor a word, and its settlement
-// decodes to runs with neither (intake's
-// TestDecodeChecksReadsASettlementWithNoSkippedGroupOrConclusionWordAsToday): the CI message reads
-// word for word as it did before the daemon read either, and says nothing of a skipped check.
 func TestASettlementWithNoSkippedGroupOrConclusionWordTellsTodaysLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -136,10 +115,6 @@ func TestASettlementWithNoSkippedGroupOrConclusionWordTellsTodaysLine(t *testing
 	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil, `CI settled at head: "build" succeeded, "unit" failed`))
 }
 
-// The listener as it stands before it carries a word sends the skipped group and no word: the CI
-// message names the check the group names skipped and every other one by its group, and says once
-// that a skipped check ran nothing on this head (dispatch://INFRA-4135 R1, a listener that sends
-// no conclusion word).
 func TestASettlementWithASkippedGroupAndNoWordNamesThoseSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -178,12 +153,6 @@ func outcomeOf(t *testing.T, pool *pgxpool.Pool) settledOutcome {
 	return outcome
 }
 
-// A settlement whose only checks that did not pass are skipped leaves what the same settlement
-// with those runs succeeded leaves, in every phase TestASettlementMovesNothingAndTellsTheThreeRoles
-// covers: a skipped run decides as a succeeded one (dispatch://INFRA-4135 R2), and only the CI
-// message, which names the skipped checks skipped, differs. After either the issue is in the
-// phase it was in, the implementer's pass and every outbox row but the role messages - the
-// notices, the supervise rows, the Dispatch statuses - are the same, and the same roles are told.
 func TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped(t *testing.T) {
 	t.Parallel()
 	skipped := []record.AttemptRun{wordedRun("build", 1, "success"), skippedRun("dispatch-memory", 2), skippedRun("envoy-go", 3)}
@@ -237,10 +206,6 @@ func TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped(t *testing.T)
 	}
 }
 
-// A settlement that changes only what a run is - the same run ids at a newer generation, envoy-go
-// reported first with no skipped group and no word and then in the skipped group with the word
-// skipped - is a new judgement of the head (classify.JudgementChanged compares runs whole): it is
-// recorded, the roles are told the new line, and it moves nothing.
 func TestASettlementThatOnlyNamesARunSkippedIsToldAndMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -282,43 +247,6 @@ func lanesSkipped(id int64) []record.AttemptRun {
 	return []record.AttemptRun{skippedRun(laneLead, id), skippedRun("approval", id+1), skippedRun(laneHold, id+2)}
 }
 
-// Until #8936 deleted the Large PR workflows, every review of a pull request in
-// cybermonklabs/legion started a Large PR lanes run, and on every review but a trusted approval of
-// a large pull request its three jobs skipped: at a head's first review each was a check name new
-// to the head, and at each later review, and each reply to a review thread, a newer run of the
-// same name, so the head settled again (dispatch://INFRA-6293 R6). Every title or body edit ran
-// pr-title again (.github/workflows/pr-title.yaml) and skipped the Large PR label job, so the head
-// settled again with a newer pr-title run that stayed success beside the label job's skipped run.
-// Any workflow whose jobs skip on such an event does the same, and these recorded runs stand for
-// them. A settlement of the head whose only change since the one standing is such skipped runs,
-// beside newer runs of checks that keep the word success, tells no role, and is recorded, so the
-// next settlement told names those checks with the rest:
-//
-//   - (a) one that adds approval and the hold's and lead's runs under their name texts (laneHold,
-//     laneLead), each new to the head and skipped;
-//   - (g) after (a), one that names the same three under newer run ids;
-//   - (h) after a settlement told with a pr-title run concluded success, one that adds the label
-//     job's skipped run under its name text (laneLabel), a name new to the head, beside a newer
-//     pr-title run that stays success, as the first title or body edit of a labelled pull request
-//     leaves.
-//
-// Nor is (i) one told whose only change is a newer run of a told check that keeps its word, with
-// no skipped run among its changes: its line is the one told already.
-//
-// Each of these is told to every role: (b) a settlement that adds a skipped run and changes a told
-// run's conclusion; (c) one in which a skipped run replaces a told run of another conclusion; (d)
-// after (a), one that changes a conclusion, naming every check, the skipped ones included; (e) one
-// that adds a new run concluded success, one that adds a new run concluded failure, and one that
-// adds a new run concluded success beside the three skipped runs of (a); (f) a head's first
-// settlement with skipped runs among its checks, of a head that never settled and of a head a
-// push left after a settlement of the head before it was told; and one that changes a commit
-// status beside new skipped runs. What a newer run of a told check by each word tells, alone or
-// beside skipped runs, TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says holds.
-//
-// Negative control: with a rule that turns away a settlement with any changed run of a check not
-// named skipped, (h) is told; with a rule that also lets a run of a check new to the head stand
-// beside skipped runs when it is not skipped, (e)'s new run beside the skipped runs is told
-// nobody.
 func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	t.Parallel()
 	hold := strconv.Quote(laneHold)
@@ -474,11 +402,6 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	})
 }
 
-// The notice of a head GitHub will not merge names each check run GitHub reported on the head by
-// the word GitHub gave it, a skipped one skipped, and says once, after the commit statuses, that a
-// skipped check ran nothing on this head: a required check GitHub skipped there never ran, and
-// the architect reading the notice must not take it for a pass (dispatch://INFRA-4135 R1). The
-// head is a draft.
 func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -490,29 +413,15 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	told := reviewStuckNotices(t, pool)
 	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
-		skippedSaid + ". The issue waits in reviewing"
-	if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+		skippedSaid
+	if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+		t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
 	}
 	if said := strings.Count(told[0].Reason, skippedSaid); said != 1 {
 		t.Fatalf("the notice says %q %d times, want once: %q", skippedSaid, said, told[0].Reason)
 	}
 }
 
-// A released worker woken by a settlement whose only checks that did not pass are skipped is told
-// they were skipped, each name quoted, in name order, and that a skipped check ran nothing on this
-// head, and never that the head passed every check (dispatch://INFRA-4135 R1). A run is skipped by
-// its conclusion or by GitHub's word: the listener as it stands sends a skipped group and no word,
-// which gives runs with the skipped conclusion and no word, and a settlement whose skipped group
-// the decoder could not read gives runs with the word skipped and no skipped conclusion; the CI
-// message names either skipped, and the task names them skipped too. With a check failed or
-// cancelled, or a failed commit status, the skipped checks follow the failed or cancelled ones,
-// which stay unquoted, and come before the statuses. A skipped run the settlement names failed or
-// cancelled is that and not skipped, which no listener sends, and a run it names failed or
-// cancelled with its own word (failure, timed_out or cancelled) is named failed or cancelled, as
-// before. A settlement with no skipped run gives the text it gave before, whatever other word
-// GitHub gave each run; one with no word either wakes the worker with the task it gave before,
-// word for word.
 func TestTheWakeTaskNamesSkippedChecksSkipped(t *testing.T) {
 	t.Parallel()
 	woken := "Your issue's pod had been released while it was idle, and this wake brought it back. " +
@@ -591,13 +500,6 @@ func TestTheWakeTaskNamesSkippedChecksSkipped(t *testing.T) {
 	})
 }
 
-// TestANeutralSkippedRunIsNamedNeutralInTheRolesText holds the texts the roles read of a head's CI
-// to naming a neutral run neutral: the listener groups a run GitHub concluded neutral skipped, by
-// the one table of conclusion classes, so the decoder gives it the conclusion skipped beside its
-// word neutral. The run ran, so neither the wake task nor the CI message says of it that it ran
-// nothing, and the wake task names it neutral, after the skipped checks, and never says the head
-// passed every check. The decision is unchanged: a skipped run decides as a succeeded one
-// (TestASkippedRunDecidesAsASucceededOne).
 func TestANeutralSkippedRunIsNamedNeutralInTheRolesText(t *testing.T) {
 	t.Parallel()
 	checks := func(runs ...record.AttemptRun) intake.PullRequestChecks {

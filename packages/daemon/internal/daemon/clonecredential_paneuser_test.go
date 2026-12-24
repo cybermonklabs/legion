@@ -169,22 +169,7 @@ var cloneEntries = []struct {
 	}},
 }
 
-// A pane cannot stop a boot through the boot's fix-up of the shared clones' git credential
-// helper. Under a pane user the fix-up runs in that user's helper, over `repos/github.com` and
-// every owner's directory in it, which the pane user writes: a pane may leave a symlink, a file, a
-// directory that holds no clone, an empty `.git`, a name that is no repository's or a clone whose
-// `.git/config` git cannot read there. The fix-up reads the clones with no symlink followed and
-// only under a repository's name, passes over each entry it cannot configure with one line naming
-// it and why, and configures every other clone, the row's own acme/widgets among them; nothing a
-// symlink leads to is written. The boot before it, which reads the same directory for an earlier
-// daemon's clone (refuseWhatThePaneUserDoesNotOwn) and makes its own directories
-// (paneuser.PrepareStateDir), goes on as well, naming the entry once at most, and `legion config
-// check` passes the same volume.
-//
-// The pane user is this process's own user, which owns every clone and entry a row makes, as the
-// pane user's helper and its panes own theirs.
 func TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, for the reason TestTmuxBootRewritesEveryOlderClonesCredentialHelper says.
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
@@ -233,12 +218,7 @@ func TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) 
 	}
 }
 
-// With no pane user every entry below the shared clones is the daemon's own, so the boot's
-// credential fix-up stops the boot at the first it cannot read or configure, naming it, and goes
-// on past one it can — a symlink it follows, a directory with no `.git`, an entry beside the
-// owners' directories.
 func TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does.
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
@@ -263,13 +243,7 @@ func TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt(t *testing.
 	}
 }
 
-// With no pane user the boot's credential fix-up runs the daemon's own git, which says of a
-// command the fix-up's bound ended only that it timed out. The fix-up's error names the
-// configure-credential op and that bound (cloneCredentialFixUpBound) before git's words, as the
-// switch's end of the act does under a pane user. The row's clone includes in its `.git/config` a
-// FIFO no process writes, so the git that reads it blocks until the bound ends it.
 func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does, and shortens the fix-up's bound (cloneCredentialFixUpBound), a variable of the whole test binary.
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
@@ -308,10 +282,6 @@ func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
 	}
 }
 
-// A helper that cannot read the shared clones' root itself passes that root over, as
-// paneuser.SharedClones passes it where the read of its names fails: the act takes the one line
-// naming the root, which is no path of a pane's choosing, and finishes, and the boot logs that
-// line and no failure of the fix-up.
 func TestTheBootsCredentialFixUpLogsTheCloneRootItsHelperPassedOver(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -335,12 +305,6 @@ func TestTheBootsCredentialFixUpLogsTheCloneRootItsHelperPassedOver(t *testing.T
 	}
 }
 
-// The boot goes on where the fix-up as the pane user fails whole: its helper refused before it
-// ran, a helper that answered that its own deadline ended it before two clones, a helper line the
-// daemon refuses as untrusted input, and a helper the pane user stopped, which the daemon ends at
-// the op's bound. The boot logs one line with the reason, which names the clones the helper said
-// it had not configured, and each clone left as it was fails at most its own next provision.
-//
 //nolint:paralleltest // a row gives the op a bound of its own (paneusertest.Bound).
 func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
 	account := boundRowAccount(t)
@@ -422,18 +386,6 @@ func (h neverAnswers) Host(ctx context.Context, op string, _ any, _ func(line []
 	return fmt.Errorf("%s as the pane user %s: %w", op, h.account.Name, context.Cause(ctx))
 }
 
-// Under a pane user a pane can hold the boot's clone credential fix-up for as long as the fix-up
-// waits on its helper, and a pane outlives the daemon's restart. The fix-up waits no longer than a
-// bound of its own (cloneCredentialFixUpBound), which no other step of the boot shares: the boot
-// logs one warning that names the configure-credential op and that bound, makes its budget for
-// the steps after the fix-up once the fix-up has returned, and serves.
-//
-// The row gives the boot's budget (bootTimeout) less time than the fix-up's bound, and reads that
-// the boot serves and that its one warning names the fix-up's own bound. A fix-up run on the
-// budget of the steps before it would end at that budget's end instead, its warning naming no
-// bound, and supervision, which opens on the same budget, would have none of it left and fail the
-// boot.
-//
 //nolint:paralleltest // it shortens the boot's budget (bootTimeout) and the fix-up's bound (cloneCredentialFixUpBound), variables of the whole test binary.
 func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.T) {
 	budget, bound := bootTimeout, cloneCredentialFixUpBound

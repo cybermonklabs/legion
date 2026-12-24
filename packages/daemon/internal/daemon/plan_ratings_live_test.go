@@ -1,23 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the rating of each plan: each retro of the whole daemon rates the
-// plan its issue ran, the daemon writes the plan and the rating onto the issue in Dispatch, and a
-// person lists the finished issues of the project with the real `dispatch plans` command.
-// scripts/e2e/plan-ratings.sh builds this driver with `-tags e2e` and owns the nats-server it runs
-// against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
-//
-// Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server, with NATS off.
-// The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
-// server, so each plan and each rating it writes goes through its outbox and its Dispatch client to
-// the real routes. The issues walk as the package's whole-daemon tests walk them (stepRecordsRig,
-// step_records_test.go, and walkThreeRated, plan_ratings_test.go). The reader is the real
-// `dispatch` CLI under bun, run as a person of the project with the personal token Dispatch
-// minted for that person (stepRecordsLive.cli, step_records_live_test.go).
-//
-// What is stood in for lies outside the records, as for the step records' driver: GitHub's REST
-// API, the Apps' tokens, Envoy's listener, and the panes, which the package's fake runtime
-// launches and the driver plays.
 package daemon
 
 import (
@@ -57,11 +39,6 @@ type planRatingsLive struct {
 	*stepRecordsLive
 }
 
-// TestPlanRatingsLive drives the proof's steps against one booted daemon and one Dispatch, over
-// four issues of one project: three walk to done and rate their plans, and the fourth walks to
-// its retro, whose completion with no rating is taken, and then to done with no rating. The read
-// by project of the first step lists the three alone: the fourth walks only in the second step.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 func TestPlanRatingsLive(t *testing.T) {
 	l := &planRatingsLive{newStepRecordsLive(t, "scripts/e2e/plan-ratings.sh", 4, "plans-reader")}

@@ -51,6 +51,95 @@ const (
 
 const pauseRigReason = "the model provider is refusing every request"
 
+type rigTrace struct {
+	mu    sync.Mutex
+	ticks []time.Time
+	lanes map[record.LaneKey]*lanePasses
+}
+
+type lanePasses struct{ listed, ended int }
+
+const (
+	traceDueBackstops   = "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"
+	traceDueRowsOfIssue = "from outbox where issue = $10::text"
+	traceNextDue        = "select min(next_at) from outbox"
+)
+
+func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	switch args := data.Args; {
+	case strings.Contains(data.SQL, traceDueBackstops) && len(args) == 2:
+		if at, ok := args[1].(time.Time); ok {
+			tr.ticks = append(tr.ticks, at)
+		}
+	case strings.Contains(data.SQL, traceDueRowsOfIssue) && len(args) == 10:
+		if passes := tr.laneLocked(args[9], args[8]); passes != nil {
+			passes.listed++
+		}
+	case strings.Contains(data.SQL, traceNextDue) && len(args) == 3:
+		if passes := tr.laneLocked(args[0], args[1]); passes != nil {
+			passes.ended = passes.listed
+		}
+	}
+}
+
+func (tr *rigTrace) laneLocked(issue, kinds any) *lanePasses {
+	key, ok := issue.(string)
+	names, listed := kinds.([]string)
+	if !ok || !listed || len(names) == 0 {
+		return nil
+	}
+	lane := record.LaneKey{Issue: key, Lane: record.LaneOf(record.OutboxKind(names[0]))}
+	if tr.lanes == nil {
+		tr.lanes = map[record.LaneKey]*lanePasses{}
+	}
+	if tr.lanes[lane] == nil {
+		tr.lanes[lane] = &lanePasses{}
+	}
+	return tr.lanes[lane]
+}
+
+func (tr *rigTrace) tickedSince(at time.Time) int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	n := 0
+	for _, read := range tr.ticks {
+		if !read.Before(at) {
+			n++
+		}
+	}
+	return n
+}
+
+func (tr *rigTrace) passes(key record.LaneKey) lanePasses {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if passes := tr.lanes[key]; passes != nil {
+		return *passes
+	}
+	return lanePasses{}
+}
+
+type rigTracer struct {
+	trace *rigTrace
+	also  pgx.QueryTracer
+}
+
+func (t rigTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	t.trace.read(data)
+	if t.also != nil {
+		return t.also.TraceQueryStart(ctx, conn, data)
+	}
+	return ctx
+}
+
+func (t rigTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if t.also != nil {
+		t.also.TraceQueryEnd(ctx, conn, data)
+	}
+}
+
 type pauseRuntime struct {
 	*fake.Runtime
 	clock     *waveClock
@@ -67,11 +156,6 @@ func newPauseRuntime(clock *waveClock) *pauseRuntime {
 	return rt
 }
 
-// Spawn and Resume record the launch once the embedded fake has answered, so the fake's own
-// record of the call, which lastLaunch reads for the launch's boot token, is in place before a test
-// that waits on launchesOf sees the launch. Recorded first, a test could read the claim's
-// previous launch from the fake and dial its shim with that launch's boot token, which the daemon
-// refuses as a stale worker generation. The launch's moment is the clock's at the ask.
 func (r *pauseRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	at := r.clock.Now()
 	loc, err := r.Runtime.Spawn(ctx, spec)
@@ -435,11 +519,22 @@ func (r *pauseDaemonRig) boot() {
 	})
 }
 
-func (r *pauseDaemonRig) restart() {
+func (r *pauseDaemonRig) traced() *rigTrace {
+	trace := &rigTrace{}
+	r.o.storeTracer = rigTracer{trace: trace, also: r.o.storeTracer}
+	return trace
+}
+
+func (r *pauseDaemonRig) restart() []supervise.Claim {
 	r.t.Helper()
 	r.d.stop()
+	stored, err := r.st.LiveClaims(r.ctx, r.project)
+	if err != nil {
+		r.t.Fatalf("read the claims the restart boots over: %v", err)
+	}
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
+	return stored
 }
 
 func (r *pauseDaemonRig) tail(n int) string {
@@ -549,16 +644,11 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	return answer
 }
 
-func (r *pauseDaemonRig) advance(d time.Duration) {
+func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
 	r.reportListener()
-	r.awaitPasses()
-}
-
-func (r *pauseDaemonRig) awaitPasses() {
-	r.t.Helper()
-	since := r.mark()
+	since, moved := r.mark(), r.clock.Now()
 	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
 		seen := map[string]int{}
 		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
@@ -573,7 +663,45 @@ func (r *pauseDaemonRig) awaitPasses() {
 		}
 		return false
 	})
-	time.Sleep(2 * pauseRigTick)
+	r.awaitWakeTick(trace, moved)
+}
+
+func (r *pauseDaemonRig) awaitWakeTick(trace *rigTrace, at time.Time) {
+	r.t.Helper()
+	r.eventually("a whole wake tick at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
+		return trace.tickedSince(at) >= 2
+	})
+}
+
+func (r *pauseDaemonRig) awaitLanePass(trace *rigTrace, issue string, kind record.OutboxKind) {
+	r.t.Helper()
+	key := record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)}
+	listed := trace.passes(key).listed
+	r.eventually(fmt.Sprintf("a pass of %s's %s lane begun after list %d", issue, key.Lane, listed), func() bool {
+		return trace.passes(key).ended > listed
+	})
+}
+
+func (r *pauseDaemonRig) settled(token claim.Token) {
+	r.t.Helper()
+	claimSettled(r.t, r.supervisor(), token)
+}
+
+func claimSettled(t *testing.T, sup *supervisor, token claim.Token) {
+	t.Helper()
+	handled := make(chan struct{})
+	sup.drained(token, handled)
+	testwait.Receive(t, "the events posted to "+string(token)+" handled", handled)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatalf("the daemon supervises no machine of %s", token)
+	}
+	waited := make(chan struct{})
+	go func() {
+		machine.Wait()
+		close(waited)
+	}()
+	testwait.Receive(t, "the work of "+string(token)+"'s machine ended", waited)
 }
 
 func (r *pauseDaemonRig) awaitFullSweep() {

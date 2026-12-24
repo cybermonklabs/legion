@@ -37,6 +37,9 @@ func (e *Engine) conflictConfirmDone(ctx context.Context, tx pgx.Tx, fact intake
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return intake.Result{}, err
+	}
 	e.logOnCommit(ctx, "workflow: a second read did not confirm the conflict",
 		"issue", pr.Issue, "pullRequest", pr.Number, "head", first.Head, "base", first.Base,
 		"firstReadAt", first.At, "readAt", e.now(), "unread", fact.Unread)

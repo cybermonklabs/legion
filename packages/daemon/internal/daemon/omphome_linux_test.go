@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The teardown of the Oh My Pi home a live proof's panes run under, and its control. It is
-// Linux's: it reads each process's environment from /proc and holds each by a pidfd, as
-// internal/memoryguard's kill_linux.go holds the process it ends. Every live proof that drives
-// real panes runs on Linux alone, and the counterpart on any other platform removes the home and
-// ends nothing (omphome_other_test.go), so this package still builds where the proofs cannot run.
 package daemon
 
 import (

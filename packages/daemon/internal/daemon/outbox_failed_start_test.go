@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The one row a transition writes, run on a failed claim: the row that carries the task is the
-// row that retries the claim, and it does both when the issue's slot lets it run
-// (workflow.StartOrOwe).
-//
-// A retry revives a failed claim with fresh budgets and sends the task it was working, so a row
-// that retried such a claim before the slot came put the worker back to work with no slot — the
-// one thing the cap counts. There is nothing left to come behind this row: it carries the task,
-// so the retry and the task arrive together, and the worker is prompted once.
 func TestTheStartRowRetriesAFailedClaimOnFreshBudgets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

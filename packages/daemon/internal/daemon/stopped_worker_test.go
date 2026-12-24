@@ -144,26 +144,6 @@ func outOfTheLine(t *testing.T, d *daemon, issue, when string) {
 	}
 }
 
-// An operator's `legion claims stop` of a phase worker holds, over the whole daemon and over the
-// route an operator uses: POST /legion/v1/operator/claims/{token}/stop. The claim retires, and
-// from then on nothing of the daemon's starts that worker again — not the admission pass the
-// controller tick makes, not the next one, and not the pass a restart makes on its boot.
-//
-// The repair this locks is the one that used to undo the stop (admit's resumeSlottedWorkers). A
-// slot whose worker holds no task is a slot with nobody in it, so the repair starts that issue's
-// phase again; a stopped worker's slot reads exactly so, and the start it wrote reached the
-// outbox, which met the retired claim, provisioned its workspace and relaunched it. The operator
-// had their worker back about a second after they stopped it.
-//
-// The fixture is one the repair acts on but for the stop. The member holds a slot, stands in a
-// worker phase of a tree that runs, and its implementer works the task of that phase confirmed —
-// which is why no pass before the stop writes it anything (supervise.Delivery.StillWorked is true
-// for a confirmed task only while the claim works it). The stop is the one thing that changes, and
-// after it the same task is a task the claim no longer works.
-//
-// What the stop costs is read here too: the issue keeps its phase and keeps its admission slot,
-// with nobody in it, until a start of the workflow's own — the held phase's retry, the tree's
-// re-admission — or a person moves it. TestAStopEndsTheOwedStartOfAWaitingIssue drives that retry.
 func TestAnOperatorsStopOfASlottedWorkerHolds(t *testing.T) {
 	t.Parallel()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
@@ -266,31 +246,6 @@ func seedWaitingTester(t *testing.T, cfg config.Config, project, root, key, rank
 	writePrompt(t, cfg, tester)
 }
 
-// A stop ends the start its issue was still owed. An issue waiting for an admission slot holds
-// the row that carries its worker's task in the outbox, and that row would start the worker the
-// operator stopped the moment a slot came. The repair of a start that can no longer act ends it
-// instead (admit's finishFencedStarts), so the stop holds for a waiting issue as it holds for a
-// slotted one.
-//
-// The fixture is that row waiting. The member stands in a worker phase with no slot of its own,
-// its one start row stands in the outbox unrun — a row held for a slot is claimable by nothing
-// until the slot comes — and its tester is ready with no task. Two roots hold the cap's two
-// slots, so the member is in the line and nothing is granted it. The stop is made over the
-// operator's own route, which is what stamps the claim with the write mark its retirement took
-// (store's putClaim): the row's payload was written before the stop was recorded, so its mark
-// is below the claim's and the stop outlived it.
-//
-// What the passes after the stop do is read twice, because the cap would explain the first read
-// on its own. First with both slots still held: the issue owes its tester nothing, the runtime is
-// asked for no launch of it, and it stands in no part of the waiting line, since what put it
-// there was the row the repair has now ended (record.Waiting's first part is the issues that owe
-// their worker a start). Then with a slot freed, which is the read that says the stop and not the
-// cap is what holds: a slot stands free pass after pass and the stopped worker is still not
-// started, and the issue takes none of it — an issue that owes nothing is offered nothing.
-//
-// The operator can retry the phase's worker after the stop. The retry owes the same step entry
-// again and queues its start. The issue then waits for and takes the free slot, and the daemon
-// launches the tester. The stop ends one start, not the issue's ability to run again.
 func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	t.Parallel()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
@@ -340,31 +295,6 @@ func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	})
 }
 
-// A slot freed by the pass that meets a stop goes past the stopped issue to the next issue in
-// the line. The stop ends the start its issue was owed, and the issue is out of the line of that
-// same pass, so the one free slot reaches the issue behind it and the stopped issue holds no
-// slot after it.
-//
-// This is what the repair's place in the pass decides (admit's promoteHolds). The line offers a
-// slot to any unslotted issue that owes its worker a start, and reads no claim at all
-// (record.Waiting), so a stopped worker's issue stands in it exactly as it stood before the stop
-// — and stands first, its row being the oldest. Ending the rows after the line was judged
-// therefore granted that issue the free slot and then deleted the row it was granted for: a slot
-// held with nobody in it, and the issue behind it still waiting for one. The repair runs before
-// the line is judged now, and the pass re-reads what it ended.
-//
-// The fixture is TestAStopEndsTheOwedStartOfAWaitingIssue's with a second waiting member behind
-// the stopped one: two roots hold the cap's two slots, and two members of the first root's tree
-// each owe their tester the task half of a start. Their order in the line is read before the
-// stop, since the whole test is which of the two the one free slot reaches.
-//
-// The stop and the slot coming free have to reach the daemon as one state: a pass that met the
-// stop with the cap still full would end the owed row with no slot to give out, and the pass
-// that freed the slot would have nothing left to decide. So the test makes both while it holds
-// the lock every fact applies under (the project barrier, which boot_replay_test.go's live
-// fact holds in the same way). The daemon's own ticks wait on that lock, and the first pass to
-// take it once the test lets it go is the pass this test is about: one pass, with the retired
-// claim and the free slot both in front of it.
 func TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine(t *testing.T) {
 	t.Parallel()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)

@@ -453,16 +453,6 @@ func (r *newsPathRig) publishedTo(token claim.Token) []string {
 	return bodies
 }
 
-// A5, the whole of it. A tester is in the turn its phase task started when an approved new version
-// of the spec lands, and the news-only start the reconcile queues for it waits behind that turn:
-// the machine refuses a task of news alone while the claim holds the task its turn is working, so
-// the start waits on its backoff and nothing is sent into the running turn. The tester completes
-// in that same turn, through the handoff route, and the issue moves to reviewing. The turn's end
-// retires the phase task, and the start's next run finds the phase over and finishes without
-// acting: the news was never sent and never confirmed, and the record says so — the issue's holder
-// still took version 4 and is still owed the opening. The reviewer's phase start carries that
-// news, and the told version rises, and the opening is cleared, only in the write that confirms
-// the reviewer's task.
 func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheReviewersStart(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
@@ -558,14 +548,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// INFRA-3522's condition 3. A reviewer that has finished the turn of its phase task is in a turn
-// of its own, an Envoy message's, when a person approves version 5, so the news task the reconcile
-// queues for it is composed while the gate stands open, and says opened; it holds no task, so the
-// task waits for that turn's end. A writer then saves version 6, which closes the gate again,
-// before the turn ends. The turn's end is when the task is sent, and the send renders it again
-// from the record: the sentence says the gate closed and names version 6, with its reviewer, and
-// says nothing of an opening that no longer stands. The approval of version 5 still stands below
-// version 6, so its item is still told, and the confirmation raises it.
 func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -612,13 +594,6 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	}
 }
 
-// An issue the engine moves into accepting is held by its owning architect, and no start carries
-// news there, since the engine starts no architect. So the transition queues the reconcile of the
-// tree's news when the member it moves is owed some, and that reconcile sends the member's news as
-// a task to the owning architect's claim, in the holder form: the change list and the accepting
-// answer, sign-off or a move back. The owner is the tree's root architect for a child of the root,
-// and the sub-architect running for the child's parent for a grandchild. The member's told version
-// rises at that task's confirmation.
 func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -703,14 +678,6 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 	}
 }
 
-// A merger released before it reads what changed could merge it (Design 6), so its start is held
-// while its member is owed news whose change set is not recorded. The retro's completion moves the
-// issue into merging and queues both the merger's start and the reconcile of the tree's news; the
-// start runs first and waits, launching nothing. The reconcile records the pair, read from Dispatch,
-// or — under a Dispatch without the changes route, which answers 404 on every attempt of the
-// reconcile's row — unavailable with Dispatch's refusal as its reason, on the row's last attempt.
-// Either releases the start once its backoff runs out: the merger is launched with its task
-// carrying the news, and its told version rises at that task's confirmation.
 func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -858,8 +825,6 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// The reviewer's half of oneDeliveryOfTheOpening: a reviewer between turns on its review, told the
-// gate closed, gets the ask-only opening once, as the news task, and no role message.
 func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -869,9 +834,6 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *test
 	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, false)
 }
 
-// The merger's half of oneDeliveryOfTheOpening: a merger waiting between turns, told the gate
-// closed, gets the ask-only opening that releases its merge once, by its news-only start, and
-// no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})
@@ -881,10 +843,6 @@ func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testin
 	oneDeliveryOfTheOpening(t, r, claim.RoleMerger, false)
 }
 
-// oneDeliveryOfTheOpening for a version that holds the same text as the one before it: a reviewer
-// between turns on its review, told the gate closed, gets the opening once, as the news task that
-// says nothing its issue holds changed because the new version holds the same text, and no role
-// message.
 func TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -894,9 +852,6 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testin
 	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, true)
 }
 
-// oneDeliveryOfTheOpening for a version that holds the same text as the one before it: a merger
-// waiting between turns, told the gate closed, gets the opening that releases its merge once, by
-// its news-only start, and no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})

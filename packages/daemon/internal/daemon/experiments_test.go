@@ -29,12 +29,6 @@ func twoExperiments(alpha, beta string) []config.Experiment {
 	}
 }
 
-// The tmux boot gate reads one whole PI_CONFIG_FILES value per role per declared arm, not one
-// value holding two arms' files: the union of two arms is a configuration no launch produces, so
-// composing it would ask Oh My Pi a question no pane ever asks. A deployment that declares its
-// arms under the `experiments` key is gated exactly as one that writes the `memory` block is, and
-// the refusal names the arm's own key. An arm that names no overlay adds no value, since its
-// panes start on the role's own files.
 func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -76,8 +70,6 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 	}
 }
 
-// The boot read of a declared arm's overlays refuses a file no pane could read, naming the arm's
-// own key under the `experiments` key and the file, as it does for the `memory` block's own.
 func TestDeclaredArmOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -94,17 +86,6 @@ func TestDeclaredArmOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 	}
 }
 
-// The launch reader makes no query for a deployment none of whose declared experiments names a
-// file: there is nothing for a drawn unit to run with, whichever arm it drew, so reading the
-// record could only answer what the launch already knows. That is the deployment this fleet runs
-// — no `memory` block and no experiment of its own, which declares the memory experiment at mode
-// off and nothing else (config.Project.ExperimentsDeclared) — and it is what keeps a worker
-// spawn off the database, the transaction per spawn this guard was written for.
-//
-// The store is nil, so any read of it would panic: the closure's answer is proof it read
-// nothing. The second half declares one arm that does name a file, over the same nil store, and
-// recovers the panic that read makes — without it the first half would pass over a reader that
-// never queries at all.
 func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
 	t.Parallel()
 	const tree, issue = "LEGION-1", "LEGION-2"
@@ -129,12 +110,6 @@ func TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile(t *testing.T) {
 	}
 }
 
-// An experiment that names its roles reaches the launches of those roles alone: in a tree drawn
-// into its arm, the planner and the implementer launch with the arm's overlays and instructions,
-// and the reviewer, the tester, the architect and the merger launch on the deployment's own
-// settings, so the roles that judge a treated tree's work are the control's. The tree keeps its
-// arm throughout: the same record answers every role. An experiment that names no roles reaches
-// every role, as it did before the key existed.
 func TestAnExperimentReachesOnlyTheRolesItNames(t *testing.T) {
 	t.Parallel()
 	const tree, issue = "LEGION-1", "LEGION-2"

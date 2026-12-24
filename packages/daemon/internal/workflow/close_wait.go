@@ -666,7 +666,7 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	merges := []record.Merge{issue.Merge}
 	for _, pr := range runs {
-		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
+		if pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo) {
 			merges = append(merges, e.mergeOf(issue, *pr))
 		}
 	}
@@ -1227,6 +1227,9 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	}
 	issue, err := e.putScope(ctx, tx, &s)
 	if err != nil {
+		return err
+	}
+	if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)

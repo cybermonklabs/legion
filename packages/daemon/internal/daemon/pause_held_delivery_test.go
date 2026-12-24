@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A merge-queue notice held through a project pause wakes the merger under that pause,
-// not under an earlier release that had already stopped the merger.
 func TestAHeldMergeQueueNoticeWakesARoleReleasedBeforeThePauseWithThatPause(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.Gates.Design = config.DesignGateOff.Steps() })

@@ -46,9 +46,6 @@ func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token)
 	return p.head, nil
 }
 
-// A reviewer process can outlive its round. If the pull request head moves,
-// the supervisor starts a process at the new head before it sends the next
-// round. The first process never receives that round.
 func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -159,8 +156,6 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	}
 }
 
-// A reviewer's session outlives its step. If the head changes during a later turn,
-// the end of the turn relaunches the session at the new head and base.
 func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	t.Parallel()
 	const first = "1111111111111111111111111111111111111111"
@@ -261,7 +256,6 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	return spec, err
 }
 
-// A held review notice waits for the reviewer's process to match the recorded head before publishing.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
@@ -308,11 +302,6 @@ func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) boo
 	return reviews
 }
 
-// A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
-// which the caller reads for the message's issue through the daemon's reader
-// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review is held as a
-// review role is, its process at the old head started again at the record's head before the row
-// publishes, and the plan's critic of type testing is told at once, its process left as it is.
 func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan's review role", func(t *testing.T) {

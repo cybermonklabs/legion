@@ -187,17 +187,6 @@ func (g pluginGate) verifyBeforeLaunch(ctx context.Context) error {
 	return g.verify(ctx)
 }
 
-// VerifyBootGate runs the boot gate of the daemon that sent asked, in the process that reads that
-// request: `legion worker-shim host gate`, run as the Unix user a deployment's panes run as
-// (cmd/legion's worker_shim_host.go, the one caller). Everything the gate reads — the installed
-// pi-legion manifest, the links the profile holds it by, the Oh My Pi the probes run — is that
-// user's, which is why the daemon sends the gate rather than its answer.
-//
-// The retry is the daemon's own (bootprobe.Daemon), held to the request's attempts where it names
-// any (every run the daemon sends names one, verifyBeforeLaunch): the boot gate is the one gate
-// that runs as another user, since the image probe runs inside the worker image and the
-// controller probe at the operator's own terminal. log is where the gate's own lines go, which
-// the helper sends the daemon as the act's log lines.
 func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.Logger) error {
 	switch {
 	case asked.Invocation == "":
@@ -750,10 +739,6 @@ func (g pluginGate) budget(ctx context.Context) (context.Context, context.Cancel
 	return context.WithTimeout(ctx, g.timeout)
 }
 
-// ImageProbe is `legion probe-image`, run inside the worker image: by its build's final step, and
-// by the daemon's probe Sandbox (internal/runtime/sandbox/probe.go). These are two runs, and
-// BootRun says which one it is: the image build's run makes every launch probe, and the daemon's
-// boot run makes only the contract probe and the plugin load probe.
 type ImageProbe struct {
 	Omp             string
 	Contract        int
@@ -772,16 +757,6 @@ type ImageProbe struct {
 
 const defaultProbeTimeout = 300 * time.Second
 
-// ProbeImage runs the image's launch probes in one of two runs, which BootRun picks. The image
-// build's run (verifyImage) makes pi.agents; then the daemon's own gate — pi-legion held to
-// Contract, then loaded with pi-envoy, from the manifest it was held by; then the session-storage
-// setting, and the Claude lane, which only that run makes (the launch probes' comment atop
-// boot-probes.ts). The daemon's boot run (BootRun) makes the daemon's own gate alone (verify): the
-// contract probe, then the load probe with the prompt references and the agents' models. The
-// contract comes before the load, as in the daemon's gate, so a plugin of another contract is
-// refused as a reinstall rather than sent to `omp plugin list`. Each attempt is bounded by
-// defaultProbeTimeout and retried under bootprobe.Image: an image build has no supervisor and must
-// finish.
 func ProbeImage(ctx context.Context, p ImageProbe) error {
 	if p.PluginRoot == "" {
 		return errors.New("image probe: ImageProbe.PluginRoot is required: the Legion plugin directory a pod loads as an explicit extension")
@@ -821,9 +796,6 @@ func (g pluginGate) verifyImage(ctx context.Context) error {
 	return g.verifyClaude(ctx)
 }
 
-// ControllerProbe is `legion controller start`'s gate on the operator's Oh My Pi, run before the
-// command's one daemon call: the mint that call asks for revokes the incumbent controller, and no
-// boot gate runs on the operator's machine.
 type ControllerProbe struct {
 	Omp      string
 	Prefix   []string
@@ -837,16 +809,6 @@ type ControllerProbe struct {
 
 var controllerProbeRetry = bootprobe.Retry{Initial: 2 * time.Second, Max: 10 * time.Second, Attempts: 3}
 
-// ProbeController launches Oh My Pi as the controller launches it — the launch prefix and the
-// invocation, under the controller's environment, in its directory — and holds the pi-legion it
-// loaded to Contract: the manifest of the file Oh My Pi reports loading it from. Which copy loads
-// is Oh My Pi's own resolution rather than a port of it, so a `--profile` in the invocation, a
-// project plugin root above the directory, a dotenv file Oh My Pi reads itself, the launch prefix,
-// or a symlinked state directory cannot make the check read another copy than the one the
-// controller runs. Unlike the daemon's gate, which names every variable of the pane environment it
-// probes, the load comes first: on the operator's machine only Oh My Pi can say which manifest to
-// read. Each attempt has the default slow-command budget, defaultProbeTimeout, as the image probe's
-// does.
 func ProbeController(ctx context.Context, p ControllerProbe) error {
 	g := pluginGate{
 		env: p.Env, workDir: p.WorkDir, invocation: p.Omp, prefix: p.Prefix, timeout: defaultProbeTimeout,

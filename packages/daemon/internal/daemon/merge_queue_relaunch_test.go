@@ -58,8 +58,6 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 	return told
 }
 
-// Publishing to the old session must not finish the row: the merger could not resume
-// that session and has to register a new holder before it receives the notice.
 func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}

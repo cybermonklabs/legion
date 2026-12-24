@@ -57,14 +57,6 @@ func queuedAttestations(t *testing.T, pool *store.Pool) []record.OutboxRow {
 	return queued
 }
 
-// A completion that writes an attestation reaches Dispatch with every field: the store's write
-// (record.Store.PutAttestation, the write the completion makes) queues one attestation_record row
-// naming the tester's run's step record, the run its start raised the attestation's entry on, and
-// the outbox's run of that row sends Dispatch, through the daemon's real HTTP client, one PUT under
-// the attestation's key whose body carries every field of the attestation and the daemon's session.
-// A second write of a lower attempt, which the store keeps out, queues nothing more. Every field of
-// the record either keys the route or is a member of the body, so a field added to the record and
-// dropped on the way fails here.
 func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -154,10 +146,6 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	}
 }
 
-// An attestation whose attester's step raised no run of its entry still lets its completion commit:
-// the row is queued naming no step record, and its publication ends it with no write and as a
-// refusal no retry changes, so the line that says Dispatch does not hold the attestation stands for
-// it. The control is the same row naming a step, which the publication sends.
 func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

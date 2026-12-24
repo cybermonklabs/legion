@@ -95,16 +95,6 @@ func captureOpened() intake.PullRequestOpened {
 		URL: "https://github.com/acme/widgets/pull/86", UpdatedAt: captureHeadUpdated.Add(time.Minute)}
 }
 
-// A person's deciding review of a pull request the daemon does not record yet is kept with no read
-// of GitHub, and once the opened records the pull request it applies by its own content, with its
-// author's permission read then: a writer's approval decides the round, as its webhook would have
-// had the pull request been recorded. GitHub's list of the pull request's reviews is never read for
-// it.
-//
-// Control: give the kept review back through the read of the pull request's reviews that the start
-// makes (readNumberedPullRequest), as a release before did: the list answers the person's approval
-// with GitHub's own commit_id, which decides nothing (workflow's refusesRound), so the round stays
-// undecided and the test fails.
 func TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded(t *testing.T) {
 	t.Parallel()
 	const submitted = "2026-10-08T22:17:00Z"
@@ -167,20 +157,6 @@ func keepAt(w *workflowRuntime, seq uint64, review intake.PullRequestReview) err
 
 var keptStream = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 
-// A review kept while a recorder makes its reads, after it read the kept reviews and before its
-// transaction, is one that transaction cannot apply: the transaction rolls back, writing nothing,
-// and the recorder reads the kept reviews again. In the run late-once, a review is kept in the
-// first attempt's window only, and the second attempt records the pull request with both reviews
-// applied. In the run late-every-time, a review is kept in every attempt's window: past the local
-// attempts the recorder fails with a retryable error (a RetryLater that is Waiting, which a consumer
-// naks and records as no failure), #86 is not recorded and every review stays kept; the recorder's
-// retry, with no review coming in its window, records #86 and applies them all, the last one
-// deciding the round.
-//
-// Control: let the recorder commit what it read before its transaction (apply a kept review its
-// reads did not resolve as it was kept, or skip it), and late-every-time records #86 on its first
-// run: the test finds the recording with no error where it wants none, or a review lost.
-//
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 	for _, tc := range []struct {

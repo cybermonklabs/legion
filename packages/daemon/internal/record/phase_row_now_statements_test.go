@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A role's newest entry can belong to an earlier step. The handed-off read picks the task's
-// current implementation step, not the first row written or the last position in the plan.
-//
-// The record keys phases by the issue, the role and the step, so it holds several rows of one
-// role, which PutPhase writes, and each run of a step stores the role that works it (Run.Role)
-// from the plan rows in force at its start, so each issue's plan names the role at every place a
-// run of it starts.
 func TestRoleRowNowAndHandedOffReadFollowRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -33,7 +26,6 @@ func TestRoleRowNowAndHandedOffReadFollowRuns(t *testing.T) {
 		return issue
 	}
 	issues := []Issue{reviewing("LEGION-401", "LEGION"), reviewing("RVW-402", "RVW"), issueFixture("LEGION-403")}
-	// lines is the role of each step of task a, the one task of each issue's plan, in order.
 	lines := map[string][]claim.Role{
 		"LEGION-401": {claim.RoleReviewer, claim.RoleReviewer, claim.RoleTester, claim.RoleTester, claim.RoleReviewer},
 		"RVW-402":    {claim.RoleReviewer, claim.RoleReviewer, claim.RoleTester, claim.RoleReviewer},
@@ -50,9 +42,6 @@ func TestRoleRowNowAndHandedOffReadFollowRuns(t *testing.T) {
 		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-1", StepTask: "a", StepPlace: 1, HandoffCommit: "step-1-head"},
 		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-2", StepTask: "a", StepPlace: 2},
 	}
-	// raised is each run of each issue's role, in the order they start, with the entry each start
-	// raised, one above the one before it: the last is the role's entry now, at a place before
-	// one the role ran earlier.
 	raised := []struct {
 		issue string
 		place int
@@ -71,9 +60,6 @@ func TestRoleRowNowAndHandedOffReadFollowRuns(t *testing.T) {
 		for _, row := range rows {
 			must(t, records.PutPhase(ctx, tx, row))
 		}
-		// Each start ends the open run of its issue, as the settle of the move to its step does,
-		// and raises its entry on the run it opens (workflow's enter, RunStart.Entry), under the
-		// claim of its step's row.
 		for i, run := range raised {
 			token := rows[slices.IndexFunc(rows, func(row PhaseRow) bool { return row.Issue == run.issue && row.StepPlace == run.place })].Claim
 			startEntryRun(t, tx, seeded[run.issue], stepOf("a", run.place), token, run.entry, at.Add(time.Duration(i-len(raised))*time.Minute))
@@ -83,8 +69,6 @@ func TestRoleRowNowAndHandedOffReadFollowRuns(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := records.EntryRuns(ctx, tx, []string{"LEGION-401", "RVW-402", "LEGION-403"})
 		must(t, err)
-		// The row now of each role, as RoleRowNowRun picks it over the rows Phases reads back and the
-		// issue's runs: the fixture's own claim, so the rows stand as this test says.
 		for _, want := range []struct {
 			issue string
 			role  claim.Role

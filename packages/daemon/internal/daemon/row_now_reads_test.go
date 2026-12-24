@@ -23,8 +23,6 @@ func (r phaseRowsRecords) Phases(context.Context, pgx.Tx, string) ([]record.Phas
 	return r.rows, nil
 }
 
-// The upgraded default task's missing pull request is told at its own implementer step's commit,
-// not a different step's row or a stale row of no step, in either input order.
 func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -49,26 +47,6 @@ func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testi
 	}
 }
 
-// Of a plan of several tasks, the missing pull request of a task is told at the commit of that
-// task's own implementer's step (record.StepRowOf, on the step tellMissing's implementing found),
-// the row the workflow compares the fact's commit with (workflow's pullRequestMissing), whatever
-// row of the role stands above it. CAPTURE-1's tasks a and b stand at their implementer's steps:
-// b's implementer completed at handoff-b with no pull request recorded on b's branch
-// legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, raising
-// its entry on the run of a's step, so a's row, which holds no commit, is the implementer's row now
-// (record.RoleRowNowRun). The read of b's pull request after b's completion lists b's branch alone;
-// the daemon's start read lists it too, after a's, since the start reads the branch of each task
-// that has begun with no pull request recorded on it (taskBranchesUnrecorded),
-// where a's read tells nothing, a's row holding no commit. Each read
-// tells the architect pull-request-missing naming legion/CAPTURE-1.b and handoff-b once.
-//
-// The faults it catches are the read telling the commit of the implementer's row now, a's, which
-// holds none, so no fact is applied and nobody is told that b's pull request is missing (its
-// control: pass an empty task and place to StepRowOf in tellMissing, under which neither read
-// tells anything); and the start reading the task of the implementer's row now, a's, in b's place
-// (its control: the read the start makes of each task that handed off with no task named,
-// `startRead{issue: handedOff.Issue.Key}` in issuesInWorkflow in internal/daemon/issue_reads.go,
-// under which the start lists a's branch legion/CAPTURE-1 and tells nothing).
 func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

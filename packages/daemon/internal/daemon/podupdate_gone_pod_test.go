@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The round's pod went, the claims record the pod that replaced it, and that pod has drifted: one
-// sweep ends the round on the one member the earlier end never reached, in its machine and in the
-// store, and the task the round was holding back from that member goes to it. The round held no
-// slot at that sweep, and the next sweep finds the issue that was waiting for the slot in a round
-// of its own, with the issue whose round ended waiting behind it for its own next round, over the
-// pod in its place.
 func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	t.Parallel()
 	const (
@@ -89,18 +83,6 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	}
 }
 
-// OSSV-522's round, as the rig holds it (dispatch://INFRA-4109 R6). Every member of the round has
-// answered, and the round replaces its pod. The pod's processes end with it, and the tester's
-// machine is relaunching its process when the sweep posts the end, so that end waits behind the
-// relaunch and the tester's claim keeps the round. The implementer's claim still records the pod
-// that is gone, as every claim records it until its process runs again.
-//
-// Over the five sweeps after the replacement, the sweep decides the round no more: the
-// replacement is the one end it logs, and each member's machine takes one end, the tester's once
-// its relaunch is done. From the sweep after the replacement the round holds no open-round slot,
-// so the issue that the project's one slot held back opens its round at that sweep. A sweep that
-// read the round again would end it again at each of the five sweeps, post five more ends to the
-// tester, and keep the slot for a round it has ended.
 func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	t.Parallel()
 	const (
@@ -170,13 +152,6 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 }
 
-// The same round with a member that had not answered (dispatch://INFRA-4109 R6). The pod goes
-// for a failure of its own before the implementer answers, so what the implementer had not pushed
-// went with the disk, and the implementer's machine is relaunching its process. The first sweep
-// that reads the pod gone writes one message on the issue and ends the round
-// (podWentWithoutItsRound). The implementer's claim keeps the round until its relaunch is done.
-// Over five sweeps the issue is told once: a sweep that read the round again would write the
-// message again at each sweep.
 func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -212,16 +187,6 @@ func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
 	}
 }
 
-// A restart forgets the rounds the sweep has ended (podUpdateEnded). The post that carries an end
-// lives in the daemon's memory, so a daemon that stops before a machine takes the post loses it,
-// and the store keeps the round on that claim for the next boot to restore (dispatch://INFRA-3276
-// R5). The daemon that boots ends the round once more, and then not again
-// (dispatch://INFRA-4109 R6).
-//
-// Here the round's pod goes with every member answered, and the first daemon ends the round once.
-// The daemon stops while the tester's machine is relaunching, before that machine takes the end.
-// The tester comes back in the pod in the gone pod's place, still in the round, and the new
-// daemon's first sweep ends the round on it.
 func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 	t.Parallel()
 	const overAPodInItsPlace = podWentOverLine

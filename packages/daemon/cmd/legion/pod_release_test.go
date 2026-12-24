@@ -63,16 +63,6 @@ func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Tim
 	}
 }
 
-// The operator's half: `legion issue confirm-pod-release` drives the daemon's confirmation of an
-// issue pod that no path can read, and `legion issue pod-release-records` reads what the daemon
-// holds of it. Before any read of the pod found it unreadable, the confirmation is refused
-// POD_NOT_NO_READER; once one did, a confirmation of another pod than the issue's pod now is
-// refused POD_UID_MISMATCH. Neither records anything. The confirmation of the exact uid is recorded
-// as the operator's, with the person, the reference and the reason, and printed; the same request
-// again prints the first record unchanged. The records print the observation, its evidence, the
-// delivery record of the architect's notice and of the controller's, and the confirmation with who
-// recorded it and when, and, once a later read of the same pod finds no reader again, that newest
-// read with its evidence. A call with no --pod-uid is a usage error that reaches nothing.
 func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	t.Parallel()
 	d := newPodReleaseCommandDaemon(t)
@@ -160,9 +150,6 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	}
 }
 
-// The normal output still uses podReleaseRecordsPrinter and decodeAnswer, the strict success
-// reader used before warnings existed. A warning travels only in the header: the same records
-// must parse without relaxing that reader, and --json must print the body byte for byte.
 func TestConfirmPodReleaseCommandShowsHeaderWarningWithoutChangingSuccess(t *testing.T) {
 	t.Parallel()
 	const warning = "A recorded pause stop covers the pod pod-a of LEGION-208 while the workflow or a retro keeps it live. " +

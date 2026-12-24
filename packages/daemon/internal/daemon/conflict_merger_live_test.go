@@ -1,8 +1,5 @@
 //go:build e2e
 
-// A conflict confirmed in accepting reaches the architect. The ordinary merger task
-// updates the branch after sign-off and retro. A red result reaches the merger and
-// architect, and GitHub's merge closes the issue without a return to implementing.
 package daemon
 
 import (
@@ -40,11 +37,6 @@ type conflictMergerLive struct {
 	watch             *phaseWatch
 }
 
-// TestAConflictPastTheReviewIsTheMergersLive drives a confirmed conflict in accepting through
-// sign-off, retro and merge. The merger alone handles the conflict. A red check reaches it and
-// the architect. GitHub's merge moves the issue to verifying, and the read of its checks after the
-// merge closes it, without returning it to implementing.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 	r := newConflictMergerLive(t)

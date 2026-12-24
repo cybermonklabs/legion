@@ -1,23 +1,5 @@
 //go:build e2e
 
-// TestRigDaemonLive is the label's whole daemon for one scored run of the skill-scenario rig
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh daemon): rigDaemon over the
-// run's own PostgreSQL, NATS and Dispatch, with a GitHub stand-in of the test's own, and the
-// world's agent a real pane that the daemon itself launches. It has no own case. Its parts that
-// need no Oh My Pi are in rig_daemon_pane_live_test.go.
-//
-// The run:
-//
-//  1. It reads the request (RIG_TEXTS_REQUEST), the run's NATS URL (RIG_TEXTS_NATS_URL) and the
-//     world's world.json, builds the pull request's recorded head and base in the pane's working
-//     directory and bare origin. It watches pushes for the merger-update and implementing worlds, and
-//     records passes at the initial head.
-//  2. It boots the daemon over rigRuntime: the moment's claim goes to localRuntime once its real
-//     launch is due, and every other launch to the fake runtime, whose claims fake claimants work.
-//  3. It walks the fake steps and transfers the moment's claim (rigDaemon.transfer).
-//  4. It writes <ready> after the pane registers and reports ready, then applies any changes
-//     the world's architect is meant to hear. It watches pushes and GitHub events until SIGTERM,
-//     then writes <record> and passes.
 package daemon
 
 import (

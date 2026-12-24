@@ -95,9 +95,6 @@ func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) 
 	}
 }
 
-// A person's retro ends the wait when R's pending-basis seed runs after P's status write: the
-// outbox holds the seed until P's status rows are done.
-//
 //nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T) {
 	held := &outboxHold{}
@@ -112,9 +109,6 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T)
 	t.Logf("the person's retro of %s ended the wait of %s with the seed run after %s's status rows", run.parent.Key, run.root.Key, run.parent.Key)
 }
 
-// A person's retro ends the wait when R's pending-basis seed runs before P's status write: the
-// outbox holds P's status write until the wait ended.
-//
 //nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T) {
 	held := &outboxHold{}
@@ -143,9 +137,6 @@ func (r *personHandoverRig) bootFacts() int {
 	return count
 }
 
-// A person's retro given while no daemon runs ends the wait after the boot, with R's pending-basis
-// seeds held through the boot until P's hold has cleared and P's status rows are done.
-//
 //nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
 	held := &outboxHold{}
@@ -212,13 +203,6 @@ func (r *personHandoverRig) retroOnAWaitingParent(held *outboxHold, run pendingR
 	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" }))
 }
 
-// A person's retro on a parent already awaiting its children ends the wait of its child's step
-// before the status repair's tick writes the parent's phase status over the retro (workflow's
-// statusRepairTick and correctStatuses): R's seeds are held until that write has landed and its
-// echo is applied. With the end at the event and the repair's wait on a queued seed taken out (the
-// control named above) R stays waiting: the seed reads P back in in_progress, what the
-// registration's seed read.
-//
 //nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *testing.T) {
 	held := &outboxHold{}
@@ -229,12 +213,6 @@ func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *t
 	t.Logf("the person's retro of %s, awaiting its children, ended the wait of %s before the status repair's tick wrote over it", run.parent.Key, run.root.Key)
 }
 
-// A person's retro on a parent already awaiting its children, applied by the running daemon, ends
-// the wait of its child's step before a restart's status repair (workflow's booted, through
-// correctStatuses) writes the parent's phase status over the retro, while R's seeds are still held
-// in the outbox. With the end at the event and the repair's wait on a queued seed taken out R stays
-// waiting: on boot the repair's row and R's seed are in the outbox together in no fixed order.
-//
 //nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair(t *testing.T) {
 	held := &outboxHold{}

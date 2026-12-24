@@ -22,18 +22,6 @@ import (
 
 const stalledMergeLimit = 180 * time.Minute
 
-// TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries: GitHub merges the own pull request of
-// a task in merging, and neither GitHub's closed of it nor the push of its merge reaches the
-// daemon, so the task stands in merging with its pull request open and nothing of it moves. The
-// tick the daemon sends its project's controller names that task, its issue and its pull request
-// at the first periodic wake past the limit, and at no wake before it (R40, R42). Two tasks on
-// branches and pull requests of their own are named at neither wake: one whose merge GitHub's
-// closed delivered, which left merging, and one GitHub merged with nothing delivered either, which
-// entered merging 100 minutes after the first and so stands inside the limit at the second wake.
-//
-// The limit is hours, so the run moves the daemon's clock past it rather than waiting
-// (stalledMergeClock), and each wake is the daemon's real tick, applied when the run sends it
-// (overrides.controllerTicks).
 func TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries(t *testing.T) {
 	t.Parallel()
 	clock := &stalledMergeClock{}
@@ -129,7 +117,6 @@ type stalledMergeClock struct {
 	ahead atomic.Int64
 }
 
-// Now is the wall clock moved ahead.
 func (c *stalledMergeClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
 func (c *stalledMergeClock) moveTo(t *testing.T, at time.Time) {

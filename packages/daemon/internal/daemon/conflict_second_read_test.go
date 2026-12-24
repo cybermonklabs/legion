@@ -163,8 +163,6 @@ var (
 		body: `{"message":"API rate limit exceeded for installation ID 171972716.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}`}
 )
 
-// A second read confirms a conflict only for its own head and first read.
-// Unknown and failed answers retry before releasing the first read.
 func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	t.Parallel()
 	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond)
@@ -278,11 +276,6 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	}
 }
 
-// A second read's row is the second read of its own first read alone (record.ConflictConfirm's
-// FirstReadAt, dispatch://INFRA-4374 R2). Its first attempt reads GitHub's UNKNOWN and waits to
-// read again; meanwhile a MERGEABLE read releases its first read, and a CONFLICTING read of the
-// same head after that is a newer first read, with a row of its own. The released first read's
-// row then reads nothing and leaves the newer first read standing. Its own second read confirms it.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
 	t.Parallel()
 	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond).Add(789 * time.Nanosecond)

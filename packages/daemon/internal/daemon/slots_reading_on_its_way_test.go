@@ -1,12 +1,3 @@
-// The slots reading reads a holder as working while a start or a task of one of its roles is on
-// its way, from the moment that start was queued, and as stopped only where nothing will wake it
-// (the spec: "`working`: a role of the issue is in a turn, or a start or a
-// task of one of its roles is on its way. Its time is the start of the oldest open turn, or the
-// time the start was queued", "`stopped`: ... nothing will wake it" and "`idle`: each other holder:
-// no turn, nothing on its way and no named wait"). Each row is one place the daemon keeps a start
-// or a task of a role on its way, or one where it keeps none although a start or a wake stands
-// in the record. The red test of a refused launch waiting in the outbox to retry is
-// slots_reading_launch_test.go's.
 package daemon
 
 import (
@@ -148,36 +139,6 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 	return state.Issues[onItsWayHolder].Slot, state.Admission.Slots
 }
 
-// TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking seeds one slot holder per row with one
-// place the daemon keeps a start or a task of one of its roles on its way, and reads the holder's
-// slot and the reading's counts from the state route: each such holder is working, since the
-// moment that start or task was queued or that wake was taken. A start row is on its way whatever
-// its lease, its due time or a pause (record.HolderClaim.StartQueuedAt), and a role with no claim
-// yet is read from its start alone. A claim not yet ready and a ready or idle claim holding a task
-// no turn took are dated by that task, and a claim not yet ready also by the moment its start
-// began, whose row is the architect retried or woken with no task (record.HolderClaimFacts,
-// record.HolderClaim.StartingSince). A released pod's wake is on its way until the woken role's
-// first turn (record.HolderClaim.WakeAt). The three rows after the wakes' are where a start or a
-// wake stands in the record and nothing will wake the role, or the wake is over: a released claim
-// whose wake ran out and a claim the operator's suspension holds, whose starts wait on that
-// suspension, are stopped since their stop (workflow.Stranded), and a role whose wake a stuck pass
-// marked is idle since its last turn.
-//
-// The six rows after those are holders the reading must date by the move or the task itself. A
-// claim a retry or a paced wake moved into launching holding no task, and one a relaunch moved into
-// launching holding only the handshake of an earlier entry, with no start row and no wake of its
-// role, are working since the moment the store recorded that move (claims.updated_at), neither
-// with no time nor since that handshake's first queue. A ready claim holding a task no turn took
-// beside a later start of another role is working since the older of the two, the task. A claim
-// stored working whose turn a compaction closed is in no turn (supervise's compactStart): it is
-// working since the task it owes, and idle since that turn's end where it owes none.
-//
-// The lifecycle rows drive the actual supervisor over the row's own store. An open turn counts
-// only while its process lives. Once that process ends, a start actually queued for the claim
-// dates its work, even after an idle death with no task, and keeps that queue time through the
-// pacing and the start's unready states. A refused take-back or launch raises no fictitious start;
-// a false death's running report restores only its own turn. The helpers use the event APIs of
-// the earlier reader too, so each regression can fail there on served state or time.
 func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

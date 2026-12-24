@@ -1,11 +1,5 @@
 //go:build e2e
 
-// The model a run of the live-proof rig takes its panes' turns from (RIG.md): the scripted model
-// stand-in of the run's own, or the model gateway the run names. scripts/e2e/lib/live-rig.sh
-// decides which from what its caller gives it (a key or none) and the proof's own MODEL argument,
-// and names its choice to the driver in rigModelEnv; the driver holds that choice against the
-// model the proof asks for (rigOptions.model, rig_live_test.go), so a run never passes on a model
-// it did not mean.
 package daemon
 
 import (

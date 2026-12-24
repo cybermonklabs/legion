@@ -24,11 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A live issue whose record keeps a shared clone's spelling of its repository (acme/widgets) is
-// heard after a restart in GitHub's spelling (Acme/Widgets), which Envoy's subjects carry and NATS
-// matches case-sensitively, even when nothing the restarted daemon has read names the repository:
-// the record keeps GitHub's spelling beside its own, so the boot subscribes from the database, not
-// from a read a restart forgets. The workspace keeps the clone's spelling.
 func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -116,11 +111,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	}
 }
 
-// A record written before the record carried GitHub's spelling of its repository is named at boot
-// from one read of GitHub, before GitHub intake subscribes, so it is heard in GitHub's spelling; a
-// repository GitHub cannot read leaves the record as it is, the log naming the issue, and the
-// boot goes on hearing nothing for it, rather than subscribing in a spelling its events are not
-// published under (INFRA-4401 D11).
 func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

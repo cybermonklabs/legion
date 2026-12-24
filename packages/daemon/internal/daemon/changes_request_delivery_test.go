@@ -22,21 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person's changes request whose notice waits in the outbox is published only while it is
-// still the person's word (dispatch://INFRA-3136/spec R2). The workflow asks when it queues the
-// notice (workflow's tellChanges), and the delivery asks again of the gates as they stand when it
-// runs (readNoticeTree's stillOwed): the row's first attempt finds no session holding the
-// architect's role, as while its pod is released or relaunching, and waits; the person's approval
-// lands; the next attempt runs. The review and the approval reach the engine as Dispatch's
-// artifact events do, and a gate's move to another document as register_gate's registration does,
-// so the rows are the ones the workflow writes.
-//
-// Where the person approved the reviewed version after the request, the request's row finishes
-// with nothing published and one line naming the row, the issue and both versions, and the
-// approval's own notice behind it still goes. The controls are a request no approval followed,
-// one that came after the person's approval, and one on a document the step's gate has since left
-// for another, which the person approved at the version reviewed: each is published, since only
-// an approval of the document reviewed can answer the review.
 func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
@@ -204,29 +189,6 @@ func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queue
 	return queuedRow{id: queued[0].ID, notice: notice}
 }
 
-// A person's changes request relayed to the controller, because nobody in its tree hears it
-// (parkDecision), is told only while it is still the person's word (dispatch://INFRA-3136/spec
-// R2). The relay asks when it writes the controller's row, and the publish asks again
-// (controllerNotice), of the decision the row carries: the version, Dispatch's mark of the review
-// and the document reviewed, which the relay copied from the request's own notice. The row's
-// first attempt finds no session holding the controller's role, and waits; the person's approval
-// of the version reviewed lands; the registered controller session takes the role and the next
-// attempt runs. The review and the approval reach the engine as Dispatch's artifact events do,
-// and a gate's move to another document as register_gate's registration does, on a running tree
-// whose architect's claim failed, so every row is one the workflow and the relay write.
-//
-// Where the approval followed the request, the request's row finishes with nothing published and
-// one line naming the row, the issue, the root, the ref and both versions, and the approval's own
-// relay still goes. That holds whether the request's row asks before the approval's own notice is
-// relayed or after, when the decision kept on the document's reference is the approval in the
-// request's place (record.Store.AddParkedDecision): what is kept beside the row decides nothing.
-// The controls are a request no approval followed, one Dispatch recorded after the person's
-// approval of the same version, and one on a document the step's gate has since left for another,
-// which the person approved at the version reviewed: each is told, since the review's mark and
-// its document, not the version alone, decide whether the approval answered it. Where the request
-// came after the approval, the approval's own relay is not told: the request cleared it from the
-// gate before the relay asked, so it is no longer the person's word, and the one predicate answers
-// a relayed approval as it answers every approval.
 func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
@@ -356,20 +318,6 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 	}
 }
 
-// A person's changes request the outbox still holds when a clear of its generation runs is
-// finished by that clear, unpublished, once the person's approval followed it
-// (dispatch://INFRA-3136/spec R2): the clear deletes the issue's gates, the only record of that
-// approval, so the request's next attempt, asked of no gate, would read as the person's word
-// again. The request waits for its tree's architect, whose role no session holds, or, relayed
-// because that architect's claim failed, for the controller, whose role no session holds; the
-// person's approval of the version reviewed lands; the generation is cleared, of the tree as a
-// re-admission clears it (workflow.Engine.ClearTreeGeneration) or of the issue alone
-// (workflow.Engine.ClearGeneration); the holder returns and the next attempts run. The request
-// is told to nobody, the clear writes one Info line naming the row, the issue, the root, the ref
-// and both versions, and the approval's own notice still goes. A runner that held the relay's
-// lease through the clear finishes it unpublished too, since it reads its lease in the snapshot
-// it asks the gates in. The controls are requests no approval followed, which the clear leaves
-// and their holder is told.
 func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
@@ -542,21 +490,6 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 	}
 }
 
-// A person's changes request on a tree nobody in it hears is both kept for the root's next start
-// or catch-up and relayed to the controller (record.RelayParkedDecision), and wherever the two are
-// asked whether the request is still the person's word they answer alike
-// (dispatch://INFRA-3136/spec R2): the kept row holds the document reviewed, as the relay does
-// (record.ParkedDecision.Artifact, record.Notice.Artifact), so the approval of a document the
-// step's gate has moved to answers no review of the one it left, for either. The request is on
-// artifact-1 at version 3, and the architect's claim failed, so the outbox relays it and the relay
-// waits for the controller's role. The gate moves to artifact-2, which the person approved at
-// version 3 after the request (movedGate), and the generation is cleared, of the tree or of the
-// issue alone, which asks the kept row and the queued relay before it deletes the gates
-// (workflow.Engine.ClearGeneration). The request stands for both: it is still kept, under the
-// document reviewed, its relay is still queued, and once the registered controller session holds
-// the controller's role the controller is told it before the approval. The negative control is a
-// kept row asked of its step alone, which the approval of artifact-2 answers: the clear forgets it
-// while the relay stands.
 func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)

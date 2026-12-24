@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// TestAnIssuePodGetsOneRepositoryLive writes the proof's legion.yaml and launches two issues'
-// roots on sharedCloneLiveRepository: the first as the cache set's first launch, whose launch
-// makes the repository cache, and, once that cache is Ready, the second, whose clone is filled
-// from the cache (the e2e check cache-second-pod's pod). It writes `<namespace>/<pod>
-// <repository>` for the first and `<namespace>/<pod> <repository> <cache Sandbox>` for the second
-// to LEGION_E2E_RESULT, one line each, for the script, which reads the clones and the cache in the
-// pods.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAnIssuePodGetsOneRepositoryLive(t *testing.T) {
 	fixtureenv.Live(t)

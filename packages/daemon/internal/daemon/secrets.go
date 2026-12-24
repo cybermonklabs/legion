@@ -25,8 +25,6 @@ type pruningStore struct {
 	log *slog.Logger
 }
 
-// Every method that writes a claim is wrapped, so a claim written without a locator loses its
-// files whichever write carried it.
 func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	if err := s.Store.PutClaim(ctx, c); err != nil {
 		return err
@@ -104,13 +102,17 @@ func removeSecretFiles(dir string, log *slog.Logger, remove func(name string, di
 	}
 	for _, entry := range entries {
 		isDir := entry.IsDir()
-		if (isDir && !strings.HasSuffix(entry.Name(), claim.GHDirSuffix)) || !remove(entry.Name(), isDir) {
+		if (isDir && !runtime.IsClaimDir(entry.Name())) || !remove(entry.Name(), isDir) {
 			continue
 		}
 		path := filepath.Join(resolved, entry.Name())
 		if isDir {
 			if err := rolefile.RemoveTree(path); err != nil {
-				log.Error("secrets: remove a pane's gh directory", "dir", entry.Name(), "error", err)
+				what := "secrets: remove a pane's gh directory"
+				if !strings.HasSuffix(entry.Name(), claim.GHDirSuffix) {
+					what = "secrets: remove a pane's agent-secrets directory"
+				}
+				log.Error(what, "dir", entry.Name(), "error", err)
 			}
 			continue
 		}

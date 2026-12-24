@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// After the resume, a hold that a claim recording the pod still needs refuses a controller's round:
-// here both claims of the held pod are live, so each records the pod and may run, and the request
-// is refused POD_HELD_BY_PAUSE and posts and charges nothing. TestTheControllerOpensARoundOverAnUnusedPostPausePod
-// makes the same request over a held pod that nothing needs any more.
 func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -50,11 +46,6 @@ func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothin
 	}
 }
 
-// After the resume, a held pod that no claim records and that a delivery the pause held still
-// needs is refused NO_POD, not POD_HELD_BY_PAUSE: the request reads the runtime's pod of the issue
-// only for a hold that nothing needs, so no pod reaches the pause's refusal. Here the pause
-// stopped the architect, the issue's one claim, and a role message to it that the pause held
-// waits for its next attempt; the runtime holds the issue's pod all the while.
 func TestAPostPauseHoldAHeldDeliveryStillNeedsIsRefusedNoPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect))
@@ -80,12 +71,6 @@ func TestAPostPauseHoldAHeldDeliveryStillNeedsIsRefusedNoPod(t *testing.T) {
 	}
 }
 
-// The controller's round over a pod that a project's pause held, after the pause has ended and while
-// no role uses the pod, reads every head of the pod's disk, replaces the pod and starts no role. The
-// pause's stop of the architect kept that pod, and the replacement takes it and ends the pause's
-// hold as `deleted`. So the architect's next wake is told in a release's words that its pod went
-// (workflow.WakeTask, StoppedByRelease), and not, in the pause's words, that its pod and its
-// workspace are as it left them (StoppedByPause), which the architect read before the round.
 func TestTheControllerOpensARoundOverAnUnusedPostPausePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect))

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,12 +12,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -122,14 +129,6 @@ func (r *paneUserRig) held(t *testing.T, ops ...string) {
 	}
 }
 
-// Every act a workspace, the boot gate or a capability read makes runs as the pane user, through
-// the switch, and never in the daemon's own process: one row per seam the daemon makes such an
-// act at, so a seam that fell back to acting in this process is caught by the recording tool it
-// would run.
-//
-// The resume searches are the runtime's seam (runtime/tmux's
-// TestAResumeUnderAPaneUserSearchesThroughTheSwitch): the daemon's share of it is handing the
-// runtime the pane user's account and switch, which the last row reads.
 func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -260,9 +259,6 @@ func (s *recordingWorkspaceSwitch) requests() []paneuser.WorkspaceRequest {
 	return slices.Clone(s.asked)
 }
 
-// Under a pane user the daemon reads the configured origin's CA bundle with boot's bounds and
-// checks, then sends its bytes on the helper's input. The operator's file path never reaches the
-// helper, and a review with no fetch URL sends neither origin field.
 func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	t.Parallel()
 	rig := newPaneUserRig(t)
@@ -301,5 +297,111 @@ func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	}
 	if got := len(host.requests()); got != 3 {
 		t.Fatalf("the refused bundle still sent a request: the switch took %d", got)
+	}
+}
+
+// A launch reads the class of a failed mint off its error (appauth.LaunchFailure): GitHub's
+// refusal holds it and GitHub's trouble makes it wait, each charging nothing. An act as the pane
+// user hands its helper the token callback's error as text, so where the helper then answers an
+// error, the act's error, which reads as the helper's answer alone, carries the callback's error
+// too; an ordinary failure of the callback carries neither class.
+func TestAnActAsThePaneUserKeepsTheClassOfItsFailedMint(t *testing.T) {
+	t.Parallel()
+	const answer = "git fetch could not authenticate"
+	helper := `read -r request || exit 3
+printf '%s\n' '{"kind":"token"}'
+read -r reply || exit 4
+case "$reply" in *'"error"'*) ;; *) exit 5 ;; esac
+printf '%s\n' '{"kind":"done","error":"` + answer + `"}'
+`
+	for _, tc := range []struct {
+		name           string
+		mint           error
+		refused, waits bool
+	}{
+		{name: "GitHub's refusal", mint: fmt.Errorf("mint the implement App token for acme: %w", appauth.ErrNotInstalled), refused: true},
+		{name: "GitHub's trouble", mint: &appauth.TransientError{Err: errors.New("GitHub answered HTTP 502")}, waits: true},
+		{name: "an ordinary failure", mint: errors.New("read the App's key: permission denied")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			host := paneusertest.StandIn(t, boundRowAccount(t), helper).Switch
+			asked := 0
+			_, err := PaneAct(t.Context(), host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{}, PaneAnswers{
+				Token: func(context.Context) (string, error) { asked++; return "", tc.mint },
+			})
+			if asked != 1 || err == nil || err.Error() != answer {
+				t.Fatalf("the act asked for %d tokens and answered %v, want one token asked for and the helper's answer alone", asked, err)
+			}
+			classified := appauth.LaunchFailure(err)
+			refused, waits := errors.As(classified, new(*runtime.CredentialRefused)), errors.As(classified, new(*runtime.CredentialWaits))
+			if refused != tc.refused || waits != tc.waits {
+				t.Fatalf("the act's error reads as refused %v and waits %v at the launch, want %v and %v", refused, waits, tc.refused, tc.waits)
+			}
+		})
+	}
+}
+
+func TestAnInterruptedPaneActKeepsTheClassOfItsFailedMint(t *testing.T) {
+	t.Parallel()
+	const ask = `read -r request || exit 3
+printf '%s\n' '{"kind":"token"}'
+read -r reply || exit 4
+case "$reply" in *'"error"'*) ;; *) exit 5 ;; esac
+`
+	refusal := fmt.Errorf("Cipher: installation suspended for acme: %w", appauth.ErrNotInstalled)
+	const retryAfter = 42 * time.Second
+	wait := &appauth.TransientError{Err: &appauth.AnswerError{
+		Err:    errors.New("GitHub rate limited the mint"),
+		Answer: &githubrest.Answer{RateLimited: true, RetryAfter: retryAfter},
+	}}
+	ordinary := errors.New("read the App's key: permission denied")
+	for _, end := range []struct {
+		name, script, diagnostic string
+	}{
+		{"nonzero exit", "printf 'helper diagnostic %3072d\\n' 0 >&2\nexit 17\n", "exit status 17"},
+		{"no done line", "exit 0\n", "the workspace helper ended before it answered"},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			t.Parallel()
+			for _, mint := range []struct {
+				name    string
+				err     error
+				refused bool
+				wait    time.Duration
+			}{
+				{name: "refusal", err: refusal, refused: true},
+				{name: "wait", err: wait, wait: retryAfter},
+				{name: "ordinary failure", err: ordinary},
+			} {
+				t.Run(mint.name, func(t *testing.T) {
+					t.Parallel()
+					host := paneusertest.StandIn(t, boundRowAccount(t), ask+end.script).Switch
+					asked := 0
+					_, err := PaneAct(t.Context(), host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{}, PaneAnswers{
+						Token: func(context.Context) (string, error) { asked++; return "", mint.err },
+					})
+					if asked != 1 || err == nil || !strings.Contains(err.Error(), end.diagnostic) {
+						t.Fatalf("the act asked for %d tokens and returned %v, want one request and %q", asked, err, end.diagnostic)
+					}
+					classified := appauth.LaunchFailure(err)
+					var waits *runtime.CredentialWaits
+					refused := errors.As(classified, new(*runtime.CredentialRefused))
+					waiting := errors.As(classified, &waits)
+					if refused != mint.refused || waiting != (mint.wait != 0) {
+						t.Fatalf("lost mint classification: refused=%v, waits=%v, want refused=%v, waits=%v (helper: %s)", refused, waiting, mint.refused, mint.wait != 0, end.diagnostic)
+					}
+					if waiting && waits.RetryAfter != mint.wait {
+						t.Errorf("retry after %s, want %s", waits.RetryAfter, mint.wait)
+					}
+					if refused && !strings.Contains(storetext.FarSideError(classified.Error()), mint.err.Error()) {
+						t.Errorf("the claim would not record the refusal %q", mint.err)
+					}
+					if !refused && !waiting && errors.Is(err, mint.err) {
+						t.Errorf("ordinary mint failure replaced the helper's error: %v", err)
+					}
+				})
+			}
+		})
 	}
 }
