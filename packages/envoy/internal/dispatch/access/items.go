@@ -26,22 +26,29 @@ var (
 // and its key or id.
 type Item struct{ Kind, ID string }
 
-var itemSights = map[string]string{
-	"issue": SightIssue, "document": SightDocument, "ask": SightAsk, "comment": SightComment, "message": SightMessage,
-}
-
 // SeesItems reports whether viewer may read every item, each by its read route's own test. An
 // item of another kind, one the store no longer holds, or one whose id its table cannot read is
 // not seen.
 func SeesItems(ctx context.Context, q store.Queryer, viewer model.Viewer, items []Item) (bool, error) {
 	argument := VisibilityArgument(viewer)
 	for _, item := range items {
-		sight, known := itemSights[item.Kind]
-		if !known {
+		var row pgx.Row
+		switch item.Kind {
+		case "issue":
+			row = q.QueryRow(ctx, SightIssue, item.ID, argument)
+		case "document":
+			row = q.QueryRow(ctx, SightDocument, item.ID, argument)
+		case "ask":
+			row = q.QueryRow(ctx, SightAsk, item.ID, argument)
+		case "comment":
+			row = q.QueryRow(ctx, SightComment, item.ID, argument)
+		case "message":
+			row = q.QueryRow(ctx, SightMessage, item.ID, argument)
+		default:
 			return false, nil
 		}
 		var sees bool
-		err := q.QueryRow(ctx, sight, item.ID, argument).Scan(&sees)
+		err := row.Scan(&sees)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).DataException():
 			return false, nil
