@@ -24,7 +24,6 @@ import (
 // route URL.
 type Cluster struct {
 	Servers        []*Server
-	OnStoredRead   func(err error)
 	routes         []*relay
 	readySeed      string
 	fileStoreLimit FileStoreLimit
@@ -100,8 +99,8 @@ func (c *Cluster) awaitInitial(t testing.TB) {
 // limit in the store without writing it.
 type FileStoreLimit int64
 
-// LargeFileStoreLimit is a limit nats-server takes as given, above the revisions stream's
-// reservation on each member.
+// LargeFileStoreLimit is a limit nats-server takes as given, above the declared stores' reservation
+// on each member.
 const LargeFileStoreLimit FileStoreLimit = 1 << 40
 
 const noFileStoreLimit FileStoreLimit = 0
@@ -579,9 +578,6 @@ func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies
 	t.Helper()
 	untilErr(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
 		err := c.streamStored(account, stream, copies, seq)
-		if c.OnStoredRead != nil {
-			c.OnStoredRead(err)
-		}
 		return err, err == nil
 	})
 }

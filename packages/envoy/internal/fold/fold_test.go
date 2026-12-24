@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// ASCII lowers A-Z and keeps every other character, so a Unicode letter that strings.ToLower maps
-// onto an ASCII one keeps an address apart from the address it would otherwise fold onto.
 func TestASCIILowersASCIILettersAlone(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"ASCII capitals", "Kate@Example.COM", "kate@example.com"},
@@ -23,8 +21,6 @@ func TestASCIILowersASCIILettersAlone(t *testing.T) {
 	}
 }
 
-// On ASCII text the fold is strings.ToLower's, byte for byte, so every login and address written
-// in ASCII compares exactly as it did when strings.ToLower folded it.
 func TestASCIIIsToLowerOnASCIIText(t *testing.T) {
 	var every strings.Builder
 	for b := range 128 {

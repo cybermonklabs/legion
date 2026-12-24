@@ -19,6 +19,7 @@ var _ = declareRoute(routeDecl{
 		"attribute names. A kind this build does not emit returns no edges and appears in unknown_kinds. " +
 		"since returns only mentions whose event ID is greater than the supplied ID. The response contains " +
 		"node and edges. Each edge contains the other node and can carry excerpt, created_at and source_seq. " +
+		"view=node gives the same node with an empty edges list, without reading the edges. A repeated or invalid view is 400 INVALID_QUERY. " +
 		"For a document backlink, excerpt comes from the block that contains the mention. The queried node, " +
 		"each edge node and each edge block expose made_by, made_at, changed_by, changed_at, parent and " +
 		"parent_version where available, and always state (live, gone, proposed, settled or overtaken) and " +
@@ -46,8 +47,5 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).getReferences,
 	Successor: successorIs(http.MethodGet, "/references"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing itself. With ?since=, the read waits on the event horizon, as the event log does, and may start the horizon's observation, which runs on a goroutine of its own and writes event_horizon on a context of its own (writePersisted), at most once a second, after the readers that joined the observation have their answer and before the reader that started it has its own: the server's write for every reader alike. Without ?since= it does not read the horizon. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
-	// The references read answers graphReferencesRead, whose node carries its text's tree and
-	// whose pin carries the pinned text's, so the route names that read for the reason
-	// GET /api/v1/projects/{key}/architecture names its own.
-	Shape: routeShape{Status: http.StatusOK, Response: graphReferencesRead{}, Params: referencesQuery{}},
+	Shape:     routeShape{Status: http.StatusOK, Response: graphReferencesRead{}, Params: referencesQuery{}},
 })

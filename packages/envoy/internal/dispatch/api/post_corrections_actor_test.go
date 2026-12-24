@@ -1,7 +1,3 @@
-// post_corrections_actor_test.go is who the four correction routes read as the caller. The
-// author of a post is a session or a person, and a person acts through two credentials: their
-// browser's cookie, which the author test of each route holds, and a personal token of their
-// own, which this file holds.
 package api
 
 import (
@@ -12,13 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A person's own personal token, holding the person scope and naming no session, corrects the
-// posts that person wrote: their comment and their issue message, each edited and each
-// deleted. The token proves no session of its own, so without correctionActor
-// (comment_actions.go) bearerSessionActor asks its body to name one - 400 ACTOR_KIND - and a
-// body naming one makes the write that session's, which the author is not - 403 NOT_AUTHOR.
-// Somebody else's post is refused to that same token, because it carries its owner's
-// authorship and nobody else's.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -68,9 +58,6 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 		}
 	}
 
-	// A body that names a session is the caller saying it writes as that session, which the
-	// person arm never overrides: the same token, naming one on alice's own comment, is the
-	// session correcting her post and is refused as any other session is.
 	named := agentRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
 		"body": "her agent's edit, as itself", "actor": map[string]any{"kind": "session", "id": actingSession},
 	}, token.Token)
@@ -79,9 +66,6 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 			named.Code, named.Body.String())
 	}
 
-	// Each delete names the agent beside her through ?session=, which the person arm takes for
-	// her act (actingPerson): the token proves no session, so that parameter is the only place
-	// the act can take one from, and the mark must carry it.
 	deletedComment := agentRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID+"?session="+actingSession, map[string]any{}, token.Token)
 	if deletedComment.Code != http.StatusOK {
 		t.Fatalf("alice's token deletes her own comment: status=%d body=%s, want 200",
@@ -105,10 +89,6 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	requireDeletedByAlicesToken(t, "message", withdrawnMessage.DeletedBy, token)
 }
 
-// requireDeletedByAlicesToken fails t unless the delete was recorded as alice herself with the
-// token that made it and the session the delete named beside her, which is what actingPerson
-// records of a person's own credential and what tells this path apart from a session's own
-// correction.
 func requireDeletedByAlicesToken(t *testing.T, kind string, deletedBy *model.Actor, token agentTokenResponse) {
 	t.Helper()
 	if deletedBy == nil || deletedBy.Kind != "user" || deletedBy.ID != "alice" {

@@ -23,7 +23,7 @@ func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(
 	hooks := testnats.Hook(t)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	opened, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASCo
 	if entry, err := kv.Get("marked"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("read the key after the race = %v, %v; want nats.ErrKeyNotFound, the key still deleted", entry, err)
 	}
-	last, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
+	last, err := bucketJS.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
 	if err != nil {
 		t.Fatalf("read the key's last record: %v", err)
 	}
