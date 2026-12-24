@@ -414,7 +414,7 @@ export function useLiveFollow({
       const relined = held != null && !held.some(onPage) ? relinedTurn(element, held) : null;
       const lineKept = (relined ?? held)?.find(onPage);
       const block =
-        holds.jumped === null && (widthHeld.current || held === null)
+        widthHeld.current || (held === null && holds.jumped === null)
           ? reading.current?.find(onPage)
           : undefined;
       if (held != null && lineKept !== undefined && !(newWidth && block !== undefined)) {
