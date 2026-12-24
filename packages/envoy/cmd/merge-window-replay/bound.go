@@ -28,12 +28,6 @@ const (
 	boundProgressEveryBatches = 50
 )
 
-// boundPhaseStats is what the workers' git did during one phase, summed over the replicas: the
-// calls and wall time of each git subcommand, the maintenance passes and the base moves that
-// started in the phase. A pass that ends after the phase is waited for and counted whole in it,
-// its git calls included; the phase's wall_seconds stays the time its questions took. A replica's
-// first request at a newer base moves its base, so a phase at a new base shows that hold at its
-// start.
 type boundPhaseStats struct {
 	Git                       map[string]conflicts.GitCommandStats `json:"git"`
 	Maintenance               []boundMaintenancePass               `json:"maintenance"`
@@ -42,24 +36,17 @@ type boundPhaseStats struct {
 	BaseMoveHeldSecondsMax    float64                              `json:"base_move_held_seconds_max"`
 }
 
-// boundMaintenancePass is one maintenance pass: how long it held the questions off and how long
-// it ran. Failed stands for the pass's error, whose text names the worker's paths and refs, so the
-// output never holds it.
 type boundMaintenancePass struct {
 	HeldSeconds  float64 `json:"held_seconds"`
 	TotalSeconds float64 `json:"total_seconds"`
 	Failed       bool    `json:"failed,omitempty"`
 }
 
-// boundBaseMove is one base move: how long it held the questions off while it cleared the old
-// base's kept results and moved their loose objects aside. Failed stands for the move's error,
-// whose text names the worker's paths, so the output never holds it.
 type boundBaseMove struct {
 	HeldSeconds float64 `json:"held_seconds"`
 	Failed      bool    `json:"failed,omitempty"`
 }
 
-// noPhaseStats is the stats of a phase that ran no git: an empty map and lists, not null, in JSON.
 func noPhaseStats() boundPhaseStats {
 	return boundPhaseStats{Git: map[string]conflicts.GitCommandStats{}, Maintenance: []boundMaintenancePass{}, BaseMoves: []boundBaseMove{}}
 }
@@ -154,23 +141,18 @@ func (p *workerPool) close() {
 	for _, srv := range p.servers {
 		srv.Close()
 	}
-	// The servers answer no request now; a pass still running would write into the directories
-	// RemoveAll deletes.
 	p.waitMaintenance()
 	if p.root != "" {
 		_ = os.RemoveAll(p.root)
 	}
 }
 
-// waitMaintenance waits for the maintenance passes running in every replica. The pool's caller
-// calls it while no request is in flight.
 func (p *workerPool) waitMaintenance() {
 	for _, h := range p.handlers {
 		conflicts.WaitMaintenance(h)
 	}
 }
 
-// repoStats answers each replica's stats of repo, the zero stats for a replica that holds none yet.
 func (p *workerPool) repoStats(repo string) []conflicts.RepositoryStats {
 	all := make([]conflicts.RepositoryStats, len(p.handlers))
 	for i, h := range p.handlers {
@@ -179,8 +161,6 @@ func (p *workerPool) repoStats(repo string) []conflicts.RepositoryStats {
 	return all
 }
 
-// replicaShares answers how many of n questions runBoundPass sends each of replicas workers: it
-// deals the batches of boundBatchSize round robin, the last batch short.
 func replicaShares(n, replicas int) []int {
 	shares := make([]int, replicas)
 	for k, start := 0, 0; start < n; k, start = k+1, start+boundBatchSize {
@@ -189,10 +169,6 @@ func replicaShares(n, replicas int) []int {
 	return shares
 }
 
-// placeMaintenance places one maintenance pass inside the target phase of each replica that will
-// judge some of the target's n questions: after fraction of that replica's share of them, and at
-// least one unit of work. A replica the warm setup sent no question holds no repository yet, and
-// gets no pass.
 func placeMaintenance(pool *workerPool, repo string, n int, fraction float64, log *slog.Logger) error {
 	var placed, idle, unheld int
 	for i, share := range replicaShares(n, len(pool.handlers)) {
@@ -220,9 +196,6 @@ func placeMaintenance(pool *workerPool, repo string, n int, fraction float64, lo
 	return nil
 }
 
-// phaseStats answers what the replicas did between before and after, two snapshots of
-// workerPool.repoStats, with the maintenance passes and the base moves that started between
-// started and ended.
 func phaseStats(before, after []conflicts.RepositoryStats, started, ended time.Time) boundPhaseStats {
 	stats := noPhaseStats()
 	within := func(t time.Time) bool { return !t.Before(started) && !t.After(ended) }
@@ -267,9 +240,6 @@ func phaseStats(before, after []conflicts.RepositoryStats, started, ended time.T
 	return stats
 }
 
-// parseOrigin answers raw as the base URL the workers fetch from: an https:// URL with a host and
-// no path, query or user info, as production's https://github.com. Its error never echoes raw,
-// which may carry a credential.
 func parseOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
@@ -342,7 +312,6 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 	if len(targetBase.Questions) == 0 {
 		return errors.New("bound: the target base (the questions file's last base) holds no question")
 	}
-	// A warm phase over no question would report a held base the workers never answered.
 	if warmBase != nil && len(warmBase.Questions) == 0 {
 		return errors.New("bound: the warm base (the questions file's first base) holds no question")
 	}
@@ -382,7 +351,6 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		WarmSetup: boundSetupStats{boundPhaseStats: noPhaseStats()},
 	}
 
-	// Warm run: optional warmBase setup followed by targetBase on the same workers.
 	warmPool, err := startWorkerPool(originURL, *cpu, *replicas)
 	if err != nil {
 		return fmt.Errorf("bound: start warm workers: %w", err)
@@ -443,10 +411,8 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		"base_move_held_seconds_max", out.WarmTarget.BaseMoveHeldSecondsMax,
 	)
 
-	// Shut down warm workers and delete their temp dirs before starting the cold run.
 	warmPool.close()
 
-	// Cold run: brand-new workers with empty git directories and empty caches.
 	coldPool, err := startWorkerPool(originURL, *cpu, *replicas)
 	if err != nil {
 		return fmt.Errorf("bound: start cold workers: %w", err)
@@ -522,9 +488,6 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 	return nil
 }
 
-// runBoundPass asks pool every question of base and answers the phase's counts, its wall time,
-// and what the workers' git did meanwhile (boundPhaseStats). It waits for the maintenance passes
-// the phase started to end, after timing the phase.
 func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neededBase, phase string, log *slog.Logger) (boundTargetStats, error) {
 	stats := boundTargetStats{
 		Questions: len(base.Questions),
@@ -634,8 +597,6 @@ func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neede
 	wall := ended.Sub(started)
 	stats.WallSeconds = wall.Seconds()
 	stats.Within300s = stats.Errors == 0 && stats.Answered == stats.Questions && wall <= boundTargetWindow
-	// A pass the phase started may outlast it; it is no answered work, so the phase's wall time
-	// ends before it, and its stats are read once it ends.
 	pool.waitMaintenance()
 	stats.boundPhaseStats = phaseStats(before, pool.repoStats(repo), started, ended)
 	return stats, nil

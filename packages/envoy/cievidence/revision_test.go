@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
 	"reflect"
 	"runtime"
 	"strings"
@@ -15,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// revisionOf is a revision of testHead's record holding runs, one change wide.
 func revisionOf(runs ...cievidence.CheckRun) cievidence.Revision {
 	return cievidence.Revision{
 		Seq: 1765100000000100, LowestSeq: 1765100000000100, Settled: true, Complete: true,
@@ -23,7 +24,41 @@ func revisionOf(runs ...cievidence.CheckRun) cievidence.Revision {
 	}
 }
 
-// roundTrip is revision read back from its text on its head's subject.
+func everyFieldRevisionStatus(context string, id int64, state cievidence.StatusState) cievidence.Status {
+	status := everyFieldStatus(context, id, state)
+	status.CreatorLogin, status.CreatorID = "legion-tester[bot]", 271000
+	return status
+}
+
+func TestLegacyRevisionStatusesRequireAndRetainTheirCreator(t *testing.T) {
+	revision := revisionOf(everyFieldRun(9304))
+	status := everyFieldStatus("ci/preview", 7103, cievidence.StatePending)
+	revision.Record.Statuses = []cievidence.Status{status}
+	if _, err := cievidence.EncodeRevision(revision); err == nil || !strings.Contains(err.Error(), "names no creator") {
+		t.Fatalf("encode a legacy revision with an event-fed status: %v; want missing-creator refusal", err)
+	}
+	revision.Record.Statuses[0] = everyFieldRevisionStatus(status.Context, status.ID, status.State)
+	text, err := cievidence.EncodeRevision(revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Record struct {
+			Statuses []struct {
+				Login string `json:"creator_login"`
+				ID    int64  `json:"creator_id"`
+			} `json:"statuses"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal(inflate(t, text), &wire); err != nil {
+		t.Fatal(err)
+	}
+	want := revision.Record.Statuses[0]
+	if got := wire.Record.Statuses; len(got) != 1 || got[0].Login != want.CreatorLogin || got[0].ID != want.CreatorID {
+		t.Fatalf("legacy revision statuses = %+v, want one with creator %s (%d)", got, want.CreatorLogin, want.CreatorID)
+	}
+}
+
 func roundTrip(t *testing.T, revision cievidence.Revision) cievidence.Revision {
 	t.Helper()
 	text, err := cievidence.EncodeRevision(revision)
@@ -33,7 +68,6 @@ func roundTrip(t *testing.T, revision cievidence.Revision) cievidence.Revision {
 	return decode(t, revision, text)
 }
 
-// decode is text read as a revision on revision's head's subject.
 func decode(t *testing.T, revision cievidence.Revision, text []byte) cievidence.Revision {
 	t.Helper()
 	decoded, err := cievidence.DecodeRevision(cievidence.HeadSubject(revision.Head()), text)
@@ -43,7 +77,6 @@ func decode(t *testing.T, revision cievidence.Revision, text []byte) cievidence.
 	return decoded
 }
 
-// deflate is plain compressed as EncodeRevision compresses a revision's JSON.
 func deflate(t *testing.T, plain []byte) []byte {
 	t.Helper()
 	var compressed bytes.Buffer
@@ -60,7 +93,6 @@ func deflate(t *testing.T, plain []byte) []byte {
 	return compressed.Bytes()
 }
 
-// inflate is the JSON text, a revision's text, compresses.
 func inflate(t *testing.T, text []byte) []byte {
 	t.Helper()
 	plain, err := io.ReadAll(flate.NewReader(bytes.NewReader(text)))
@@ -70,9 +102,6 @@ func inflate(t *testing.T, text []byte) []byte {
 	return plain
 }
 
-// TestARevisionDecodesToTheRecordItCarries holds a revision to the record it carries, whole,
-// through its text on its head's subject: every check run, queued, in progress and completed,
-// every status, its range, settled, complete and whether it answers a read.
 func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 	queued := everyFieldRun(9301)
 	queued.Status, queued.Conclusion, queued.CompletedAt, queued.Unresolved, queued.Read = cievidence.RunQueued, "", time.Time{}, false, nil
@@ -88,8 +117,8 @@ func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 				Head:      testHead,
 				CheckRuns: []cievidence.CheckRun{queued, running, everyFieldRun(9303)},
 				Statuses: []cievidence.Status{
-					everyFieldStatus("ci/license", 7101, cievidence.StateError),
-					everyFieldStatus("ci/preview", 7102, cievidence.StatePending),
+					everyFieldRevisionStatus("ci/license", 7101, cievidence.StateError),
+					everyFieldRevisionStatus("ci/preview", 7102, cievidence.StatePending),
 				},
 			},
 		}},
@@ -106,18 +135,9 @@ func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 	}
 }
 
-// TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject holds DecodeRevision to refusing, with a
-// *cievidence.NotARevisionError, every message on a head's subject that is not a revision of that
-// head as the contract writes it: a text that does not decompress, a JetStream API answer a caller
-// had the server store there among them, one that decompresses to more than 16 MiB, one with a
-// byte after the end of its compressed stream, a value of another kind, a revision of another
-// head, a repeated decoded member name in any object at any depth, a member the contract does not
-// know or one it lacks, and a revision that breaks a rule of the contract. A revision whose JSON
-// is exactly 16 MiB, or valid JSON with reordered members, whitespace, and identical member names
-// in separate objects, decodes.
 func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	valid := revisionOf(everyFieldRun(9401))
-	valid.Record.Statuses = []cievidence.Status{everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess)}
+	valid.Record.Statuses = []cievidence.Status{everyFieldRevisionStatus("ci/preview", 7201, cievidence.StateSuccess)}
 	subject := cievidence.HeadSubject(valid.Head())
 	text, err := cievidence.EncodeRevision(valid)
 	if err != nil {
@@ -126,7 +146,6 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	if _, err := cievidence.DecodeRevision(subject, text); err != nil {
 		t.Fatalf("the revision's own text is refused: %v", err)
 	}
-	// changedOf is of, a revision's text, with change made to its members, compressed again.
 	changedOf := func(of []byte, change func(members map[string]any)) []byte {
 		var members map[string]any
 		if err := json.Unmarshal(inflate(t, of), &members); err != nil {
@@ -139,10 +158,8 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		}
 		return deflate(t, changedText)
 	}
-	// changed is the valid revision's text with change made to its members.
 	changed := func(change func(members map[string]any)) []byte { return changedOf(text, change) }
 	validPlain := string(inflate(t, text))
-	// withInserted inserts inserted right after the first occurrence of after in validPlain.
 	withInserted := func(after, inserted string) []byte {
 		before, rest, found := strings.Cut(validPlain, after)
 		if !found {
@@ -154,8 +171,6 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	run := func(members map[string]any) map[string]any {
 		return record(members)["check_runs"].([]any)[0].(map[string]any)
 	}
-	// exact is the valid revision with its run's name grown until its JSON is 16 MiB, the most a
-	// revision's text decompresses to, and beyond is the same text one byte longer.
 	exact := valid
 	exact.Record.CheckRuns = []cievidence.CheckRun{everyFieldRun(9401)}
 	exact.Record.CheckRuns[0].Name += strings.Repeat("a", 16<<20-len(inflate(t, text)))
@@ -271,8 +286,8 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	t.Run("a valid revision with identical member names in separate objects", func(t *testing.T) {
 		multi := revisionOf(everyFieldRun(9401), everyFieldRun(9402))
 		multi.Record.Statuses = []cievidence.Status{
-			everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess),
-			everyFieldStatus("ci/license", 7202, cievidence.StateError),
+			everyFieldRevisionStatus("ci/preview", 7201, cievidence.StateSuccess),
+			everyFieldRevisionStatus("ci/license", 7202, cievidence.StateError),
 		}
 		multiText, err := cievidence.EncodeRevision(multi)
 		if err != nil {
@@ -308,12 +323,20 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	}
 }
 
-// TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory bounds allocated bytes, not allocation
-// count: copying full path prefixes alone costs over 8 MiB for these objects and 6 MiB for these
-// arrays. The fixtures hold less than 36 KiB and 18 KiB of JSON, respectively. The 4 MiB bound
-// leaves room for decompression, JSON decoding and stack growth without permitting those copies.
-// The test stays serial, so no other test allocates while it measures DecodeRevision.
 func TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory(t *testing.T) {
+	const child = "LEGION_CIEVIDENCE_ALLOC_CHILD"
+	if os.Getenv(child) != "1" {
+		binary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), binary, "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("isolated allocation check: %v\n%s", err, output)
+		}
+		return
+	}
 	const (
 		objectDepth  = 512
 		arrayDepth   = 1024
@@ -352,9 +375,6 @@ func TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory(t *testing.T) {
 	}
 }
 
-// TestARevisionKeepsItsInclusiveRecordSequenceRange holds a revision to the range of record
-// changes it carries, from its first carried change to its last, both kept through its text, and
-// to covering a change only of its own head, at either end of the range or inside it.
 func TestARevisionKeepsItsInclusiveRecordSequenceRange(t *testing.T) {
 	joined := revisionOf(everyFieldRun(9501))
 	joined.LowestSeq, joined.Seq = 1765100000000100, 1765100000000300
@@ -394,8 +414,6 @@ func TestARevisionKeepsItsInclusiveRecordSequenceRange(t *testing.T) {
 	}
 }
 
-// TestRevisionNewerOrdersBySequence holds RevisionNewer to the sequence of two revisions of one
-// head, and to no order between two heads.
 func TestRevisionNewerOrdersBySequence(t *testing.T) {
 	held := revisionOf(everyFieldRun(9601))
 	held.LowestSeq, held.Seq = 150, 200

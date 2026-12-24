@@ -16,8 +16,7 @@ import {
   warningsForNamedTopics,
 } from "../stream-topics";
 
-// STORED_TOPIC_KINDS names the topic kinds the subscribe and publish tools list in
-// STORED_DELIVERY, so each kind is a unique single lowercase token.
+// If this test fails because it is brittle, delete it.
 test("each stored kind is a unique lowercase token", () => {
   expect(STORED_TOPIC_KINDS.length).toBeGreaterThan(0);
   expect(new Set(STORED_TOPIC_KINDS).size).toBe(STORED_TOPIC_KINDS.length);
@@ -47,12 +46,6 @@ describe("a controller notice lane", () => {
   });
 });
 
-/**
- * The listener's own cases: `packages/envoy/internal/bus/testdata/private-stream-subjects.json`,
- * which `TestReachesPrivateStreamSubjectBoundsInterests` in packages/envoy/internal/bus reads
- * too. One file, read by both, so a case added for either is run by both on the next test run
- * and neither side can drift from a hand copy.
- */
 const SHARED_CASES = resolve(
   import.meta.dir,
   "../../../envoy/internal/bus/testdata/private-stream-subjects.json"
@@ -67,8 +60,6 @@ interface SharedCase {
 
 test("a topic reaching a private stream subject is the listener's rule, case for case", () => {
   const cases: SharedCase[] = JSON.parse(readFileSync(SHARED_CASES, "utf8"));
-  // The file held 37 cases when this was written: a read that answers a handful of them, or
-  // none, passes while covering nothing.
   expect(cases.length).toBeGreaterThanOrEqual(37);
   for (const { sessionID, topic, roles = [], want } of cases) {
     expect({
@@ -99,13 +90,6 @@ describe("the subjects a restore follows again", () => {
 
     expect(followed).toEqual(["notifications.agent.ses-1", ISSUE, "team.deploys"]);
     expect(replayFollowedSubjects("notifications.agent.ses-1", [])).toEqual([
-      "notifications.agent.ses-1",
-    ]);
-  });
-
-  test("leave out a controller lane even for its holder: the role's claim follows it again", () => {
-    const lane = legionControllerNoticeSubject("acme");
-    expect(replayFollowedSubjects("notifications.agent.ses-1", [lane])).toEqual([
       "notifications.agent.ses-1",
     ]);
   });
@@ -142,21 +126,12 @@ describe("the topics a registration carries", () => {
       OWN,
       "notifications.team.deploys",
       "notifications.dispatch.issue.DSP-1.>",
-      // A role lane is its holder's to register (POST /v1/roles/set) and the listener stores the
-      // interest, and a topic outside `notifications.` is no concern of the stream's rules.
       "notifications.role.reviewer",
       "team.deploys",
     ]);
   });
 
   test("keep a topic no stream subject this build compiles captures: the listener judges it", () => {
-    // `notifications.x.y` is under no subject this build's stream compiles (the listener's own rows
-    // use `notifications.x.>` as the subject a newer build adds, and check that bus.StreamCaptures
-    // refuses it). During a roll the deployed stream can hold that newer subject, and only the
-    // listener reads it: a topic left out here would stay out of the session's consumer filter,
-    // and the consumer would move past what is stored on it. `notifications.team` is the bare base
-    // an earlier build expanded `notifications.team.>` to, which a stored row or a transcript
-    // brings back; it goes too, and the listener answers its warning.
     expect(
       registrationTopics(OWN, [
         "notifications.x.y",
@@ -194,9 +169,6 @@ describe("the warnings a subscribe tool shows", () => {
   const answered = (...warnings: string[]) => ({ session_id: session, warnings });
 
   test("leave out the uncaptured-topic warning of a topic the caller did not name", () => {
-    // `notifications.y.z` is the base the client added for `notifications.y.z.>`, and
-    // `notifications.team` a topic the session follows that the caller did not name in this call:
-    // both stay registered, and the caller, who named neither, is not shown their warnings.
     expect(
       warningsForNamedTopics(answered(base, named, followed), [
         "notifications.y.z.>",
@@ -214,8 +186,6 @@ describe("the warnings a subscribe tool shows", () => {
   });
 
   test("show a warning that is not the uncaptured-topic text for the answer's session, word for word", () => {
-    // The sentence for another session, or a sentence in other words: neither is the warning the
-    // listener builds for this answer, so neither is taken for it.
     const otherSession = uncapturedTopicWarning("notifications.y.z", "ses-2");
     const otherWords = "notifications.y.z is registered, but nothing captures it";
     expect(

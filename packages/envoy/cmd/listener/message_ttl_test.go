@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,7 +27,7 @@ func startMessageTTLListener(t *testing.T, uri string, settings ...string) *cmdt
 func TestTheListenerEnablesMessageTTLWithoutChangingRetention(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	nc := testnats.Connect(t, uri)
 	t.Logf("broker version: %s", nc.ConnectedServerVersion())
 	js, err := nc.JetStream()
@@ -101,7 +102,6 @@ func TestTheListenerEnablesMessageTTLWithoutChangingRetention(t *testing.T) {
 	if _, err := js.UpdateStream(&lower); err == nil || !containsTTLRefusal(err) {
 		t.Fatalf("attempt to turn off live capability: %v; want broker refusal", err)
 	}
-	// Raising the cap forces a write. A start that merely does nothing could not prove preservation.
 	const newCap = 1000000
 	off := startMessageTTLListener(t, uri, setting+"false", "ENVOY_STREAM_MAX_BYTES=1000000")
 	off.WaitForOutput(t, "envoy-listener ready (NATS connected)")
@@ -133,7 +133,7 @@ func TestTheListenerRefusesUnsupportedMessageTTLTopology(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			provisionListenerServer(t, uri, nil)
+			listenertest.Provision(t, uri, nil)
 			nc := testnats.Connect(t, uri)
 			js, err := nc.JetStream(nats.MaxWait(time.Second))
 			if err != nil {
