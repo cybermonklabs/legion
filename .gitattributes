@@ -101,7 +101,6 @@ REPO.bazel     quality-class=config
 tests/models/**/faults/*.patch                     quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
-.github/scripts/*.go                               quality-class=go-bazel
 bazel/**/*.go                                      quality-class=go-bazel
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
 .github/actions/setup-bazel/downloader.cfg         quality-class=config
