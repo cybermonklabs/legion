@@ -11961,7 +11961,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheWorkStartsWithTheDefaultPlan"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_4","go",["TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheWritesOfDoneAreTheClassifiedOnes"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestTheWritesOfDoneAreTheClassifiedOnes"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestThereIsOneDefinitionOfTheDefaultSteps"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestThereIsOneDefinitionOfTheDefaultSteps"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"]]

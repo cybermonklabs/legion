@@ -59,5 +59,8 @@ A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
 Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends an `exclusive-if-local` one to the executor with the platform's properties alone: `cpu:16` is a tag, not an execution property, so no pool reads it.
 
+Local Go test shards can override the test's default `cpu:<N>` and `resources:memory:<MiB>` tags with `go_test(shard_resources = {shard_number: {"cpu": N, "memory": MiB}})`.
+The numbering starts at 1, and each override sets only the resources it names.
+
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 The full-suite runner must allow this for the tests tagged `requires-docker` or `requires-userns`: `bazel/sh/defs.bzl` adds `no-remote-exec` to both, so they use the runner's test Docker or unprivileged user namespaces rather than a remote worker.

@@ -141,6 +141,11 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
+	return testConfigOn(t, testDSN(t))
+}
+
+func testConfigOn(t *testing.T, dsn string) config.Config {
+	t.Helper()
 	stateDir := shortTempDir(t)
 	tokenFile := filepath.Join(t.TempDir(), "operator-token")
 	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
@@ -151,7 +156,7 @@ func testConfig(t *testing.T) config.Config {
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
-		PostgresDSN:                             testDSN(t),
+		PostgresDSN:                             dsn,
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
@@ -2255,6 +2260,11 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
+	return workflowConfigWith(t, cfg, natsURL, board)
+}
+
+func workflowConfigWith(t *testing.T, cfg config.Config, natsURL string, board func(t *testing.T, project string) string) config.Config {
+	t.Helper()
 	cfg.DispatchURL, cfg.DispatchTokenBroker = board(t, cfg.Project), true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
