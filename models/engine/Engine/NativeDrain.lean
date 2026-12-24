@@ -374,6 +374,50 @@ theorem captureBlank {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : No
   change ({ effects := _, receipts := _, issuedAt := fun a => captureIssuedAt {} f t e i a } : Rows) = {}
   rw [effects, receipts, time]
 
+/-- Release and daemon reboot events queue no drain effect and commit no
+worker decision. -/
+inductive Unqueued : TimedFleet.Event → Prop where
+  | beginRelease (episode : Nat) : Unqueued (.beginRelease episode)
+  | finishRelease (episode : Nat) : Unqueued (.finishRelease episode)
+  | reboot : Unqueued (.base (.engine (.engine .reboot)))
+
+theorem blankCaptureQueueUnqueued {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : Unqueued e)
+    (i : IssueId) (addr : Addr) : captureQueue {} f t e i addr = none := by
+  obtain ⟨kind, id⟩ := addr
+  cases quiet <;> cases kind <;> simp [captureQueue, authors]
+
+theorem permitsBlankUnqueued {f t : TimedFleet.State} {e : TimedFleet.Event} {v : OpaqueModeDrain.Variant}
+    (quiet : Unqueued e)
+    (modes : ∀ i x, (world f).dispatch.issues i = some x →
+      ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    ({} : State).permitsFleet f e t v :=
+  State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl) (blankCaptureQueueUnqueued quiet) modes
+
+theorem captureBlankUnqueued {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : Unqueued e) :
+    ({} : State).afterFleet f e t = {} := by
+  have noWorker : ({} : State).captureWorkerCommit f t e = none := by
+    cases quiet <;> rfl
+  unfold State.afterFleet
+  rw [noWorker]
+  apply congrArg (fun rows => ({ rows := rows } : State))
+  funext i
+  have effects : (fun addr => (captureQueue {} f t e i addr).orElse fun _ => none) = fun _ => none := by
+    funext addr
+    rw [blankCaptureQueueUnqueued quiet]
+    rfl
+  have receipts : (fun addr => if captureCommit f t e i addr then
+      ((({} : State).rows i).effects addr).map Effect.epoch else none) = fun _ => none := by
+    funext addr
+    change (if captureCommit f t e i addr then (none : Option Effect).map Effect.epoch else none) = none
+    simp
+  have time : (fun a => captureIssuedAt {} f t e i a) = fun _ => none := by
+    funext a
+    simp [captureIssuedAt, blankCaptureQueueUnqueued quiet]
+  change ({ effects := _, receipts := _, issuedAt := fun a => captureIssuedAt {} f t e i a } : Rows) = {}
+  rw [effects, receipts, time]
+
+#print axioms captureBlankUnqueued
+
 /-- The reservation remains in the working set even before Dispatch changes
 the issue's status from todo to working. A fence changes neither identity. -/
 def HeldPendingGrant (f : TimedFleet.State) (i id : Nat) : Prop :=

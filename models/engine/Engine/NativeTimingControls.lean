@@ -434,4 +434,105 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
 
 #print axioms configuredReadmissionRejectsLiveOldAttempt
 
+/-! R64: a committed release end is read after a restart. -/
+
+private theorem unqueuedStep {s : State} {p : Part} {e : TimedFleet.Event} {t : TimedFleet.State}
+    (move : TimedFleet.Step s.fleet p e t) (mode : s.modeIssue = none) (gap : s.gap = none)
+    (native : ({} : Rules).permitsNativeFleet s e t) (blank : s.native.drain = {})
+    (quiet : NativeDrain.Unqueued e)
+    (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
+      ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧
+        y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    Step {} s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t } :=
+  .fleet _ (.native move) (by simp [State.keepsModeAt, mode]) gap (by cases quiet <;> trivial) (Or.inl rfl)
+    native (by
+      unfold Rules.permitsDrainFleet
+      split
+      · trivial
+      · rw [blank]
+        exact NativeDrain.permitsBlankUnqueued quiet modes)
+
+private theorem captureKeepsBlank {s : NativeState} {f t : TimedFleet.State} {e : TimedFleet.Event}
+    (blank : s.drain = {}) (quiet : NativeDrain.Unqueued e) : (s.captureFleet f e t).drain = {} := by
+  show (if s.limits.isSome then s.drain.afterFleet f e t else s.drain) = {}
+  rw [blank]
+  split
+  · exact NativeDrain.captureBlankUnqueued quiet
+  · rfl
+
+private theorem recordEndKeepsDrain (s : NativeState) (f : TimedFleet.State) (episode : Nat)
+    (outcome : TimedFleet.ReleaseOutcome) : (s.recordReleaseEnd f episode outcome).drain = s.drain := by
+  unfold NativeState.recordReleaseEnd
+  split <;> (try split) <;> rfl
+
+private def releaseStart : TimedFleet.State := { fleet := { engine := { world := {} } } }
+private def releaseBegun : TimedFleet.State := { releaseStart with
+  fleet := { releaseStart.fleet with release := .active 1 }, releaseActor := some (.operator 4) }
+private def releaseRebooted : TimedFleet.State := releaseBegun.afterBase (.engine (.engine .reboot))
+  { releaseBegun.fleet with engine := { releaseBegun.fleet.engine with world := releaseBegun.fleet.engine.world } }
+private def releaseReopened : TimedFleet.State := { releaseRebooted with
+  fleet := { releaseRebooted.fleet with release := .ready 1 }, releaseActor := none }
+
+private def begunRun (merge : OpaqueMerge.State) : State := { wrap merge releaseStart with
+  fleet := releaseBegun
+  native := (wrap merge releaseStart).native.captureFleet releaseStart (.beginRelease 1) releaseBegun }
+private def endedRun (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) : State :=
+  { begunRun merge with native := (begunRun merge).native.recordReleaseEnd releaseBegun 1 outcome }
+private def rebootedRun (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) : State :=
+  { endedRun merge outcome with
+    fleet := releaseRebooted
+    native := (endedRun merge outcome).native.captureFleet releaseBegun (.base (.engine (.engine .reboot)))
+      releaseRebooted }
+private def reopenedRun (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) : State :=
+  { rebootedRun merge outcome with
+    fleet := releaseReopened
+    native := (rebootedRun merge outcome).native.captureFleet releaseRebooted (.finishRelease 1) releaseReopened }
+
+/-- R64, on the configured runner: the owner of release episode 1 reports its
+end (any nonactive outcome), the daemon commits it, and the daemon restarts
+before any completion event has reopened the start gate. After the restart
+the gate reopens from the committed end in the daemon's record. Before that
+end was committed, the gate could not reopen. -/
+theorem releaseEndReadAfterRestart (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) :
+    Step {} (wrap merge releaseStart) .daemon (.fleet (.beginRelease 1)) (begunRun merge) ∧
+    (∀ t, ¬ Step {} (begunRun merge) .daemon (.fleet (.finishRelease 1)) t) ∧
+    Step {} (begunRun merge) .daemon (.releaseEndInput 1 outcome) (endedRun merge outcome) ∧
+    Step {} (endedRun merge outcome) .daemon (.fleet (.base (.engine (.engine .reboot))))
+      (rebootedRun merge outcome) ∧
+    (rebootedRun merge outcome).fleet.fleet.release = .active 1 ∧
+    (rebootedRun merge outcome).native.releaseEnds 1 = some ⟨.operator 4, outcome⟩ ∧
+    Step {} (rebootedRun merge outcome) .daemon (.fleet (.finishRelease 1)) (reopenedRun merge outcome) ∧
+    (reopenedRun merge outcome).fleet.fleet.release = .ready 1 ∧
+    (reopenedRun merge outcome).native.releaseEnds 1 = some ⟨.operator 4, outcome⟩ := by
+  have blank1 : (begunRun merge).native.drain = {} :=
+    captureKeepsBlank (s := (wrap merge releaseStart).native) (f := releaseStart) (e := .beginRelease 1)
+      (t := releaseBegun) rfl (.beginRelease 1)
+  have blank2 : (endedRun merge outcome).native.drain = {} :=
+    (recordEndKeepsDrain (begunRun merge).native releaseBegun 1 outcome).trans blank1
+  have blank3 : (rebootedRun merge outcome).native.drain = {} :=
+    captureKeepsBlank (s := (endedRun merge outcome).native) (f := releaseBegun)
+      (e := .base (.engine (.engine .reboot))) (t := releaseRebooted) blank2 .reboot
+  have committed : (endedRun merge outcome).native.releaseEnds 1 = some ⟨.operator 4, outcome⟩ := by
+    first
+    | rfl
+    | simp [endedRun, begunRun, releaseBegun, releaseStart, wrap, NativeState.recordReleaseEnd,
+        NativeState.captureFleet, NativeState.afterFleet, put]
+  have begin : TimedFleet.Step releaseStart .daemon (.beginRelease 1) releaseBegun :=
+    .beginRelease _ _ (.operator 4) _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+  have reboot : TimedFleet.Step releaseBegun .daemon (.base (.engine (.engine .reboot))) releaseRebooted :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+  have finish : TimedFleet.Step releaseRebooted .daemon (.finishRelease 1) releaseReopened :=
+    .finishRelease _ _ (.operator 4) _ rfl (.releaseFinished _ _ rfl)
+  refine ⟨unqueuedStep begin rfl rfl ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩ rfl (.beginRelease 1)
+      (fun _ x found => ⟨x, found, rfl, rfl⟩), ?_, .releaseEndInput _ _ _,
+    unqueuedStep reboot rfl rfl ⟨trivial, trivial⟩ blank2 .reboot (fun _ x found => ⟨x, found, rfl, rfl⟩),
+    rfl, committed,
+    unqueuedStep finish rfl rfl ⟨trivial, _, committed⟩ blank3 (.finishRelease 1)
+      (fun _ x found => ⟨x, found, rfl, rfl⟩), rfl, committed⟩
+  intro t step
+  obtain ⟨ended, found⟩ := Step.finishReleaseReadsCommittedEnd rfl step
+  cases found
+
+#print axioms releaseEndReadAfterRestart
+
 end Engine.V7.RuleRunner.TimingControls

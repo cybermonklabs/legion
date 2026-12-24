@@ -65,7 +65,10 @@ structure NativeState where
   duties : NativeDuties.State := {}
   dutyDrain : NativeDutyDrain.State := {}
   finalization : NativeFinalization.State := {}
-  releaseEnds : Table Nat Unit := fun _ => none
+  /-- R64: the daemon's durable record of each ended release episode: its
+  owner and nonactive outcome. It stays after the start gate reopens, and the
+  gate reads it at boot as at any later time. -/
+  releaseEnds : Table Nat ReleaseEnd := fun _ => none
   releasePending : Table SessionId (Nat × StartClock) := fun _ => none
   blockers : IssueId → List IssueId := fun _ => []
   lastVerdict : Table IssueId Nat := fun _ => none
@@ -76,9 +79,17 @@ def NativeState.captureDutyInput (s : NativeState) (next : NativeDuties.State)
     (finalization : NativeFinalization.State) : NativeState :=
   { s with duties := next, finalization }
 
-def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
-  if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
-  else s
+/-- R64: the daemon commits the owner's end of the active episode, once, with
+the episode's owner. The start gate changes only when `finishRelease` later
+applies this committed end. -/
+def NativeState.recordReleaseEnd (s : NativeState) (fleet : TimedFleet.State) (episode : Nat)
+    (outcome : ReleaseOutcome) : NativeState :=
+  match fleet.releaseActor with
+  | some owner =>
+    if fleet.fleet.release = .active episode ∧ s.releaseEnds episode = none then
+      { s with releaseEnds := put s.releaseEnds episode (some ⟨owner, outcome⟩) }
+    else s
+  | none => s
 
 def NativeState.ingest (s : NativeState) (now : Nat) (event : Ingress) : NativeState :=
   let buffered := { s with pendingInput := some event }
@@ -362,7 +373,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
           s.fleet.fleet.engine.world.dispatch.issues res.key.issue = some row ∧
           row.stopped = some stop ∧ stop.stopped = res.key
       else True
-    | .finishRelease episode => s.native.releaseEnds episode = some ()
+    | .finishRelease episode => ∃ ended, s.native.releaseEnds episode = some ended
     | .base (.engine (.engine (.authorAsk id attempt))) =>
       ∃ ask, t.fleet.engine.world.agents.personAskIntents id = some ask ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
@@ -816,7 +827,7 @@ inductive Event where
   | trainInput (input : NativeFinalization.Event)
   | duties (event : NativeDuties.Event)
   | finalization (event : NativeFinalization.Event)
-  | releaseEndInput (episode : Nat)
+  | releaseEndInput (episode : Nat) (outcome : ReleaseOutcome)
   | eligibility (verdict : EligibilityVerdict)
   | queueRelease (episode : Nat) (actor : ReleaseActor)
   | retireOlder (attempt : SessionId)
@@ -1149,9 +1160,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         s.native.finalization s.fleet p event next fleet)
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.finalization event) { s with fleet, native := { s.native with finalization := next } }
-  | releaseEndInput (s : State) (episode : Nat) :
-      Step rules s .daemon (.releaseEndInput episode) { s with
-        native := s.native.recordReleaseEnd s.fleet.fleet.release episode }
+  -- R64: the owner's end of a release episode arrives; the daemon commits it.
+  | releaseEndInput (s : State) (episode : Nat) (outcome : ReleaseOutcome) :
+      Step rules s .daemon (.releaseEndInput episode outcome) { s with
+        native := s.native.recordReleaseEnd s.fleet episode outcome }
   | eligibility (s : State) (verdict : EligibilityVerdict) {intended next : TimedFleet.State}
       (authorized : verdict.authorized s)
       (publish : Audit.MoveWith rules.fleet s.fleet .dispatch verdict.event intended)
@@ -1243,6 +1255,47 @@ theorem Step.parentCommitRechecksFailure {rules : Rules} {s t : State} {p : Part
   | cases commit
 
 #print axioms Step.parentCommitRechecksFailure
+
+/-- R64: with configured limits the start gate reopens only from a committed
+end of that episode. It reads the daemon's own record, so no completion
+event is needed, at boot or later. -/
+theorem Step.finishReleaseReadsCommittedEnd {rules : Rules} {s t : State} {p : Part} {episode : Nat}
+    {limits : NativeTiming.Limits} (configured : s.native.limits = some limits)
+    (step : Step rules s p (.fleet (.finishRelease episode)) t) :
+    ∃ ended, s.native.releaseEnds episode = some ended := by
+  have gate : ∀ {next}, rules.permitsNativeFleet s (.finishRelease episode) next →
+      ∃ ended, s.native.releaseEnds episode = some ended := by
+    intro next native
+    simp only [Rules.permitsNativeFleet, configured] at native
+    exact native.2
+  cases step <;> exact gate (by assumption)
+
+/-- R64: a committed release end, with its owner and outcome, is durable: no
+step changes or removes it. -/
+theorem Step.keepsReleaseEnd {rules : Rules} {s t : State} {p e} {episode : Nat} {ended : ReleaseEnd}
+    (move : Step rules s p e t) (committed : s.native.releaseEnds episode = some ended) :
+    t.native.releaseEnds episode = some ended := by
+  cases move
+  case releaseEndInput other outcome =>
+    unfold NativeState.recordReleaseEnd
+    split
+    · split
+      · rename_i fresh
+        have different : episode ≠ other := by
+          rintro rfl
+          obtain ⟨_, unset⟩ := fresh
+          rw [unset] at committed
+          cases committed
+        simp [put, different, committed]
+      · exact committed
+    · exact committed
+  case ingress => cases ‹Ingress› <;> exact committed
+  all_goals first
+  | exact committed
+  | (unfold NativeState.captureGap; split <;> (try split) <;> exact committed)
+
+#print axioms Step.finishReleaseReadsCommittedEnd
+#print axioms Step.keepsReleaseEnd
 
 /-- An ordinary daemon enqueue does not publish or acknowledge a snapshot.
 Thus the tracked fault retains the exact cursor the lawful move would. -/
@@ -1499,7 +1552,7 @@ theorem Step.keepsLimits {rules : Rules} {s t : State} {p e} (move : Step rules 
   | rfl
   | exact NativeState.ingestKeepsLimits _ _ _
   | exact NativeState.captureGapKeepsLimits _ _ _ _
-  | unfold NativeState.recordReleaseEnd; split <;> rfl
+  | (unfold NativeState.recordReleaseEnd; split <;> (try split) <;> rfl)
 
 /-- Intake records the arrival at the wall-clock sample already in the runner.
 It does not claim that the connection or retirement has happened. -/

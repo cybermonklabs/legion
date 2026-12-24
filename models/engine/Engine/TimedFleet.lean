@@ -22,6 +22,18 @@ inductive ReleaseActor where
   | operator (person : Nat) | releaseLane (job : Nat)
   deriving DecidableEq, Repr
 
+/-- R64: how a release episode ends: `completed`, `suspended`, `failed` or
+`needs_operator`. Each is nonactive; only an active episode pauses starts. -/
+inductive ReleaseOutcome where
+  | completed | suspended | failed | needsOperator
+  deriving DecidableEq, Repr
+
+/-- R64: the committed end of one release episode, with its owner. -/
+structure ReleaseEnd where
+  owner : ReleaseActor
+  outcome : ReleaseOutcome
+  deriving DecidableEq, Repr
+
 inductive RefusalAddress where
   | terminal (request : Nat)
   | work (request : Nat)

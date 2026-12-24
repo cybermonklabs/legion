@@ -1731,15 +1731,30 @@ def Retirement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     ∃ m > n, (timed (r.state m)).now ≤ (timed (r.state (n + 1))).now + b.stopLimit stop.stopped.issue ∧
       (world (r.state m)).daemon.attempts old = some { a with phase := .ended }
 
+/-- R64: the start gate reopens only from a committed end of the active
+episode, by that episode's owner; a committed end, with its owner and
+outcome, never changes; an active episode starts nothing. -/
 def ReleaseSafe {rules : Rules} (r : Runner rules) : Prop :=
   (∀ n episode, Seen r n (.finishRelease episode) →
     (fleet (r.state n)).release = .active episode ∧
-    (∃ actor, (timed (r.state n)).releaseActor = some actor) ∧
+    (∃ ended, (r.state n).native.releaseEnds episode = some ended ∧
+      (timed (r.state n)).releaseActor = some ended.owner) ∧
     (fleet (r.state (n + 1))).release = .ready episode) ∧
+  (∀ n episode ended, (r.state n).native.releaseEnds episode = some ended →
+    (r.state (n + 1)).native.releaseEnds episode = some ended) ∧
   (∀ n episode, (fleet (r.state n)).release = .active episode →
     (¬ ∃ id, Seen r n (.send id)) ∧
     (¬ ∃ key id, Seen r n (.start key id) ∨ Seen r n (.worker key id) ∨
       ∃ req, Seen r n (.retryWorker key req id)))
+
+/-- R64: "A lost completion event does not keep starts paused after
+restart." The daemon reopens starts from the committed end of the active
+episode in its own record, at boot or later; no completion event has to
+reach the start gate. -/
+def ReleaseRecovery {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ n episode ended, (fleet (r.state n)).release = .active episode →
+    (r.state n).native.releaseEnds episode = some ended →
+    ∃ m ≥ n, Seen r m (.finishRelease episode) ∧ (fleet (r.state (m + 1))).release = .ready episode
 
 /-- Every worker attempt is the first attempt of a committed request or a
 lawful retry of that request (R49), whose ticket records it. -/
@@ -2289,11 +2304,13 @@ def OpaqueTrain {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 
 abbrev Scenario (rules : Rules) := Runner rules → Boundary → Prop
 
+/-- The owner of an active release episode eventually reports its end, with
+one of the nonactive outcomes. -/
 def ReleaseOperatorService {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n episode, (fleet (r.state n)).release = .active episode →
     (r.state n).native.releaseEnds episode = none →
     ∃ m ≥ n, (fleet (r.state m)).release = .active episode ∧
-      r.event m = .releaseEndInput episode
+      ∃ outcome, r.event m = .releaseEndInput episode outcome
 
 def Temporal {rules : Rules} (r : Runner rules) : Prop :=
   DaemonService r ∧ DispatchService r ∧ EnvoyService r ∧ ClockRuns r ∧ ReleaseOperatorService r
@@ -2315,7 +2332,7 @@ inductive Input where
   | selectedDelivery (issue : IssueId) (pr revision : Nat)
   | observedOpenDelivery (issue : IssueId) (pr revision : Nat)
   | implementation (issue : IssueId) (pr revision task author : Nat)
-  | releaseBegin (episode : Nat) | releaseEnd (episode : Nat)
+  | releaseBegin (episode : Nat) | releaseEnd (episode : Nat) (outcome : TimedFleet.ReleaseOutcome)
   | releaseQueued (episode : Nat) (actor : ReleaseActor)
   | wireLoss (request : Nat)
   | workReplyReplay (request : Nat) (reply : WorkReply)
@@ -2390,7 +2407,7 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
     ∃ m < n, ∃ actor, input.at m = some (.releaseQueued e actor) ∧
       (r.state n).native.pendingRelease = some (e, actor) ∧
       (timed (r.state (n + 1))).releaseActor = some actor) ∧
-  (∀ n e, input.at n = some (.releaseEnd e) ↔ r.event n = .releaseEndInput e) ∧
+  (∀ n e o, input.at n = some (.releaseEnd e o) ↔ r.event n = .releaseEndInput e o) ∧
   (∀ n id, r.event n = .request (.lose id) → input.at n = some (.wireLoss id)) ∧
   (∀ n, r.event n = .gap .disconnect → input.at n = some .disconnect) ∧
   (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e → input.at n = some (.agent e)) ∧
@@ -3048,7 +3065,8 @@ def CertifiedOriginal (premise : Runner Original → Prop) (property : Scenario 
   ∀ (r : Runner Original) input, Boots r → CausalInputs r input → premise r → property r (project r input)
 
 
-def R9A : Prop := CertifiedOriginal Temporal (fun r b => r9A r b ∧ ReleaseSafe r ∧ RecoveryRecords r b)
+def R9A : Prop := CertifiedOriginal Temporal (fun r b =>
+  r9A r b ∧ ReleaseSafe r ∧ ReleaseRecovery r ∧ RecoveryRecords r b)
 def R9B : Prop := CertifiedOriginal Temporal (fun r b => r9B r b ∧ ParentTimerSafe r b)
 def R9C : Prop := CertifiedOriginal (fun r => DispatchService r ∧ EnvoyService r) (fun r _ => r9C r)
 def R9Ownership : Prop := CertifiedOriginal (fun _ => True) (fun r _ => singleOwnership r)
@@ -3448,7 +3466,7 @@ def r12_12_olderSubject : Prop :=
       TerminalEffect w.1.payload (world (r.state (n + 1))))
 
 def ReleaseProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  r9B r b ∧ ReleaseSafe r ∧ ReleaseGap r b ∧ StartProgress r b
+  r9B r b ∧ ReleaseSafe r ∧ ReleaseRecovery r ∧ ReleaseGap r b ∧ StartProgress r b
 def r12_13_staleCompletion : Prop := StaleReleaseControl ReleaseProgress
 def r12_13_undrainedPause (mutant : Rules) : Prop :=
   ExactControl mutant ReleaseProgress true
