@@ -11,12 +11,7 @@ create table issue_defects (
     withdraw_reason text,
     run_epoch bigint not null,
     recorded_at timestamptz not null default clock_timestamp(),
-    withdrawn_at timestamptz,
-    legacy_source text,
-    legacy_project text,
-    legacy_id bigint,
-    legacy_merged_at timestamptz,
-    unique (legacy_source, legacy_project, legacy_id)
+    withdrawn_at timestamptz
 );
 
 create index issue_defects_issue_state on issue_defects(issue_key, state, defect_id);

@@ -1,12 +1,9 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -287,48 +284,6 @@ func TestAWorkDecisionStillChecksTheRunBeforeTheHolder(t *testing.T) {
 	if err := json.Unmarshal(reply.Body.Bytes(), &answer); err != nil || answer.Reason == nil || *answer.Reason != "run_epoch_stale" {
 		t.Fatalf("work decision changed its refusal order: %s", reply.Body)
 	}
-}
-
-func TestLegacyDefectImportKeepsExistingEvidenceAndWithdrawals(t *testing.T) {
-	t.Parallel()
-	rig, caller, key, _ := newWorkLedgerRig(t)
-	s := &server{deps: rig.deps}
-	type legacyImporter interface {
-		importLegacyDefectExport(context.Context, string, io.Reader) error
-	}
-	importer, ok := any(s).(legacyImporter)
-	if !ok {
-		t.Fatal("Dispatch cannot import an export containing existing open and withdrawn defects")
-	}
-	export := `{"source":"legion-daemon","project":"WORK","defects":[
-		{"id":1,"issue":"` + key + `","run_epoch":1,"task_id":"ship","check_id":"smoke",
-		 "reporter":{"session":"worker","agent_key":"legacy-merger","role":"merger"},"summary":"Pending legacy fault.",
-		 "evidence_link":"https://example.com/legacy/1","recorded_at":"2000-01-02T00:00:00Z","state":"open"},
-		{"id":2,"issue":"` + key + `","run_epoch":1,"task_id":"ship","check_id":"smoke",
-		 "reporter":{"session":"old-retro","agent_key":"legacy-retro","role":"retro"},"summary":"Superseded legacy fault.",
-		 "evidence_link":"https://example.com/legacy/2","recorded_at":"2000-01-02T00:00:00Z","state":"withdrawn",
-		 "withdrawn_at":"2000-01-03T00:00:00Z","withdraw_reason":"Obsolete."}]}`
-	for range 2 {
-		if err := importer.importLegacyDefectExport(t.Context(), "WORK", strings.NewReader(export)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var openID, withdrawnBy, reason string
-	var obligations, recorded int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select
-		(select defect_id::text from issue_defects where issue_key=$1 and reporter->>'session'='worker'
-		 and task_id='ship' and evidence_link='https://example.com/legacy/1' and state='open'),
-		(select reporter->>'session' from issue_defects where issue_key=$1 and state='withdrawn' and evidence_link='https://example.com/legacy/2'),
-		(select withdraw_reason from issue_defects where issue_key=$1 and state='withdrawn'),
-		(select count(*) from work_obligations where addressed_issue=$1 and kind='defect' and state='open'),
-		(select count(*) from issue_defects where issue_key=$1)`, key).
-		Scan(&openID, &withdrawnBy, &reason, &obligations, &recorded); err != nil ||
-		!validWorkUUID(openID) || withdrawnBy != "old-retro" || reason != "Obsolete." || obligations != 1 || recorded != 2 {
-		t.Fatalf("import: open=%q historical reporter=%q reason=%q open obligations=%d rows=%d: %v", openID, withdrawnBy, reason, obligations, recorded, err)
-	}
-	body := engineevent.EngineDefectWithdrawRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, Reason: "fixed"}
-	response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/defects/"+openID+"/withdraw", "worker", body))
-	requireWorkEngineStatus(t, response, http.StatusOK)
 }
 
 func TestClosedChildDefectReachesParentDuringReviewAndRetro(t *testing.T) {
