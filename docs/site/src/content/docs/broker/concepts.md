@@ -2704,13 +2704,15 @@ order, that binds the host and whose placeholder the request carries. A placehol
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder per installation account granted. On GitHub
 hosts, a request carrying one of those placeholders can use another installation of **the same
-bound App**, never a different App or a stored token. The proxy reads the account from the
-repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
-and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
-resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
-granted installation tokens. A successful ID lookup is cached for the token that read it, for
-up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
-request IDs do not contain one.
+bound App**, never a different App or a stored token. The proxy binds a REST call to an
+account by its path, its repository header (`Cipher-Repository`, removed before forwarding) or
+its search qualifiers, and by no GraphQL that its body holds; an Event Streams create by its
+body's `resource_url`, as the Event Streams paragraph below says; and a call to `/graphql` by
+its repository header and by its document and the variables that document uses. It reads a
+`/graphql` body once, up to 1 MiB. It resolves numeric repository IDs and repository-scoped
+GraphQL node IDs using only the bound App's granted installation tokens. A successful ID lookup
+is cached for the token that read it, for up to one hour. A legacy repository node ID can name
+its repository; legacy issue and pull request IDs do not contain one.
 
 The proxy refuses missing account context or more than eight repository IDs
 (`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the

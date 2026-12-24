@@ -3,7 +3,8 @@
 # must fail: TestLegacyNodeIDIsRefusedNamingTheRepository
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -226,3 +226,8 @@
+@@ -246,6 +246,11 @@
+ 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
  	// call that names one account and carries another's object is refused as two accounts.
  	nodes := nodeIDNames(graphql)
 +	if len(names) == 0 {
@@ -12,3 +13,5 @@
 +		}
 +	}
  	if len(nodes) > maxNodeRepositories {
+ 		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id, more than the broker asks GitHub about for one call; send them in calls of at most %d", maxNodeRepositories, maxNodeRepositories)}
+ 	}

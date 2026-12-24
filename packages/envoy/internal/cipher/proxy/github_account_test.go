@@ -679,8 +679,9 @@ func TestGraphQLPolicyRefusesBeforeRepositoryLookup(t *testing.T) {
 // repository named by id alone is still looked up and then forwarded.
 //
 // The negative controls: proxy-rest-admits-after-lookup, which runs the allow lists before the
-// lookup for /graphql alone, and proxy-operation-checked-after-lookup, which runs the operation
-// check before it for /graphql alone; under each, refused rows reach the stand.
+// lookup for /graphql alone, proxy-operation-checked-after-lookup, which runs the operation check
+// before it for /graphql alone, and proxy-operation-checked-after-binding, which runs that check
+// after the account binding; under each, refused rows reach the stand.
 func TestRESTPolicyRefusesBeforeRepositoryLookup(t *testing.T) {
 	t.Parallel()
 	narrowed, open := appGrant(routedApp, "acme"), appGrant(routedOther, "acme")
@@ -715,6 +716,82 @@ func TestRESTPolicyRefusesBeforeRepositoryLookup(t *testing.T) {
 	for _, call := range calls {
 		if call.Method != http.MethodGet || call.Path != "/repositories/101" || call.Installation != 7001 {
 			t.Fatalf("GET /repositories/101 on the App with no allow produced %+v; want the lookup and the forwarded call, each GET /repositories/101 under installation 7001", calls)
+		}
+	}
+}
+
+// TestARESTCallBindsAndRoutesByItsRequestLineWhateverItsBodyHolds: a REST call is bound by the
+// account its request line names, and its call line names its path's template, whatever its body
+// holds: none, a GraphQL query of beta's pull request by node id or of beta/b by name, a mutation,
+// or a body that is no JSON, each on a comment POST that names acme/a and on an issue POST that
+// names repository id 101. On an App with no allow each is forwarded under acme's installation,
+// after the one lookup of 101 for the second path, and GitHub is asked about no id its body holds.
+// On an App whose profile admits both paths by rows of the GraphQL operation query alone, the two
+// bodies whose document is a query are forwarded alike, and the rest are refused 403
+// REQUEST_NOT_ALLOWED before any lookup, so GitHub sees nothing of them. Each row has a rig of its
+// own, since the pod holds a repository's owner for the hour.
+//
+// The named reverts: proxy-binding-reads-operation-parse, which binds the call by the operation
+// check's parse of its body, and proxy-route-reads-operation-parse, which routes it by that parse.
+func TestARESTCallBindsAndRoutesByItsRequestLineWhateverItsBodyHolds(t *testing.T) {
+	t.Parallel()
+	node := proxyrulestest.GitHubNodeID("PR", 1900000202, 1)
+	bodies := []struct {
+		name, body string
+		query      bool
+	}{
+		{"no body", "", false},
+		{"a query of beta's pull request by node id", `{"body":"b","query":"query{node(id:\"` + node + `\"){id}}"}`, true},
+		{"a query of beta/b by name", `{"body":"b","query":"query{repository(owner:\"beta\",name:\"b\"){id}}"}`, true},
+		{"a mutation", `{"body":"b","query":"mutation{addComment(input:{}){clientMutationId}}"}`, false},
+		{"a malformed body", `{"query":`, false},
+	}
+	paths := []struct {
+		path, route string
+		sent        []string
+	}{
+		{"/repos/acme/a/issues/1/comments", "/repos/{owner}/{repo}/issues/{id}/comments", []string{"POST /repos/acme/a/issues/1/comments 7001"}},
+		{"/repositories/101/issues", "/repositories/{id}/issues", []string{"GET /repositories/101 7001", "POST /repositories/101/issues 7001"}},
+	}
+	apps := []struct {
+		name  string
+		allow []proxyrules.Allow
+	}{
+		{routedApp, nil},
+		{routedOther, []proxyrules.Allow{
+			{Method: http.MethodPost, PathPrefix: "/repos/acme/a/", Operation: proxyrules.OperationQuery},
+			{Method: http.MethodPost, PathPrefix: "/repositories/", Operation: proxyrules.OperationQuery},
+		}},
+	}
+	for _, app := range apps {
+		for _, path := range paths {
+			for _, body := range bodies {
+				t.Run(app.name+" POST "+path.path+" with "+body.name, func(t *testing.T) {
+					granted := appGrant(app.name, "acme")
+					granted.allow = app.allow
+					rr := newRoutedRig(t, routedStand(), granted)
+					answer, text := rr.call(http.MethodPost, path.path, body.body, rr.holder(app.name, "acme"))
+					var sent []string
+					for _, call := range rr.standCalls(0) {
+						sent = append(sent, fmt.Sprintf("%s %s %d", call.Method, call.Path, call.Installation))
+					}
+					if app.allow != nil && !body.query {
+						checkRefused(t, rr.rig, "the call", answer, text, http.StatusForbidden, codeNotAllowed, "rows of the GraphQL operation query alone")
+						if len(sent) != 0 {
+							t.Errorf("the stand saw %q; want nothing", sent)
+						}
+						return
+					}
+					if !slices.Equal(sent, path.sent) {
+						t.Fatalf("the call answered %d %q and the stand saw %q; want %q", answer.StatusCode, text, sent, path.sent)
+					}
+					line := rr.logs.callsAtLeast(t, 1)[0]
+					checkAccountLine(t, "the call", line, app.name, requests.GitHubSlot("acme"), "acme", "path", 7001)
+					if line.fields["route"] != path.route {
+						t.Errorf("the call line named the route %v; want %s", line.fields["route"], path.route)
+					}
+				})
+			}
 		}
 	}
 }
