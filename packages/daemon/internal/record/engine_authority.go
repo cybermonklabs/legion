@@ -44,7 +44,6 @@ func QueueArchitectAuthority(ctx context.Context, tx pgx.Tx, queue engineRequest
 		if !request.ArchitectAuthorityRevisionMoved() {
 			return id, epoch, nil
 		}
-		// A committed refusal is the durable link to the next identity; an unanswered post keeps its saved bytes.
 		id = uuid.NewSHA1(uuid.NameSpaceOID, []byte(id+":revision_moved")).String()
 		revision = request.Answer.CurrentRevision
 	}
