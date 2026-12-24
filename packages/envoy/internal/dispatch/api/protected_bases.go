@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,7 +59,16 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	configured, err := delivery.ProjectConfiguresRepository(ctx, tx, project, repo)
+	viewer, err := access.Resolve(ctx, tx, caller)
+	if err != nil {
+		s.writeAuthenticationError(w, r, viewerReadRefusal(err))
+		return
+	}
+	if viewer.Restricted {
+		writeError(w, r, apicode.RestrictedMember, "a restricted member cannot set protected bases")
+		return
+	}
+	configured, err := delivery.ProjectConfiguresRepository(ctx, tx, project, repo, viewer.Sees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

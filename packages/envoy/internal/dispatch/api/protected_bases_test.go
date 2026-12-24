@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -69,6 +70,40 @@ func TestProtectedBasesRequiresPersonAndConfiguredRepository(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select protected_base from work_pr_finalized where issue_key=$1 and number=20`, issue).
 		Scan(&protected); err != nil || !protected {
 		t.Fatalf("merge after explicit protection: protected_base=%t (%v); want true", protected, err)
+	}
+}
+
+func TestProtectedBasesNeedsAVisibleRepositoryAndAFullMember(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "HIDDEN")
+	f.project(t, "SEEN")
+	f.makePrivate(t, "HIDDEN")
+	wantAccess(t, "list the limited member on SEEN", f.send(t, http.MethodPut,
+		"/api/v2/projects/SEEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK, apicode.Code{})
+	seedExec(t, f.database, "configure separate repositories", `update projects set default_repo=case key
+		when 'SEEN' then 'acme/seen' else 'acme/hidden' end where key in ('SEEN','HIDDEN')`)
+
+	for _, row := range []struct {
+		name, person, repo string
+		status             int
+	}{
+		{"hidden", accessFull, "hidden", http.StatusForbidden},
+		{"limited", accessRestricted, "seen", http.StatusForbidden},
+		{"visible", accessFull, "seen", http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := f.send(t, http.MethodPut, "/api/v2/repositories/acme/"+row.repo+"/protected-bases",
+				engineevent.EngineProtectedBasesRequest{RequestID: uuid.NewString(), AuthorityEpoch: []byte("null"), BaseRefs: []string{"release"}}, row.person)
+			if response.Code != row.status {
+				t.Errorf("PUT: %d %s; want %d", response.Code, response.Body, row.status)
+			}
+			var stored bool
+			if err := f.database.Pool.QueryRow(t.Context(), `select exists (select from repository_protected_bases
+				where repo = $1 and base_ref = 'release')`, "acme/"+row.repo).Scan(&stored); err != nil || stored != (row.status == http.StatusOK) {
+				t.Errorf("stored = %t, error = %v; want stored only for an authorized write", stored, err)
+			}
+		})
 	}
 }
 
