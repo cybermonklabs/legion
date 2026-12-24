@@ -71,6 +71,7 @@ func podsHandler(t *testing.T, envoyURL string, reader PodReader) http.Handler {
 	database := storetest.Open(t)
 	deps := Deps{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Envoy:       envoy.New(envoyURL),
