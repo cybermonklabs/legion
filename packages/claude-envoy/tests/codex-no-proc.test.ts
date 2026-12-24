@@ -294,13 +294,11 @@ function recordsCall(pids: string): string {
 function recordingPs(
   name: string,
   answered: number,
-  answerAfterS?: number,
 ): { readonly ps: string; readonly pids: string } {
   const pids = join(root, `${name}.pids`)
-  const wait = answerAfterS === undefined ? "" : `sleep ${answerAfterS}; `
   const ps = standInPs(
     name,
-    `case "$4" in\n${answered}) ${wait}${ANSWERS} ;;\n*) ${recordsCall(pids)} ;;\nesac`,
+    `case "$4" in\n${answered}) ${ANSWERS} ;;\n*) ${recordsCall(pids)} ;;\nesac`,
   )
   return { ps, pids }
 }
@@ -359,6 +357,25 @@ function killUnanswered(pids: string): void {
   }
 }
 
+async function untilOwnerStartRead(
+  standby: Bun.Subprocess<"pipe", "pipe", "pipe">,
+  pids: string,
+  owner: number,
+  check: string,
+): Promise<void> {
+  let exited = false
+  void standby.exited.then(() => {
+    exited = true
+  })
+  await until("the standby's ps read of the owner's start", async () => {
+    if (unanswered(pids).some((call) => call.asked === owner)) return true
+    if (!exited) return false
+    throw new Error(
+      `the standby exited ${standby.exitCode ?? standby.signalCode} before its ps read of the owner's start: it gave up ${check}, whose ps reads of codex process ${process.pid} answer within 1 s or fail; its stderr: ${await new Response(standby.stderr).text()}`,
+    )
+  })
+}
+
 describe("with no /proc and a ps that never answers, a stop", () => {
   test("of the server ends every ps it started", async () => {
     const { ps, pids } = recordingPs("ps-hangs-server", 0)
@@ -396,9 +413,7 @@ describe("with no /proc and a ps that never answers, a stop", () => {
     try {
       await registerServer(codexServersDirectory(data, process.pid), owner.pid, started)
       standby = startEnvoyChannel(["--codex-standby", String(process.pid), started], ps, data)
-      await until("the standby's ps read of the owner's start", () =>
-        unanswered(pids).some((call) => call.asked === owner.pid),
-      )
+      await untilOwnerStartRead(standby, pids, owner.pid, "an app-server check before its election")
       standby.kill("SIGTERM")
       await settled("the standby's exit once it was asked to stop", standby.exited)
       expect(unanswered(pids).filter((call) => processRunning(call.ps))).toEqual([])
@@ -941,9 +956,22 @@ describe("with no /proc and a ps that never answers, a SIGTERM to a standby the 
   test("before its election leaves no ps it started running, and it exits 0", async () => {
     const data = join(root, "standby-early-signal")
     const started = "ps:Sat Nov 21 22:00:00 2026"
+    const session = "s-standby-early-signal"
     const servers = codexServersDirectory(data, process.pid)
+    // The hook starts a standby only once it has recorded the thread; a standby with no live
+    // thread stops itself at its first lifetime check, and the SIGTERM would be its second stop.
+    await writeSharedCodexRecord(sharedCodexRecordFile(data, process.pid, session), {
+      codex_executable: null,
+      codex_home: join(data, "home", ".codex"),
+      codex_started: started,
+      cwd: root,
+      generation: "load-1",
+      session_id: session,
+      source: "startup",
+      transcript_path: join(root, "t.jsonl"),
+    })
     const owner = Bun.spawn(["sleep", "300"])
-    const { ps, pids } = recordingPs("ps-standby-early", process.pid, 0.8)
+    const { ps, pids } = recordingPs("ps-standby-early", process.pid)
     let standby: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
     try {
       await markCodexServerStopping(servers, await registerServer(servers, owner.pid, started))
@@ -952,9 +980,7 @@ describe("with no /proc and a ps that never answers, a SIGTERM to a standby the 
         ps,
         data,
       )
-      await until("the standby's ps read of the owner's start", () =>
-        unanswered(pids).some((call) => call.asked === owner.pid),
-      )
+      await untilOwnerStartRead(standby, pids, owner.pid, "its first app-server check")
       const tookMs = await exitAfter(standby, "SIGTERM")
       expect(unanswered(pids).filter((call) => processRunning(call.ps))).toEqual([])
       expect(tookMs).toBeLessThan(STOP_EXIT_MS)
