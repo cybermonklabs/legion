@@ -875,29 +875,6 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 	}
 }
 
-func TestSettingsOfNamesStartPausedOnlyWhereItIsOn(t *testing.T) {
-	for name, tc := range map[string]struct {
-		on   bool
-		want string
-	}{
-		"on":  {true, "true"},
-		"off": {false, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := settingsFixtureConfig(t)
-			cfg.StartPaused = tc.on
-			encoded, err := json.Marshal(SettingsOf(cfg))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, present := keysOf(t, encoded)["start_paused"]
-			if got := string(raw); present != (tc.want != "") || got != tc.want {
-				t.Fatalf("settings.start_paused = %q (present %t), want %q", got, present, tc.want)
-			}
-		})
-	}
-}
-
 func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

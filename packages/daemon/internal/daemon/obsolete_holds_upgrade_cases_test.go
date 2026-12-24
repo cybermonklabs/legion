@@ -60,9 +60,7 @@ func supersededHeldEntry(t *testing.T, other obsoleteHoldOwe, resend bool) {
 	}
 	debt, runs := obsoleteHoldDebt(t, pool), obsoleteHoldRuns(t, pool, key)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	var taskState string
 	if err := pool.QueryRow(ctx, `select state from plan_tasks where issue=$1 and generation=$2 and task=$3`,
 		key, int64(generation), task).Scan(&taskState); err != nil {
@@ -196,9 +194,7 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 		}
 		return
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the held joined group: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	var taskState, reason, wait string
 	var joined []int32
 	var effect int64

@@ -39,7 +39,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
-		if d.ID != "" && d.Phase != "" && d.PlanTask == "" && d.OwnerStep == nil {
+		if d.ID != "" && d.Phase != "" && d.Phase != phase.Retro && d.PlanTask == "" && d.OwnerStep == nil {
 			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
 			if err != nil || !bound {
 				stands = false

@@ -87,6 +87,7 @@ go_test(
         "//tools/bazelci/github",
         "//tools/bazelci/results",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/ci-test-results/ci-test-results_test.tsv",
 )
 
 # keep

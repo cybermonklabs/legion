@@ -3,7 +3,7 @@
 No message starts again a role whose session ended: its session takes what was kept for it when a start brings it back.
 The exceptions are each a tree root's architect.
 In a tree that runs, a message published to its role topic, a message to its session or on a topic it follows, and a notice the daemon holds for it queue one start of that architect in the session it kept, whatever ended the session: its own exit, a stop, or the daemon's end of it (`sessionWake`, `internal/workflow/wake.go`; `wakeRootForNotice`, `internal/daemon/notice_exceptions.go`).
-A start already queued takes the message, and the start finishes without acting where the architect runs again by the time it starts (`sessionWakeStale`, `internal/daemon/startclaim.go`).
+A start already queued takes the message.
 A person keeps such an architect off by moving its root out of the workflow, and a project's pause holds the start in the outbox until the pause ends.
 After a close, a message to its role queues the start of the architect the close stopped while its tree takes the wake of a retro's finding (`retroWake`, `internal/workflow/retro.go`).
 The Envoy listener still reports each message it holds for a role, an agent or a followed topic, and the daemon marks the claim the report names, so a launch of that claim that waits in the wake pacing goes ahead of the launches that carry no message (`listenerWake`, `internal/workflow/wake.go`).
