@@ -542,6 +542,7 @@ func (m *projectMove) dryRun(t *testing.T) {
 func (m *projectMove) restartDuringRelease(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "late")
+	m.silentReports([]string{"subagent"}, true)
 	rd := m.beginRelease(t, "late")
 	previous, _ := r.readRelease()
 	done := m.runRelease(10 * time.Minute)

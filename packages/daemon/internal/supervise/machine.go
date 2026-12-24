@@ -841,7 +841,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	ev = storetext.Strings(ev)
-	if request, ending := ev.(RequestEnd); ending && request.PodUID == "" && request.TurnStart == nil && !m.pauseEnded(request) {
+	if request, ending := ev.(RequestEnd); ending && !m.endFenceRefuses(request) && !m.pauseEnded(request) {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
