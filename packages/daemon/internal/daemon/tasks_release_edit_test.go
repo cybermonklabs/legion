@@ -68,7 +68,6 @@ func (r *leftIssueRig) podWithAnEditInProgress() workspaceState {
 	if r.pod == nil {
 		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r.tasksRig, pods: map[string]string{}, copies: map[string]podCopy{}}
 	}
-	r.pod.olderImage = true
 	name, pod := "sandbox-"+strings.ToLower(r.key), "pod-1-"+strings.ToLower(r.key)
 	r.pod.mu.Lock()
 	err := r.pod.provision(runtime.SpawnSpec{Issue: r.key, Repository: r.issueRepo()})

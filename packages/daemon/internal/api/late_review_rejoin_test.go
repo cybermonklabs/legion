@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,18 +17,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
+func TestALateReviewWhoseStepStartsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
 	for _, tc := range []struct {
 		name        string
 		passedAgain bool
 	}{
-		{name: "a passed again: the step joins c again", passedAgain: true},
+		{name: "a passed again: c starts its step again", passedAgain: true},
 		{name: "control: a not passed again, c keeps waiting", passedAgain: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var compares atomic.Int64
 			var adjust func(*Options)
 			if tc.passedAgain {
 				endpoint := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +35,6 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 						githubtest.Unexpected(t, w, r)
 						return
 					}
-					compares.Add(1)
 					_, _ = io.WriteString(w, `{"status":"behind","ahead_by":0,"behind_by":1}`)
 				}})
 				adjust = func(o *Options) { o.GitHubAPI = endpoint }
@@ -78,9 +75,9 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			req.GrantID = reviewer.grant(t)
 			retry := h.complete(req)
 			if tc.passedAgain {
-				refused(t, retry, http.StatusConflict, "ATTESTATION_OLD_HEAD")
-				if got := compares.Load(); got != 1 {
-					t.Fatalf("the retry at the old head compared a's new pass %d times, want once", got)
+				says := refused(t, retry, http.StatusConflict, "ATTESTATION_WAITING")
+				if !strings.Contains(says, "stands") || !strings.Contains(says, "recorded nothing") || strings.Contains(says, "nothing was recorded") {
+					t.Fatalf("the retry after the restart is told %q, want the run's earlier completion standing and this call recording nothing", says)
 				}
 			} else {
 				refused(t, retry, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
