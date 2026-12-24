@@ -77,7 +77,7 @@ const LISTS: Record<
   nonce_writer: {
     type: "FanoutNonceWriter",
     all: "AllFanoutNonceWriters",
-    doc: "FanoutNonceWriter is the writer whose recorded point settles a nonce key (FanoutNonce.Writer): head, the head's own writes, settled by the head cursor; backfill, a backfill's, settled by that backfill's progress; rebuild, the open rebuild's, settled by its progress; and drain, a held session's release drain, settled by that context's drain progress. Generated from FANOUT_NONCE_WRITERS.",
+    doc: "FanoutNonceWriter is the writer whose recorded point settles a nonce key (FanoutNonce.Writer): head, the head's own writes, settled by the head cursor; backfill, a backfill's, settled by that backfill's progress; rebuild, the open rebuild's, settled by its progress; and drain, a held session's release drain, settled by that drain's progress. Generated from FANOUT_NONCE_WRITERS.",
   },
 };
 

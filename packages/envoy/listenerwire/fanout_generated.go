@@ -129,8 +129,7 @@ var AllFanoutProjectVisibilities = []FanoutProjectVisibility{FanoutProjectVisibi
 // FanoutNonceWriter is the writer whose recorded point settles a nonce key (FanoutNonce.Writer):
 // head, the head's own writes, settled by the head cursor; backfill, a backfill's, settled by that
 // backfill's progress; rebuild, the open rebuild's, settled by its progress; and drain, a held
-// session's release drain, settled by that context's drain progress. Generated from
-// FANOUT_NONCE_WRITERS.
+// session's release drain, settled by that drain's progress. Generated from FANOUT_NONCE_WRITERS.
 type FanoutNonceWriter string
 
 const (
@@ -171,7 +170,7 @@ const (
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 4471
-	FanoutNonceMaxBytes          = 2325
+	FanoutNonceMaxBytes          = 439
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
@@ -526,14 +525,14 @@ type FanoutNonce struct {
 	MailboxHash string `json:"mailbox_hash,omitempty"`
 	// The writer of the re-store, whose recorded point settles the key (FanoutNonceWriter): the head
 	// cursor for head, that backfill's progress for backfill, the open rebuild's progress for rebuild,
-	// and that context's drain progress for drain. A replay's or a rebuild in place's source can lie
+	// and that session's drain progress for drain. A replay's or a rebuild in place's source can lie
 	// below the head cursor, so the owning source, phase and hash alone do not tell which point
 	// settles it.
 	Writer FanoutNonceWriter `json:"writer,omitempty"`
-	// The session of the drain that writes the re-store; held exactly where writer is drain.
-	WriterSession string `json:"writer_session,omitempty"`
-	// The context id of the drain that writes the re-store; held exactly where writer is drain.
-	WriterContext string `json:"writer_context,omitempty"`
+	// The SHA-256 of the session id of the drain that writes the re-store, as 64 lowercase hexadecimal
+	// characters: a session has one drain, and mailbox_hash names the context; held exactly where
+	// writer is drain.
+	WriterSessionHash string `json:"writer_session_hash,omitempty"`
 	// The identity of ENVOY_NOTIFICATIONS of the registration whose backfill writes the re-store,
 	// which backfill_seq names: the head's backfill and each held session's drain can each hold a
 	// backfill open at once; held exactly where writer is backfill.
@@ -767,7 +766,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
 		{json: "first_seq", goName: "FirstSeq", kind: fanoutSeq, min: 1},
 	}},
-	"FanoutNonce": {together: [][]string{{"source_stream_id", "source_seq", "phase", "mailbox_hash"}}, heldWhen: []fanoutHeldWhen{{field: "writer", word: "drain", fields: []string{"writer_session", "writer_context"}}, {field: "writer", word: "backfill", fields: []string{"backfill_stream_id", "backfill_seq"}}}, fields: []fanoutField{
+	"FanoutNonce": {together: [][]string{{"source_stream_id", "source_seq", "phase", "mailbox_hash"}}, heldWhen: []fanoutHeldWhen{{field: "writer", word: "drain", fields: []string{"writer_session_hash"}}, {field: "writer", word: "backfill", fields: []string{"backfill_stream_id", "backfill_seq"}}}, fields: []fanoutField{
 		{json: "nonce", goName: "Nonce", kind: fanoutRandomID},
 		{json: "settle_seq", goName: "SettleSeq", kind: fanoutSeq, min: 1},
 		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID, optional: true},
@@ -775,8 +774,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "cursor_phase", optional: true},
 		{json: "mailbox_hash", goName: "MailboxHash", kind: fanoutDigest, optional: true},
 		{json: "writer", goName: "Writer", kind: fanoutEnum, list: "nonce_writer", optional: true},
-		{json: "writer_session", goName: "WriterSession", kind: fanoutSession, optional: true},
-		{json: "writer_context", goName: "WriterContext", kind: fanoutDigest, optional: true},
+		{json: "writer_session_hash", goName: "WriterSessionHash", kind: fanoutDigest, optional: true},
 		{json: "backfill_stream_id", goName: "BackfillStreamID", kind: fanoutStreamID, optional: true},
 		{json: "backfill_seq", goName: "BackfillSeq", kind: fanoutSeq, min: 1, optional: true},
 	}},

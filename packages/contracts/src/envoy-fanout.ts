@@ -147,7 +147,7 @@ export type FanoutCursorPhase = (typeof FANOUT_CURSOR_PHASES)[number];
 /** The writers whose recorded point settles a nonce key (FanoutNonce's writer): `head`, the head's
  *  own writes, settled by the head cursor; `backfill`, a backfill's, settled by that backfill's
  *  progress; `rebuild`, the open rebuild's, settled by its progress; and `drain`, a held session's
- *  release drain, settled by that context's drain progress. */
+ *  release drain, settled by that drain's progress. */
 export const FANOUT_NONCE_WRITERS = ["head", "backfill", "rebuild", "drain"] as const;
 export type FanoutNonceWriter = (typeof FANOUT_NONCE_WRITERS)[number];
 
@@ -210,9 +210,9 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   STREAM_ID_MAX_BYTES and a sequence.
  * - FanoutNonce: a 32-character nonce, a settling sequence, its owning source's stream identity of
  *   STREAM_ID_MAX_BYTES and sequence, the phase `rebuild_complete`, a mailbox hash of 64
- *   characters, and its longest writer: `backfill` with its registration's stream identity of
- *   STREAM_ID_MAX_BYTES and sequence, or `drain` with its session of
- *   ENVOY_NATIVE_SESSION_ID_MAX_BYTES and its context id of 64 characters, each at its longest.
+ *   characters, and its longest writer, `backfill` with its registration's stream identity of
+ *   STREAM_ID_MAX_BYTES and sequence, each at its longest (a `drain` with its session hash of 64
+ *   characters is shorter).
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
  *   as many followed topic digests of 64 characters each, a presence time and an absence clock. It
@@ -227,7 +227,7 @@ export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 4471;
-export const FANOUT_NONCE_MAX_BYTES = 2325;
+export const FANOUT_NONCE_MAX_BYTES = 439;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
@@ -797,7 +797,7 @@ export const FANOUT_SHAPES = {
     kind: "record",
     together: [["source_stream_id", "source_seq", "phase", "mailbox_hash"]],
     heldWhen: [
-      { field: "writer", word: "drain", fields: ["writer_session", "writer_context"] },
+      { field: "writer", word: "drain", fields: ["writer_session_hash"] },
       { field: "writer", word: "backfill", fields: ["backfill_stream_id", "backfill_seq"] },
     ],
     doc: "The value of envoy_fanout's key nonce.<partition>.<copy id>: a re-store of the copy or marker whose id the key names, whose store was answered as a duplicate of a message that was not its own, so the partition's owner stores it again under its id and this nonce. The owner creates the key before that store again, an owner that recovers the partition reads it and stores the copy or marker again under the same nonce, and the owner deletes it once a checkpoint it committed reaches settle_seq. Each nonce has a key of its own, so no count of them stalls a partition.",
@@ -847,21 +847,14 @@ export const FANOUT_SHAPES = {
         go: "Writer",
         type: { of: "enum", list: "nonce_writer" },
         optional: true,
-        doc: "The writer of the re-store, whose recorded point settles the key (FanoutNonceWriter): the head cursor for head, that backfill's progress for backfill, the open rebuild's progress for rebuild, and that context's drain progress for drain. A replay's or a rebuild in place's source can lie below the head cursor, so the owning source, phase and hash alone do not tell which point settles it.",
+        doc: "The writer of the re-store, whose recorded point settles the key (FanoutNonceWriter): the head cursor for head, that backfill's progress for backfill, the open rebuild's progress for rebuild, and that session's drain progress for drain. A replay's or a rebuild in place's source can lie below the head cursor, so the owning source, phase and hash alone do not tell which point settles it.",
       },
       {
-        name: "writer_session",
-        go: "WriterSession",
-        type: { of: "session" },
-        optional: true,
-        doc: "The session of the drain that writes the re-store; held exactly where writer is drain.",
-      },
-      {
-        name: "writer_context",
-        go: "WriterContext",
+        name: "writer_session_hash",
+        go: "WriterSessionHash",
         type: { of: "digest" },
         optional: true,
-        doc: "The context id of the drain that writes the re-store; held exactly where writer is drain.",
+        doc: "The SHA-256 of the session id of the drain that writes the re-store, as 64 lowercase hexadecimal characters: a session has one drain, and mailbox_hash names the context; held exactly where writer is drain.",
       },
       {
         name: "backfill_stream_id",
@@ -1185,8 +1178,7 @@ export interface FanoutNonce extends Kept {
   readonly phase?: FanoutCursorPhase;
   readonly mailbox_hash?: string;
   readonly writer?: FanoutNonceWriter;
-  readonly writer_session?: string;
-  readonly writer_context?: string;
+  readonly writer_session_hash?: string;
   readonly backfill_stream_id?: string;
   readonly backfill_seq?: number;
 }

@@ -12,7 +12,7 @@
     },
     {
       "name": "the nonce at FanoutNonceMaxBytes, each field at its longest",
-      "value": "{\"nonce\":\"ffffffffffffffffffffffffffffffff\",\"settle_seq\":9007199254740991,\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"phase\":\"rebuild_complete\",\"mailbox_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"writer\":\"drain\",\"writer_session\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"writer_context\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}"
+      "value": "{\"nonce\":\"ffffffffffffffffffffffffffffffff\",\"settle_seq\":9007199254740991,\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"phase\":\"rebuild_complete\",\"mailbox_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"writer\":\"backfill\",\"backfill_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"backfill_seq\":9007199254740991}"
     },
     {
       "name": "a nonce that names its owning source, its phase and its mailbox hash",
@@ -31,8 +31,8 @@
       "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":700,\"phase\":\"rebuild_complete\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"writer\":\"rebuild\"}"
     },
     {
-      "name": "a nonce of a held session's release drain, naming its context",
-      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":800,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"writer\":\"drain\",\"writer_session\":\"ses_hold_a\",\"writer_context\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
+      "name": "a nonce of a held session's release drain, naming its session by its hash",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":800,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"writer\":\"drain\",\"writer_session_hash\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
     }
   ],
   "refused": [
@@ -81,12 +81,32 @@
       "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":0,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
     },
     {
-      "name": "a drain writer that names no context",
+      "name": "a drain writer with no session hash",
       "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"drain\"}"
     },
     {
-      "name": "a drain's session on the head's writer",
-      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"head\",\"writer_session\":\"ses_hold_a\",\"writer_context\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
+      "name": "a session hash on the head's writer",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"head\",\"writer_session_hash\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
+    },
+    {
+      "name": "a session hash on a backfill's writer",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"backfill\",\"backfill_stream_id\":\"src-1\",\"backfill_seq\":640,\"writer_session_hash\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
+    },
+    {
+      "name": "a session hash with no writer",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer_session_hash\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af156\"}"
+    },
+    {
+      "name": "a session hash in upper case",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"drain\",\"writer_session_hash\":\"4D23B4913488E2E6B97962612BF8002B8E0E20CCF537C0ED79FCCFB61B4AF156\"}"
+    },
+    {
+      "name": "a session hash of 63 characters",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"drain\",\"writer_session_hash\":\"4d23b4913488e2e6b97962612bf8002b8e0e20ccf537c0ed79fccfb61b4af15\"}"
+    },
+    {
+      "name": "a session id where its hash goes",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"writer\":\"drain\",\"writer_session_hash\":\"ses_hold_a\"}"
     },
     {
       "name": "a backfill writer that names no registration",

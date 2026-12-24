@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type fanoutVectors struct {
@@ -388,10 +387,11 @@ func TestAFanoutCheckpointRefusesOneHalfOfAPair(t *testing.T) {
 
 // A nonce key's value with a 32-character nonce, a settling sequence of JSONSequenceMax, an owning
 // source of a stream identity of StreamIDMaxBytes and a sequence of JSONSequenceMax, the longest
-// phase rebuild_complete, a mailbox hash of 64 characters and its longest writer, a drain whose
-// session holds NativeSessionIDMaxBytes and whose context id 64 characters, encodes to exactly
-// FanoutNonceMaxBytes, and a nonce one character longer and a mailbox hash one character longer
-// are each refused. A backfill writer with its registration at its longest stays below it.
+// phase rebuild_complete, a mailbox hash of 64 characters and its longest writer, a backfill whose
+// registration holds a stream identity of StreamIDMaxBytes and a sequence of JSONSequenceMax,
+// encodes to exactly FanoutNonceMaxBytes, and a nonce one character longer and a mailbox hash one
+// character longer are each refused. A drain writer with its 64-character session hash stays
+// below it.
 func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	largest := func() listenerwire.FanoutNonce {
@@ -399,15 +399,15 @@ func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 			Nonce: strings.Repeat("f", 32), SettleSeq: maximalSeq,
 			SourceStreamID: maximalStreamID, SourceSeq: &maximalSeq,
 			Phase: listenerwire.FanoutCursorPhaseRebuildComplete, MailboxHash: strings.Repeat("f", 64),
-			Writer:        listenerwire.FanoutNonceWriterDrain,
-			WriterSession: strings.Repeat("s", native.NativeSessionIDMaxBytes), WriterContext: strings.Repeat("f", 64),
+			Writer:           listenerwire.FanoutNonceWriterBackfill,
+			BackfillStreamID: maximalStreamID, BackfillSeq: &maximalSeq,
 		}
 	}
-	backfill := largest()
-	backfill.Writer, backfill.WriterSession, backfill.WriterContext = listenerwire.FanoutNonceWriterBackfill, "", ""
-	backfill.BackfillStreamID, backfill.BackfillSeq = maximalStreamID, &maximalSeq
-	if size := fanoutEncodedSize(t, backfill); size > listenerwire.FanoutNonceMaxBytes {
-		t.Errorf("the largest backfill writer's nonce encodes to %d bytes, past FanoutNonceMaxBytes = %d", size, listenerwire.FanoutNonceMaxBytes)
+	drain := largest()
+	drain.Writer, drain.BackfillStreamID, drain.BackfillSeq = listenerwire.FanoutNonceWriterDrain, "", nil
+	drain.WriterSessionHash = strings.Repeat("f", 64)
+	if size := fanoutEncodedSize(t, drain); size > listenerwire.FanoutNonceMaxBytes {
+		t.Errorf("the largest drain writer's nonce encodes to %d bytes, past FanoutNonceMaxBytes = %d", size, listenerwire.FanoutNonceMaxBytes)
 	}
 	nonce := largest()
 	size := fanoutEncodedSize(t, nonce)
