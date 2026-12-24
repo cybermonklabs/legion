@@ -16,6 +16,7 @@ import {
   createProject,
   patchIssue,
 } from "./api";
+import { nextFrames } from "./frames";
 import { stubbed } from "./stub/stub-test";
 
 const EDITOR_LIBRARY = /\/assets\/lib-[\w-]{8}\.js$/;
@@ -133,18 +134,26 @@ test("the priority page's first row stays where it first stood while the descrip
     .first();
   await expect(firstRow).toBeVisible();
   await expect(firstRow).toContainText("work item");
-  const editor = main.getByRole("textbox", { exact: true, name: "Description" });
-  expect(held, "the page asked for the editor's library, and the row holds it").toHaveLength(1);
+  const description = main.getByRole("region", { exact: true, name: "Description" });
+  const editor = description.getByRole("textbox", { exact: true, name: "Description" });
+  const editable = description.locator('[contenteditable="true"]');
+  await expect(editor).toBeVisible();
+  await expect(editor).toContainText("loose two");
   expect(wholeHeld, "the page asked for its work's whole read, and the row holds it").toHaveLength(
     1
   );
-  await expect(editor).toHaveCount(0);
+  await expect(editable).toHaveCount(0);
 
+  await editor.evaluate((box: HTMLElement) => box.focus({ preventScroll: true }));
+  await expect.poll(() => held.length, "the request for the editor's library").toBe(1);
+  await expect(editor).toBeFocused();
+  await expect(editable).toHaveCount(0);
   wholeRead.resolve();
   await expect(main.getByRole("group", { name: "Issues by status" })).toBeVisible();
   await expect(main.getByRole("link", { name: "Open in CORE" })).toBeVisible();
   library.resolve();
   await expect(editor).toBeVisible();
+  await expect(editable).toBeFocused();
   await expect(editor).toContainText("loose two");
   for (const address of [
     `dispatch://${scene.cited}/ask/${scene.ask}`,
@@ -157,12 +166,14 @@ test("the priority page's first row stays where it first stood while the descrip
       `the editor's title of ${address}`
     ).toHaveCount(1);
   }
+  await nextFrames(page);
   expect(
     await page.evaluate(() => window.firstRowTops ?? []),
     "the first row's top in each frame from its first until the editor holds the description with its references' titles"
   ).toHaveLength(1);
   await expect(editor.locator(".dispatch-reference")).toHaveCount(TITLES);
   expect(readsOfCited, "the page's reads of the records the description cites").toEqual([]);
+  expect(held, "the page asked for the editor's library once").toHaveLength(1);
   expect(
     await page.evaluate(() => window.titlesAtFirstRow),
     "the references' titles the description drew in the first frame of the first row"

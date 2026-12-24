@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec } from "./editor";
 import { evaluateAsJsonText } from "./json-text";
+import { drawnShape, shapeDifferences as drawnDifferences, shapeOf } from "./nesting-layout";
 import { type DocumentShape, engineReadBack, engineShapes } from "./read-back";
 import { settledState } from "./settled";
 import {
@@ -76,6 +77,7 @@ const ROW_BUDGET_MS =
   ENGINE_MS +
   3 * SERVER_MS +
   2 * (2 * LOAD_MS + 3 * CALL_MS + CLOSE_MS) +
+  2 * LOAD_MS + 2 * CALL_MS + CLOSE_MS +
   ENGINE_MS +
   SAMPLES * (2 * LOAD_MS + CALL_MS + CLOSE_MS) +
   LOAD_MS +
@@ -830,12 +832,6 @@ class DeepRow {
         })()
       );
       if (shown !== "drawn") throw new Error(`${path} drew "${shown}" in place of the document`);
-      await this.bounded(CALL_MS, "the editor's handle", expectHandle(editor, CALL_MS));
-      const drawing = await this.bounded(
-        CALL_MS,
-        "the reading of each drawn block",
-        drawnBlocks(editor)
-      );
       const at = `${this.name}, ${label}`;
       expect.soft(session.pageErrors, `${at}: the page throws no error`).toEqual([]);
       expect
@@ -853,16 +849,64 @@ class DeepRow {
               .soft(page.getByText(line), `${at}: no "${line}"`)
               .toHaveCount(0, { timeout: CALL_MS });
           }
-          await expect
-            .soft(editor, `${at}: the editor takes no edit`)
-            .toHaveAttribute("contenteditable", "false", { timeout: CALL_MS });
           if (kind === "description") {
+            await expect.soft(editor, `${at}: the description takes no edit`).not.toBeEditable({
+              timeout: CALL_MS,
+            });
             await expect
               .soft(editor, `${at}: the description says it is read-only`)
               .toHaveAttribute("aria-readonly", "true", { timeout: CALL_MS });
+          } else {
+            await expect
+              .soft(editor, `${at}: the editor takes no edit`)
+              .toHaveAttribute("contenteditable", "false", { timeout: CALL_MS });
           }
         })()
       );
+      if (kind === "description") {
+        const wanted = shapeOf(this.fixture.pm_json);
+        await expect
+          .poll(
+            async () => drawnDifferences("the priority preview", wanted, await drawnShape(editor)),
+            { message: `${at}: all blocks are drawn inside their parent blocks`, timeout: CALL_MS }
+          )
+          .toEqual([]);
+        return await this.priorityDrawing(label, path);
+      }
+      await this.bounded(CALL_MS, "the editor's handle", expectHandle(editor, CALL_MS));
+      const drawing = await this.bounded(
+        CALL_MS,
+        "the reading of each drawn block",
+        drawnBlocks(editor)
+      );
+      expect
+        .soft(drawing.misplaced, `${at}: each block is drawn inside its parent block's element`)
+        .toEqual([]);
+      return drawing;
+    } finally {
+      await this.close(session, label);
+    }
+  }
+
+  private async priorityDrawing(label: string, path: string): Promise<Drawing> {
+    const session = await this.bounded(
+      LOAD_MS,
+      "the priority writer's context",
+      this.openSession("alice")
+    );
+    const { page } = session;
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    try {
+      await page.goto(path, { timeout: LOAD_MS });
+      await editor.focus({ timeout: CALL_MS });
+      await expectHandle(editor, CALL_MS);
+      const drawing = await this.bounded(
+        CALL_MS,
+        "the reading of each drawn block in the priority editor",
+        drawnBlocks(editor)
+      );
+      const at = `${this.name}, ${label}`;
+      expect.soft(session.pageErrors, `${at}: the editor throws no error`).toEqual([]);
       expect
         .soft(drawing.misplaced, `${at}: each block is drawn inside its parent block's element`)
         .toEqual([]);

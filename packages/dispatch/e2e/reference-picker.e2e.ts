@@ -727,7 +727,10 @@ test("each box the writing list leaves without a picker opens none at any door",
 
     await page.clock.install();
     await page.goto(`/priorities/${priority.id}`);
-    await page.getByRole("textbox", { exact: true, name: "Description" }).click();
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    await editor.click();
+    await expect(editor).toBeEditable();
+    await expect(editor).toBeFocused();
     await page.keyboard.type("@cache");
     await expect(list).toBeVisible();
     await page.keyboard.press("Escape");

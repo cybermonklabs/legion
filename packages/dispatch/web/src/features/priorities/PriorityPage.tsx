@@ -1,6 +1,14 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, useMemo, useState } from "react";
+import {
+  type ComponentProps,
+  memo,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
@@ -10,6 +18,7 @@ import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import type { EditorHandle } from "../doc/editor";
 import { IssuesTable } from "../project/IssuesTable";
 import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
@@ -114,6 +123,55 @@ function PriorityView({ id }: { id: string }): ReactNode {
   );
 }
 
+function PriorityDescriptionOnFocus(props: ComponentProps<typeof PriorityDescription>): ReactNode {
+  const [requested, setRequested] = useState(false);
+  const [ready, setReady] = useState(false);
+  const preview = useRef<HTMLDivElement>(null);
+  const writes =
+    props.canWrite && (props.descriptionTree === undefined || props.descriptionTreeExact !== false);
+  const onReveal = useCallback((editor: EditorHandle) => {
+    if (editor.view.editable && preview.current === document.activeElement) editor.view.focus();
+    setReady(true);
+  }, []);
+
+  return (
+    <PriorityDescription
+      {...props}
+      entrance={{
+        requested,
+        onReveal,
+        field(describedBy) {
+          if (ready) return;
+          return {
+            ref: preview,
+            role: "textbox",
+            "aria-busy": requested || undefined,
+            "aria-describedby": describedBy,
+            "aria-label": props.label,
+            "aria-multiline": true,
+            "aria-readonly": !writes || undefined,
+            contentEditable: false,
+            tabIndex: writes ? 0 : undefined,
+            onFocus: (event) => {
+              if (writes && event.target === event.currentTarget) setRequested(true);
+            },
+            onClickCapture: ({ currentTarget, target }) => {
+              if (
+                writes &&
+                target instanceof Element &&
+                target.closest("a, button") === null &&
+                document.getSelection()?.isCollapsed !== false
+              ) {
+                currentTarget.focus({ preventScroll: true });
+              }
+            },
+          };
+        },
+      }}
+    />
+  );
+}
+
 const PriorityShown = memo(function PriorityShown({
   byProject,
   item,
@@ -201,7 +259,7 @@ const PriorityShown = memo(function PriorityShown({
           {}
           {open || keptDescription.length > 0 ? (
             <div className="space-y-2 pb-3">
-              <PriorityDescription
+              <PriorityDescriptionOnFocus
                 boxed={false}
                 canWrite={canWrite}
                 description={description}

@@ -123,6 +123,8 @@ async function record(name: string, value: unknown): Promise<void> {
 
 async function heldEditor(editor: Locator): Promise<void> {
   await expect(editor).toBeVisible();
+  await editor.focus();
+  await expect(editor).toBeEditable();
   await expect
     .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) === true), {
       message: "the description's editor has no test handle",

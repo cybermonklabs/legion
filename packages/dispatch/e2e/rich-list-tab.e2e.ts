@@ -54,6 +54,8 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
         });
         await page.goto(`/priorities/${priority.id}`);
         editor = page.getByRole("textbox", { exact: true, name: "Description" });
+        await editor.focus();
+        await expect(editor).toBeEditable();
         stored = () => storedDescription(priority.id);
       } else {
         await createProject({ key: "CORE", name: "Core" });
@@ -292,6 +294,8 @@ test("the keyboard exit leaves a new empty item's text as it was", async ({ page
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Target");
+  await editor.focus();
+  await expect(editor).toBeEditable();
   await placeCaretIn(editor, "after", "Target");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Control+m");
@@ -328,6 +332,8 @@ test("a priority description reopens a nested empty item under its parent", asyn
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Parent");
+  await editor.focus();
+  await expect(editor).toBeEditable();
   await placeCaretIn(editor, "after", "Parent");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Tab");
@@ -355,6 +361,8 @@ test("a priority description keeps a sub-item under its emptied parent", async (
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("A");
+  await editor.focus();
+  await expect(editor).toBeEditable();
   await placeCaretIn(editor, "after", "A");
   await page.keyboard.press("Enter");
   await page.keyboard.type("B");
@@ -392,6 +400,8 @@ for (const [kind, description] of [
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("P");
+    await editor.focus();
+    await expect(editor).toBeEditable();
     await placeCaretIn(editor, "after", "P");
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");
@@ -444,6 +454,8 @@ async function openDescription(page: Page, title: string, description: string, s
   await page.goto(`/priorities/${id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText(shown);
+  await editor.focus();
+  await expect(editor).toBeEditable();
   const settle = () =>
     spendPageClock(page, 5_000, () => writesOut.size, 0, "a write of the description never ended");
   const landed = (holds: (stored: string) => boolean, message: string) =>

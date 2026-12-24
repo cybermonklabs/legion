@@ -22,6 +22,7 @@ import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import {
   createAsk,
   createIssue,
+  createPriority,
   createProject,
   putArchitectureSource,
   syncArchitectureSource,
@@ -72,6 +73,18 @@ const test = stubbed(async () => {
     unreachable: unreachable.key,
     withMargin: withMargin.key,
   };
+});
+
+const PRIORITY_TITLE = "Keep the first screen light";
+const PRIORITY_DESCRIPTION = "Read the priority before editing its description.";
+
+const priorityTest = stubbed(async () => {
+  const priority = await createPriority({
+    description: PRIORITY_DESCRIPTION,
+    owner: "alice",
+    title: PRIORITY_TITLE,
+  });
+  return { priority: priority.id };
 });
 
 test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED", async ({
@@ -404,3 +417,36 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
     expect.soft(await main.evaluate((node) => getComputedStyle(node).paddingLeft)).toBe("80px");
   });
 });
+
+priorityTest(
+  "the priority page fetches the editor's chunk only after the reader focuses its text",
+  async ({ page, scene }) => {
+    const sent = requestsOf(page);
+    const traffic = await watchLoad(page);
+    const editorChunk = /\/assets\/lib-(?!headless-)[^/]+\.js$/;
+    const description = page.getByRole("region", { exact: true, name: "Description" });
+    const box = description.getByRole("textbox", { exact: true, name: "Description" });
+
+    await page.goto(`/priorities/${scene.priority}`);
+    await expectNothingLater(page, traffic, async () => {
+      await expect(
+        page.getByRole("heading", { exact: true, level: 1, name: PRIORITY_TITLE })
+      ).toBeVisible();
+      await expect(description.getByText(PRIORITY_DESCRIPTION, { exact: true })).toBeVisible();
+    });
+    expect(
+      sent
+        .map((request) => new URL(request.url()).pathname)
+        .filter((path) => editorChunk.test(path)),
+      "no full editor chunk should be requested before Description gets focus"
+    ).toEqual([]);
+
+    await Promise.all([
+      page.waitForRequest((request) => editorChunk.test(new URL(request.url()).pathname)),
+      box.focus(),
+    ]);
+    const editor = box.and(page.locator('[contenteditable="true"]'));
+    await expect(editor).toBeFocused();
+    await expect(editor).toContainText(PRIORITY_DESCRIPTION);
+  }
+);

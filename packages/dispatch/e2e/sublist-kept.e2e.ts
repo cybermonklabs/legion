@@ -66,10 +66,13 @@ async function openPriorityDescription(
     title: "Sublist under an item's words",
   });
   await page.goto(`/priorities/${priority.id}`);
+  const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+  await editor.focus();
+  await expect(editor).toBeEditable();
   const stored = async () =>
     (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
   return {
-    editor: page.getByRole("textbox", { exact: true, name: "Description" }),
+    editor,
     id: priority.id,
     stored,
   };

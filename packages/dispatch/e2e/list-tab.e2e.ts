@@ -402,6 +402,8 @@ for (const surface of ["document", "priority description"] as const) {
       await page.goto(`/priorities/${priority.id}`);
       editor = page.getByRole("textbox", { exact: true, name: "Description" });
       await expect(editor).toContainText("Charlie");
+      await editor.focus();
+      await expect(editor).toBeEditable();
       await placeCaretAtEnd(editor);
     }
     await page.keyboard.press("ControlOrMeta+a");
@@ -815,6 +817,8 @@ test("priority description keeps its top-level list item", async ({ page }) => {
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Second item");
+  await editor.focus();
+  await expect(editor).toBeEditable();
   await placeCaretAtEnd(editor);
   await page.keyboard.press("Tab");
   expect.soft(await listItems(editor)).toEqual([
@@ -842,6 +846,8 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Third item");
+  await editor.focus();
+  await expect(editor).toBeEditable();
   await placeCaretAtEnd(editor);
   await page.keyboard.press("Shift+Home");
   await page.keyboard.press("Shift+ArrowUp");

@@ -127,6 +127,8 @@ for (const { first, name, target } of [
       const editor = page.getByRole("textbox", { exact: true, name: "Description" });
 
       await page.goto(`/priorities/${unrepaired.id}`);
+      await editor.focus();
+      await expect(editor).toBeEditable();
       await expect
         .poll(() => cellsPerRow(editor), "the editor does not draw the short row unrepaired")
         .toEqual([3, 3, 1, 3, 2, 2, 2, 2]);
@@ -149,6 +151,8 @@ for (const { first, name, target } of [
         .toEqual(written);
 
       await page.goto(`/priorities/${repaired.id}`);
+      await editor.focus();
+      await expect(editor).toBeEditable();
       await expect
         .poll(() => cellsPerRow(editor), "the editor does not draw the repaired table")
         .toEqual([3, 3, 3, 3, 2, 2, 2, 2]);

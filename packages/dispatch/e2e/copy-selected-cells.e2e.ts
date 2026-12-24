@@ -61,6 +61,8 @@ test("a copy of b to d across the short row of a table in a priority's descripti
     const traffic = watchApiRequests(page);
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    await editor.focus();
+    await expect(editor).toBeEditable();
     await expect
       .poll(
         () => cellsPerRow(editor),

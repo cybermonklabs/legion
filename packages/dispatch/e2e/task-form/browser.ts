@@ -112,6 +112,7 @@ async function openMarkdownEditor(page: Page): Promise<void> {
   });
   await page.goto(`/priorities/${priority.id}`);
   const editor = descriptionEditor(page);
+  await editor.focus();
   await expect(editor).toBeEditable();
   await expect.poll(() => page.evaluate(() => window.__taskFormHandle !== undefined)).toBe(true);
   await dispose();

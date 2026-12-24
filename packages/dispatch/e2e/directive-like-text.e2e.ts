@@ -41,6 +41,7 @@ test("a line :0{x} typed in a priority's description reads back as typed after a
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor.locator("p")).toHaveText(["Why it matters."]);
+    await editor.focus();
     await expect(editor).toHaveAttribute("contenteditable", "true");
 
     await placeCaretAtEnd(editor);
@@ -53,6 +54,7 @@ test("a line :0{x} typed in a priority's description reads back as typed after a
     await page.reload();
     await expect(editor.locator("p")).toHaveText(["Why it matters.", LINE]);
     await expect(page.getByText(NOT_MARKDOWN)).toHaveCount(0);
+    await editor.focus();
     await expect(editor).toHaveAttribute("contenteditable", "true");
     expect((await stored())?.description_tree_exact).toBe(true);
 

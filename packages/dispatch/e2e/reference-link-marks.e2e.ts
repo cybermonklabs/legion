@@ -135,7 +135,7 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     await expectOneLink(
       page.getByRole("textbox", { exact: true, name: "Description" }),
       issue.key,
-      "the priority's Description editor drew the marked link"
+      "the priority's Description preview drew the marked link"
     );
   } finally {
     await today.close();

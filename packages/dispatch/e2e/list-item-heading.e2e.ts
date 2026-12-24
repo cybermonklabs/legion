@@ -195,6 +195,8 @@ async function openDescription(
   await page.setViewportSize(WIDE);
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+  await editor.focus();
+  await expect(editor).toBeEditable();
   await expect(editor.locator("li")).toHaveCount(ITEMS.length);
   return { editor, stored };
 }
@@ -253,6 +255,8 @@ test("priority save keeps heading inside its item", async ({ browser }) => {
 
     await page.reload();
     await expect(editor.locator("p").last()).toHaveText(EDITED_TEXT);
+    await editor.focus();
+    await expect(editor).toBeEditable();
     await soft(page.getByText(UNREADABLE), "the stored text drawn from its markdown").toHaveCount(
       0
     );

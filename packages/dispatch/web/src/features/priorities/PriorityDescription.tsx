@@ -9,6 +9,7 @@ import {
 } from "@legion/proof-editor/reference-titles";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
   type ReactNode,
   useContext,
   useEffect,
@@ -187,6 +188,7 @@ export function PriorityDescription({
   description,
   descriptionTree,
   descriptionTreeExact,
+  entrance,
   kept: keptByPage,
   keptMadeOn,
   label,
@@ -199,6 +201,11 @@ export function PriorityDescription({
   description: string;
   descriptionTree: DisplayTree | undefined;
   descriptionTreeExact: boolean | undefined;
+  entrance?: {
+    requested: boolean;
+    field: (describedBy: string | undefined) => ComponentProps<"div"> | undefined;
+    onReveal: (editor: EditorHandle) => void;
+  };
   kept?: readonly string[];
   keptMadeOn?: (text: string) => string | undefined;
   label: string;
@@ -245,11 +252,13 @@ export function PriorityDescription({
     [titles]
   );
   const failed = failure?.text === description ? failure.reason : undefined;
+  const onReveal = entrance?.onReveal;
   const drawn = failed === undefined && (canWrite || !none);
+  const mountEditor = drawn && entrance?.requested !== false;
 
   useEffect(() => {
     const parent = root.current;
-    if (!drawn || parent === null || login === undefined) return;
+    if (!mountEditor || parent === null || login === undefined) return;
     let mounted = true;
     let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
@@ -322,11 +331,12 @@ export function PriorityDescription({
       ydoc?.destroy();
       setEditor(undefined);
     };
-  }, [createEditor, drawn, login, queryClient]);
+  }, [createEditor, login, mountEditor, queryClient]);
 
   useLayoutEffect(() => {
     editor?.reveal();
-  }, [editor]);
+    if (editor !== undefined) onReveal?.(editor);
+  }, [editor, onReveal]);
 
   useEffect(() => {
     if (editor === undefined) return;
@@ -401,6 +411,7 @@ export function PriorityDescription({
       {drawn ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: dispatch:// link clicks bubble here, as they do on a document; the editor handles the keyboard's activation of its own links.
         <div
+          {...entrance?.field(unreadable ? why : undefined)}
           className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:ring-2 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasFocusVisibleRing}`}
           data-read-only={!writes}
           onBlur={(event) => {
@@ -427,7 +438,7 @@ export function PriorityDescription({
               variant="editor"
             />
           )}
-          <ReadTogether waiting={!unreadable}>
+          <ReadTogether waiting={mountEditor && !unreadable}>
             <DocumentReferences editor={editor} seed={seed} source={undefined} />
           </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
