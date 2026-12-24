@@ -82,6 +82,8 @@ type supervision struct {
 	backstopOwed            map[claim.Token]stallNoticeOwed
 
 	cancel         context.CancelFunc
+	confirmMu      sync.Mutex
+	confirmClosed  bool
 	draining       context.Context
 	endDrain       context.CancelFunc
 	decided        *api.RouteDecisions
@@ -93,6 +95,7 @@ type supervision struct {
 	wg             sync.WaitGroup
 	stopOnce       sync.Once
 	sessionStops   *sessionStopsInFlight
+	endConfirming  context.CancelFunc
 	reviewRolePods *reviewRolePods
 }
 
@@ -194,7 +197,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
-		TaskConfirmed:           p.taskConfirmed,
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
@@ -251,6 +253,20 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.planRole = planRole
+	if confirmed := p.taskConfirmed; confirmed != nil {
+		confirming, endConfirming := context.WithCancel(background)
+		supervisionOf.endConfirming = endConfirming
+		sup.deps.TaskConfirmed = func(c supervise.Claim) {
+			if c.Issue == "" || c.Role == claim.RoleController {
+				return
+			}
+			supervisionOf.confirmMu.Lock()
+			if !supervisionOf.confirmClosed && confirming.Err() == nil {
+				supervisionOf.wg.Go(func() { confirmed(confirming, c) })
+			}
+			supervisionOf.confirmMu.Unlock()
+		}
+	}
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
