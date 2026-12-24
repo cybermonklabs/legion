@@ -81,6 +81,7 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 		"build --spawn_strategy=standalone",
 		"",
 	}, "\n")})
+	t.Setenv("HOME", home)
 	ran := filepath.Join(work, "gazelle-ran")
 	t.Setenv("GAZELLE_RAN", ran)
 
@@ -96,11 +97,7 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 		Reads: []string{"**/*.go"}, NonGoTargets: []string{"**/BUILD.bazel"},
 		Writes: []string{"**/*.go", "**/BUILD.bazel"}, BazelFormat: true}
 	testrepo.Commit(t, dir, map[string]string{manifest.RegistryDir + "/" + m.ID + "/manifest.json": mapJSON(t, m)}, nil, "map "+m.ID)
-	carry := patchCommand(t, dir, bin, "apply", "-C", dir, m.ID)
-	carry.Env = append(carry.Env, "HOME="+home)
-	if out, err := carry.CombinedOutput(); err != nil {
-		t.Fatalf("legion-carry apply %s: %v\n%s", m.ID, err, out)
-	}
+	sealedCLI(t, dir, bin, 0, "apply", "-C", dir, m.ID)
 
 	if got := strings.TrimSpace(testrepo.Read(t, work, "gazelle-ran")); got != "new/clock" {
 		t.Fatalf("bazel run //:gazelle ran with %q, want new/clock", got)

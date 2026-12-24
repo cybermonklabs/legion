@@ -183,7 +183,7 @@ func TestNativeClockCarry(t *testing.T) {
 	}
 	testrepo.Git(t, c.dir, "reset", "-q", "--hard", prepared+"^")
 	c.commitMap(t, root, map[string]string{diffPath: diff}, "composed root-module map")
-	patchCLI(t, c.dir, c.bin, 0, "apply", "-C", c.dir, root.ID)
+	sealedCLI(t, c.dir, c.bin, 0, "apply", "-C", c.dir, root.ID)
 	rootOutput := testrepo.Commit(t, c.dir, nil, nil, "root module (legion-carry apply)")
 	if code, stat, stderr := nativeRun(c.dir, "git", "diff", "--stat", "--exit-code", prepared, rootOutput, "--", ".", ":(exclude)"+manifest.RegistryDir); code != 0 {
 		t.Fatalf("the composed CLI root differs from the kind output plus its recorded diff: exit %d\n%s%s", code, stat, stderr)
@@ -197,7 +197,7 @@ func TestNativeClockCarry(t *testing.T) {
 		Writes: []string{"**/*.go", "**/BUILD.bazel", "**/*.bzl"}, BazelFormat: true}
 	c.commitMap(t, m, nil, "clock closure map")
 	base := testrepo.Git(t, c.dir, "rev-parse", "HEAD")
-	patchCLI(t, c.dir, c.bin, 0, "apply", "-C", c.dir, m.ID)
+	sealedCLI(t, c.dir, c.bin, 0, "apply", "-C", c.dir, m.ID)
 	head := testrepo.Commit(t, c.dir, nil, nil, "clock closure output")
 	added, deleted := 0, 0
 	for line := range strings.Lines(testrepo.Git(t, c.dir, "diff", "--name-status", "--no-renames", base, head)) {

@@ -56,7 +56,18 @@ func patchCommand(t *testing.T, dir, program string, args ...string) *exec.Cmd {
 
 func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 	t.Helper()
+	return runCLI(t, patchCommand(t, dir, bin, args...), want, args)
+}
+
+func sealedCLI(t *testing.T, dir, bin string, want int, args ...string) string {
+	t.Helper()
 	cmd := patchCommand(t, dir, bin, args...)
+	cmd.Env = append(cmd.Env, "HOME="+os.Getenv("HOME"))
+	return runCLI(t, cmd, want, args)
+}
+
+func runCLI(t *testing.T, cmd *exec.Cmd, want int, args []string) string {
+	t.Helper()
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
