@@ -5,7 +5,7 @@ import { type IssueReferencesAnswer, issueReferenceSections } from "./dispatch-a
 
 test("the two disclosure counts count a bidirectional member only in References", () => {
   const sections = issueReferenceSections(
-    fixture as Pick<IssueReferencesAnswer, "links" | "linked_from">
+    fixture as unknown as Pick<IssueReferencesAnswer, "links" | "linked_from">
   );
   expect(sections.references).toHaveLength(fixture.references_count);
   expect(sections.referencedBy).toHaveLength(fixture.referenced_by_count);
