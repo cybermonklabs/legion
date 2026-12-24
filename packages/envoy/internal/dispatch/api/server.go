@@ -2002,11 +2002,12 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
 // credential's project (readsRoom), which is statements, runs on a timer of its own, once each
-// roomReadInterval from the upgrade, which read the project itself, on a goroutine of its own and
-// at most one at a time. The checks go on each second while it runs, and the wake at a broker
-// token's kept answer's end too, and a check that is held delays neither its start nor its answer,
-// which closes the socket as a check's refusal would. One check runs at a time: while a check's
-// answer is pending the loop takes no check tick.
+// roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), after the
+// upgrade's own read of the project, on a goroutine of its own and at most one at a time. The
+// checks go on each second while it runs, and the wake at a broker token's kept answer's end too,
+// and a check that is held delays neither its start nor its answer, which closes the socket as a
+// check's refusal would. One check runs at a time: while a check's answer is pending the loop takes
+// no check tick.
 //
 // A check, and a project read, that has not answered within socketCheckBound on the real clock
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
@@ -2110,15 +2111,25 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			if kept != nil {
 				next = s.clock().Now().Add(s.deps.CredentialCheck)
 			}
-			// The project read's timer is armed before the checks', so where a read and a check
-			// fall at one moment the read's fires first on a clock that fires a moment's timers in
-			// the order they were armed, as the fake a test moves does.
+			// No project read is armed before the hand-off: one beside the admission's own read
+			// would wait on the same tables and refuse a sound upgrade at its bound. Where a read
+			// and a check fall at one moment, the read starts first (the tick's own select below).
 			var reads clock.Timer
 			var readDue <-chan time.Time
-			if readsRoom != nil {
+			armReads := func() {
 				reads = s.clock().NewTimer(roomReadInterval)
-				defer reads.Stop()
 				readDue = reads.C()
+			}
+			defer func() {
+				if reads != nil {
+					reads.Stop()
+				}
+			}()
+			var handedOn <-chan struct{}
+			if readsRoom != nil {
+				if handedOn = roomReadsFrom(check); handedOn == nil {
+					armReads()
+				}
 			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)
 			defer checks.Stop()
@@ -2174,6 +2185,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				select {
 				case <-ctx.Done():
 					return
+				case <-handedOn:
+					handedOn = nil
+					armReads()
 				case <-due:
 					readIsDue()
 				case err := <-roomRead:
@@ -2328,10 +2342,9 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 }
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
-// it still reads the project of the room's document (documentSocketStillReadsRoom): fifteen
-// seconds from the upgrade, which read the project itself, on a timer of its own
-// (whileCallerResolves). The project read is statements, so it keeps that pace beside the checks,
-// which judge the credential every CredentialCheck from memory.
+// it still reads the project of the room's document (documentSocketStillReadsRoom), on a timer of
+// its own (whileCallerResolves). The project read is statements, so it keeps that pace beside the
+// checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name

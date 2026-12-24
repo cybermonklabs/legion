@@ -37,6 +37,7 @@ type documentSocketReader struct {
 	actor      model.Actor
 	credential socketProjectCredential
 	admitted   admittedCredential
+	handedOn   chan struct{}
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -46,8 +47,15 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}),
+		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}), handedOn: make(chan struct{}),
 	}), nil
+}
+
+func roomReadsFrom(r *http.Request) <-chan struct{} {
+	if reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader); decided {
+		return reader.handedOn
+	}
+	return nil
 }
 
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
