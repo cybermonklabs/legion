@@ -131,8 +131,12 @@ jobs:
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
           # On the arm64 runner the isolated test Docker cannot start (its cgroup is read-only), so
           # the arm64 job runs Bazel with CI unset and with-tools.sh uses the runner's own Docker.
+          # The test's linux-sandbox drops the runner user's docker group, so the socket is opened to all users.
           run=()
-          if [[ "${UNSET_CI:-}" == true ]]; then run=(env -u CI); echo 'CI is unset for this bazel test'; fi
+          if [[ "${UNSET_CI:-}" == true ]]; then
+            run=(env -u CI); echo 'CI is unset for this bazel test'
+            sudo chmod 666 /var/run/docker.sock; ls -l /var/run/docker.sock
+          fi
           "${run[@]}" bazel test "${bazel_flags[@]}" --target_pattern_file="$RUNNER_TEMP/labels.txt" --build_tests_only --nocache_test_results \
             --test_timeout=60,300,900,4200 \
             --build_event_json_file="$BEP_DIR/bep.json" \
