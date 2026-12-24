@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -646,6 +647,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	fixture := newDocumentSearchFixture(t)
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
 	ctx := context.Background()
+	drainSearchItems(t, ctx, fixture.database)
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
@@ -656,7 +658,8 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	until := time.Now().Add(time.Hour)
 	arguments := func(set searchKinds, project string, projects []string, end *time.Time) []any {
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
-		return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
+		base := searchMeaningQueryArguments(ctx, subject, queryVector(), fixture.embedder.Identity())
+		return bm25ReadAnswered(t, ctx, fixture.database, subject, base)
 	}
 	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(ctx,
 		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), fixture.embedder.Identity()), true)
@@ -837,7 +840,7 @@ func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	if written.RowsAffected() != 2*ownWindowsGrown {
 		t.Fatalf("grew %d windows, want %d", written.RowsAffected(), 2*ownWindowsGrown)
 	}
-	if _, err := database.Pool.Exec(ctx, "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 }

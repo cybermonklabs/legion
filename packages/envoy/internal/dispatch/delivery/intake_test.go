@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,7 +79,6 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	to.stopArmed.Store(from.stopArmed.Load())
 	to.beforeRelease.Store(from.beforeRelease.Load())
 	to.attempted.Store(from.attempted.Load())
-	to.recordWatchAttached.Store(from.recordWatchAttached.Load())
 	to.retrying.Store(from.retrying.Load())
 	to.checked.Store(from.checked.Load())
 	to.awaitingSettings.Store(from.awaitingSettings.Load())
@@ -134,12 +134,14 @@ func holdsTransactionID(t *testing.T, pool *store.Pool, pid uint32) bool {
 	return holds
 }
 
+var seededProduction = Production{JobNames: []string{"widgets-release / widgets-release"}}
+
 func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
 	t.Helper()
 	settings, err := PutSettings(ctx, pool, DeliverySettings{
 		DeployRepo:           "acme/widgets",
 		DeployWorkflowPath:   ".github/workflows/deploy.yml",
-		ProductionJobNames:   []string{"widgets-release / widgets-release"},
+		ProductionJobNames:   slices.Clone(seededProduction.JobNames),
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors:    []string{"octocat"},
 		ExcludedRepos:        []string{"acme/playground"},
@@ -190,7 +192,7 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *bus.Client, owner, rep
 		Topic:         contracts.GithubResourceSubject(owner, repo, "pr", fmt.Sprintf("%d", number)),
 		Payload:       string(payload),
 		TraceID:       "test-trace",
-		IssuedAt:      time.Now().Unix(),
+		IssuedAt:      time.Now().UnixMilli(),
 	}
 	stored, err := natsClient.PublishAckWithin(testwait.Context(t), envelope)
 	if err != nil {
@@ -204,7 +206,7 @@ func publishGitHubEnvelope(t *testing.T, natsClient *bus.Client, topic, payload 
 	id := testID(t)
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, Topic: topic, Payload: payload,
-		TraceID: "test-trace", IssuedAt: time.Now().Unix(),
+		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
@@ -319,7 +321,7 @@ func publishWorkflowEnvelope(t *testing.T, natsClient *bus.Client, owner, repo, 
 		Topic:         contracts.GithubWorkflowSubject(owner, repo, pathBaseForTest(workflowPath), "in_progress"),
 		Payload:       string(payload),
 		TraceID:       deliveryID,
-		IssuedAt:      time.Now().Unix(),
+		IssuedAt:      time.Now().UnixMilli(),
 	}
 	if !contracts.DedupeKeyNamesTheUpstreamEvent(envelope) {
 		t.Fatalf("the test envelope's dedupe key does not name its event, so it is not published the way production publishes")

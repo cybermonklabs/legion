@@ -154,6 +154,11 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // the line carries. A later change that fills one and not the other fails here. The route's
 // event is rendered through store.LogGrantEvent itself, so what is compared is the two
 // constructions and not a third rendering of either.
+//
+// The route names the person the enrollment recorded (store.ReadGrantLog), so a person's pod that
+// BROKER_POD_OPERATORS no longer maps, which acts for no person, still has its request.created
+// line name that person. Control: name the requester's person on that line; it names nobody, and
+// the unmapped pod's row fails.
 // If this test fails because it is brittle, delete it.
 func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	t.Parallel()
@@ -162,21 +167,31 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	since := time.Now().Add(-time.Hour)
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-drift")
 	nameSession(t, m, pod, "sess-pod")
+	retag(t, m, policytest.Secret(personPodShared, policy.OwnerShared, policy.TierAgent, personPodSharedValue))
+	unmapped, unmappedKey := samisPod.enroll(t, m.Store, "pod-unmapped-drift")
+	nameSession(t, m, unmapped, "sess-unmapped")
+	if row, err := m.enrollment(ctx, unmapped); err != nil || m.operatorOf(row) != nil || deref(row.Operator) != samisPod.person {
+		t.Fatalf("enrollment %s = %+v, %v, acting for %q; want it acting for no person and recording %s", unmapped, row, err, deref(m.operatorOf(row)), samisPod.person)
+	}
 
-	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+	automatic, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
 	if err != nil || automatic.State != "granted" {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", automatic, err)
 	}
-	service, err := m.Create(ctx, pod, signRequest(t, m, podKey, "run the job", "SERVICE_KEY"), "")
+	service, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "run the job", "SERVICE_KEY"), "")
 	if err != nil || service.State != "granted" {
 		t.Fatalf("Create(SERVICE_KEY) = %+v, %v; want granted", service, err)
 	}
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "ship the release", "DEEL_API_KEY"), "")
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "ship the release", "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", pending, err)
 	}
 	if decision, err := m.ApplyDecision(ctx, *pending.RecordID, true, approver); err != nil || decision.State != "granted" {
 		t.Fatalf("ApplyDecision = %+v, %v; want granted", decision, err)
+	}
+	unmappedRequest, err := m.Create(ctx, fixturePrincipal(t, m, unmapped), signRequest(t, m, unmappedKey, "read the shared token", personPodShared), "")
+	if err != nil || unmappedRequest.State != "granted" {
+		t.Fatalf("Create(%s, a pod the setting no longer maps) = %+v, %v; want granted", personPodShared, unmappedRequest, err)
 	}
 
 	machineLines := loggedLines(t, capture, store.GrantLogMessage)
@@ -198,6 +213,10 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 		{
 			name: "a request a person approved", kind: "request.granted", request: pending.ID,
 			carries: []string{"kind", "actor", "enrollment_id", "request_id", "grant_id", "session", "person", "state", "approver", "decided_by", "lifetime_seconds", "reason", "raw"},
+		},
+		{
+			name: "a request of a person's pod the setting no longer maps", kind: "request.created", request: unmappedRequest.ID,
+			carries: []string{"kind", "actor", "enrollment_id", "request_id", "session", "person", "claimed_service", "secrets", "state", "lifetime_seconds", "reason", "raw"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,6 +240,30 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheGrantLogLineShowsAnUnusableStoredSessionNameEscaped: an enrollment holding a session name
+// with U+202E, stored past every writer as a row from before the refusals would be, makes a
+// request the policy grants at once. Its request.created line names the session Go-quoted in ASCII
+// and never the raw character; the route's read of the audit row keeps the name as stored.
+func TestTheGrantLogLineShowsAnUnusableStoredSessionNameEscaped(t *testing.T) {
+	t.Parallel()
+	const name = "session\u202eb"
+	capture, m, enr, key, _ := newGrantLogFixture(t, name)
+	ctx := context.Background()
+	since := time.Now().Add(-time.Hour)
+	automatic, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+	if err != nil || automatic.State != "granted" {
+		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", automatic, err)
+	}
+	line := lineFor(t, loggedLines(t, capture, store.GrantLogMessage), "request.created", automatic.ID)
+	session, ok := line.attrs["session"].(store.GrantLogSession)
+	if !ok || session.SessionID != `"session\u202eb"` {
+		t.Errorf("the request.created line names the session %#v, want %q", line.attrs["session"], `"session\u202eb"`)
+	}
+	if got := eventFor(t, readGrantLog(t, m, since), "request.created", automatic.ID).Session.SessionID; got != name {
+		t.Errorf("the route's read names the session %q, want the stored %q", got, name)
 	}
 }
 
@@ -297,7 +340,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-volume")
 	ctx := context.Background()
 
-	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+	automatic, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", automatic, err)
 	}
@@ -306,14 +349,14 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 			t.Fatalf("Values: %v", err)
 		}
 	}
-	cancelled, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
+	cancelled, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
 	if err != nil || cancelled.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", cancelled, err)
 	}
 	if err := m.Cancel(ctx, cancelled.ID, enr, nil); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	approved, err := m.Create(ctx, enr, signRequest(t, m, key, "share it", "SHARED_KEY"), "")
+	approved, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "share it", "SHARED_KEY"), "")
 	if err != nil || approved.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", approved, err)
 	}
@@ -321,7 +364,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if err != nil || decision.GrantID == "" {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", decision, err)
 	}
-	expired, err := m.Create(ctx, enr, signRequest(t, m, key, "ask alice", "ALICE_KEY"), "")
+	expired, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "ask alice", "ALICE_KEY"), "")
 	if err != nil || expired.RecordID == nil {
 		t.Fatalf("Create(ALICE_KEY) = %+v, %v; want pending", expired, err)
 	}
@@ -383,11 +426,11 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-withhold")
 	ctx := context.Background()
 
-	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+	automatic, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", automatic, err)
 	}
-	both, err := m.Create(ctx, enr, signRequest(t, m, key, "both of them", "AUTO_TOKEN", "SHARED_KEY"), "")
+	both, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "both of them", "AUTO_TOKEN", "SHARED_KEY"), "")
 	if err != nil || both.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, SHARED_KEY) = %+v, %v; want pending", both, err)
 	}
@@ -441,7 +484,7 @@ func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testi
 	}
 	cancelled := func(t *testing.T, caller, wantDetail string) {
 		t.Helper()
-		req, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
+		req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", req, err)
 		}

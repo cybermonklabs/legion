@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -96,6 +95,7 @@ type startupState struct {
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
+	shares                 *accesslog.Shares
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -113,7 +113,8 @@ type startupState struct {
 	sweeper                *redeliver.Sweeper
 	ciReconcileInterval    time.Duration
 	ciInstance             *registeredInstance
-	reconciler             *cireconcile.Reconciler
+	ciPollingAvailable     bool
+	ciPollingActive        atomic.Bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
@@ -121,6 +122,7 @@ type startupState struct {
 	waitIntakes      func()
 	waitFill         func()
 	waitCounts       func()
+	waitShares       func()
 	waitCancel       func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
@@ -165,6 +167,7 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
+	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	blockIndexTest                                    <-chan struct{}
@@ -179,6 +182,6 @@ type startupWakes struct {
 	searchItemsEvents                                 <-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
-	privateProjects                                   <-chan struct{}
+	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

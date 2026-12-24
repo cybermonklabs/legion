@@ -108,7 +108,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		// handed over raw. An App outside it is refused, which
 		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
 		d.Machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	return s
 }
@@ -129,6 +129,13 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 	return secrets.Minted{Value: string(value), Expires: expires}, err
 }
 
+func (s *gitHubAppFieldServer) metadata(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+	var installations []secrets.Installation
+	for i, account := range req.GitHub.Accounts {
+		installations = append(installations, secrets.Installation{Account: account, ID: int64(7 + i)})
+	}
+	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts, CheckMints: len(req.GitHub.Repositories) > 0}, nil
+}
 func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -212,15 +219,6 @@ type oldReleaseAnswer struct {
 	Locations []string          `json:"locations"`
 }
 
-// TestOldClientBodiesAreAnsweredAsBefore replays each released client's bodies with no setting
-// set. Each request is granted at once to the requester the old form served: an issue pod and a
-// session pod of legion-daemon for the shared App, and its person's box for a person's own App.
-// Each release answers what that client checks before it runs its command: the github_app it asked
-// for, echoed, and the one name it asked for, holding the installations object of the one account
-// it named. The mint is narrowed to that account's one repository, outside the airlock, from a
-// profile the profiles file grants the requester at once; a read-only body is cut to contents and
-// metadata at read, whatever the profile holds, and a write body gets the profile's permissions.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
@@ -719,7 +717,7 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
 		d.Machine.GitHubAppFieldRequesters = []string{oldClientService}
 		d.Machine.GitHubAppFieldSecrets = []string{"TAGGED_APP"}
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	pod := s.legionPod(t, "claim-tagged", "")
 	body := strings.ReplaceAll(oldClientBodies[0].request, "LEGION_IMPLEMENT_APP", "TAGGED_APP")

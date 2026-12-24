@@ -3,6 +3,8 @@ package admit
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"reflect"
 	"testing"
 
@@ -179,6 +181,90 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		}
 		if entries := implementerEntries(t, pool, pathsRoot); len(first) != 1 || len(entries) == 0 || entries[len(entries)-1] <= first[0] {
 			t.Fatalf("the implementer's start entries = %v after version 2 (%v before the stop), want its newest start at a raised entry", entries, first)
+		}
+	})
+}
+
+// A stop before the first step of a re-admitted root reads the tasks of the plan that step would
+// walk (the workflow's taskStopped and selectFirstPlan). Where the root's earlier plan is a and b
+// with no needs, which that step does not copy (record.CanCarryPlan), the plan is the project's
+// default steps: the owner's stop of a is refused TASK_NOT_FOUND naming the one task default and
+// changes nothing, and a stop of default stops it, the root held from admitted for the stop. The
+// control is the same plan where b needs a, which the first step copies: a stop of a stops a.
+//
+// Before, the stop of a was taken on the earlier plan's tasks, the first step then wrote the
+// default steps, and the read of task a on them failed the fact; and the stop of default was
+// refused naming a and b.
+func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T) {
+	t.Parallel()
+	done := record.PlanTask{State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+	stop := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, task string) (intake.Result, error) {
+		t.Helper()
+		return applyRankedFact(t, context.Background(), pool, "api", "stop-"+task,
+			intake.TaskStopped{Issue: pathsRoot, Task: task, By: architectClaim(t, pathsRoot), Generation: 2}, admission.engine, admission)
+	}
+	t.Run("a stop of a, a task of an earlier plan the first step does not copy, is refused naming default", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		lingeringRoot(t, pool)
+		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
+		readmitPathsRoot(t, pool, admission)
+
+		result, err := stop(t, pool, admission, "a")
+
+		if want := intake.TaskNotFound(pathsRoot, "a", []string{"default"}); err != nil || !reflect.DeepEqual(result.Refusal, want) {
+			t.Fatalf("the stop of a = %+v, %v; want %+v and no error", result.Refusal, err, want)
+		}
+		if got := storedPlanAt(t, pool, pathsRoot, 2); got != nil {
+			t.Fatalf("the plan of %s at generation 2 after the refused stop = %+v, want none: the stop changed nothing", pathsRoot, got)
+		}
+		if got := issue(t, pool, pathsRoot); got.Phase != phase.Admitted || got.Hold != nil {
+			t.Fatalf("%s after the refused stop stands in %s (hold %+v), want admitted with no hold", pathsRoot, got.Phase, got.Hold)
+		}
+	})
+	t.Run("a stop of default, the task of the default steps the first step walks, stops it", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		lingeringRoot(t, pool)
+		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
+		readmitPathsRoot(t, pool, admission)
+
+		result, err := stop(t, pool, admission, "default")
+
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("the stop of default = %+v, %v; want it taken", result.Refusal, err)
+		}
+		stored := storedPlanAt(t, pool, pathsRoot, 2)
+		if stored == nil || stored.Version.Source != record.PlanSourceDefault || len(stored.Tasks) != 1 {
+			t.Fatalf("the plan of %s at generation 2 = %+v, want the default steps alone", pathsRoot, stored)
+		}
+		if task, ok := stored.TaskOf("default"); !ok || task.State != record.TaskStopped {
+			t.Fatalf("task default of %s at generation 2 = %+v, want it stopped", pathsRoot, task)
+		}
+		if got := issue(t, pool, pathsRoot); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted || got.Hold.Reason != record.HoldTaskStopped {
+			t.Fatalf("%s after the stop stands in %s (hold %+v), want held from admitted for its stopped task", pathsRoot, got.Phase, got.Hold)
+		}
+	})
+	t.Run("control: a stop of a, where b needs a, stops a", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		lingeringRoot(t, pool)
+		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done, "a")
+		readmitPathsRoot(t, pool, admission)
+
+		result, err := stop(t, pool, admission, "a")
+
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("the stop of a = %+v, %v; want it taken", result.Refusal, err)
+		}
+		stored := storedPlanAt(t, pool, pathsRoot, 2)
+		if stored == nil || stored.Version.Source != record.PlanSourceOwner {
+			t.Fatalf("the plan of %s at generation 2 = %+v, want its owner's plan, copied", pathsRoot, stored)
+		}
+		a, okA := stored.TaskOf("a")
+		b, okB := stored.TaskOf("b")
+		if !okA || !okB || a.State != record.TaskStopped || b.State != record.TaskWaiting {
+			t.Fatalf("the tasks of %s at generation 2 = %+v, want a stopped and b waiting", pathsRoot, stored.Tasks)
 		}
 	})
 }

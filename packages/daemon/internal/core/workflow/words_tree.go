@@ -31,66 +31,12 @@ const (
 		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 		"After each move, read the child back (dispatch read --issue <KEY>). " +
 		"When the daemon set the move back, write it again."
-	endChildWords         = statusNotTakenYet + " " + endChildRule
-	heldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
-		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
-		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
-	heldBeforeRetro   = "its retro"
-	heldBeforeMerge   = "its merge and its retro"
+	endChildWords     = statusNotTakenYet + " " + endChildRule
 	otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
 	childrenLeave     = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + endChildRule
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
-
-func retroHoldTexts(code string) (holding, retro string, childRules bool) {
-	switch code {
-	case signOffChildInWorkflow:
-		return "these issues beneath it are still in the workflow",
-			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true
-	case signOffRestingRoot:
-		return "these roots that rest on its approval are still in the workflow",
-			"The design-gate step of each rests on an approval of %[1]s, so %[1]s is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false
-	}
-	return "these Dispatch children of it are open",
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-			otherProjectChild + " A child that runs as a tree of its own is moved by its own architect or a person.", true
-}
-
-func retroHeldWords(parent string, hold retroHold, movedBack bool) string {
-	holding, retro, childRules := retroHoldTexts(hold.code)
-	entered := "%[1]s passed its last step"
-	if movedBack {
-		entered = "%[1]s moved back from merging"
-	}
-	words := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
-		parent, holding+": "+hold.names, heldParentRetroStarts, hold.before)
-	if childRules {
-		words += " " + endChildWords
-	}
-	return words
-}
-
-func restingNames(roots []RestingRoot) string {
-	names := make([]string, len(roots))
-	for i, root := range roots {
-		names[i] = fmt.Sprintf("%s (in %s)", root.Key, root.Phase)
-		if steps := stepsPhrase(root.Steps); steps != "" {
-			names[i] = fmt.Sprintf("%s (its %s, in %s)", root.Key, steps, root.Phase)
-		}
-	}
-	return strings.Join(names, ", ")
-}
-
-func stepsPhrase(steps []string) string {
-	switch len(steps) {
-	case 0:
-		return ""
-	case 1:
-		return steps[0] + " step"
-	}
-	return strings.Join(steps[:len(steps)-1], ", ") + " and " + steps[len(steps)-1] + " steps"
-}
 
 func openChildNames(open []OpenChild) string {
 	named := make([]string, len(open))
@@ -140,7 +86,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
 	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
-		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", startNamed(t, place))
+		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+

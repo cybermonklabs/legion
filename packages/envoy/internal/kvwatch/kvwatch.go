@@ -148,18 +148,21 @@ func (w *Watcher) Start() {
 		}
 		w.mu.Lock()
 		current := w.watcher != nil
-		if !current && !w.stopped {
+		stopped := w.stopped
+		if !current && !stopped {
 			w.err = err
 			w.reading = false
 			w.wakeComplete()
 		}
 		w.mu.Unlock()
-		if current {
+		switch {
+		case current:
 			w.logger().Info(w.name+" first watch failed after a rewatch replaced it; the replacement feeds the cache",
 				slog.String("error", err.Error()))
 			return
+		case !stopped:
+			w.logger().Error(w.name+" watch failed", slog.String("error", err.Error()))
 		}
-		w.logger().Error(w.name+" watch failed", slog.String("error", err.Error()))
 		w.signalReady()
 	}()
 }
@@ -202,6 +205,13 @@ func (w *Watcher) Handle() (bus.KeyValue, uint64) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.kv, w.epoch
+}
+
+// StreamHandle returns the handle and the creation time of the stream it was opened on.
+func (w *Watcher) StreamHandle() (bus.KeyValue, time.Time) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.kv, w.stream
 }
 
 func (w *Watcher) Epoch() uint64 {

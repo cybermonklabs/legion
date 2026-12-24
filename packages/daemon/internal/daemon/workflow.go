@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,10 +129,13 @@ type workflowRuntime struct {
 	repositories                                                       *repositories
 	installs                                                           appauth.Installations
 	followMu                                                           sync.Mutex
+	flowReasonVersion                                                  atomic.Uint64
 	followRequested                                                    atomic.Uint64
 	followApplied                                                      atomic.Uint64
 	followEvery                                                        bool
 	followOwed                                                         map[string]bool
+	followReadingEvery                                                 bool
+	followReading                                                      map[string]bool
 	recoveringMu                                                       sync.Mutex
 	recovering                                                         map[string]bool
 	silenced                                                           map[string]map[string]bool
@@ -145,6 +149,7 @@ type workflowRuntime struct {
 	issueReconcileWake                                                 chan struct{}
 	issueReconcileMu                                                   sync.Mutex
 	issueReconcileOwed                                                 issueReconcileOwed
+	issueReconcileReading                                              issueReconcileOwed
 	issueRepairs                                                       atomic.Uint64
 	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                             sync.Mutex
@@ -169,12 +174,16 @@ type workflowRuntime struct {
 	permissionTTL                                                      time.Duration
 	limitedUntil                                                       time.Time
 	failed                                                             chan error
+	life                                                               context.Context
+	endLife                                                            context.CancelFunc
+	leftFacts                                                          unappliedFacts
 	readied                                                            *wakeSet[claim.Token]
 	handedOff                                                          *wakeSet[taskRead]
 	mergeStates                                                        *wakeSet[pullRead]
 	mergeStateMu                                                       sync.Mutex
 	mergeStateQueued                                                   map[pullRead]*record.PullRequest
 	mergeStateRunning                                                  map[pullRead]*mergeStateRun
+	headRechecks                                                       map[pullRead]*headRecheck
 	mergeStateRetry                                                    time.Duration
 	mergeStateClock                                                    legionclock.Clock
 	baseWake                                                           *wakeSet[string]
@@ -192,6 +201,10 @@ type workflowRuntime struct {
 	rateEvents                                                         *rateEvents
 	receipts                                                           *githubrate.ReceiptStream
 	ownsTransport                                                      bool
+
+	watchedRunClock interface {
+		Sleep(context.Context, time.Duration) error
+	}
 }
 
 func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
@@ -255,6 +268,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
 	}
+	w.life, w.endLife = context.WithCancel(context.Background())
 	w.defaultBranches.onHold = w.heldThroughLimit
 	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, clock, log)
 	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)
@@ -390,6 +404,31 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 		return open.Role, nil
 	}
 	return "", nil
+}
+
+func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
+	waits := false
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil || !issue.WaitsOnChildren() {
+			return err
+		}
+		if len(issue.Running) == 0 {
+			waits = true
+			return nil
+		}
+		runs, err := w.records.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		waits = !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+			return workflow.WorksItsRolesStep(c, *issue, step, runs)
+		})
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("read %s for its wait on its open children: %w", c.Issue, err)
+	}
+	return waits, nil
 }
 
 func (w *workflowRuntime) reconcile(ctx context.Context) error {

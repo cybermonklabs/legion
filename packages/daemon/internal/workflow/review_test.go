@@ -780,38 +780,73 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	}
 }
 
-func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
+// At the loss cap the reviewer's claim still owns its open entry. The operator can retry that
+// entry without resetting its loss count. The reviewer's own GitHub review still decides it,
+// with or without a retry, and a later retry of the ended review cannot restart the reviewer.
+func TestAReviewOfTheCurrentEntryStillDecidesAfterTheReviewerStops(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state string
-		want  phase.Phase
+		name, state string
+		want        phase.Phase
+		retryFirst  bool
 	}{
-		{state: "approved", want: phase.Accepting},
-		{state: "changes_requested", want: phase.Implementing},
+		{name: "approval before any operator retry", state: "approved", want: phase.Accepting},
+		{name: "approval after one operator retry", state: "approved", want: phase.Accepting, retryFirst: true},
+		{name: "request for changes", state: "changes_requested", want: phase.Implementing},
 	} {
-		t.Run(tc.state, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
 			pool := migratedPool(t)
-			ctx := context.Background()
 			seedReview(t, pool, "green")
 			anEarlierReviewRead(t, pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
-			for i, fact := range []intake.Fact{
-				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
-					SubmittedAt: reviewTestedAt},
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
-				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-			} {
-				if i == 0 {
-					if got := issuePhase(t, pool); got != phase.Held {
-						t.Fatalf("before the review the issue is in %s, want held", got)
-					}
+			apply := applyFacts(t, pool, engine)
+			run := reviewerEntry(t, pool)
+			if run.Entry.Entry == 0 || run.Claim != reviewClaim {
+				t.Fatalf("the reviewer has no current entry on its own claim: %+v", run)
+			}
+			for attempt := int64(1); attempt <= 3; attempt++ {
+				mustTake(t, "a reviewer failure", apply(fmt.Sprintf("reviewer-failed-%d", attempt),
+					intake.ClaimFailed{Issue: key, Role: claim.RoleReviewer, Reason: budgetRanOut, StartRow: attempt}))
+				want := 1
+				if attempt == 3 {
+					want = 0
 				}
-				id := fmt.Sprintf("held-%d", i)
-				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
+				if starts := roleStartsOf(t, pool, key, claim.RoleReviewer); len(starts) != want {
+					t.Fatalf("after failure %d the reviewer has starts %+v; want %d", attempt, starts, want)
 				}
+				deliveredToCore(t, pool, engine, key)
+				outboxRan(t, pool)
+			}
+			if got := noticesOfKind(t, pool, key, "worker-restarts-stopped"); len(got) != 1 {
+				t.Fatalf("at the loss cap the architect got %+v, want one stop notice", got)
+			}
+			if got := reviewerEntry(t, pool); got.Ref != run.Ref || got.Entry != run.Entry || issuePhase(t, pool) != phase.Reviewing {
+				t.Fatalf("the cap left review run %+v, want the unchanged current run %+v in reviewing", got, run)
+			}
+
+			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne,
+				Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne), SubmittedAt: reviewTestedAt}
+			retry := intake.RestartPhase{Issue: key, Role: claim.RoleReviewer, Claim: reviewClaim}
+			if tc.retryFirst {
+				mustTake(t, "the current reviewer's retry", apply("retry", retry))
+				if got := onlyReviewerStart(t, pool); got.Entry != run.Entry.Entry || !got.ResendEntry {
+					t.Fatalf("the retry queued %+v, want a resend of the same review entry %d", got, run.Entry.Entry)
+				}
+				deliveredToCore(t, pool, engine, key)
+				outboxRan(t, pool)
+				mustTake(t, "a loss after the operator's retry", apply("reviewer-failed-after-retry",
+					intake.ClaimFailed{Issue: key, Role: claim.RoleReviewer, Reason: budgetRanOut, StartRow: 4}))
+				if starts := roleStartsOf(t, pool, key, claim.RoleReviewer); len(starts) != 0 {
+					t.Fatalf("loss after operator retry queued starts %+v; the cap must still apply", starts)
+				}
+			}
+			mustTake(t, "the current entry's review", apply("review", review))
+			if result := apply("retry-ended-review", retry); result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
+				t.Fatalf("retry of the ended review = %+v, want PHASE_NOT_RESTARTED", result)
+			}
+			if starts := roleStartsOf(t, pool, key, claim.RoleReviewer); len(starts) != 0 {
+				t.Fatalf("the ended review queued reviewer starts %+v, want none", starts)
 			}
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("the issue is in %s, want %s", got, tc.want)
@@ -1174,7 +1209,14 @@ func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
 	}
 }
 
-func TestAReviewOfTheNewHeadDecidesWhenItsPushArrivesDuringAHold(t *testing.T) {
+// owner's stop_task of the issue's one task at its review step between X and P: the stop holds the
+// issue from reviewing for the stopped task, so the push P finds no open round to re-ask, and it
+// still applies X, the review of #42's new head that Y's copy held back, as a review delivered
+// during the stop would decide the round (reaskRound where the round is not open). A person's todo
+// then ends the stop, starting the task again at its first step (releaseStoppedRoot), and leaves the
+// reviewer's row as the push wrote it. A push during the stop that applies no held-back review
+// leaves Y's approval of headOne, the head #42 has left, on the reviewer's row.
+func TestAReviewOfTheNewHeadDecidesWhenItsPushArrivesDuringAnOwnersStop(t *testing.T) {
 	t.Parallel()
 	apply, push, base, pool := dismissalFixture(t, false, false)
 	seedDismissalLink(t, pool, base.Repo)
@@ -1185,14 +1227,27 @@ func TestAReviewOfTheNewHeadDecidesWhenItsPushArrivesDuringAHold(t *testing.T) {
 	y.Number, y.ID, y.SubmittedAt = 43, 300, base.SubmittedAt.Add(2*time.Minute)
 	apply(y)
 	apply(x)
-	heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
-	if p := issuePhase(t, pool); p != phase.Held {
-		t.Fatalf("setup: after the failed claim the issue is in %s; want held", p)
+	mustTake(t, "the owner's stop", raw("stop", ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), defaultTask)))
+	if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil ||
+		issue.Hold.From != phase.Reviewing || issue.Hold.Reason != record.HoldTaskStopped {
+		t.Fatalf("setup: after the owner's stop the issue is in %s with hold %+v; want held from reviewing for the stopped task", issue.Phase, issue.Hold)
 	}
 	push(42, headTwo)
-	mustTake(t, "the retry", raw("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
-	if d := reviewerDecision(t, pool); d == nil || d.State != "approved" || d.ReviewID != x.ID || d.Head != headTwo {
-		t.Errorf("reviewer row after the retry has decision %+v; want approval %d at %s, the review of #42's head", d, x.ID, headTwo)
+	byX := func(d *record.ReviewDecision) bool {
+		return d != nil && d.State == "approved" && d.ReviewID == x.ID && d.Head == headTwo
+	}
+	if d := reviewerDecision(t, pool); !byX(d) {
+		t.Errorf("reviewer row after the push during the stop has decision %+v; want approval %d at %s, the review of #42's head", d, x.ID, headTwo)
+	}
+	stopped := issueOf(t, pool, engine, "LEGION-208")
+	todo := intake.DispatchIssue{Key: stopped.Key, ResolvedRepo: stopped.Repo, Seq: stopped.LastDispatchSeq + 1, Type: "issue.updated",
+		Status: "todo", Title: stopped.Title, Rank: stopped.Rank}
+	mustTake(t, "a person's todo on the stopped root", raw("todo", todo))
+	if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase == phase.Held {
+		t.Fatalf("setup: after the person's todo the issue is still held (hold %+v); want the stop ended", issue.Hold)
+	}
+	if d := reviewerDecision(t, pool); !byX(d) {
+		t.Errorf("reviewer row after the todo ended the stop has decision %+v; want approval %d at %s still", d, x.ID, headTwo)
 	}
 }
 
@@ -1358,7 +1413,9 @@ func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(inta
 	return apply, push, approval, pool
 }
 
-func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
+// A technical handoff alone does not decide the round. The delayed decision ends that
+// same round once, without restarting the reviewer, and a late operator retry is refused.
+func TestALateDecisionEndsTheCompletedReviewWithoutRestartingTheReviewer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		state string
@@ -1370,33 +1427,26 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			pool := migratedPool(t)
-			ctx := context.Background()
 			seedReview(t, pool, "green")
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			for i, fact := range []intake.Fact{
-				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)},
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
-			} {
-				if i == 1 {
-					heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
-				}
-				id := fmt.Sprintf("early-%d", i)
-				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
-				}
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "the reviewer's handoff", apply("handoff",
+				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+					Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1}))
+			if got := issuePhase(t, pool); got != phase.Reviewing {
+				t.Fatalf("after the handoff and before the decision the issue is in %s, want reviewing", got)
 			}
+			mustTake(t, "the delayed review decision", apply("decision",
+				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne,
+					Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)}))
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("the issue is in %s, want %s", got, tc.want)
 			}
-			var starts int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start'
-				and payload->>'role' = 'reviewer' and payload->>'phase' = 'reviewing'`).Scan(&starts); err != nil {
-				t.Fatal(err)
+			if result := apply("retry-ended-review", intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim}); result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
+				t.Fatalf("retry of the ended review = %+v, want PHASE_NOT_RESTARTED", result)
 			}
-			if starts != 0 {
-				t.Fatalf("the retry started the reviewer %d times, want none: its round had already ended", starts)
+			if starts := roleStartsOf(t, pool, "LEGION-208", claim.RoleReviewer); len(starts) != 0 {
+				t.Fatalf("the decision and refused retry queued reviewer starts %+v, want none", starts)
 			}
 			if pass := implementerPass(t, pool); pass != tc.pass {
 				t.Fatalf("the implementer's passes = %d, want %d: the round ended once", pass, tc.pass)
@@ -1405,41 +1455,10 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 	}
 }
 
-func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	for i, fact := range []intake.Fact{
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
-	} {
-		if i == 1 {
-			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
-		}
-		if result := apply(fmt.Sprintf("stuck-%d", i), fact); result.Refusal != nil {
-			t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
-		}
-	}
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("the issue is in %s, want reviewing", got)
-	}
-	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want once: at the completion, not at the retry", len(told), told)
-	}
-	var task string
-	if err := pool.QueryRow(t.Context(), `select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'reviewer' order by id desc limit 1`).Scan(&task); err != nil {
-		t.Fatalf("read the reviewer's retry task: %v", err)
-	}
-	if !strings.Contains(task, told[0].Reason) {
-		t.Fatalf("the reviewer's retry task = %q, want it to carry the reason the architect was told, %q", task, told[0].Reason)
-	}
-}
-
-func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
+// Red checks at the current head do not cause an operator's retry to send work back. The
+// current tester, retro worker or merger gets precisely its own entry again, with no checks-red
+// notice and no other start.
+func TestTheOperatorsRetryOfAWorkerWithASettledRedHeadResendsItsEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		from   phase.Phase
@@ -1450,47 +1469,35 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 		{from: phase.Merging, status: "retro"},
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
-			pool := migratedPool(t)
+			const key = "LEGION-208"
+			pool := seedConflictIssue(t, tc.from, tc.status, record.PullRequest{})
 			role := recordtest.LineRole(tc.from)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-				Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"}, tc.from)
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-				Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			if role != claim.RoleImplementer {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
+			before := entryOf(t, pool, key, role)
+			if before.Entry.Entry == 0 || before.Claim == "" {
+				t.Fatalf("no current %s entry: %+v", role, before)
 			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
-			heldByFailure(t, pool, engine, "LEGION-208", role, "")
-			for i, fact := range []intake.Fact{
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			mustTake(t, "the red check result", apply("red-head",
 				intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}},
-					Generation: 1, Snapshot: "red-head", Failing: []string{"lint"}},
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
-			} {
-				if result := apply(fmt.Sprintf("held-red-%d", i), fact); result.Refusal != nil {
-					t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
-				}
+					Generation: 1, Snapshot: "red-head", Failing: []string{"lint"}}))
+			if starts := superviseRowsOf(t, pool, key, "start"); len(starts) != 0 {
+				t.Fatalf("the red settlement queued starts %+v before the retry, want none", starts)
 			}
+			mustTake(t, "the current worker's retry", apply("retry",
+				intake.RestartPhase{Issue: key, Role: role, Claim: before.Claim}))
 			if got := issuePhase(t, pool); got != tc.from {
-				t.Fatalf("the issue is in %s, want %s restored: a settlement moves nothing", got, tc.from)
+				t.Fatalf("the retry left the issue in %s, want %s: neither settlement nor retry moves it", got, tc.from)
 			}
 			if got := noticeKinds(t, pool, "LEGION-208"); containsNotice(got, "checks-red") {
 				t.Fatalf("notices %v, want no checks-red", got)
 			}
-			starts := func(role claim.Role) int {
-				var n int
-				if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start'
-					and payload->>'role' = $1 and coalesce(payload->>'task', '') <> ''`, string(role)).Scan(&n); err != nil {
-					t.Fatalf("count the %s's starts: %v", role, err)
-				}
-				return n
+			starts := superviseRowsOf(t, pool, key, "start")
+			if len(starts) != 1 || starts[0].Task == "" || starts[0].Role != role ||
+				starts[0].Entry != before.Entry.Entry || !starts[0].ResendEntry {
+				t.Fatalf("the retry queued %+v, want one task resending the %s's entry %d", starts, role, before.Entry.Entry)
 			}
-			if starts(role) != 1 {
-				t.Fatalf("the retry started the %s %d times, want once: the restored phase is its own", role, starts(role))
-			}
-			if role != claim.RoleImplementer && starts(claim.RoleImplementer) != 0 {
-				t.Fatalf("the retry started the implementer %d times, want none: nothing sent the work back", starts(claim.RoleImplementer))
+			if after := entryOf(t, pool, key, role); after.Ref != before.Ref || after.Entry != before.Entry {
+				t.Fatalf("the retry changed the %s's entry: before %+v, after %+v", role, before, after)
 			}
 		})
 	}
@@ -1647,11 +1654,12 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		decision record.ReviewDecision
+		name                 string
+		decision             record.ReviewDecision
+		verdictUnderComments bool
 	}{
 		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
-		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
+		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}, verdictUnderComments: true},
 	} {
 		for _, comment := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {
@@ -1665,8 +1673,8 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
 				}
-				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != comment {
-					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, comment, r.reason)
+				if named, want := strings.Contains(r.reason, verdictEnds(headTwo)), comment && tc.verdictUnderComments; named != want {
+					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, want, r.reason)
 				}
 			})
 		}

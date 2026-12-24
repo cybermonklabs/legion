@@ -364,6 +364,17 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	}
 }
 
+func TestDispatchJudgeSessionCannotTradeAsAnotherService(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
+		id.reads[0].Session = "dispatch-judge"
+	})
+	status, _, body := f.post(t, "/token", f.readPodForm(t), newKey(t))
+	if status != http.StatusBadRequest || body["access_token"] != nil || body["error"] != "invalid_request" {
+		t.Fatalf("trade with the judge's session and another service returned status %d and error %v; want 400 invalid_request and no access token", status, body["error"])
+	}
+}
+
 func TestTheEntryDecidesTheScopeAndARequestNamingMachineWidensNothing(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -408,7 +419,8 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// the person and the machine; a machine login's names its approver; a pane's names its machine
+// entry's person and project, as a pod entry's does; and each fixed-session
 func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -424,6 +436,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		"person-sign-in": {Active: true, Person: person, Machine: signInMachine, ProjectScope: oauthwire.ProjectScopePerson,
 			ClientID: oauthwire.ExchangeClientID},
 		"machine-login": {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
+		"pane-session":  named,
 	}
 	if len(today) != len(narrowingRows) {
 		t.Fatalf("today's literals name %d kinds and narrowingRows %d: each kind's literal is written here", len(today), len(narrowingRows))
@@ -696,17 +709,17 @@ func (f *exchangeFixture) devBoxTokenOf(t *testing.T, key *ecdsa.PrivateKey, per
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
 	if err := f.provider.ApproveDevice(context.Background(), userCode, true,
-		map[string]any{"operator": person, "credential_id": credential}); err != nil {
+		oauthwire.Claims{Operator: person, CredentialID: credential}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
 	return accessTokenOf(t, status, body)
 }
 
-func (f *exchangeFixture) devBoxTokenWith(t *testing.T, key *ecdsa.PrivateKey, extra map[string]any) string {
+func (f *exchangeFixture) devBoxTokenWith(t *testing.T, key *ecdsa.PrivateKey, claims oauthwire.Claims) string {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true, extra); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, claims); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -716,7 +729,7 @@ func (f *exchangeFixture) devBoxTokenWith(t *testing.T, key *ecdsa.PrivateKey, e
 func (f *exchangeFixture) signInToken(t *testing.T, key *ecdsa.PrivateKey, person string, scopes []string) string {
 	t.Helper()
 	credential := f.newSignInCredential(t, scopes)
-	return f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: scopes})
+	return f.devBoxTokenWith(t, key, oauthwire.Claims{Operator: person, CredentialID: credential, DispatchScopes: &scopes})
 }
 
 func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
@@ -1211,7 +1224,7 @@ func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
 	if err := f.provider.ApproveDevice(ctx, userCode, true,
-		map[string]any{"operator": person, "credential_id": f.newCredential(t)}); err != nil {
+		oauthwire.Claims{Operator: person, CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -1618,8 +1631,8 @@ func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T)
 		access.set(func(a *fakeAccess) { a.sees[person] = []string{project} })
 		f.introspectsProjects(t, f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
 			oauthwire.ProjectScopeNamed, []string{project})
-		if grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "9")), key)); grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopeResults || grant.Extra[oauth.ClaimProjects] != project {
-			t.Errorf("the result grant's project scope and projects = %v and %v, want %s and %s", grant.Extra[oauth.ClaimProjectScope], grant.Extra[oauth.ClaimProjects], oauthwire.ProjectScopeResults, project)
+		if grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "9")), key)); grant.Claims.ProjectScope != oauthwire.ProjectScopeResults || !slices.Equal(grant.Claims.Projects, []string{project}) {
+			t.Errorf("the result grant's project scope and projects = %v and %v, want %s and %s", grant.Claims.ProjectScope, grant.Claims.Projects, oauthwire.ProjectScopeResults, project)
 		}
 	})
 	t.Run("a Google entry", func(t *testing.T) {
@@ -2134,8 +2147,13 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
 	key := newKey(t)
-	credential := f.newSignInCredential(t, []string{oauthwire.ScopePerson})
-	token := f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: oauthwire.ScopePerson})
+	token := f.signInToken(t, key, person, []string{oauthwire.ScopePerson})
+	_, signature, _ := strings.Cut(token, ".")
+	if tag, err := f.pool.Exec(context.Background(), `update oauth_access_tokens
+		set request = jsonb_set(request, '{session,extra,dispatch_scopes}', to_jsonb($2::text)) where signature = $1`,
+		signature, oauthwire.ScopePerson); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("rewrite the sign-in token's stored scopes as a string = %v, %v; want its one row updated", tag, err)
+	}
 	status, body := f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
 	if status != http.StatusInternalServerError || body["error"] != "server_error" || body["access_token"] != nil {
 		t.Fatalf("a trade of a session whose dispatch_scopes is a string = %d %v, want 500 server_error and no token", status, body)

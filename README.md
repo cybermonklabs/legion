@@ -160,7 +160,7 @@ bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # on
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
-bun run --cwd packages/contracts gen:api && bunx tsc --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
+bun run --cwd packages/contracts gen:api && bun x --no-install tsgo --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test ./...                             # the Legion daemon
 go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
@@ -188,10 +188,12 @@ vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package
 `(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
-heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
-commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them in the merge group or train, before the change merges, and also on
+suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. For heavy runs,
+use the deployment's runner: `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"`.
+Set `commit` to the full pushed commit ID and `label` to the Bazel test label.
+Run `"$LEGION_REMOTE_TEST" --help` for other modes. If the path is unset or not executable,
+ask the deployment operator for the runner.
+CI runs these tests in the merge group or train, before the change merges, and also on
 a pull request whose change reaches it, where its timeout is short or moderate and it is not
 tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a
 draft. Where the project's deployment instructions name another place for a heavy run, or send a
@@ -255,9 +257,10 @@ the pod's) that name it by the same URL take it one test at a time, under any `-
 that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
-(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
-as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
+(the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
+The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,

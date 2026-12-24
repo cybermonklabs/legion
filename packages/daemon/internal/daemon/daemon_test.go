@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -957,19 +958,22 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatalf("migrate: %v", err)
 	}
 	records := record.NewStore()
-	held := runningRoot(issue, phase.Held)
-	held.Hold = &record.Hold{From: phase.Implementing}
+	root := runningRoot(issue, phase.Implementing)
+	const entry = 1
 	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, held, phase.Held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."}, time.Time{}); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, suspend)
 	}); err != nil {
-		t.Fatalf("record the held issue and its running suspend: %v", err)
+		t.Fatalf("record the issue at implementing and its earlier suspend: %v", err)
 	}
 	var running int64
 	if err := st.Pool().QueryRow(ctx, "select id from outbox where issue = $1", issue).Scan(&running); err != nil {
@@ -981,29 +985,22 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	openTree(t, st.Pool(), cfg.Project, issue)
+	holdSlot(t, st.Pool(), issue)
+	worker, err := claim.NewToken(project, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
+	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue,
+		intake.RestartPhase{Issue: issue, Role: claim.RoleImplementer, Claim: worker}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	var starts []int64
-	rows, err := st.Pool().Query(ctx, "select id from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start' order by id", issue, string(record.OutboxKindSupervise))
-	if err != nil {
-		t.Fatalf("read the retry's start rows: %v", err)
-	}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("scan a start row: %v", err)
-		}
-		starts = append(starts, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the retry's start rows: %v", err)
-	}
-	if len(starts) != 1 {
-		t.Fatalf("the retry queued %d start rows, want the one that carries its task", len(starts))
+	starts := entryStartRows(t, st.Pool(), issue)
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleImplementer ||
+		starts[0].request.Entry != entry || !starts[0].request.ResendEntry || starts[0].request.Task == "" {
+		t.Fatalf("the retry's starts = %+v, want one implementer start resending work at entry %d", starts, entry)
 	}
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
@@ -1011,12 +1008,12 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if len(got) != len(starts) {
 		t.Fatalf("heldOutboxRows = %+v, want the retry's one start row alone", got)
 	}
-	for i, id := range starts {
+	for i, start := range starts {
 		if got[i].WaitedSeconds < 0 {
 			t.Fatalf("heldOutboxRows[%d] = %+v, want a wait of zero or more seconds", i, got[i])
 		}
 		got[i].WaitedSeconds = 0
-		if want := (api.HeldOutboxRow{ID: id, Kind: "supervise", Issue: issue, WaitsOn: running}); got[i] != want {
+		if want := (api.HeldOutboxRow{ID: start.row.ID, Kind: "supervise", Issue: issue, WaitsOn: running}); got[i] != want {
 			t.Fatalf("heldOutboxRows[%d] = %+v, want %+v", i, got[i], want)
 		}
 	}
@@ -2403,6 +2400,40 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
+	}
+}
+
+// dispatch_token_broker reaches the tmux runtime, which then gives each Oh My Pi pane a Dispatch
+// identity of its own at the secrets broker in place of the shared token file; a deployment without
+// it tells the runtime nothing of a broker.
+func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is not told dispatch_token_broker, which the configuration sets")
+	}
+	cfg.DispatchTokenBroker = false
+	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is told dispatch_token_broker, which the configuration leaves out")
+	}
+}
+
+// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
+// `legion config check` refuses a runtime.tmux.pane_env that names one, with the sentence it gives
+// every other name the runtime sets. Without the setting the runtime sets none of them, and the same
+// pane_env passes.
+func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	cfg.Runtime.Tmux = &config.Tmux{PaneEnv: map[string]string{"AGENT_SECRETS_PANE_REGISTRAR": "account:example"}}
+	broker := cfg
+	broker.DispatchTokenBroker = true
+	const want = "tmux runtime: pane variable AGENT_SECRETS_PANE_REGISTRAR is one the runtime sets on every pane itself"
+	if _, _, err := checkStartWith(broker, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("legion config check under dispatch_token_broker answered %v, want the refusal %q", err, want)
+	}
+	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err != nil {
+		t.Errorf("legion config check without dispatch_token_broker answered %v, want a pass", err)
 	}
 }
 

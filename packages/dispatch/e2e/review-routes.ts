@@ -323,6 +323,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    layers: ["scan"],
+    name: "project-access",
+    path: (seed) => `/projects/${seed.project}/access`,
+    pattern: "/projects/:key/access",
+    ready: (page) => [page.getByRole("heading", { name: "People on the access list" })],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "project-document",
     path: (seed) => `/projects/${seed.project}/documents/${seed.projectDocumentSlug}`,
@@ -470,7 +478,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "replies-redirect",
     pattern: "/replies",
     reason:
-      "It sends its reader on to the Inbox's Reply rows (ROUTES in web/src/route-data.ts), InboxPage, which the `inbox` entry reviews.",
+      "It opens the Inbox with Threads selected (ROUTES in web/src/route-data.ts), which the `inbox` entry reviews.",
   },
   {
     kind: "reviewed",

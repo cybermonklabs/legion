@@ -426,7 +426,11 @@ function toneOf(node: Pick<TreeNode, "statement" | "type">, author: AuthorKind):
       return "step";
     case "requirement":
       return isStatement(node) ? "statement" : "issue";
+    // A component and a conclusion are blocks and nothing more: neither is a statement, which
+    // only the spec's own requirement is (`isStatement`), so each is drawn in a block's colour.
     case "callout":
+    case "component":
+    case "conclusion":
     case "document":
     case "handoff":
     case "image":

@@ -29,7 +29,11 @@ go_library(
         "design_news.go",
         "design_news_store.go",
         "dispatch_issues.go",
+        "fact_mark.go",
         "fact_writes.go",
+        "flow_boot.go",
+        "flow_readings.go",
+        "flow_runs.go",
         "forward_merge.go",
         "gate_basis.go",
         "gate_publish.go",
@@ -93,7 +97,6 @@ go_library(
         "record_store.go",
         "release_retries.go",
         "rename.go",
-        "resting_roots.go",
         "review_assignments.go",
         "run_entries.go",
         "run_retro.go",
@@ -155,7 +158,7 @@ go_library(
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -265,6 +268,7 @@ go_test(
         "outbox_key_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
+        "outbox_plugin_floor_test.go",
         "outbox_production_profile_test.go",
         "outbox_project_index_test.go",
         "outbox_project_measure_test.go",
@@ -277,7 +281,7 @@ go_test(
         "outbox_waiting_test.go",
         "owed_entry_test.go",
         "owed_lease_test.go",
-        "own_pull_into_issue_test.go",
+        "own_pull_any_base_test.go",
         "own_write_askers_test.go",
         "owning_architect_parentless_test.go",
         "owning_architect_test.go",
@@ -314,9 +318,9 @@ go_test(
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
-        "return_step_test.go",
         "review_assignments_test.go",
         "role_entries_test.go",
+        "role_run_owner_step_test.go",
         "role_runs_order_test.go",
         "role_runs_two_roles_test.go",
         "roles_fixture_test.go",
@@ -347,7 +351,6 @@ go_test(
         "step_runs_claim_test.go",
         "step_stands_test.go",
         "step_starts_test.go",
-        "store_stacked_merges_test.go",
         "store_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
@@ -373,6 +376,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":record"],
     services = ["postgres"],
@@ -423,11 +427,8 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    data = [
-        "//packages/contracts:check_state_contract",
-        "//packages/contracts:files_fixtures_dispatch_results_any",
-        "//packages/daemon/internal/store:testdata/claims-statements.txt",
-    ],
+    data = [],
+    package_test_files = False,
 )
 
 # keep
@@ -438,5 +439,7 @@ go_test_part(
         "-test.run",
         anchored(FENCE_READ_TESTS),
     ],
+    data = [],
+    package_test_files = False,
     services = ["postgres"],
 )

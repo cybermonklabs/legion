@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func checkerAtStep2(t *testing.T, pool *pgxpool.Pool) record.Issue {
@@ -73,7 +74,7 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 	return *last
 }
 
-func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
+func TestAPlanRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		role claim.Role
@@ -134,7 +135,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	}
 }
 
-func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
+func TestEveryEarlierPlanRoleStepReportReachesALaterStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -193,7 +194,7 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 	}
 }
 
-func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
+func TestAPlanRoleStepReportIsReplacedAfterAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -224,7 +225,7 @@ func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
 	lacks(t, "reviewer after the return", told, "The first attempt missed rollback.", "reported: fail.")
 }
 
-func TestADeploymentRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
+func TestAPlanRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -243,7 +244,7 @@ func TestADeploymentRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
 	}
 }
 
-func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
+func TestAPlanRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -260,7 +261,7 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	}
 }
 
-func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
+func TestTheStartOfAPlanRoleStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -285,7 +286,7 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 }
 
-func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
+func TestTheStartOfAPlanRoleStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -308,7 +309,7 @@ func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 	}
 }
 
-func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
+func TestAReportOfAPlanRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -337,7 +338,7 @@ func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	}
 }
 
-func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
+func TestTwoPlanRoleStepsAreTwoPlaces(t *testing.T) {
 	t.Parallel()
 	types := map[string]string{"checker": "testing", "linter": "testing", "critic": "review"}
 
@@ -394,21 +395,17 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
 		"step does not say which one the task returns to; this move changed nothing. A move back from accepting names the place with " +
 		"request_backward_move and returnTo, sent by %s."
-	const noRow = "a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of held serves step; " +
-		"the architect's move of LEGION-208 changed nothing"
 	const reason = "the check missed a case"
 	twoEarlier := []string{"implementer", "checker", "linter", "acceptance:owner"}
 	for _, tc := range []struct {
 		name     string
 		words    []string
-		held     bool
 		returnTo record.TaskPlace
 		refused  string
 	}{
 		{name: "two earlier steps", words: twoEarlier, refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
 			refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
-		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -416,9 +413,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Accepting)
 			seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
-			if tc.held {
-				holdFrom(t, pool, root.Key, phase.Accepting)
-			}
 
 			issue := issueOf(t, pool, engine, root.Key)
 
@@ -705,47 +699,6 @@ func TestARefusedStartOfALostModelStartsOnceABootListsTheModelAgain(t *testing.T
 	}
 }
 
-func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := listingModels("m-a", "m-b")
-	held, refused := refusedCheckerAtStep2(t, pool)
-	control, controlRefused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
-	seedSecondSink(t, pool, held.Key, held.Generation)
-
-	rebooted(t, pool)
-	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
-
-	assertRefusedStartHandedBack(t, pool, engine, control.Key, controlRefused, control.Generation)
-	heldForSinks(t, pool, engine, held.Key, "after boot", "")
-	if starts := roleStartsOf(t, pool, held.Key, "checker"); len(starts) != 0 {
-		t.Errorf("boot queued %d checker starts for the held issue, want none", len(starts))
-	}
-	if runs := openRunsNow(t, pool, held.Key); len(runs) != 0 {
-		t.Errorf("boot left %d open runs for the held issue, want none", len(runs))
-	}
-	if errors := startErrorsOf(t, pool, held.Key); !slices.Equal(errors, []string{checkerRefused(2)}) {
-		t.Errorf("the held issue's start errors after boot = %q, want the original refusal on obligation %+v", errors, refused)
-	}
-	if t.Failed() {
-		return
-	}
-
-	version := laterVersion(t, held.Key, held.Generation, 3,
-		givenTask(t, "Build the widget.", "implementer", "checker"),
-		keyed(t, "z", "Do z.", []string{"implementer", "tester"}, "a"))
-	version.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-b"}}
-	mustTake(t, "the version that records z's need for a", applyFacts(t, pool, engine)("version-3", version))
-
-	if issue := issueOf(t, pool, engine, held.Key); record.HeldFor(issue, record.HoldPlanSinks) {
-		t.Fatalf("the version left %s held for its plan's sinks", held.Key)
-	}
-	assertRefusedStartHandedBack(t, pool, engine, held.Key, refused, held.Generation)
-	if runs := openRunsNow(t, pool, held.Key); len(runs) != 1 || runs[0].Ref.Place() != stepPlace(2).StepPlace("a") {
-		t.Fatalf("open runs after the version = %+v, want just task a's checker run at step 2", runs)
-	}
-}
-
 func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -946,7 +899,7 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseModelTheDeploymentLost(t *t
 	pool := migratedPool(t)
 	engine := lostChecker()
 	root := checkerAtStep2(t, pool)
-	heldByFailure(t, pool, returnEngine(), root.Key, deploymentChecker, "")
+	heldByFailure(t, pool, returnEngine(), root.Key, deploymentChecker)
 	loseCheckersModel(t, pool, root.Key)
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
 
@@ -1049,7 +1002,7 @@ func TestAReturnOntoAStepWhoseModelTheDeploymentLostWritesTheStatusOfStep(t *tes
 	}
 }
 
-func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
+func TestAnOwnersStopAtAPlanRoleStepNamesItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -1227,7 +1180,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	})
 }
 
-func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T) {
+func TestALateCompletionBeforeAPlanRoleStepIsTakenAndMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -1257,19 +1210,27 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
+func TestARetryOfAPlanRoleStepRestartsItsRole(t *testing.T) {
 	t.Parallel()
-	t.Run("the retry of a hold from step", func(t *testing.T) {
+	t.Run("the operator's retry of an unentered step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := checkerAtStep2(t, pool)
-		heldByFailure(t, pool, engine, root.Key, "checker", "")
+		token := wakeTokenOf(t, root.Key, "checker")
+		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
 
-		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try again"})
-
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "retry-unentered",
+			intake.RestartPhase{Issue: root.Key, Role: "checker", Claim: token}, engine, admissionStub{})
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("the checker retry = %+v, %v, want it taken", result.Refusal, err)
+		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Phase != phase.Step {
-			t.Fatalf("the checker's starts after the retry = %+v, want one, of step", starts)
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Phase != phase.Step ||
+			starts[0].Entry != 1 || starts[0].ResendEntry || startClaim(t, root.Key, starts[0]) != token {
+			t.Fatalf("the checker's starts after its retry = %+v, want the first entry of step for %s", starts, token)
+		}
+		if got := countedStarts(t, pool, root.Key, "a", stepPlace(2)); got != "1 open of 1 runs" {
+			t.Fatalf("the retry left %s at step 2, want one open run", got)
 		}
 	})
 
@@ -1277,40 +1238,47 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := checkerAtStep2(t, pool)
-		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, wakeTokenOf(t, root.Key, "checker"),
+		token := wakeTokenOf(t, root.Key, "checker")
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, token,
 			record.RunEntry{Entry: 1}, stepClock, true)
 
-		applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: "checker"})
-		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Entry != 1 || !starts[0].ResendEntry {
+		applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: "checker", Claim: token})
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Entry != 1 ||
+			!starts[0].ResendEntry || startClaim(t, root.Key, starts[0]) != token {
 			t.Fatalf("the checker's starts after its retry = %+v, want entry 1 re-sent", starts)
 		}
-		result := applyFacts(t, pool, engine)("restart-linter", intake.RestartPhase{Issue: root.Key, Role: "linter"})
+		result := applyFacts(t, pool, engine)("restart-linter",
+			intake.RestartPhase{Issue: root.Key, Role: "linter", Claim: wakeTokenOf(t, root.Key, "linter")})
 		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
 			t.Fatalf("the restart of the linter = %+v, want PHASE_NOT_RESTARTED", result.Refusal)
 		}
 	})
 
-	t.Run("a todo on a task stopped at its critic's first step", func(t *testing.T) {
+	t.Run("the critic's first step still needs its gate", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Step)
-		seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"critic": "review"}, "critic", "implementer")
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "critic", "implementer")
+		execSQL(t, pool, "update plan_steps set type = 'review' where issue = $1 and generation = $2 and task = 'a' and position = 1",
+			root.Key, root.Generation)
+		token := wakeTokenOf(t, root.Key, "critic")
+		result := applyFacts(t, pool, engine)("retry-before-gate", intake.RestartPhase{Issue: root.Key, Role: "critic", Claim: token})
+		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
+			t.Fatalf("the critic's retry before the gate opened = %+v, want PHASE_NOT_RESTARTED", result.Refusal)
 		}
+		assertNothingStarted(t, pool, root.Key, "a", stepPlace(1))
 
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
+		firstStep(t, pool, engine, root.Key)
 
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
-		if starts := roleStartsOf(t, pool, root.Key, "critic"); len(starts) != 1 {
-			t.Fatalf("the critic's starts after the todo = %+v, want one", starts)
+		if starts := roleStartsOf(t, pool, root.Key, "critic"); len(starts) != 1 || starts[0].Entry != 1 ||
+			starts[0].ResendEntry || startClaim(t, root.Key, starts[0]) != token {
+			t.Fatalf("the critic's starts after the gate opened = %+v, want its first entry for %s", starts, token)
 		}
 	})
 }
 
-func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
+func TestAHeldStepOfAPlanRoleNamesItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the checker's failed claim", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1403,7 +1371,7 @@ func TestABackwardMoveNamesItsPlaceWithReturnTo(t *testing.T) {
 	}
 }
 
-func TestADeploymentRoleMovesItsTaskBack(t *testing.T) {
+func TestAPlanRoleMovesItsTaskBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -1479,7 +1447,7 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 	}
 }
 
-func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
+func TestAClosedIssueReachesItsPlanRolesClaim(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}
 	t.Run("a merged child", func(t *testing.T) {
@@ -1539,7 +1507,7 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	}
 }
 
-func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
+func TestALingersEndClosesAPlanRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)

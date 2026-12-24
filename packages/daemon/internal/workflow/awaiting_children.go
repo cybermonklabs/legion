@@ -198,24 +198,23 @@ func unboundChildrenHold(stored *record.StoredPlan) bool {
 	return stored == nil || len(stored.Tasks) <= 1
 }
 
-func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, *record.PullRequest, error) {
+func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, error) {
 	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	open, err := e.childrenHoldingStart(ctx, tx, s.issue, s.plan, to, pr)
-	return open, pr, err
+	return e.childrenHoldingStart(ctx, tx, s.issue, s.plan, to, pr)
 }
 
-func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
-	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
+func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, error) {
+	open, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
 	if err != nil || len(open) == 0 {
-		return nil, pr, err
+		return nil, err
 	}
 	if _, exempt, err := e.samePhaseExempt(ctx, tx, s); err != nil || exempt {
-		return nil, pr, err
+		return nil, err
 	}
-	return open, pr, nil
+	return open, nil
 }
 
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.Run, bool, error) {
@@ -332,7 +331,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		_, report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
+		report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
 		if err != nil {
 			return false, err
 		}
@@ -410,7 +409,7 @@ func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	at := s.at()
 	var readmission *record.Readmission
 	for _, queued := range run.Queued {
-		if startActs(queued, 0, at) && queued.Request.Readmission != nil {
+		if StartActs(queued, 0, at) && queued.Request.Readmission != nil {
 			readmission = queued.Request.Readmission
 		}
 	}
@@ -423,7 +422,7 @@ func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
-	open, _, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
+	open, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
 	if err != nil || len(open) == 0 {
 		return false, err
 	}
@@ -756,7 +755,7 @@ func returnClause(r childrenReturn) string {
 	if !r.moves() {
 		return ""
 	}
-	return fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", r.Back.named())
+	return fmt.Sprintf(", as %s unless its pull request merged meanwhile", r.Back.named())
 }
 
 func returnStarts(r childrenReturn) string {
@@ -768,7 +767,7 @@ func returnStarts(r childrenReturn) string {
 
 func goesBack(r childrenReturn) string {
 	if r.moves() {
-		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)", r.Back.named(), r.Held.named())
+		return fmt.Sprintf("goes back to %s by itself, or to %s, the start it holds, if its pull request merged during the wait", r.Back.named(), r.Held.named())
 	}
 	return fmt.Sprintf("goes back to %s, the start it holds, by itself", r.Held.named())
 }

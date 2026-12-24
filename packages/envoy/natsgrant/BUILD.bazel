@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -28,7 +29,9 @@ go_test(
     size = "small",
     srcs = [
         "ci_lane_grant_test.go",
+        "ci_repairs_test.go",
         "clickhouse_test.go",
+        "consumer_names_grant_test.go",
         "dispatch_ci_grant_test.go",
         "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",

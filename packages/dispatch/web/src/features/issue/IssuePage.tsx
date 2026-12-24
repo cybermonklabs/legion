@@ -262,6 +262,9 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
+    artifactFailure,
+    artifactMissing,
+    artifactPending,
     activeTab,
     artifactRoute,
     askId,
@@ -295,7 +298,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
   usePageReadsPending(
-    !issue.isError && !state.isError && (issue.isPending || state.isPending) && activeTab in drawn
+    !issue.isError &&
+      !state.isError &&
+      (issue.isPending || state.isPending || artifactPending) &&
+      activeTab in drawn
   );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
@@ -384,13 +390,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
     },
     {
-      // `s` and `p` put the focus on an option list's trigger, the status's or the priority's.
-      // There every single-key binding is suspended, and the next keystroke is the control's own:
-      // the list's search, which a character typed on its closed trigger opens. So `t` opens the
-      // list with `t` in its text box rather than start the tab chord. Escape is the way back
-      // out, as it is on the Inbox rows, the board's cards and the architecture rows. Each
-      // trigger keeps the focus while it is held (`aria-disabled`), so Escape leaves it then too.
-      // The blur takes the focus off the control and back to the page, which moves the reader.
       effect: "moves the reader",
       id: "back",
       inEditable: true,
@@ -516,7 +515,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <IssueTabs
         activeTab={activeTab}
-        artifactCount={(issue.data.artifacts ?? []).length}
+        artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
@@ -642,7 +641,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={routeDocument}
+        artifact={artifactMissing ? undefined : routeDocument}
+        artifactFailure={artifactFailure}
+        artifactPending={artifactPending}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}

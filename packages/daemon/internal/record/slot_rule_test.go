@@ -23,7 +23,7 @@ func TestTheDaemonsRuleKeepsASlotPastTheReviewOnlyWithABinding(t *testing.T) {
 	issue := Issue{Key: "ACME-1", Tree: "ACME-1", Generation: 1, Phase: phase.Accepting}
 	held := issue
 	held.Phase = phase.Held
-	held.Hold = &Hold{From: phase.Retro, Reason: HoldForChildren}
+	held.Hold = &Hold{From: phase.Retro, Reason: HoldTaskStopped}
 	byPhase := ruleWith("main with a slot past the review by phase alone", func(rule *SlotRule) { rule.BindsPastReview = false })
 	for _, standing := range []Issue{issue, held} {
 		at := StandsAt(standing)
@@ -42,8 +42,11 @@ func TestTheDaemonsRuleKeepsASlotPastTheReviewOnlyWithABinding(t *testing.T) {
 			t.Errorf("main gives a bound issue's slot back in %s", at)
 		}
 	}
-	held.SlotBinding = binding
 	if MainRule.KeepsSlotAt(held, StandsAt(held)) {
-		t.Error("main keeps the slot of a bound parent held before its retro")
+		t.Error("main keeps the slot of an unbound issue held from its retro")
+	}
+	held.SlotBinding = binding
+	if !MainRule.KeepsSlotAt(held, StandsAt(held)) {
+		t.Error("main gives back the slot of a bound issue held from its retro")
 	}
 }

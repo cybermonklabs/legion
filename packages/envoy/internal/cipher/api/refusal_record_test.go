@@ -130,18 +130,6 @@ func refusalRecords(capture *logtest.Recorder, answerID string) []map[string]any
 	return found
 }
 
-// TestEveryWriterOfTheAPIPortWritesOneRefusalRecord drives a refusal through each of the eight
-// writers of the API port and reads what each leaves: exactly one record under
-// answer.RefusalMessage at WARN, naming the code, every secret name the request named, the
-// caller's class and identity, the route and the answer id, which the answer carries in its
-// X-Broker-Answer-Id header and, in a JSON body, as answer_id, and on the approval page's HTML
-// as text; a caller's X-Correlation-Id; and the refusal counted once. A refusal raised in
-// authentication names caller_class unauthenticated, and so does a listed caller's lack of a
-// route's power, on the decision routes that authenticate for themselves as on every other
-// account route. A 500, a 503, a 429 of writeError and of the approval page, and the device
-// grant's authorization_pending and slow_down write no record and are counted. No record holds
-// the value of a secret the port released, or a refusal's message.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -483,6 +471,50 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 			if strings.Contains(text, value) {
 				t.Errorf("a record holds the stored value %q: %s", value, text)
 			}
+		}
+	}
+}
+
+func TestARequestPendingRecordNamesTheSessionTheRequestReported(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	ts := newTestServer(t)
+	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
+	if _, err := ts.Store.Pool.Exec(context.Background(), `update enrollments set session_id = 'session-a' where id = $1`, enrollmentID); err != nil {
+		t.Fatal(err)
+	}
+	first := signAgentSecretRequestFor(t, sessionKey, ts.URL, "two minutes", 120, "DEEL_API_KEY")
+	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+		map[string]any{"request": first, "session_id": "session-a"})
+	if status != http.StatusOK || decode[wireCreateRequestResponse](t, body).RecordID == nil {
+		t.Fatalf("session-a's POST /v1/requests = %d %s, want a pending request", status, body)
+	}
+	for _, row := range []struct {
+		name     string
+		reported any
+		want     any
+	}{
+		{name: "reporting session-b, which the enrollment did not record", reported: "session-b", want: "session-b"},
+		{name: "reporting no session", reported: nil, want: nil},
+		{name: "reporting a session with a right-to-left override", reported: "session\u202eb", want: nil},
+	} {
+		refused := signAgentSecretRequestFor(t, sessionKey, ts.URL, "five minutes", 300, "DEEL_API_KEY")
+		status, body = ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+			map[string]any{"request": refused, "session_id": row.reported})
+		var refusal struct {
+			Code     string `json:"code"`
+			AnswerID string `json:"answer_id"`
+		}
+		if err := json.Unmarshal(body, &refusal); err != nil || status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.AnswerID == "" {
+			t.Fatalf("the ask %s = %d %s, want 409 REQUEST_PENDING with an answer id", row.name, status, body)
+		}
+		records := refusalRecords(capture, refusal.AnswerID)
+		if len(records) != 1 {
+			t.Fatalf("the ask %s wrote %d records of its refusal, want one: %v", row.name, len(records), records)
+		}
+		if got := records[0]["session"]; got != row.want {
+			t.Errorf("the record of the ask %s names the session %v, want %v, the value the request reported: %v", row.name, got, row.want, records[0])
 		}
 	}
 }

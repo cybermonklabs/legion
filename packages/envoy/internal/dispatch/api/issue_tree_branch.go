@@ -100,7 +100,7 @@ func validCommentWindow(window *issuetree.CommentWindow, before *treeCommentPosi
 	}
 	first, last := window.Oldest, window.Newest
 	if first == nil || last == nil {
-		return first == nil && last == nil && !window.HasOlder && before == nil
+		return first == nil && last == nil && !window.HasOlder
 	}
 	for _, pos := range []*issuetree.CommentPosition{first, last} {
 		id, err := uuid.Parse(pos.ID)

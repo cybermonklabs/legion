@@ -64,9 +64,14 @@ type testServer struct {
 	machine       *requests.Machine
 	uiToken       string
 	ServiceLogins map[string]enroll.ServiceLogin
-	registry      *metrics.Registry
-	sessions      *oauthstore.Store
-	handler       http.Handler
+
+	registry *metrics.Registry
+
+	sessions *oauthstore.Store
+
+	handler http.Handler
+
+	deps api.Deps
 }
 
 const podAudience = "legion-broker-pod"
@@ -180,7 +185,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler, deps: deps}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }
@@ -1037,22 +1042,16 @@ func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 	}
 }
 
-// TestAFailedMintIs502MintFailed: a type secret whose minter fails, such as a Google login that
-// needs a new sign-in, answers the session 502 MINT_FAILED with the minter's words, so it can tell
-// its person what to fix, rather than an opaque 500; and the broker logs it at ERROR for its
-// operator, naming the secret and the error's class, never the stored value: the refresh token
-// it holds, a canary no JSON or log quoting changes, is in neither.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAFailedMintIs502MintFailed(t *testing.T) {
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{}, fmt.Errorf("%w: Google login needs a new sign-in: invalid_grant (invalid_rapt)", secrets.ErrMintRefused)
-			},
+			}},
 		}
 	})
 	const canary = "refresh-not-a-secret-canary-4e1d"
@@ -1626,8 +1625,9 @@ func TestCancelNamesTheSessionThatMadeTheRequest(t *testing.T) {
 		t.Fatalf("session B's cancel = %d %s, want 403 NOT_YOURS", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
-	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
-		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "SESSION_ID_INPUT" ||
+		!strings.Contains(string(body), "no whitespace or control character") || strings.Contains(string(body), "pod/") {
+		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT describing the action rule", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
@@ -1751,8 +1751,9 @@ func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
 		t.Fatalf("session B's revoke = %d %s, want 403 NOT_YOURS", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
-	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
-		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "SESSION_ID_INPUT" ||
+		!strings.Contains(string(body), "no whitespace or control character") || strings.Contains(string(body), "pod/") {
+		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT describing the action rule", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK {
