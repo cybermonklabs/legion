@@ -1,5 +1,8 @@
 kind: Added
-body: Dispatch has generated types for the engine event contract and builders for the issue and project engine subjects. This does not change what Dispatch publishes.
+body: |-
+  Dispatch publishes generated engine event types on issue and project subjects.
+  Upgrade listeners before Dispatch starts publishing these events.
+  Older listeners can log a decode error when a session watches a subject that matches the engine feed.
 time: 2026-12-23T03:23:07Z
 custom:
     Issue: INFRA-3570

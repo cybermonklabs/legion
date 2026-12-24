@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch engine events` reads a page of typed events from Dispatch with the project's daemon credential.
+  It needs a Dispatch server that serves the engine replay route.
+time: 2026-12-24T01:29:35Z
+custom:
+  Issue: INFRA-3570

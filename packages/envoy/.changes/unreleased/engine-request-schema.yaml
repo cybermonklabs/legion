@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch and the Legion daemon share Go types for engine requests, answers and reads. No routes are added.
+body: Dispatch and the Legion daemon share Go types for requests, answers and reads. Dispatch serves engine replay, work records, runtime handles and protected-branch settings through new API routes.
 time: 2026-12-23T03:53:30Z
 custom:
     Issue: INFRA-3570
