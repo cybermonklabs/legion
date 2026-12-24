@@ -86,7 +86,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/open-asks-hook.test.ts","writes the session line alone when the pane names no workspace"]	150	-
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/stop-open-asks-claude.test.ts","stop-open-asks on the real Claude Code binary","a 25-hour ask continues the turn once with its age, makes no read on stop_hook_active, stays quiet at T+24h-1s and prompts again at T+24h"]	150	-
 //packages/claude-envoy:bun_test_alone	bun	["packages/claude-envoy/tests/stop-open-asks-claude.test.ts","stop-open-asks on the real Claude Code binary","a young ask earns no continuation"]	150	-
-//packages/claude-envoy:bun_test_build_inputs	bun	["packages/claude-envoy/tests/build-inputs.test.ts","scripts/build-inputs.txt matches every file the build reads"]	120	-
 //packages/daemon/cmd/legion:legion_test	go	["TestABeginThatFailsGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestACacheAddressRefusalWithholdsItsUserInformation"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestACacheAddressRefusalWithholdsItsUserInformation"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestACallEndingAsTheNextOpensItsLockLeavesTheAttemptHeld"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestACallEndingAsTheNextOpensItsLockLeavesTheAttemptHeld"]]
