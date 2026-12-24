@@ -642,6 +642,82 @@ function checkPrebuiltLoopback() {
   expect(refused.stdout).not.toContain("unexpected-fallback");
 }
 
+test("a rig process that requires prebuilt programs keys its tree once, and one that does not keys it at each check", () => {
+  const dir = freshDir("rig-tree-key");
+  const current = path.join(dir, "current");
+  const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(entry, { recursive: true });
+  const scans = path.join(dir, "scans");
+  writeFileSync(
+    path.join(entry, "label-texts.sh"),
+    `echo scan >>${JSON.stringify(scans)}\necho tree-one\n`
+  );
+  const supplied = path.join(dir, "supplied");
+  writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
+  const checks = (require: string) => {
+    writeFileSync(scans, "");
+    const result = bash(
+      `set -euo pipefail\n${fn("prebuilt_tree_key")}\n${fn("current_prebuilt")}\n${fn("rig_program")}\n` +
+        "root=$1\nprebuilt_tree_key\n" +
+        'for _ in 1 2 3; do "$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener)"; done',
+      [realpathSync(current)],
+      {
+        SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+        SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: require,
+      }
+    );
+    return { ...result, scans: readFileSync(scans, "utf8").split("\n").filter(Boolean).length };
+  };
+  expect(checks("1")).toEqual({
+    code: 0,
+    stdout: "prebuilt\n".repeat(3),
+    stderr: "",
+    scans: 1,
+  });
+  expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 3 });
+});
+
+test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and its key verb reads the tree", () => {
+  const label = freshDir("given-tree-key-label");
+  const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(scripts, { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(scripts, "label-texts.sh"));
+  for (const file of [
+    "workflow/rig_world_test.go",
+    "daemon/rig_launch_test.go",
+    "api/rig_plan_test.go",
+    "daemon/rig_daemon_test.go",
+    "daemon/rig_daemon_live_test.go",
+  ]) {
+    const go = path.join(label, "packages/daemon/internal", file);
+    mkdirSync(path.dirname(go), { recursive: true });
+    writeFileSync(go, "package fixture\n");
+  }
+  const prebuilt = freshDir("given-tree-key-programs");
+  for (const pkg of ["workflow", "daemon", "api"])
+    writeFileSync(path.join(prebuilt, `${pkg}.test`), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const texts = (verb: string[]) =>
+    bash(
+      'bash "$1/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "${@:2}"',
+      [label, ...verb],
+      {
+        RIG_TEXTS_BIN: freshDir("given-tree-key-bin"),
+        RIG_TEXTS_REQUIRE_PREBUILT: "1",
+        RIG_TEXTS_PREBUILT_CHECKOUT: label,
+        RIG_TEXTS_PREBUILT_DIR: prebuilt,
+        RIG_TEXTS_PREBUILT_KEY: "tree-given",
+        RIG_TEXTS_TREE_KEY: "tree-given",
+      }
+    );
+  expect(texts(["build", "--compile"])).toEqual({ code: 0, stdout: "", stderr: "" });
+  const key = texts(["key", label]);
+  expect({ code: key.code, refusal: key.stderr.trimEnd().split("\n").at(-1) }).toEqual({
+    code: 1,
+    refusal: `label-texts: ${label} is not a git checkout with a commit`,
+  });
+});
+
 test("services_down frees the NATS address lease after services_up returns", () => {
   checkRigPrograms();
   checkPrebuiltConnections();

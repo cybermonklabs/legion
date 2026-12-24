@@ -79,6 +79,18 @@ tree_key() {
   echo "$commit-${digest:0:12}"
 }
 
+# label_key is tree_key, except that under RIG_TEXTS_REQUIRE_PREBUILT the rig has keyed the prebuilt
+# checkout's tree once for its process (RIG_TEXTS_TREE_KEY), and that key is taken for it.
+label_key() {
+  if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ] && [ -n "${RIG_TEXTS_TREE_KEY:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
+    [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]; then
+    echo "$RIG_TEXTS_TREE_KEY"
+    return
+  fi
+  tree_key
+}
+
 use_prebuilt() {
   [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
     [ -n "${RIG_TEXTS_PREBUILT_DIR:-}" ] &&
@@ -231,7 +243,7 @@ compile() {
 
 build() {
   local key
-  key=$(tree_key) || exit 1
+  key=$(label_key) || exit 1
   local only_compile=$1
   mkdir -p "$bin_root"
   out="$bin_root/$key"
@@ -309,7 +321,7 @@ case $verb in
     existing_parent "$2" answer
     request=$(realpath -- "$1")
     answer=$(realpath -m -- "$2")
-    key=$(tree_key) || exit 1
+    key=$(label_key) || exit 1
     out="$bin_root/$key"
     case $verb in
       world) run_test workflow TestRigWorld "$request" "$answer" ;;
@@ -334,7 +346,7 @@ case $verb in
     existing_parent "$2" ready
     existing_parent "$3" status
     existing_parent "$4" record
-    key=$(tree_key) || exit 1
+    key=$(label_key) || exit 1
     out="$bin_root/$key"
     run_daemon "$(realpath -- "$1")" "$(realpath -m -- "$2")" "$(realpath -m -- "$3")" "$(realpath -m -- "$4")"
     ;;

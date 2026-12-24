@@ -1491,6 +1491,14 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
+# Under SKILL_SCENARIOS_REQUIRE_PREBUILT the checkout is the test's copy, which nothing changes while
+# the rig runs, so each rig process keys its tree once, and label-texts.sh takes that key too.
+prebuilt_tree_key() {
+  [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
+  RIG_TEXTS_TREE_KEY=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
+  export RIG_TEXTS_TREE_KEY
+}
+
 current_prebuilt() {
   local key
   if [ -z "${SKILL_SCENARIOS_PREBUILT_KEY:-}" ]; then
@@ -1498,10 +1506,14 @@ current_prebuilt() {
     return 1
   fi
   [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
-  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
-    [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
-    return 1
-  }
+  if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] && [ -n "${RIG_TEXTS_TREE_KEY:-}" ]; then
+    key=$RIG_TEXTS_TREE_KEY
+  else
+    key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
+      [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
+      return 1
+    }
+  fi
   if [ "$key" != "$SKILL_SCENARIOS_PREBUILT_KEY" ]; then
     if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
       echo "skill-scenarios: current tree differs from SKILL_SCENARIOS_PREBUILT_KEY" >&2
@@ -4350,6 +4362,7 @@ cmd_batch() {
   wait "$runs_pid"
 }
 
+prebuilt_tree_key
 case "${1:-}" in
 profile) shift && cmd_profile "$@" ;;
 live-read) shift && cmd_live_read "$@" ;;

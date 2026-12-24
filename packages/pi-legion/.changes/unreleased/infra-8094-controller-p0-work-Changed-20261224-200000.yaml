@@ -6,7 +6,9 @@ body: |-
     and forward-owner build those tests without running them. `rig_plugins` packs pi-envoy and
     pi-legion once in Bazel, and `rig.sh profile` of the checkout they were packed from installs
     those tarballs (`SKILL_SCENARIOS_PREBUILT_PLUGINS`, `install-plugin-profile.sh --tarball`) in
-    place of two packs.
+    place of two packs. Under `SKILL_SCENARIOS_REQUIRE_PREBUILT`, each rig process keys its
+    checkout's tree once (`git status` of the whole copy), and every prebuilt check and
+    label-texts.sh call of that process takes that key.
 time: 2026-12-24T20:00:00Z
 custom:
     Issue: infra-8094-controller-p0-work

@@ -654,6 +654,7 @@ done`,
           "stop_run",
           "memory_cap_remove",
           "on_exit",
+          "prebuilt_tree_key",
           "current_prebuilt",
           "rig_program",
           "claim_rig_nats_host",
@@ -681,6 +682,7 @@ done`,
           "stop_batch",
         ].map(fn),
         '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
+        "prebuilt_tree_key",
       ].join("\n");
       const script = path.join(workRoot, "t37-capture.sh");
       writeFileSync(script, `${prelude}\n${captureControl}\n${capture}`);
