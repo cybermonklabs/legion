@@ -29,6 +29,7 @@ go_test(
     deps = [
         ":topology",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",
