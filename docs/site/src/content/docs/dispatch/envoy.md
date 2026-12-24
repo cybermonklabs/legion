@@ -1061,10 +1061,10 @@ notice to the Legion daemon of project `<PROJECT>` about a message to that role,
 `notifications.envoy.kept.session.<project>.<sid>`, a notice to a session. The stream stores both,
 as it stores the whole kept lane, and like the rest of the lane they are Envoy's own. Envoy
 registers no session's interest in them, the publish route refuses them, and no session's
-consumer takes them; no session or host user that a deployment renders may publish or subscribe
-there either. Beside the listener's and Dispatch's own users, whose grants cover every notification
-topic, the one grant that may publish on the kept daemon lane is the one the role service's
-deployment adds. A
+consumer takes them. A host user (`natsgrant.Host`) holds `notifications.>`, so a deployment that
+renders one exposes these subjects to every session on that host. Beside the listener's and
+Dispatch's own users, whose grants cover every notification topic, the grant meant to publish on
+the kept daemon lane is the one the role service's deployment adds. A
 reader takes a notice's project from the token after `daemon.` or `session.` alone, never from the
 role or the session id. Nothing publishes on either subject yet: both are for a role service this
 release does not include, and nothing reads the session subject. The daemon of each project reads
