@@ -246,6 +246,7 @@ func TestPhaseIDOracleKeepsCompletedTiesBesideFallbackAndDegradation(t *testing.
 }
 
 func TestPhaseIDOracleRetainsOriginalDrawnFallbackTrees(t *testing.T) {
+	t.Parallel()
 	for _, seed := range []uint64{23, 52, 59, 71, 75} {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), budget: 4 + int(seed%37), capped: alignGenCapped{places: 3, rows: 2}}

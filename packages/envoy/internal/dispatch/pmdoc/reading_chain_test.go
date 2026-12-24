@@ -105,6 +105,22 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 		free := func(chain []int) []int {
 			return slices.DeleteFunc(slices.Clone(chain), func(at int) bool { return fixed[at] })
 		}
+		rankOf := func(chain []int) readingRank {
+			var rank readingRank
+			set := 0
+			for _, at := range chain {
+				set |= 1 << at
+			}
+			for _, at := range chain {
+				rank.weight += links[at].weight
+				rank.carry += carry[at]
+				rank.adjacent += boundary[at]
+				if slices.ContainsFunc(prior[at], func(before int) bool { return set&(1<<before) != 0 }) {
+					rank.adjacent++
+				}
+			}
+			return rank
+		}
 		caps := readingCaps{limits: limits, uses: uses}
 		states, ok := limits.states(int(^uint(0) >> 1))
 		if !ok {
@@ -157,14 +173,7 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 			}
 			best[state] = append(best[state], set)
 			slices.SortFunc(chain, func(a, b int) int { return links[a].i - links[b].i })
-			rank := readingRank{weight: value}
-			for _, at := range chain {
-				rank.carry += carry[at]
-				rank.adjacent += boundary[at]
-				if slices.ContainsFunc(prior[at], func(before int) bool { return set&(1<<before) != 0 }) {
-					rank.adjacent++
-				}
-			}
+			rank := rankOf(chain)
 			if len(best[state]) == 1 || rank.above(chosenRank[state]) || !chosenRank[state].above(rank) && less(chain, chosen[state]) {
 				chosen[state], chosenRank[state] = chain, rank
 			}
@@ -181,9 +190,9 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 			for _, at := range got {
 				set |= 1 << at
 			}
-			if !slices.Contains(best[state], set) || !slices.Equal(free(got), free(chosen[state])) || choice.rank(state) != chosenRank[state] {
+			if !slices.Contains(best[state], set) || !slices.Equal(free(got), free(chosen[state])) || rankOf(got) != chosenRank[state] {
 				t.Fatalf("draw %d, links %v, uses %v, limits %v, carry %v, boundary %v, prior %v, fixed %v: state %d chose %v (%v), want %v (%v)",
-					draw, links, uses, limits, carry, boundary, prior, fixed, state, got, choice.rank(state), chosen[state], chosenRank[state])
+					draw, links, uses, limits, carry, boundary, prior, fixed, state, got, rankOf(got), chosen[state], chosenRank[state])
 			}
 			read := table.at(state)
 			on, skipped, passed := make([]bool, len(links)), make([]bool, rows), make([]bool, columns)

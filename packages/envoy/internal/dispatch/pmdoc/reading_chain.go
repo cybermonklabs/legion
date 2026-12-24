@@ -387,7 +387,6 @@ type readingChoice struct {
 	limits    readingLimits
 	uses      []int
 	states    int
-	ranks     []readingRank
 	first     []int
 	successor []int
 }
@@ -395,11 +394,10 @@ type readingChoice struct {
 func readingChooseChains(columns int, links []readingLink, carry []int, prior [][]int, local readingLocal, fixed []bool, boundary []int) *readingChoice {
 	caps := local.caps
 	states := local.states()
-	c := &readingChoice{local: local, limits: caps.limits, uses: caps.uses, states: states, ranks: make([]readingRank, states), first: make([]int, states)}
+	c := &readingChoice{local: local, limits: caps.limits, uses: caps.uses, states: states, first: make([]int, states)}
 	for state := range states {
-		c.ranks[state], c.first[state] = readingRank{weight: readingNone}, -1
+		c.first[state] = -1
 	}
-	c.ranks[0] = readingRank{}
 	type best struct {
 		rank                      readingRank
 		at, least, leastI, leastJ int32
@@ -514,8 +512,8 @@ func readingChooseChains(columns int, links []readingLink, carry []int, prior []
 				first = made
 			}
 		}
-		if first.at >= 0 && (state != 0 || first.rank.above(c.ranks[0])) {
-			c.ranks[state], c.first[state] = first.rank, int(first.at)
+		if first.at >= 0 && (state != 0 || first.rank.above(readingRank{})) {
+			c.first[state] = int(first.at)
 		}
 	}
 	return c
@@ -526,13 +524,6 @@ func (c *readingChoice) use(link int) int {
 		return 0
 	}
 	return c.uses[link]
-}
-
-func (c *readingChoice) rank(state int) readingRank {
-	if state = c.local.toLocal(state); state < 0 {
-		return readingRank{weight: readingNone}
-	}
-	return c.ranks[state]
 }
 
 func (c *readingChoice) chain(state int) []int {

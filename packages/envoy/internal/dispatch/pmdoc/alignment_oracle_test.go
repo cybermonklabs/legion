@@ -817,6 +817,7 @@ func oracleDescribe(readings []oracleReading, live, next *oracleTree, i int) str
 }
 
 func TestTheReadingOracleRefusesEveryKnownBreakAndKeepsEachDecidedStandIn(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, live, upload, at string
 		keep                   bool
