@@ -236,11 +236,6 @@ func TestForgettingALoginDropsCredentialsOfItsOwner(t *testing.T) {
 	}
 }
 
-// A browser suite's reset puts a login's session generation back to 0, which a cookie the next row
-// signs in with then carries; an entry kept from before the reset holds a later generation, and
-// refuses that cookie as older. ForgetAll drops every entry, a cookie's, a person's record and a
-// personal token's, so the next cookie reads the generation again and resolves; a read that began
-// before the drop keeps nothing, since it may have read the database from before the reset.
 func TestForgetAllDropsEveryEntry(t *testing.T) {
 	const email = "a.b+c@d.example"
 	sessions := &testSessionStore{generations: map[string]int64{email: 3}}

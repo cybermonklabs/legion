@@ -278,9 +278,6 @@ type Server struct {
 	clock  clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
-	// grantReadBound is the read budget (grantReads) for a request or a carried call's grant
-	// check. The latter is also bounded by the next wake; its hold check has a separate budget.
-	// A zero bound uses wire.ReleaseDeadline.
 	grantReadBound time.Duration
 
 	// answers is Options.Answers, which record counts each answer a handler of the port writes

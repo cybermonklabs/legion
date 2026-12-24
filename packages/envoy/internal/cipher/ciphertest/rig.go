@@ -229,48 +229,26 @@ func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() 
 	}
 }
 
-// WithHoldAskClock sets the clock that bounds the hold gate's asks to Dispatch.
 func WithHoldAskClock(c clock.Clock) Option {
 	return func(config *rigConfig) { config.projectAccessClock = c }
 }
 
-// WithProjectAccess gives the broker's token exchange access as its check of what Dispatch says
-// each person sees and what kind of member they are, as BROKER_PROJECT_ACCESS_URL does; none by
-// default, which is a broker that checks no project. It builds no hold gate: for a broker that
-// holds people too, WithDispatchAccess.
 func WithProjectAccess(access projectaccess.Access) Option {
 	return func(c *rigConfig) { c.projects = access }
 }
 
-// WithAccessLifetime makes every access token the broker issues live d, a machine login's and an
-// exchanged one's alike, as BROKER_ACCESS_TOKEN_SECONDS sets it; fifteen minutes by default.
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
 }
 
-// WithPersonSignIn has the broker take a person's sign-in on a machine, as a broker with
-// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_SIGNIN_DEVICE_AUDIENCE,
-// BROKER_VM_SERVICES and BROKER_SIGNIN_DOMAIN set does: google stands in for Google; a person's own
-// identity token for GooglePersonAudience whose hd is SignInDomain is traded with the machine's
-// own for GoogleMachineAudience, of GoogleMachineAccount, as the actor; and the trade writes the
-// person's sign-in and the box's credential, which lives until the person's identity token
-// expires, in its own transaction, as cmd/cipherd wires them (enroll.PersonSignIns,
-// enroll.Service.MachineCredentials).
 func WithPersonSignIn(google *oidctest.Issuer) Option {
 	return func(c *rigConfig) { c.personSignIn = google }
 }
 
-// WithPersonSignInApproval lets a test confirm a box sign-in's approve request.
 func WithPersonSignInApproval(settings *oauth.ApproveSettings) Option {
 	return func(c *rigConfig) { c.personSignInApproval = settings }
 }
 
-// WithProfiles serves file as the deployment's profiles file, the JSON BROKER_PROFILES_FILE
-// names (policytest.ProfilesFile builds one), so a test asks for a profile by its name as a session
-// of a deployment that lists it does. Every github-app secret the policy serves is a profile's or
-// an access word's (policy.ReasonGitHubAppByName), so a test that releases an uppercase App names
-// its profile here. With no such option, or with "", the rig has no profiles file, as a deployment
-// that leaves the setting unset has none. Use WithAirlock to serve a profile through a proxy.
 func WithProfiles(file string) Option {
 	return func(c *rigConfig) { c.profiles = file }
 }
@@ -287,8 +265,6 @@ func WithPersonPod(account, service, person string) Option {
 	return func(c *rigConfig) { c.personPods = append(c.personPods, personPod{account, service, person}) }
 }
 
-// WithExchangeListings replaces the fixture's Kubernetes and GitHub exchange allowlists.
-// An empty list names nobody, so tests can isolate other kinds of access at the same address.
 func WithExchangeListings(accounts, workflows string) Option {
 	return func(c *rigConfig) {
 		c.exchangeListings = map[string]string{
@@ -298,7 +274,6 @@ func WithExchangeListings(accounts, workflows string) Option {
 	}
 }
 
-// WithExchangeReadAccounts sets the projected accounts that exchange for a read-only token.
 func WithExchangeReadAccounts(entries string) Option {
 	return func(c *rigConfig) {
 		if c.exchangeListings == nil {
@@ -308,11 +283,6 @@ func WithExchangeReadAccounts(entries string) Option {
 	}
 }
 
-// WithSecretStore has the broker read store in place of its memory store, and its GET /v1/settings
-// answer store: name with fields, that store's own settings fields: a test of the CLI against a
-// store the CLI writes in its own way (the AWS store over its Secrets Manager fake) hands the CLI
-// the same store. Rig.Secrets is nil, and the rig's two fixtures are not in store: a test puts
-// what it needs there itself.
 func WithSecretStore(name string, store secretstore.Store, fields map[string]string) Option {
 	return func(c *rigConfig) { c.secretStore, c.storeName, c.storeFields = store, name, fields }
 }
@@ -492,9 +462,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		c.identities, c.personSignIns = identities, config.personSignIn != nil
 		c.approve = config.personSignInApproval
 	}}
-	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
-	// own Dispatch client, which keeps its answers in this rig's store. Without WithDispatchAccess
-	// there is none, and every field that takes one is nil, which holds nobody.
 	var gate *hold.Gate
 	if config.projectAccess != nil {
 		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry,
@@ -570,9 +537,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	return rig
 }
 
-// MintApproveGrantForTest runs the broker's proxy minting step for a grant the
-// test's own rig issued. Tests of Dispatch can then present the same credential
-// shape without also building a proxy and its certificate chain.
 func (r *Rig) MintApproveGrantForTest(t *testing.T, id, thumbprint string) string {
 	t.Helper()
 	grants := oauthstore.ApproveGrants{Store: oauthstore.New(r.Store.Pool)}
@@ -587,12 +551,6 @@ func (r *Rig) MintApproveGrantForTest(t *testing.T, id, thumbprint string) strin
 	return token
 }
 
-// openSecretStore opens backend as cmd/cipherd opens the store it mounts: its configuration
-// parsed from this process's environment under prefix, its open settings read from the same
-// environment (Backend.ParseOpen, as config.Load reads them), and OpenStore lent the broker's
-// logger, st's database and the wall clock. It answers the store, its name, the configuration's
-// settings fields and the backend's reread budget, closes the store when t ends, and fails t on any
-// refusal.
 func openSecretStore(t *testing.T, backend secretstore.Backend, prefix string, st *store.Store) (secretstore.Store, string, map[string]string, ratelimit.Limit) {
 	t.Helper()
 	cfg, err := backend.ParseConfig(prefix, os.Getenv)
@@ -627,14 +585,6 @@ func Caller(t *testing.T, name string) api.Account {
 
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
 
-// newIdentities is the identity registry a rig's broker trades on, built as cmd/cipherd builds it
-// from its identity settings: its one stand-in issuer is both the cluster, whose tokens a pod
-// enrolls and a listed caller authenticates with at podAudience, and GitHub; it lists the four
-// accounts and the one workflow the Rig's constants name. With google nil it lists no machine, so
-// there is no box a person could have signed in on and no domain to hold one to. A google issuer
-// adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
-// machine and person audiences, its fleet and the allowed sign-in domain.
-// The arm reaches every read of these issuers; nil keeps the production bounds.
 func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, signInDomain string, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
@@ -666,7 +616,6 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 	return bootIdentities(t, env, arm, identity.Shared{SignInDomain: signInDomain})
 }
 
-// bootIdentities uses the test context so issuer retry workers stop before the fixture closes.
 func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm, shared identity.Shared) identityboot.Boot {
 	t.Helper()
 	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithShared(shared).WithWaitArm(arm),

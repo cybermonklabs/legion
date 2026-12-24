@@ -14,27 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A person whose only access that outlives the browser is a Kubernetes account BROKER_POD_OPERATORS
-// maps to them: the account, the service it logs in as, and the person.
 const (
 	rigPat           = "pat@example.com"
 	rigPatPodAccount = "system:serviceaccount:people:pat"
 	rigPatPodService = "person-pat"
 )
 
-// signOutBrokerWait is how long the broker holds its answer to a sign-out while the person signs
-// in again: long enough for that sign-in to commit, and within the client's 5 s, so the sign-out
-// gets the answer and tries its write.
 const signOutBrokerWait = 2 * time.Second
 
-// Ada signs out while she holds a live dsp_ token: her old cookie answers 401 and no request with
-// it sets a session, her dsp_ token still answers 200, and Dispatch keeps her refresh token
-// without asking the broker. Once Google refuses her and her confirmation is past the hour, her
-// dsp_ token answers 401 MEMBERSHIP_HELD. Bob signs out holding nothing: the broker, asked, counts
-// nothing, and his row keeps no refresh token. Carol signs out holding only a machine login, which
-// the broker counts, and keeps her token. Bob signs in again and signs out while the broker is
-// stopped: his token is kept. He signs in again, and signs in once more while the broker holds its
-// answer to his next sign-out: that sign-in keeps its own token, and the row is not signed out.
 func TestASignedOutPersonIsHeldWhenGoogleRefusesThem(t *testing.T) {
 	t.Parallel()
 	r := newCredentialsRig(t, rigOptions{})
@@ -59,8 +46,6 @@ func TestASignedOutPersonIsHeldWhenGoogleRefusesThem(t *testing.T) {
 		t.Errorf("ada's sign-out asked the broker about her %d times, want none: her dsp_ token answers", asked)
 	}
 	r.google.RefuseRefreshOf(rigAda)
-	// Dated back in SQL, not with setConfirmationAge, which fails the test at once when the row
-	// holds no token: a sign-out that forgot ada's token must fail at the token's answer below.
 	if _, err := r.people.pool.Exec(testwait.Context(t), `update people set confirmed_at = now() - interval '2 hours' where email = $1 and confirmed_at is not null`, rigAda); err != nil {
 		t.Fatalf("date ada's confirmation two hours back: %v", err)
 	}
@@ -118,9 +103,6 @@ func TestASignedOutPersonIsHeldWhenGoogleRefusesThem(t *testing.T) {
 	}
 }
 
-// Pat's only access that outlives the browser is a Kubernetes account BROKER_POD_OPERATORS maps to
-// him, with no pod of it logged in: his sign-out keeps his refresh token, since the broker counts
-// the mapping. Bob, whom no account maps, has his token forgotten at the same broker.
 func TestSignOutKeepsTheTokenOfAPersonAPodAccountIsMappedTo(t *testing.T) {
 	t.Parallel()
 	r := newCredentialsRig(t, rigOptions{broker: []ciphertest.Option{ciphertest.WithPersonPod(rigPatPodAccount, rigPatPodService, rigPat)}})
@@ -140,7 +122,6 @@ func TestSignOutKeepsTheTokenOfAPersonAPodAccountIsMappedTo(t *testing.T) {
 	}
 }
 
-// postSignOut posts /auth/logout with p's cookie, as Dispatch's Sign out does.
 func (r *credentialsRig) postSignOut(p *rigPerson) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, rigOrigin+"/auth/logout", nil)
 	request.Header.Set("Origin", rigOrigin)
@@ -150,7 +131,6 @@ func (r *credentialsRig) postSignOut(p *rigPerson) *httptest.ResponseRecorder {
 	return response
 }
 
-// signOut signs p out and fails the test unless the sign-out answers 200.
 func (r *credentialsRig) signOut(p *rigPerson) {
 	r.t.Helper()
 	if response := r.postSignOut(p); response.Code != http.StatusOK {
@@ -158,7 +138,6 @@ func (r *credentialsRig) signOut(p *rigPerson) {
 	}
 }
 
-// oldCookie answers method path at Dispatch with p's cookie, from Dispatch's own page.
 func (r *credentialsRig) oldCookie(p *rigPerson, method, path string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, rigOrigin+path, strings.NewReader(`{"name":"after the sign-out"}`))
 	request.Header.Set("Origin", rigOrigin)
@@ -169,7 +148,6 @@ func (r *credentialsRig) oldCookie(p *rigPerson, method, path string) *httptest.
 	return response
 }
 
-// membership reads email's people row.
 func (r *credentialsRig) membership(email string) auth.PersonMembership {
 	r.t.Helper()
 	membership, _, err := r.people.Membership(context.Background(), email)
@@ -179,8 +157,6 @@ func (r *credentialsRig) membership(email string) auth.PersonMembership {
 	return membership
 }
 
-// expectRow checks email's row after what: with kept, a refresh token kept and the row signed
-// out; without, no refresh token and the row not signed out.
 func (r *credentialsRig) expectRow(email, what string, kept bool) {
 	r.t.Helper()
 	got := r.membership(email)
@@ -189,7 +165,6 @@ func (r *credentialsRig) expectRow(email, what string, kept bool) {
 	}
 }
 
-// personAccessAsks counts Dispatch's asks of the broker's GET /v1/person-access about email.
 func (r *credentialsRig) personAccessAsks(email string) int {
 	count := 0
 	for _, ask := range r.brokerFront.asks() {

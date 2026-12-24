@@ -64,8 +64,6 @@ func TestAuthDurationHelpDoesNotAdvertiseTheRemovedCredential(t *testing.T) {
 	t.Fatal("the authentication metric emitted no help line")
 }
 
-// requireAuthMoved fails unless the series' counts moved from before to after by want under each
-// label, and by nothing under any other: what names the requests that moved them.
 func requireAuthMoved(t *testing.T, what string, before, after, want map[authCredential]int64) {
 	t.Helper()
 	moved := map[authCredential]int64{}

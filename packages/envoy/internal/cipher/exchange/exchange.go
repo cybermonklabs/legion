@@ -137,15 +137,8 @@ func EntryIssuerFields(text string, want int) (fields, names []string, ok bool) 
 
 type Set struct {
 	reservations []Reservation
-	// mapped is the person and projects each listed principal's entry gives it, for
-	// MappedProjects; a Google entry naming no person and no job list, an account entry naming no
-	// person and no job list, and a read entry map their principal to neither, and a job entry to
-	// its list and no person.
 	mapped map[string]mapping
-	// listed is every Listing the set was built from, by principal (Listed).
 	listed map[string]Listing
-	// named is how many entries name each person as the one their tokens act for, by the person
-	// as record.CanonicalLogin spells a login (EntriesNaming).
 	named map[string]int
 }
 
@@ -213,17 +206,12 @@ func (s *Set) Listed(principal string) (Listing, bool) {
 	return listing, ok
 }
 
-// name counts one more entry naming person, and none for an entry naming nobody.
 func (s *Set) name(person string) {
 	if person = record.CanonicalLogin(person); person != "" {
 		s.named[person]++
 	}
 }
 
-// EntriesNaming is how many entries give person as the person their tokens act for: each
-// listing's Person and each of its OtherPersons, read as record.CanonicalLogin spells a login. A
-// read entry and an entry acting as its own account or service name nobody, an empty person is
-// named by no entry, and a nil set names nobody.
 func (s *Set) EntriesNaming(person string) int {
 	if s == nil {
 		return 0
@@ -231,10 +219,6 @@ func (s *Set) EntriesNaming(person string) int {
 	return s.named[record.CanonicalLogin(person)]
 }
 
-// EntryProjects is the list a token an operator's entry maps carries: that entry's one project,
-// or none for an account entry that names none. A request may name the entry's project or name
-// nothing; one naming anything else is refused, since the entry is what chose the project and a
-// trade may neither widen nor change it.
 func EntryProjects(identity, project string, asked []string) ([]string, error) {
 	if project == "" {
 		if len(asked) == 0 {

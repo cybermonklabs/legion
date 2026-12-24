@@ -50,7 +50,6 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 					}
 					if firstRead {
 						firstRead = false
-						// Finish a second request after the demotion but before the first hold read.
 						demote()
 						secondRaw = read(ada)
 					}

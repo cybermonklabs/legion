@@ -82,9 +82,6 @@ func TestBrokerChecksRelayedDecisionsAfterDispatchLetsThemGo(t *testing.T) {
 							want = "denied"
 						}
 					}
-					// Read the persisted broker record even if the relay
-					// returned a refusal. A refusal and a write are not
-					// mutually exclusive unless the broker stops in time.
 					requireRelayedRecordState(t, r, code, id, want)
 					if !held {
 						if got.status != http.StatusOK {

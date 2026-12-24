@@ -21,11 +21,7 @@ import (
 
 const (
 	// IdentityCacheTTL is the longest a Cache entry stands from its read: within it, repeated
-	// requests on one credential can reuse its identity facts, and a hold or revocation another
-	// process writes reaches this one when the entry ends.
 	IdentityCacheTTL = 5 * time.Second
-	// identityCacheEntries bounds the cache across its entry kinds. When it fills, it
-	// drops the least recently used entry; that credential's next check reads again.
 	identityCacheEntries = 65536
 	// identityReadTimeout bounds the statements of a joined read (Cache.join), which no request's
 	// end cancels: each reads or writes one row by its key, so the bound is reached only where the
@@ -60,13 +56,8 @@ type KeptToken struct {
 	Use             *TokenUse
 }
 
-// TokenUse lets one admitted caller record a due use of the token. It is
-// shared by the lookup's callers and the cache entry, and absent when the
-// database says no use is due.
 type TokenUse struct{ claimed atomic.Bool }
 
-// Record writes a due use without making other admitted requests wait for the write.
-// If the write fails, a later admitted request can try again.
 func (u *TokenUse) Record(ctx context.Context, write func(context.Context) error) error {
 	if u == nil || !u.claimed.CompareAndSwap(false, true) {
 		return nil
@@ -82,14 +73,9 @@ func (u *TokenUse) Record(ctx context.Context, write func(context.Context) error
 
 // Cache is a server process's identity cache: the answer each credential resolved to, kept for at
 // most IdentityCacheTTL from the read that produced it, so repeated requests and socket checks on
-// one credential run no identity statement while it stands. It holds:
 //
 //   - a sign-in cookie's, by login: the session generation the database holds and, for a server
 //     that confirms membership, a confirmation that stands at least as long as the entry;
-//   - a person's record, by login: that header identity recorded them (auth.PeopleStore.Record);
-//   - a personal token's, by its SHA-256 (KeptToken), with indexes by token ID and by owner so
-//     a write drops the affected credentials (ForgetToken, ForgetLogin).
-//   - a recorded hold for broker-token checks, by login (JoinHold).
 //
 // An entry never outlives what the database said of its time: a caller keeps one for the time its
 // read says is left (the membership confirmation's remaining age, the time to a token's
@@ -260,8 +246,6 @@ func (c *Cache) KeepRecorded(login string, read Read) {
 	c.keep(cacheEntry{key: cacheKey{kind: personEntry, login: login}}, read, IdentityCacheTTL)
 }
 
-// JoinHold reads or reuses the recorded hold for a broker token's person. The record-entry
-// cache answers whether the person exists; it cannot answer whether the person is held.
 func (c *Cache) JoinHold(ctx context.Context, login string, readHold func(context.Context) (Standing, error)) (Standing, error) {
 	key := cacheKey{kind: holdEntry, login: fold.Login(login)}
 	answer, err := c.join(ctx, key, 0, func(ctx context.Context, read Read) (any, error) {
@@ -342,8 +326,6 @@ func tokenAdmits(answer any) bool {
 	return found && !token.Revoked && !token.Expired
 }
 
-// ForgetLogin drops a person's cookie, record and personal-token entries after a write
-// affecting that person's sign-in or hold.
 func (c *Cache) ForgetLogin(login string) {
 	if c == nil {
 		return

@@ -46,7 +46,6 @@ type TB interface {
 	Cleanup(func())
 }
 
-// Key is an RSA signing key. It becomes verifiable once Publish adds it to the served set.
 type Key struct {
 	kid  string
 	priv *rsa.PrivateKey
@@ -183,8 +182,6 @@ func New(t TB) *Issuer {
 // it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
 // token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
 // Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
-// (oidc.NewOn) reads no moment of the wall clock. Key, revocation and refresh delays use
-// the wall clock. The token endpoint can use the clock DelayTokenOn names.
 func NewOn(t TB, c clock.Clock) *Issuer {
 	t.Helper()
 	issuer := &Issuer{mux: http.NewServeMux(), clock: c}
@@ -646,10 +643,6 @@ func (i *Issuer) RevokeGrants() {
 	}
 }
 
-// RefuseRefreshOf ends every refresh token issued so far to a sign-in whose email is email,
-// whatever its case: the next refresh with any of them answers invalid_grant, as Google does once
-// the account is suspended or deleted. The refresh token of a sign-in that address completes
-// afterwards is served, and so is every other person's. An empty email refuses nothing.
 func (i *Issuer) RefuseRefreshOf(email string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -660,30 +653,18 @@ func (i *Issuer) RefuseRefreshOf(email string) {
 	}
 }
 
-// DelayRefreshOf makes each refresh with a token issued to a sign-in whose email is email, whatever
-// its case, before or after the call, wait d on the wall clock after any wait DelayToken set, or
-// until the client hangs up, and then answer as the issuer's state gives: a Google slow to answer
-// for one account. Every other grant, that person's own sign-in included, waits no longer. A d of
-// zero holds that person's refreshes back no more, and an empty email holds back nobody's.
 func (i *Issuer) DelayRefreshOf(email string, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	setForPerson(i.codeFlow.refreshDelays, email, d)
 }
 
-// FailRefreshOf makes each refresh with a token issued to a sign-in whose email is email, whatever
-// its case, before or after the call, answer status with no OAuth error instead of a grant: a 5xx,
-// a 408 or a 429 is a Google that cannot answer for that account now. Every other grant, that
-// person's own sign-in included, is answered as before. A status of zero serves that person's
-// refreshes again, and an empty email fails nobody's.
 func (i *Issuer) FailRefreshOf(email string, status int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	setForPerson(i.codeFlow.refreshFailures, email, status)
 }
 
-// setForPerson sets email's entry of byPerson to value, or removes it for the zero value. An empty
-// email names nobody, so it sets nothing.
 func setForPerson[V comparable](byPerson map[string]V, email string, value V) {
 	if email == "" {
 		return
@@ -696,8 +677,6 @@ func setForPerson[V comparable](byPerson map[string]V, email string, value V) {
 	byPerson[personKey(email)] = value
 }
 
-// personKey is the key of a person's address in the per-person refresh state: the address
-// lowercased, since Google's addresses name one account whatever their case.
 func personKey(email string) string {
 	return strings.ToLower(email)
 }

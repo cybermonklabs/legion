@@ -47,8 +47,6 @@ func TestARefusedSignInHoldsTheBrokerCredentials(t *testing.T) {
 	t.Parallel()
 	r := newCredentialsRig(t, rigOptions{})
 	ada, bob := r.personWithEveryCredential(rigAda), r.personWithEveryCredential(rigBob)
-	// Let the broker forget the answers it read while making the fixtures. Neither a browser
-	// request nor the membership pass may find the refusal before the broker's own request.
 	waitForDepartedCache(t)
 	refuseDepartedSignIn(r, ada)
 	r.dateConfirmationBack(bob.email, 2*time.Hour)
@@ -104,7 +102,6 @@ func TestARevocationIsAnsweredBeforeAHold(t *testing.T) {
 	revokedDSP, revokedID := departedMintedToken(t, minted)
 	revoked.dsp = revokedDSP
 	checkDepartedAnswer(t, "revoke ada's second dsp_ token", r.cookieSend(ada, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedID, ""), 204, "")
-	// The two machine logins have the same person but different sessions and keys.
 	r.mintMachineLogin(&revoked)
 	token, answer := r.tokenRequest(revoked.machineKey, departedExchangeForm(revoked.token.AccessToken, "ada-revoked"))
 	checkDepartedAnswer(t, "mint ada's second broker token", answer, 200, "")
@@ -133,8 +130,6 @@ func TestAnHourlyEndOfAFullMemberRevokesNothing(t *testing.T) {
 	refuseDepartedSignIn(r, ada)
 	checkDepartedAnswer(t, "hourly browser check", r.cookieGet(ada, "/auth/whoami"), 401, "NO_IDENTITY")
 	checkDepartedAnswer(t, "ada's dsp_ token after the hourly end", r.personalTokenGet(ada, departedWhoami), 401, "MEMBERSHIP_HELD")
-	// First present this token after the hourly end, so an earlier cached active answer
-	// cannot hide a revocation at the broker.
 	checkDepartedAnswer(t, "ada's broker token after the hourly end", r.brokerTokenGet(ada, ada.brokerToken, departedWhoami), 401, "MEMBERSHIP_HELD")
 	r.signInAs(ada, ada.subject)
 	checkDepartedOwner(t, r.personalTokenGet(ada, departedWhoami), ada.email)
@@ -209,7 +204,6 @@ func TestASignInReleasesAHold(t *testing.T) {
 		r.google.DelayTokenOn(fake, 0)
 		r.signInAs(ada, ada.subject)
 		fake.Advance(time.Second)
-		// The browser caller joins the old refresh through its guarded database write.
 		select {
 		case <-finished:
 		case <-testwait.Context(t).Done():
@@ -237,8 +231,6 @@ func TestASignInReleasesAHold(t *testing.T) {
 		checkDepartedAnswer(t, "ada's existing broker token during the outage", r.brokerTokenGet(ada, ada.brokerToken, departedWhoami), 401, "MEMBERSHIP_HELD")
 
 		r.google.FailRefreshOf(ada.email, 0)
-		// Standing suppresses its own refreshes briefly after an outage. The cookie's normal
-		// hourly check can confirm immediately, without another sign-in.
 		start := time.Now()
 		refreshes := r.google.Refreshes()
 		checkDepartedAnswer(t, "first confirmation after Google returns", r.cookieGet(ada, "/auth/whoami"), 200, "")
@@ -265,7 +257,6 @@ func TestASignInReleasesAHold(t *testing.T) {
 		refuseDepartedSignIn(r, ada)
 		checkDepartedAnswer(t, "ada's dsp_ token establishes the hold", r.personalTokenGet(ada, departedWhoami), 401, "MEMBERSHIP_HELD")
 
-		// Model the one-hour credential lapsing while its session's lease is still live.
 		if _, err := r.people.pool.Exec(t.Context(), `update people
 			set signed_in_at = now() - interval '2 hours', held_since = now() - interval '61 minutes' where email = $1`, ada.email); err != nil {
 			t.Fatalf("date the recorded hold to over an hour ago: %v", err)
@@ -459,8 +450,6 @@ func checkDepartedExistingBrokerCredentials(t *testing.T, r *credentialsRig, p *
 func checkDepartedNewSession(t *testing.T, r *credentialsRig, p *rigPerson) {
 	t.Helper()
 
-	// The original session already has both grants. A new session has to earn the agent-tier
-	// grant and cannot read the human-tier secret without a new approval.
 	fresh := *p
 	fresh.enrollment, fresh.sessionKey = r.client.EnrollSession(t, p.machineKey, p.credential, p.email+"-new-session")
 	agentName := r.agentSecretOf(p.email)

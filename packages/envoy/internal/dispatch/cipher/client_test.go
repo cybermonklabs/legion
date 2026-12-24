@@ -405,11 +405,6 @@ func TestRevokeSignInSendsBearerPathAndThePerson(t *testing.T) {
 	}
 }
 
-// PersonAccess asks the broker's person-access route for the person Dispatch names and answers the
-// four counts the broker writes, so Any reads each of them; a person asked in another spelling is
-// answered for the login the broker reads it as. Any status but 200, a 404 and another 2xx among
-// them, a 200 for another person and a 200 that leaves a count out are an error and no counts: a
-// caller that cannot tell what the person has keeps their token.
 func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
 	answerOf := func(answer wire.PersonAccessResponse) string {
 		t.Helper()
@@ -478,8 +473,6 @@ func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
 	}
 }
 
-// Capabilities is read on every page load, so what it costs the broker and what it answers when
-// the broker says nothing are as much its contract as the facts it carries.
 func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 	const withSignIn = `{"grant_types_supported":["refresh_token","urn:ietf:params:oauth:grant-type:device_code"],"scopes_supported":["machine","dispatch"]}`
 	const withDevice = `{"grant_types_supported":["refresh_token","urn:ietf:params:oauth:grant-type:device_code"],"scopes_supported":["machine"]}`

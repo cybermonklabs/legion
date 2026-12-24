@@ -206,7 +206,6 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 					return answer, err
 				}
 				if row.short && firstRead.CompareAndSwap(false, true) {
-					// Model the token lookup spending all but the hold read reserve.
 					late, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 					defer cancel()
 					ctx = late
@@ -353,8 +352,6 @@ func readExpiredSession(t *testing.T, server *testnats.Server, cid uint64) close
 	})
 }
 
-// keptBy is a client of the Dispatch at url that keeps its answers in st, as cmd/cipherd's does,
-// for the hold gate to answer from while that Dispatch cannot be asked.
 func keptBy(st *store.Store, url string) *projectaccess.Client {
 	client := projectaccess.New(url, projectaccesstest.StaticAccount("token"), nil)
 	client.Keep(st, nil, nil)

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Routes reject broker tokens before they reach the mint. Call its shared
-// handler directly to exercise the local transaction's deadline independently
-// of route admission, without changing the routes' allowed credentials.
 func TestBrokerCredentialMintGuardTimesOutBeforeStoring(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)

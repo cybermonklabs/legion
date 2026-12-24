@@ -61,12 +61,6 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-// keptCountManifest is the hash of the definitions of every marking trigger and guard, of the
-// functions they run and of the functions the count calls, as this build's migrations make them
-// (keptCountManifestSQL). The worker stores no count where the database's differ: a trigger
-// replaced by one that misses a write, then counted under, would leave the counts it stores exact
-// under its own identity and stale after that write. TestTheKeptCountsManifestIsTheMigrations
-// holds it to a database the build migrated.
 const keptCountManifest = "189f9144605b63f6872fc15d0f990e4e"
 
 var keptCountManifestSQL = func() string {

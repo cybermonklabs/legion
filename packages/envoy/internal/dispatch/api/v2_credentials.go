@@ -91,14 +91,12 @@ type brokerCall struct {
 	Missing  apicode.Refusal
 }
 
-// These verdicts reuse the caller refusals Dispatch already declares.
 type brokerMappedRefusal struct {
 	status int
 	name   string
 	code   apicode.Code
 }
 
-// brokerNotFoundCode is the code the broker answers, at 404, an id it holds no record of.
 const brokerNotFoundCode = "NOT_FOUND"
 
 func (call brokerCall) code(status int, name string) (code apicode.Code, declared bool) {
@@ -368,7 +366,6 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	browser := brokerApproverAtBrowser(r)
 	var standing json.RawMessage
 	if input.Code != nil {
-		// Retain the early refusal before a lookup reads the broker's record.
 		early, ok := s.checkCredentialDecision(w, r, actor)
 		if !ok {
 			return

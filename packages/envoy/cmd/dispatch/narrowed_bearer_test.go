@@ -99,9 +99,6 @@ func TestACredentialRelayRechecksEveryRequiredScope(t *testing.T) {
 			}()
 			testwait.Receive(t, "relay to read its body after bearer admission", entered)
 			if narrow {
-				// This test owns its database clone. Relax only its storage check
-				// to exercise the guard if a stored token loses person but still
-				// holds approve, which the public editor and schema both reject.
 				if _, err := r.people.pool.Exec(testwait.Context(t), `alter table agent_tokens drop constraint agent_tokens_scopes_check`); err != nil {
 					t.Fatal(err)
 				}
@@ -182,7 +179,6 @@ func TestV2CredentialDecisionRechecksTheScopesOfItsState(t *testing.T) {
 			const challenge = `Bearer error="insufficient_scope", scope="approve"`
 			if narrow {
 				// Keep person, the route's unconditional scope. Only the
-				// authority rule for state=approved still requires approve.
 				if got := r.cookieSend(a, http.MethodPatch, tokens+"/"+listed[0].ID, `{"scopes":["person"]}`); got.status != http.StatusOK {
 					t.Fatalf("remove approve from the presenting token: %s", got)
 				}

@@ -31,8 +31,6 @@ func authorParty(column string) string {
 	end`
 }
 
-// partiesOf is the parties array the given party expressions make, as graphstore.PartiesValue
-// orders them - each once, in byte order (collate "C") - or null for none.
 func partiesOf(parties ...string) string {
 	return `(select array_agg(party order by party collate "C")
 		from (select distinct party from unnest(array[` + strings.Join(parties, ", ") + `]::text[]) as listed(party)

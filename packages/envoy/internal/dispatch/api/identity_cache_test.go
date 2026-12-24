@@ -143,10 +143,6 @@ func TestMembershipStatementCounterIgnoresOtherReads(t *testing.T) {
 	}
 }
 
-// cacheProcess is one Dispatch server process over a store of its own whose every statement is
-// counted: raw is the store untraced, for a test's own reads and writes; people and sessions are
-// the process's stores over the counted one; cache is its identity cache, on clock, or nil for a
-// process built with api.DepsInput.IdentityCacheOff.
 type cacheProcess struct {
 	raw      *store.Store
 	counter  *statementCounter

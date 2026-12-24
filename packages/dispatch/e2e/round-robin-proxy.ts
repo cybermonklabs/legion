@@ -340,13 +340,9 @@ async function receiveRum(request: Request): Promise<Response> {
   }
 }
 
-// A browser reaches the proxy as localhost too, at the run's second Dispatch origin
-// (DISPATCH_SERVED_ORIGINS, e2e/run-server.sh), so it holds the port at both addresses of that name.
 const [listener] = serveAtLocalhost(ports.dispatch.port, (hostname, port) =>
   Bun.serve<RoundRobinSocket>({
     hostname,
-    // A request the server under test is slow to answer sends nothing while it waits, and Bun's
-    // default 10 s idle timeout would cut it; the browser and the server keep their own deadlines.
     idleTimeout: 0,
     port,
     async fetch(request, server) {

@@ -227,8 +227,6 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // same test fails, without changing the probe or its expected outcomes.
 //
 // The person rows hold the release to what it did before validity, against the same candidate
-// binary on a second database, with the project-access check on. A future not-held deadline
-// verifies, names that deadline's whole second and is not lapsed. A held person verifies with Held set: the
 // listener refuses a held caller after verification, not the verifier. A passed deadline verifies
 // and the release's own Lapsed judges it lapsed, so no reader of that release takes it for a fresh
 // admission.

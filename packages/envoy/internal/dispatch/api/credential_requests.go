@@ -134,9 +134,6 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 	return decision, true
 }
 
-// checkCredentialDecision releases the final local check before contacting the
-// broker. The returned context keeps the broker token's action budget through the
-// outgoing call. This transaction must never mark the external decision committed.
 func (s *server) checkCredentialDecision(w http.ResponseWriter, r *http.Request, actor model.Actor) (personCredentialWrite, bool) {
 	write, err := s.beginPersonCredentialWrite(r, actor, nil, "", true)
 	if err != nil {
@@ -186,14 +183,7 @@ func brokerDecisionMessage(body json.RawMessage, fallback string) string {
 	return fallback
 }
 
-// --- GET /api/v1/credential-requests ---
 
-// listCredentialPending answers the viewer's list, the requests still pending and then the expired
-// ones nobody has dismissed (cipher.Client.Pending asks the broker for both), or null when
-// this Dispatch has no broker. Every page reads this list (the Needs-you badge counts it), and a
-// deployment without a broker is an ordinary one, so "no broker" is an answer here rather than the
-// 404 FEATURE_OFF the other credential routes give: a 404 made every page of such a deployment log
-// a failed request.
 func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

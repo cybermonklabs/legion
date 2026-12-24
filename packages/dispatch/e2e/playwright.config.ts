@@ -32,17 +32,7 @@ const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
 const webkitPhoneDeliveryRow = /on a phone the delivery page/;
 const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
-// Isolates the OIDC multiprocess sign-in specs because they run only under
-// `DISPATCH_E2E_SIGNIN=oidc` while other multiprocess specs use dev sign-in (e2e/README.md, "The
-// Playwright configuration").
-// The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
-// no other project, since each needs a verified issuer and subject beside two processes.
 const signInSpecs = /\/(signin|refused-sign-in)\.multiprocess\.e2e\.ts$/;
-// The one spec that reads a pair of builds (e2e/two-builds.multiprocess.e2e.ts): it runs only in a
-// run that names a build B of its own, `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B` (whose
-// `web/` is then the dist B serves), the way the sign-in specs run only under `oidc`. With neither,
-// B serves A's dist, and the file has no pair to test. Each is read as e2e/harness-processes.ts's
-// `webDistOf` reads it, so an empty value names no B there either.
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;

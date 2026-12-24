@@ -37,11 +37,7 @@ type Membership struct {
 	Cache *Cache
 
 	refreshes singleflight.Group
-	// started maps an address to the time the refresh of it in flight in this process began, so
-	// Standing does not wait on one that has already run longer than standingWait.
 	started sync.Map
-	// paused maps an address to the time a refresh of it in this process last ended with Google
-	// not reached (ErrSignInUnavailable); for standingPause after it, Standing starts no refresh.
 	paused sync.Map
 }
 
@@ -49,11 +45,8 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	return m.confirm(ctx, ctx, email, nil)
 }
 
-// errConfirmationStartWindow means a pass did not start or join a refresh.
 var errConfirmationStartWindow = errors.New("the membership pass's refresh start window ended")
 
-// confirm bounds the initial read and the start of a pass's refresh separately
-// from the refresh itself. A request has no separate start window.
 func (m *Membership) confirm(ctx, beforeStart context.Context, email string, mayStart func() bool) (time.Duration, error) {
 	membership, found, err := m.People.Membership(beforeStart, email)
 	if err == nil && found && m.fresh(membership) {
@@ -82,13 +75,6 @@ func (m *Membership) confirm(ctx, beforeStart context.Context, email string, may
 	return result.Val.(time.Duration), nil
 }
 
-// flight starts, or joins, the one refresh of email in flight in this process, bounded by
-// refreshTimeout on m.Clock. The refresh belongs to the person, not to the caller that found it
-// due: a browser hanging up must neither cancel it nor have its cancellation read as the issuer's
-// refusal, and a caller that stops waiting (Standing) leaves it to run to its bound while the
-// request goes on. So it runs on ctx's values alone, with a connection mark of its own
-// (poolguard.ForConcurrentWorker) and none of a keyed request's commit step
-// (store.WithoutBeforeCommit): what it writes is the person's, no part of the request's write.
 func (m *Membership) flight(ctx context.Context, email string) <-chan singleflight.Result {
 	detached := poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(context.WithoutCancel(ctx)))
 	return m.refreshes.DoChan(email, func() (any, error) {
@@ -110,10 +96,6 @@ func (m *Membership) flight(ctx context.Context, email string) <-chan singleflig
 	})
 }
 
-// recoveredRefresh is refresh with a panic in it read as a refresh that failed as if the issuer
-// could not be reached (ErrSignInUnavailable), so it holds and forgets nobody, and logged at ERROR
-// with the person and the stack. The flight runs on a goroutine of its own, where no HTTP server's
-// recover catches a panic, so one would otherwise end the process.
 func (m *Membership) recoveredRefresh(ctx context.Context, email string) (stands time.Duration, err error) {
 	defer func() {
 		if panicked := recover(); panicked != nil {
@@ -163,17 +145,12 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	return MembershipMaxAge, nil
 }
 
-// end guards the write with the subject and token the refresh read. Drop the person's entries
-// after the write returns; even an error may follow a commit that the store could not confirm.
 func (m *Membership) end(ctx context.Context, email string, membership auth.PersonMembership, mode auth.EndMode, reason string) error {
 	err := m.Rule.End(ctx, m.People, m.Sessions, email, membership.Subject, membership.TokenRead, mode, reason)
 	m.Cache.ForgetLogin(email)
 	return err
 }
 
-// refusalMode is how a refresh that Google, or the rule, refused ends the sign-in: with a hold
-// under a rule that holds people, and forgetting the token under the sign-in pool's, which holds
-// nobody.
 func (m *Membership) refusalMode() auth.EndMode {
 	if m.Rule.Holds() {
 		return auth.EndHold
@@ -181,8 +158,6 @@ func (m *Membership) refusalMode() auth.EndMode {
 	return auth.EndForget
 }
 
-// fresh reports whether membership's confirmation stands: it exists and the store measures it
-// younger than MembershipMaxAge.
 func (m *Membership) fresh(membership auth.PersonMembership) bool {
 	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
 }

@@ -46,8 +46,6 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 	return answer, nil
 }
 
-// PersonAnswer reads the member kind and its database time together so the broker can order
-// membership changes even when the separate credential hold read fails.
 func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
 	answer := model.PersonAnswer{Person: model.CanonicalLogin(person)}
 	if err := q.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), ''), now()`, answer.Person).Scan(&answer.MemberKind, &answer.MemberKindAsOf); err != nil {

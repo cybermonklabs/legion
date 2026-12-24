@@ -23,8 +23,6 @@ type Dispatch struct {
 	Commit  string
 }
 
-// Issue is what the judge reads of one issue: enough to tell whether the reason's issue is open
-// and what it is about.
 type Issue struct {
 	Key, Title, Status string
 	Spec               string

@@ -338,14 +338,6 @@ func TestADemotionNoWriteKeptStandsOverTheKeptFull(t *testing.T) {
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch is down after the kept promotion")
 }
 
-// TestOneAnswerIsKeptInBothRowsOrNeither checks that a member-kind read also keeps the hold
-// at its own time. If the hold write fails during a demotion, neither row changes and the
-// client that read the failed write still refuses the person.
-//
-// The fault: keepPerson writing the kind and the hold in two writes, outside one transaction; the
-// demotion's kind is kept though its hold is not, and the test fails naming that answer. And
-// keepPerson writing the kind alone, as before the one writer: no hold is kept after the first
-// read.
 func TestOneAnswerIsKeptInBothRowsOrNeither(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())

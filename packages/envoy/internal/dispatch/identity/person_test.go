@@ -110,8 +110,6 @@ func TestEachRuleReadsOnlyItsOwnClaims(t *testing.T) {
 	}
 }
 
-// Only the Google rule holds a person whose sign-in Google refuses; the sign-in pool's rule holds
-// nobody.
 func TestOnlyTheGoogleRuleHoldsAPerson(t *testing.T) {
 	for _, tc := range []struct {
 		name string

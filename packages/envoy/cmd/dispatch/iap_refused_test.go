@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The compiled envoy-dispatch under Identity-Aware Proxy's settings exits before it serves: under
-// IAP it holds no Google refresh token, so it cannot see Google refuse a person who left, and that
-// person's tokens would keep working. The IAP row carries what envoy-infra's gcp:Dispatch renders
-// behind its IAP door (DISPATCH_IDENTITY=iap, DISPATCH_IAP_AUDIENCE and DISPATCH_SIGNIN_DOMAIN).
-// The refusal is judged before every other setting, so this row gets it and not the refusal of a
-// setting a release removed. The cookie row, the domain sign-in against a fake issuer in Google's
-// place (DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER) with no IAP setting, starts and answers a sign-in,
-// so the IAP row's exit is the refusal's and not a start that fails for another reason.
 func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -70,8 +62,6 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ran[row.name] = true
-			// What a deployment renders: no header identity, which the harness sets by default, and
-			// DISPATCH_IDENTITY only where the row names it.
 			without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 			if _, named := row.env["DISPATCH_IDENTITY"]; !named {
 				without = append(without, "DISPATCH_IDENTITY")
@@ -103,9 +93,6 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 	}
 }
 
-// processBootRefusal waits for process to exit before it serves, and answers the error its boot
-// logged under message. It fails the test when the process serves first, exits 0, or logs no
-// such refusal.
 func processBootRefusal(t *testing.T, process *dispatchProcess, message string) string {
 	t.Helper()
 	exited := testwait.Until(t, "Dispatch to exit before it serves", func() (withOutput[bool], bool) {
@@ -129,9 +116,6 @@ func processBootRefusal(t *testing.T, process *dispatchProcess, message string) 
 	return lines[0]
 }
 
-// requireDomainSignInStarts requires the process to send a browser that starts a sign-in to
-// issuer's authorization endpoint for the Workspace domain example.com, once the process has read
-// the issuer's discovery document in the background.
 func requireDomainSignInStarts(t *testing.T, process *dispatchProcess, issuer *oidctest.Issuer) {
 	t.Helper()
 	testwait.Until(t, "GET /auth/start to send the browser to the issuer for example.com", func() (string, bool) {

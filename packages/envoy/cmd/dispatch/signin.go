@@ -19,8 +19,6 @@ import (
 
 const googleIssuer = "https://accounts.google.com"
 
-// signInClientSettings are the three settings every Google sign-in takes, each with boot's value:
-// the issuer and Dispatch's confidential client there.
 func signInClientSettings(boot bootConfig) []struct{ name, value string } {
 	return []struct{ name, value string }{
 		{"DISPATCH_SIGNIN_ISSUER", boot.SignInIssuer},

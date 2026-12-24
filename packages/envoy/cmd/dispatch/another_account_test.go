@@ -428,9 +428,6 @@ func TestAMintAndAnotherAccountsSignInToTheAddressAreOrdered(t *testing.T) {
 	}
 }
 
-// The first write's trigger queues on the test transaction's advisory lock after the
-// production code has taken its people-row lock. A second request must queue behind
-// that same backend, not merely be slow to complete.
 func pauseEarlierAccountWrite(t *testing.T, pool *store.Pool, trigger string) pgx.Tx {
 	t.Helper()
 	ctx := testwait.Context(t)

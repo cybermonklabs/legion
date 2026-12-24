@@ -1,8 +1,3 @@
-// held_person_test.go holds a person's credentials at Dispatch: a personal token and a broker
-// token of a person Dispatch holds are refused 401 MEMBERSHIP_HELD at each request and at each
-// heartbeat of a socket they opened, a held person decides no machine login, and a sign-in that
-// holds the address another Google account had makes no personal token. Each test fails, never
-// skips, when DISPATCH_TEST_DATABASE_URL is unset.
 package api
 
 import (
@@ -36,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireHoldDatabase fails t when DISPATCH_TEST_DATABASE_URL names no server, where storetest.Open
-// skips: a check that names these tests passes only on a run that reached Postgres.
 func requireHoldDatabase(t *testing.T) {
 	t.Helper()
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
@@ -45,9 +38,6 @@ func requireHoldDatabase(t *testing.T) {
 	}
 }
 
-// holdPerson records a hold of email's people row as Google's refusal records one: held_since
-// later than signed_in_at. With earlier, it is the hold another Google account's sign-in records
-// while the address's earlier access lasts, naming that earlier account's subject.
 func holdPerson(t *testing.T, database *store.Store, email, earlier string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -59,7 +49,6 @@ func holdPerson(t *testing.T, database *store.Store, email, earlier string) {
 	}
 }
 
-// releasePerson ends the hold holdPerson recorded, as the person's next sign-in does.
 func releasePerson(t *testing.T, database *store.Store, email string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `update people set held_since = null, held_earlier_sub = null where email = $1`, email); err != nil {
@@ -67,8 +56,6 @@ func releasePerson(t *testing.T, database *store.Store, email string) {
 	}
 }
 
-// heldRefusal reads response as a refusal and fails t unless it is 401 MEMBERSHIP_HELD, naming
-// what of whom was answered.
 func requireHeldRefusal(t *testing.T, response *httptest.ResponseRecorder, what string) refusalAnswer {
 	t.Helper()
 	if response.Code != http.StatusUnauthorized {
@@ -81,12 +68,8 @@ func requireHeldRefusal(t *testing.T, response *httptest.ResponseRecorder, what 
 	return refusal
 }
 
-// holdDomainOfTheseTests is the Workspace domain the fake Google's people are members of.
 const holdDomainOfTheseTests = "other.example"
 
-// googleHold is the hold as one Dispatch process under the Google sign-in rule keeps it: the real
-// people store on a database of its own, the fake Google of oidctest, whose code flow signs people
-// in and refreshes them, and the Membership that answers whether a person is held over both.
 type googleHold struct {
 	t          *testing.T
 	database   *store.Store
@@ -98,7 +81,6 @@ type googleHold struct {
 	membership *identity.Membership
 }
 
-// googleHoldRedirect is the sign-in callback the fake Google sends each code to.
 const googleHoldRedirect = "https://dispatch.example/auth/callback"
 
 func newGoogleHold(t *testing.T) *googleHold {
@@ -121,9 +103,6 @@ func newGoogleHold(t *testing.T) *googleHold {
 	return hold
 }
 
-// signIn signs email's Google account subject in through the fake Google, as the sign-in callback
-// does: the rule names the person, and WriteSignIn records them with their account and refresh
-// token.
 func (h *googleHold) signIn(email, subject string) {
 	h.t.Helper()
 	ctx := context.Background()
@@ -146,7 +125,6 @@ func (h *googleHold) signIn(email, subject string) {
 	}
 }
 
-// confirmedAgo dates email's last confirmation age back, on the database's clock.
 func (h *googleHold) confirmedAgo(email string, age time.Duration) {
 	h.t.Helper()
 	if _, err := h.database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - make_interval(secs => $2) where email = $1`, email, age.Seconds()); err != nil {
@@ -154,7 +132,6 @@ func (h *googleHold) confirmedAgo(email string, age time.Duration) {
 	}
 }
 
-// recordsAHold reads whether email's row records a hold: held_since later than signed_in_at.
 func (h *googleHold) recordsAHold(email string) bool {
 	h.t.Helper()
 	var held bool
@@ -164,21 +141,7 @@ func (h *googleHold) recordsAHold(email string) bool {
 	return held
 }
 
-// TestAPersonalTokenOfASpelledOwnerIsHeld: a personal token whose owner is stored in another
-// spelling than people.email's, upper case or with white space around it, is held when that person
-// is. erin's confirmation is two hours old and the fake Google refuses her refresh, so only the
-// refresh her token's own request makes (Standing, through the token check's join of her people
-// row) can hold her: her token's first request is refused 401 MEMBERSHIP_HELD, and her row then
-// records the hold. bob, whose token's owner is spelled in capitals too and whom Google confirms, is
-// served, so the check answers each person by their own row.
-//
-// Control: remove both canonicalisations in Go, the token check's and Standing's own. The join
-// finds no row for erin's spelled owner, her first request is served, and the test fails naming
-// the owner.
 func TestAPersonalTokenOfASpelledOwnerIsHeld(t *testing.T) {
-	// Not parallel: erin's first request is refused only once Standing's refresh has finished
-	// inside its 2-second wait (identity's standingWait), a bound on the wall clock that the
-	// package's parallel load can pass.
 	const erin, bob = "erin@" + holdDomainOfTheseTests, "bob@" + holdDomainOfTheseTests
 	for _, owner := range []string{"Erin@Other.Example", "  erin@other.example  "} {
 		t.Run("an owner stored as "+strconv.Quote(owner), func(t *testing.T) {
@@ -324,13 +287,6 @@ func TestBrokerHoldCacheAndLockedWrite(t *testing.T) {
 	requireHeld("second process's broker socket check at the cache deadline", check(reader))
 }
 
-// TestARuleThatHoldsNobodyLeavesARecordedHoldUnread: only the Google sign-in rule holds anyone
-// (identity.SignInRule.Holds). Under the sign-in pool's rule a people row that still records a
-// hold, from a deployment that ran the Google rule before, holds nobody: alice's personal token is
-// served. The same row under the Google rule refuses it 401 MEMBERSHIP_HELD.
-//
-// Control: decide a token's row as though every reader's rule held people. The pool's row refuses
-// alice's token, and the test fails naming it.
 func TestARuleThatHoldsNobodyLeavesARecordedHoldUnread(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)
@@ -362,14 +318,6 @@ func TestARuleThatHoldsNobodyLeavesARecordedHoldUnread(t *testing.T) {
 	}
 }
 
-// TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable: a personal token whose owner's row cannot
-// decide the hold, a refresh token stored and the last confirmation two hours old, asks Standing,
-// and a Standing that cannot answer is no answer: the token is refused 503 IDENTITY_UNAVAILABLE,
-// never served as not held. The same row confirmed now decides from the row alone, Standing is
-// not asked, and the token is served.
-//
-// Control: read a Standing failure as not held. The two-hour row is served 200, and the test fails
-// naming it.
 func TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)
@@ -470,8 +418,6 @@ func TestARefusedPersonalTokenRecordsNoUseUntilAdmitted(t *testing.T) {
 	}
 }
 
-// decisionRoute is one of the routes that relay a machine login's decision to the broker, the
-// body it is sent, and the broker route the decision reaches.
 type decisionRoute struct {
 	name, method, path, body, relayed string
 }
@@ -483,10 +429,6 @@ var decisionRoutes = []decisionRoute{
 	{"the v2 state denied", http.MethodPut, "/api/v2/credential-requests/rec1/state", `{"state":"denied","code":"ABCD-1234"}`, "POST /v1/credential-requests/rec1/deny"},
 }
 
-// decideWhileTheBodyArrives serves request through handler on a goroutine of its own, its body sent
-// through a pipe: once the server has read the body's first byte, which every layer reads only
-// after it has resolved the caller, during runs, and then the rest of the body is sent. It answers
-// the response. A server that answers before it reads the body fails t, naming that answer.
 func decideWhileTheBodyArrives(t *testing.T, handler http.Handler, request *http.Request, body string, during func()) *httptest.ResponseRecorder {
 	t.Helper()
 	reader, writer := io.Pipe()
@@ -511,22 +453,6 @@ func decideWhileTheBodyArrives(t *testing.T, handler http.Handler, request *http
 	return awaitResponse(t, responses)
 }
 
-// TestAHeldApproverRelaysNoApproval: a machine login's approve or deny reads its caller's hold
-// again once the body has arrived, right before Dispatch relays the decision to the broker, on the
-// v1 routes and on PUT /api/v2/credential-requests/{id}/state alike. For each credential a person
-// decides with, alice's own: her personal token and her broker token, held by the hold Google's
-// refusal records, and her browser, held by the hold another Google account's sign-in to her
-// address records, which leaves her a browser session. Each decision is resolved while alice is not
-// held, the hold is recorded while its body is still arriving, and the decision is then refused
-// 401 MEMBERSHIP_HELD with no decision reaching the broker; the browser's refusal names her
-// address as the one another account signed in to. Each is first sent while she is not held, and
-// reaches the broker. While she is held her broker token is refused at its own resolution too, on
-// GET /api/v1/whoami; and a broker token the broker answers held, her row recording no hold, is
-// refused with the Envoy listener's words, on whoami and on an approve, which reaches no broker.
-//
-// Controls: leave putCredentialRequestStateV2 relaying with no read of the hold, as on main, and
-// its rows fail, the broker recording an approve and a deny; make brokerTokenActor skip the hold,
-// and the broker-token rows' whoami and the broker-held row fail.
 func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)
@@ -540,19 +466,13 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	})
 	personal := personalTokenOwnedBy(t, database, "alice", model.ScopePerson, model.ScopeApprove)
 	brokerCaller := newBrokerCaller(t)
-	// brokerToken decides, as an approve-only token does; sessionToken is the same person's
-	// session token, which reads GET /api/v1/whoami.
 	const brokerToken, sessionToken = "alices-approve-only-token", "alices-session-token"
 	stub.Says(brokerToken, approveOnlyAnswer(brokerCaller.jkt))
 	stub.Says(sessionToken, personScopedTokenAnswer(brokerCaller.jkt))
 	for _, credential := range []struct {
 		name string
-		// earlier is the subject of the account whose access another account's sign-in holds
-		// alice's address for, and "" for the hold Google's refusal records.
 		earlier string
 		request func(route decisionRoute) *http.Request
-		// whoami, where it is set, is a GET /api/v1/whoami with a broker token of the same person
-		// that may read it, which is refused while alice is held, at its own resolution of the caller.
 		whoami func() *http.Request
 	}{
 		{"alice's personal token", "", func(route decisionRoute) *http.Request {
@@ -633,26 +553,18 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	})
 }
 
-// httpServe serves request through handler and answers the response.
 func httpServe(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
 }
 
-// withBody gives request body as its JSON body.
 func withBody(request *http.Request, body string) *http.Request {
 	request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
 	request.Header.Set("Content-Type", "application/json")
 	return request
 }
 
-// requireClosedByTheHeartbeatAfter moves fake through next, the first heartbeat after the test held
-// the socket's person, and the one after it, and fails t unless the socket closes with 1008 by
-// then. The server arms each heartbeat as it takes the one before, before it resolves its caller.
-// A refused check arms no heartbeat after its own, so the
-// heartbeat two after next, armed while the socket is open, shows that next's check found the
-// caller still resolving.
 func requireClosedByTheHeartbeatAfter(t *testing.T, fake *clocktest.Fake, client *socketClient, next time.Time, heartbeat time.Duration, what string) {
 	t.Helper()
 	for _, at := range []time.Time{next, next.Add(heartbeat)} {
@@ -674,14 +586,6 @@ func requireClosedByTheHeartbeatAfter(t *testing.T, fake *clocktest.Fake, client
 	}
 }
 
-// TestALiveSocketOfAHeldPersonCloses: a live socket resolves its caller again at every heartbeat
-// (whileCallerResolves), and a credential of a held person no longer resolves. A socket opened with
-// alice's personal token outlives three heartbeats, and closes with 1008 at the next heartbeat once
-// her row records a hold. A socket opened with her broker token is held through the broker's
-// introspection alone. Each heartbeat runs when the broker's previous answer expires.
-//
-// Control: leave callerStillResolves asking only whether a broker token is live, as on main. The
-// broker token's socket stays open, and the test fails naming it.
 func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)
@@ -730,8 +634,6 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 	})
 }
 
-// The writing process drops its entry before its first check. The other process proves the
-// cache lifetime part of the bound, since nobody drops its warmed entry.
 func TestAPersonalTokenSocketClosesWithinNineSecondsOfAHold(t *testing.T) {
 	for _, sameProcess := range []bool{true, false} {
 		name := "second process reaches the cache deadline"
@@ -791,15 +693,6 @@ func TestAPersonalTokenSocketClosesWithinNineSecondsOfAHold(t *testing.T) {
 	}
 }
 
-// TestAMintAtAnAddressAnotherAccountHoldsIsRefused: while another Google account's sign-in holds
-// alice's address, the browser that sign-in gave mints no personal token and widens none, on
-// /api/v1 and /api/v2 alike: each is refused 401 MEMBERSHIP_HELD naming the address, and no token
-// is made or changed. The mint and the scope change read that hold under their own lock of her
-// people row (Deps.People). Google's recorded refusal also bars the write even
-// if the test's header identity still names her without a browser session.
-//
-// Control: make the mint skip its read of the hold. Its rows answer 201, and the test fails naming
-// them.
 func TestAMintAtAnAddressAnotherAccountHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)

@@ -4,8 +4,6 @@ import type { Server } from "bun";
 
 import { serveAtLocalhost } from "./localhost-serve";
 
-// Chromium reaches `localhost` at [::1] before 127.0.0.1, so a harness server a browser reaches
-// by that name must answer at both, on the one port its origin names.
 
 const opened: Server<undefined>[] = [];
 const holders: NetServer[] = [];
@@ -26,10 +24,6 @@ const hello = (hostname: string, port: number) => {
   return server;
 };
 
-/** Holds a port at [::1], as another program on the machine can, answering every connection with
- *  bytes that are no HTTP. The port is one the OS offered free at 127.0.0.1 a moment before, so the
- *  row's own bind there finds it free on a machine whose other programs hold ports of their own.
- *  Answers the port held. */
 async function holdIpv6(): Promise<number> {
   const probe = Bun.serve({ fetch: () => new Response(), hostname: "127.0.0.1", port: 0 });
   const port = probe.port;
@@ -58,8 +52,6 @@ test("one port answers at 127.0.0.1 and at [::1]", async () => {
 test("a port the OS offered that another program holds at [::1] is given up for another", async () => {
   const held = await holdIpv6();
   let first = true;
-  // The first bind at 127.0.0.1 takes the held port, as an OS can offer one there that is taken
-  // at [::1]; every later bind takes the port it is given.
   const [server] = serveAtLocalhost(0, (hostname, port) => {
     const offered = first && hostname === "127.0.0.1" ? held : port;
     first = false;
@@ -74,7 +66,6 @@ test("a port the OS offered that another program holds at [::1] is given up for 
 test("a port asked for that another program holds at [::1] is refused by name, and nothing is left bound", async () => {
   const held = await holdIpv6();
   expect(() => serveAtLocalhost(held, hello)).toThrow(`[::1]:${held}`);
-  // 127.0.0.1 is free again: the refused attempt let go of its own bind.
   const again = hello("127.0.0.1", held);
   expect(again.port).toBe(held);
 });

@@ -147,12 +147,6 @@ func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 	held(stopped.gate, dave, "with Dispatch stopped, from a kept held row carrying a not_held_until already past")
 }
 
-// TestHoldGateDeadlineSurvivesARestart: the deadline is kept in person_standing with its answer,
-// so a new gate over the same database, Dispatch stopped, serves a kept not-held answer until
-// its deadline and not at it, and still refuses a kept held answer.
-//
-// Control: the client writing no deadline to person_standing (KeepPersonAnswer handed none); the
-// new gate serves ada past her deadline, and the test fails naming her.
 func TestHoldGateDeadlineSurvivesARestart(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := storetest.URL(t)

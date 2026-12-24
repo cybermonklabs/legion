@@ -16,12 +16,6 @@ const keepPersonStandingSQL = `insert into person_standing (person, held, answer
 	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until
 	where person_standing.answered_at < excluded.answered_at`
 
-// KeepPersonAnswer writes memberKind to person_member_kind by kindAsOf and, where held is not
-// nil, the hold and its deadline to person_standing by asOf. Each row keeps its first answer at
-// equal times. A missing hold leaves the previous hold in place.
-// The transaction rolls back both writes on failure, though either row can already hold a
-// later answer. Both tables require person to be a canonical login.
-// The result reports whether the kind row changed and the write committed.
 func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error) {
 	if held == nil {
 		tag, err := s.Pool.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf)
@@ -40,8 +34,6 @@ func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string,
 	return err == nil && kindWritten, err
 }
 
-// ForgetMemberKind removes only the kept kind, so an older Dispatch's answer cannot
-// leave a cached full classification usable during an outage.
 func (s *Store) ForgetMemberKind(ctx context.Context, person string) error {
 	_, err := s.Pool.Exec(ctx, `delete from person_member_kind where person = $1`, person)
 	return err

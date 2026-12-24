@@ -19,7 +19,6 @@ const (
 	DeadlinePassed
 	Uncheckable
 	BrokerRefused
-	// AskBudgetElapsed means a direct request had no time to obtain a current hold answer.
 	AskBudgetElapsed
 )
 
@@ -29,18 +28,10 @@ const (
 )
 
 type Verdict struct {
-	// Kind is what the check decided.
 	Kind Kind
-	// Person is the person checked, as the caller named them.
 	Person string
-	// Until is the deadline of the not-held answer a Served person was served on (not_held_until),
-	// the zero time for none.
 	Until time.Time
-	// PendingUntil is nonzero only when a fallback served while the person's
-	// question to Dispatch was still inside its original ask budget.
 	PendingUntil time.Time
-	// Err is the check's error, nil for Served. It is for the log alone: it can carry a Postgres
-	// error's database user, name and address. Words say what a refused caller may read.
 	Err error
 }
 
@@ -49,25 +40,18 @@ func (g *Gate) Decide(ctx context.Context, person string) Verdict {
 	return Verdict{Kind: decode(err), Person: person, Until: until, Err: err}
 }
 
-// DecideWaitingForAsk lets an open call's watch use a timely
-// reply to a question already in flight. It waits no later than that question's
-// original ask deadline or the caller's deadline, whichever is earlier.
 func (g *Gate) DecideWaitingForAsk(ctx context.Context, person string) Verdict {
 	var pending time.Time
 	until, err := g.checkUntil(ctx, person, waitingCheck, &pending)
 	return Verdict{Kind: decode(err), Person: person, Until: until, PendingUntil: pending, Err: err}
 }
 
-// DecideForNATS starts a question even if the callout has no time to wait for
-// it. A saved or absent answer used in the meantime carries its pending cutoff.
 func (g *Gate) DecideForNATS(ctx context.Context, person string) Verdict {
 	var pending time.Time
 	until, err := g.checkUntil(ctx, person, natsCheck, &pending)
 	return Verdict{Kind: decode(err), Person: person, Until: until, PendingUntil: pending, Err: err}
 }
 
-// decode classifies a held-but-unkept answer and a passed deadline before their shared
-// errUncheckable sentinel.
 func decode(err error) Kind {
 	switch held := errors.Is(err, errHeld); {
 	case err == nil:

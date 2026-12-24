@@ -35,9 +35,6 @@ import (
 // has a past-time answer that names what it may not leave out fail its test
 // (api.PanicOnMisnamedAbsentForTest).
 //
-// The tests that read GET /auth/whoami's event_head off a real event log, and those that read or
-// write the people of a real database, open a database of their own (storetest.Open); the rest of
-// this package's tests hold none.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()

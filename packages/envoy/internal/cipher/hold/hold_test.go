@@ -440,21 +440,6 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	}
 }
 
-// TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone: an older Dispatch has no
-// member_kind_as_of, so its held field is not usable. That is the deployment's state, not each person's, and
-// Dispatch was asked: the gate answers each person from the answer it kept, as it does while
-// Dispatch cannot be asked (ada, kept held, stays held; bob, kept not held, and carol, of whom no
-// answer is kept, are served), and logs one WARN line a minute for everyone, naming the error. It
-// logs no line per person that Dispatch could not be asked, and counts nobody in
-// broker_hold_unchecked_total. A caller with no time left to ask, whose person the client holds a
-// young answer naming no held for, is answered the same way: a second gate over the same client
-// stands for the gate once its five-second memory of the answer has passed and the client's cache
-// has not.
-//
-// The fault: the gate reading the answer as a failure to ask, as it did; bob and carol each get
-// the per-person WARN line and a count, and the one line a minute is missing. The same fault on
-// the path with no time to ask alone (its cached answer read as no answer, unasked for want of
-// time): the second gate logs bob's per-person line and no line a minute.
 func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
@@ -513,8 +498,6 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	}
 }
 
-// At the original three-second cutoff, later readers use the saved answer
-// without starting a second network call, even if the transport is still hung.
 func TestAHangingDispatchServesALaterCheckAtTheOriginalDeadline(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
@@ -992,9 +975,6 @@ func TestADirectAdmissionWaitsForATimelyHeldAnswer(t *testing.T) {
 	}
 }
 
-// TestHoldGateRemembersNoFailureOfACallerThatHungUp: an ask that ends because its own caller hung
-// up is no failure of Dispatch's that the client remembers, so the next caller asks Dispatch rather
-// than answer from the kept row.
 func TestHoldGateRemembersNoFailureOfACallerThatHungUp(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})

@@ -21,12 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Outliving reads Dispatch's personal token tables, so this package's tests may open a database of
-// their own (storetest.Open).
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// storePersonalToken stores one personal token of owner in table, agent_tokens or
-// agent_read_tokens, revoked when revoked is set.
 func storePersonalToken(t *testing.T, database *store.Store, table, owner string, revoked bool) {
 	t.Helper()
 	hash := sha256.Sum256([]byte(table + " " + owner))
@@ -42,7 +38,6 @@ func storePersonalToken(t *testing.T, database *store.Store, table, owner string
 	}
 }
 
-// personAccessAnswer is the broker's 200 for person on GET /v1/person-access with the four counts.
 func personAccessAnswer(t *testing.T, person string, machineLogins, signIns, exchangeEntries, podOperatorMappings int) brokerAnswer {
 	t.Helper()
 	body, err := json.Marshal(wire.PersonAccessResponse{
@@ -60,8 +55,6 @@ type brokerAnswer struct {
 	body   string
 }
 
-// personAccessBroker stands in for the broker's GET /v1/person-access: it answers each person with
-// what the test gave for them, and records each ask's method, path and bearer.
 type personAccessBroker struct {
 	mu    sync.Mutex
 	asks  []string
@@ -75,7 +68,6 @@ func (b *personAccessBroker) record(r *http.Request) {
 	b.auths = append(b.auths, r.Header.Get("Authorization"))
 }
 
-// take answers the asks recorded since the last take, and forgets them.
 func (b *personAccessBroker) take() (asks, auths []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -101,11 +93,6 @@ func (b *personAccessBroker) serve(t *testing.T, answers map[string]brokerAnswer
 	return server
 }
 
-// silent stands in, as a client's transport, for a broker that never answers: it records the ask
-// and holds it until the request's context ends, then returns that context's error, as a
-// transport does for a request given up. A client with no window of its own would be held for
-// ever, so after four of CallTimeout it answers the person's empty counts instead, and the test
-// fails on that answer rather than hanging.
 func (b *personAccessBroker) silent(t *testing.T, person string) http.RoundTripper {
 	empty := personAccessAnswer(t, person, 0, 0, 0, 0)
 	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -128,12 +115,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// A person has access that outlives the browser when agent_tokens or agent_read_tokens holds an
-// unrevoked token of theirs, its owner read as model.CanonicalLogin reads it, and the broker is
-// then not asked. Otherwise the broker is asked, under Dispatch's own token, and any one of its
-// four counts holds alone. A broker that answers 500 or 404, or nothing within the client's
-// CallTimeout, is an error, which every caller reads as such access. With no broker client, the
-// tables alone answer.
 func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL is unset: the question reads Dispatch's personal token tables, so it needs a disposable test database server")
@@ -144,16 +125,12 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	storePersonalToken(t, database, "agent_read_tokens", "rita@example.com", false)
 	storePersonalToken(t, database, "agent_tokens", "bob@example.com", true)
 	storePersonalToken(t, database, "agent_read_tokens", "bob@example.com", true)
-	// Postgres's lower() folds U+212A KELVIN SIGN to "k", and a trim of ASCII white space leaves
-	// U+00A0 NO-BREAK SPACE; model.CanonicalLogin does neither, so the first names another person
-	// and the second names nina.
 	storePersonalToken(t, database, "agent_tokens", "\u212aate@example.com", false)
 	storePersonalToken(t, database, "agent_tokens", "nina@example.com\u00a0", false)
 
 	broker := &personAccessBroker{}
 	refused := brokerAnswer{status: http.StatusInternalServerError, body: `{"code":"INTERNAL","error":"boom"}`}
 	server := broker.serve(t, map[string]brokerAnswer{
-		// A token holder's ask would be a fault; were it made, the 500 would fail the row too.
 		"ada@example.com":   refused,
 		"rita@example.com":  refused,
 		"bob@example.com":   personAccessAnswer(t, "bob@example.com", 0, 0, 0, 0),

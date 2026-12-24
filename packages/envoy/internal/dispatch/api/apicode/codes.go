@@ -768,16 +768,8 @@ var (
 	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError)
 )
 
-// The codes of a credential whose person is held (identity.StandingReader), which a check answers
-// once the credential itself resolves.
 var (
-	// MembershipHeld refuses a personal or broker-issued token of a person Dispatch holds, and a
-	// credential decision at the browser while another Google account's sign-in holds the
-	// address. It is 401, as the Envoy listener answers a held broker token, while the credential
-	// stays live: a hold revokes nothing, and the same credential works again once it ends.
 	MembershipHeld = both("MEMBERSHIP_HELD", http.StatusUnauthorized)
-	// IdentityUnavailable answers a check that cannot read now whether the person is held: a
-	// failed read is never taken for not held.
 	IdentityUnavailable = both("IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
 )
 

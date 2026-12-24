@@ -950,7 +950,6 @@ func TestTheFillRecountsAnAskAfterCanonicalLoginChanges(t *testing.T) {
 		pools: [2]*store.Pool{database.Pool, database.Pool},
 		ids:   keptIDs{ask: ask},
 	}
-	// The earlier definition did not trim non-breaking spaces around the source's author.
 	w.exec(`create or replace function public.user_threads_login(p_author_id text) returns text
 		language sql immutable as $$ select lower(btrim(p_author_id, E' \t\n\x0b\f\r')) $$`)
 	var oldManifest string
@@ -991,7 +990,6 @@ func TestTheFillRecountsAnAskAfterCanonicalLoginChanges(t *testing.T) {
 	for _, worker := range w.workers {
 		worker.manifest = ""
 	}
-	// Run the next scheduled scans now. No write marked the ask when the function changed.
 	w.settle()
 	w.requireStored(ask, "after filling counts under the new normalization")
 	if got := read(keptChecks{}); got != 1 {
@@ -999,19 +997,6 @@ func TestTheFillRecountsAnAskAfterCanonicalLoginChanges(t *testing.T) {
 	}
 }
 
-// The marking triggers of graph_nodes and graph_tuples fire only for the rows their WHEN filters
-// let through (migrations 20261221015408 and 20261221015409). Each column of graph_nodes the count
-// reads changed alone - a node's visibility, its author and each field of it, a block's state, and
-// an attribute node's attributes and state - and a graph_tuples row of each kind the arms read -
-// mentions to the ask and to a part of it, a kind no attribute names, and an attribute_of to a
-// supertag - written, moved to another target and back, to a kind the count leaves out and back,
-// and deleted, one at a time: each leaves a mark or a pending row, and a read without that check
-// answers a stale count. (A node's kind and id are TestAWriteMarksTheAskWhereverItChangesItsCount's
-// cases, and a pointer kind whose attribute lists the ask's type is the case "a document version's
-// pointer tuple added, changed and removed".) A change of a column or a kind the count does not
-// read leaves neither, and the stored parts stay in use. Each control narrows one filter by one
-// column or one kind, has the workers fill under it, and makes the change it misses: every read
-// then answers a stale count.
 func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 	t.Parallel()
 	pending := keptChecks{noPendingCheck: true}

@@ -99,9 +99,6 @@ func headerIdentityEnvironment(overrides map[string]string) map[string]string {
 	return values
 }
 
-// noSignInEnvironment is a cookie-identity boot environment with no sign-in setting: the sandbox
-// deployment, which has no sign-in client and asks nobody to sign in. What is left is what every
-// boot takes, the database and the agent token.
 func noSignInEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DATABASE_URL":         "postgres://dispatch",

@@ -197,8 +197,6 @@ func TestAnExchangeCannotUseASavedAnswerWhenItsBodyUsedTheAskBudget(t *testing.T
 			d.gate = hold.New(hold.Config{Access: d.access, Clock: fake, Now: fake.Now})
 			f := newExchangeFixture(t, d.configure)
 			key := newKey(t)
-			// Unlike a machine-login trade, a fixed pod entry does not ask the
-			// person route for an approver's member kind before checking the hold.
 			form := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-slow-body"), oauthwire.SubjectTokenTypeKubernetes, daemonSession)
 			if row.outage {
 				form = exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "slow-body-outage")
@@ -209,7 +207,6 @@ func TestAnExchangeCannotUseASavedAnswerWhenItsBodyUsedTheAskBudget(t *testing.T
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, f.url+"/token", &bodyAtHoldCutoff{
 				Reader: strings.NewReader(form.Encode()),
 				beforeRead: func() {
-					// The last question answered before the hold was recorded just before R+15s.
 					fake.Set(refresh.Add(15*time.Second - time.Millisecond))
 					if got := d.gate.Decide(t.Context(), person); got.Kind != hold.Served {
 						t.Fatalf("warm the saved answer: %+v", got)
@@ -252,11 +249,6 @@ func TestAnExchangeCannotUseASavedAnswerWhenItsBodyUsedTheAskBudget(t *testing.T
 	}
 }
 
-// TestHeldPersonSignInTradeIsRefused: a person's sign-in trade is refused membership_held while
-// Dispatch holds them, minting nothing; a box key the person revoked gets its own refusal first;
-// bob's trade is served. While the gate can keep no answer the held person's trade is
-// server_error and bob's is served; while Dispatch refuses the broker's own account every trade
-// is server_error, though a sign-in naming no project asks Dispatch nothing else.
 func TestHeldPersonSignInTradeIsRefused(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)

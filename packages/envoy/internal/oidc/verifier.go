@@ -72,9 +72,6 @@ type cognitoClaims struct {
 type Verifier struct {
 	byAudience []audienceVerifier
 	issuer     string
-	// clock is the present a token's exp is judged against, by go-oidc's check
-	// (gooidc.Config.Now) and by classify: nil is the real clock, which is every process's, and
-	// a test sets a fake (NewWithKeysOn).
 	clock clock.Clock
 }
 

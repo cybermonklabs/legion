@@ -28,7 +28,6 @@ type cachedPerson struct {
 	asOf     time.Time
 	until    time.Time
 	at       time.Time
-	// Only set on an answer handed back while its save is still in flight.
 	pendingHoldSave bool
 }
 
@@ -42,7 +41,6 @@ type personFlight struct {
 	startedAt time.Time
 	answer    cachedPerson
 	err       error
-	// A valid held answer, published before its save starts. Protected by Client.mu.
 	observedHold cachedPerson
 }
 
@@ -109,8 +107,6 @@ type personFlightBudget struct {
 	startOnCacheMiss bool
 }
 
-// PendingPersonAsk says the reader's wait ended before the question's full
-// budget. A shared question can still supply a timely held answer.
 type PendingPersonAsk struct {
 	Until time.Time
 	cause error
@@ -133,15 +129,10 @@ func pendingPersonAsk(until time.Time, err error) error {
 	return &PendingPersonAsk{Until: until, cause: err}
 }
 
-// PersonWaitingForAsk can join the person's current question until it reaches
-// maxAge or ctx ends, whichever is earlier. It starts no second question and
-// leaves the ordinary failure window in place for other readers.
 func (c *Client) PersonWaitingForAsk(ctx context.Context, person string, cclock clock.Clock, maxAge time.Duration) (PersonAnswer, error) {
 	return c.person(ctx, person, &personFlightBudget{clock: cclock, age: maxAge})
 }
 
-// PersonStartingAsk uses an available answer without waiting. On a miss it
-// starts a question if necessary and reports the original deadline as pending.
 func (c *Client) PersonStartingAsk(ctx context.Context, person string, cclock clock.Clock, maxAge time.Duration) (PersonAnswer, error) {
 	return c.person(CachedOnly(ctx), person, &personFlightBudget{clock: cclock, age: maxAge, startOnCacheMiss: true})
 }
@@ -171,17 +162,6 @@ func (c *Client) person(ctx context.Context, person string, budget *personFlight
 	return read, nil
 }
 
-// personAnswer is the cached answer for person, a canonical login, while it is younger than keep
-// says for it, and else the one a call of the person route answers. Under Fresh or AskedNow it is
-// personAnswerNow. CachedOnly allows no wait on a cache miss. Only PersonStartingAsk
-// can start a question on that path. A failure kept within failureTTL is the answer, with no
-// call. Otherwise the read joins the person's call in flight, or starts one, which runs on none of
-// its readers' contexts (askPerson): a reader whose own context ends stops waiting, and the call
-// goes on for every reader still waiting and for the cache. A reader that joins a call already
-// older than failureTTL does not wait: a Dispatch that hangs holds its call open requestTimeout, so
-// without this every member-kind check would wait its own bound. Such a check answers
-// errStillAsking at once past failureTTL, as a kept failure would, until the call settles.
-// PersonWaitingForAsk can instead wait out the original question's budget.
 func (c *Client) personAnswer(ctx context.Context, person string, keep func(cachedPerson) time.Duration, budget *personFlightBudget) (cachedPerson, error) {
 	if isAskedNow(ctx) {
 		if budget != nil && cachedOnly(ctx) {

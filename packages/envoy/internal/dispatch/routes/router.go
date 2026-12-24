@@ -225,8 +225,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
-	// A people store that locks a person's row (store.PgPeopleStore) gives the API's mints that
-	// lock; any other, a test's in-memory store among them, gives none.
 	peopleLocks, _ := opts.People.(api.PeopleLocks)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                        opts.Store,
@@ -471,7 +469,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), background.DecideServiceToken(r.forwardRUM))))
-	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
 	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
@@ -607,12 +604,6 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	holds := r.ctx.SignInRule != nil && r.ctx.SignInRule.Holds()
-	// The sign-in is read before the sessions end, so the write after them reaches only a sign-in
-	// whose sessions this sign-out ended: one that commits after the revoke keeps a live session,
-	// and must keep its token too. One sign-in with a live session is still reached: one whose row
-	// is written before this read and whose session generation is read after the revoke. On main the
-	// sign-out forgets that token as well; sparing it needs the sign-in to read its generation in
-	// the transaction that writes its row.
 	var signedIn auth.PersonMembership
 	var readErr error
 	if holds {
@@ -634,8 +625,6 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	case readErr != nil:
 		slog.Warn("dispatch: a sign-out could not read the person's sign-in, so their refresh token is kept as it was", "email", email, "error", readErr)
 	default:
-		// The sessions have ended, so a browser that leaves the sign-out now must not stop the
-		// question or the write; the broker client bounds the question.
 		r.keepOrForgetAfterSignOut(context.WithoutCancel(req.Context()), email, signedIn.SignedInAt)
 	}
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
@@ -644,13 +633,6 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// keepOrForgetAfterSignOut asks whether email has access that outlives the browser (an unrevoked
-// dsp_ token, a live broker credential, an exchange entry or a pod account mapping naming them:
-// AppContext.outliving). While they have, or the question fails, it keeps their refresh token, for
-// membership checks alone, so that Google's later refusal of them still holds that access, and
-// marks them signed out; otherwise it forgets the token. Either write applies only while the row
-// still holds signedInAt, the sign-in the sign-out read, so a sign-in that commits while the
-// question waits on the broker keeps its own token.
 func (r *router) keepOrForgetAfterSignOut(ctx context.Context, email string, signedInAt time.Time) {
 	outlives := false
 	if r.ctx.outliving != nil {
@@ -671,13 +653,6 @@ func (r *router) keepOrForgetAfterSignOut(ctx context.Context, email string, sig
 	}
 }
 
-// whoamiAnswer is what GET /auth/whoami answers a signed-in person, the Go mirror of
-// packages/contracts' AuthenticatedUser. Its fields are in their keys' order, which is the order the
-// answer's JSON has always carried them in. Origins names the server's origins, the canonical one
-// first, then the served addresses (DISPATCH_SERVED_ORIGINS) and the former addresses
-// (DISPATCH_FORMER_ORIGINS), only where the server is configured with either list
-// (hostOrigins.origins): so the answer of a server at one address is byte for byte what it was
-// before either list existed.
 type whoamiAnswer struct {
 	EventHead    string   `json:"event_head"`
 	Kind         string   `json:"kind"`

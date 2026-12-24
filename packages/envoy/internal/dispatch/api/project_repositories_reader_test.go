@@ -58,8 +58,6 @@ var walkAccessAnswerRoutes = []string{
 	"GET /api/v2/access/person",
 }
 
-// Every route without an account-list rule refuses verified service tokens. The five routes
-// with a rule make their own decisions, even when their configured list is empty.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
 	const (

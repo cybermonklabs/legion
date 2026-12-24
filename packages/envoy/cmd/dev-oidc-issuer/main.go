@@ -206,12 +206,6 @@ func approveDeviceCodeHandler(issuer *oidctest.Issuer) http.Handler {
 	})
 }
 
-// refuseRefreshHandler is POST /_dev/refuse-refresh: it makes the issuer refuse every refresh token
-// it issued so far to the person whose address its JSON body names, as Google refuses the refresh
-// of a suspended or deleted account (oidctest.Issuer.RefuseRefreshOf); the token of a sign-in that
-// person completes afterwards is served. A body that names no address is refused. It answers
-// loopback callers only, for the reason the sign-in control does: whoever can reach it ends a
-// person's sign-in at every client the issuer serves.
 func refuseRefreshHandler(issuer *oidctest.Issuer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackCaller(w, r, "the refresh refusal control") {

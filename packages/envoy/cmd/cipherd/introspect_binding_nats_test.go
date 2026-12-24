@@ -91,9 +91,6 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 	}
 }
 
-// TestTheCompiledBrokerBoundsProvisionalNATSSessions exercises the actual
-// introspection function that main gives the NATS auth callout. The first boot
-// only mints the token. The admission boot starts with no in-memory answers.
 func TestTheCompiledBrokerBoundsProvisionalNATSSessions(t *testing.T) {
 	for _, row := range []struct {
 		name  string

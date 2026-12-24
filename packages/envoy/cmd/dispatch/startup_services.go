@@ -228,9 +228,6 @@ type bootClock interface {
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
-	// The sign-in membership answers whether a credential's person is held. Only a membership that
-	// is set is handed on: a cookie identity with no sign-in issuer holds a nil one
-	// (requestIdentityFor), which in the interface would pass the API's nil check and be called.
 	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
 		built.Standing = cookie.Membership
 	}

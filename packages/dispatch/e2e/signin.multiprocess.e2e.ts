@@ -83,8 +83,6 @@ test("a sign-in started on Dispatch A completes on Dispatch B", async ({ browser
 
 const hourMs = 3_600_000;
 
-// SLOW(>=2s): three sign-ins through the issuer and three page loads, two of which ask the issuer
-// to refresh.
 test("the servers admit the Workspace domain, and a person the issuer refuses is signed out once her confirmation is two hours old, until she signs in again", async ({
   browser,
 }) => {
@@ -94,8 +92,6 @@ test("the servers admit the Workspace domain, and a person the issuer refuses is
   const whoami = async () => (await context.request.get("/auth/whoami")).status();
   const isCallback = (response: Response) => new URL(response.url()).pathname === "/auth/callback";
 
-  // A member of the group the issuer's person is a member of, at an address outside the domain:
-  // a server that admits the group signs her in, and one that admits the domain refuses her.
   const outsider = { email: "mallory@other.example", subject: "e2e-subject-mallory-1" };
   const queued = await fetch(
     `http://127.0.0.1:${harnessPorts().signinIssuer.port}/_dev/sign-in-as`,
@@ -114,8 +110,6 @@ test("the servers admit the Workspace domain, and a person the issuer refuses is
   await page.goto(`/auth/start?next=${encodeURIComponent(next)}`);
   await expect(settings).toBeVisible();
   await refuseRefresh(oidcSignIn.person);
-  // Dispatch asks the issuer about a person once an hour at most, so the refusal changes nothing
-  // while her confirmation is fresh.
   await page.reload();
   await expect(settings).toBeVisible();
   expect(await whoami(), "GET /auth/whoami while her confirmation is fresh").toBe(200);
@@ -126,12 +120,9 @@ test("the servers admit the Workspace domain, and a person the issuer refuses is
   await expect(signIn).toBeVisible();
   expect(await whoami(), "GET /auth/whoami once the issuer refused her refresh").toBe(401);
 
-  // The issuer serves the refresh token of the sign-in she completes after the refusal.
   const again = page.waitForResponse(isCallback);
   await signIn.click();
   expect((await again).status(), "/auth/callback of her sign-in after the refusal").toBe(302);
-  // The page the sign-in lands on asks who she is too; it answers before her confirmation is aged,
-  // so the one refresh that follows is the issuer's answer the next step reads.
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await ageConfirmation(oidcSignIn.person, 2 * hourMs);
   await page.goto(next);

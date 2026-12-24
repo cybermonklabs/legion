@@ -39,7 +39,6 @@ func authoredLink(actor string) string {
 // as one value: an array of two, the node's kind and its id, or null for an actor that names
 // nobody. The login an actor of kind user carries is a person, and so is the owner a personal
 // token's actor carries, each canonicalised the way user_threads_login canonicalises a login
-// (model.CanonicalLogin in SQL, migration 20261217170928); a session's id is the session. It is
 // spelled once here for every reading of who wrote a row: the far end of the authored_by a
 // comment's or a run's row states (authorNode, which authoredLink reads for the census and the
 // sizing alike), the people an actor names (actorPeople, read by commentWriterPeople and

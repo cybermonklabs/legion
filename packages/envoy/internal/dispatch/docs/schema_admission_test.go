@@ -1149,8 +1149,6 @@ func (credentialExpiredStandIn) CloseCode() (int, string) {
 // (refuseClosedSocket), and the refusal is a *websocket.PeerClose with the code and reason of the
 // cause's CloseCode, which is found through a wrapper too. ygo closes a peer it refuses with that
 // PeerClose's code, and with 4205 for a refusal that is no PeerClose, so this pins that a page
-// refused on a revoke or schema switch reads its cause's own code, the one that cause's close
-// frame carries and the page reconnects on, and never 4205. A cause with no
 // CloseCode, the plain cancel whileCallerResolves makes once a credential stops resolving, is the
 // refusal itself, and an update on a live socket is not refused.
 func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *testing.T) {

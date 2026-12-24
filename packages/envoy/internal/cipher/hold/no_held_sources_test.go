@@ -44,7 +44,6 @@ func TestTheGateLogsEachSourceOfAnAnswerWithNoHeld(t *testing.T) {
 			t.Errorf("WARN %q logged %d times; want once in the same minute as the other source", source, len(got))
 		}
 	}
-	// A served person would produce an unchecked count if either source were treated as an outage.
 	dispatch.AnswerAs(carol, projectaccesstest.AnswerOfAnOlderDispatch)
 	dispatch.AnswerAs(dave, projectaccesstest.AnswerWithNoHeld)
 	for _, person := range []string{carol, dave} {

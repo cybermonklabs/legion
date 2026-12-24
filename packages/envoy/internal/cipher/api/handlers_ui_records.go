@@ -156,12 +156,9 @@ func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bo
 		writeError(w, http.StatusBadRequest, "APPROVER_ACCOUNT_INPUT", "approver_issuer and approver_subject name one account, so both are given or neither is")
 		return
 	}
-	// Dispatch checked before sending the request; ask afresh on this side of the hop.
 	if s.refuseHeld(w, r.WithContext(projectaccess.Fresh(r.Context())), body.Approver) {
 		return
 	}
-	// The generation is logged by value, none for a decision that carried none, so a refusal by it
-	// (machine.ErrApprovalCheckedBeforeReplacement) shows which generation the approve carried.
 	var generation any
 	if body.ApproverSessionGeneration != nil {
 		generation = *body.ApproverSessionGeneration

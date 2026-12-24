@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requirePeopleDatabase fails t when DISPATCH_TEST_DATABASE_URL names no server, where the store's
-// own helper skips: a check that names these tests passes only on a run that reached Postgres.
 func requirePeopleDatabase(t *testing.T) {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -27,8 +25,6 @@ func requirePeopleDatabase(t *testing.T) {
 	}
 }
 
-// peopleRow is the people columns a hold, a sign-out and the membership pass write, as the table
-// holds them for one address.
 type peopleRow struct {
 	SignedInAt         time.Time
 	RefreshToken       *string
@@ -55,12 +51,10 @@ func readPeopleRow(t *testing.T, database *store.Store, email string) peopleRow 
 	return row
 }
 
-// held is the recorded hold of C4: held_since later than signed_in_at.
 func (r peopleRow) held() bool {
 	return r.HeldSince != nil && r.HeldSince.After(r.SignedInAt)
 }
 
-// signedOut is a sign-out that kept the token: signed_out_at later than signed_in_at.
 func (r peopleRow) signedOut() bool {
 	return r.SignedOutAt != nil && r.SignedOutAt.After(r.SignedInAt)
 }
@@ -94,10 +88,6 @@ func ageConfirmation(t *testing.T, database *store.Store, email string, age time
 	}
 }
 
-// A refresh reads ada's row, the same account signs in again, and Google then refuses the token the
-// refresh read: the refusal ends nothing and holds nobody, since the row holds the new sign-in's
-// token now. A confirmation read before that sign-in writes nothing over it either. A refresh of
-// the token the row holds still confirms and still holds.
 func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -163,9 +153,6 @@ func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	}
 }
 
-// Each end mode ends the address's browser sessions. Forget forgets the token and the
-// confirmation; Hold does that and records the hold at the database's clock; Keep keeps the token
-// and dates the confirmation and the sign-out at that clock.
 func TestEndSubjectEndsInEachMode(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -221,10 +208,6 @@ func TestEndSubjectEndsInEachMode(t *testing.T) {
 	}
 }
 
-// A sign-out writes only while the row holds the sign-in it read: a sign-in that commits while
-// the sign-out waits on its question keeps its own token. Keep keeps the token and the
-// confirmation and marks the person signed out; Forget forgets both, as a sign-out on main does.
-// The next sign-in clears the sign-out.
 func TestTheSignOutWritesApplyOnlyToTheSignInTheyRead(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -282,9 +265,6 @@ func TestTheSignOutWritesApplyOnlyToTheSignInTheyRead(t *testing.T) {
 	}
 }
 
-// Each sign-in records the ID token's hd, null for none, and clears a recorded hold and a
-// sign-out: a sign-in of the account the row records releases a hold of Google's refusal. The
-// production sign-in (SignInSubjectPrincipal) and the pool's verified sign-in do alike.
 func TestASignInRecordsItsHostedDomainAndReleasesAHold(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -333,8 +313,6 @@ func TestASignInRecordsItsHostedDomainAndReleasesAHold(t *testing.T) {
 	}
 }
 
-// outlivingAsks answers the question a sign-in asks, records each address it is asked about and
-// whether the address's row was locked against another writer while it was asked.
 type outlivingAsks struct {
 	database *store.Store
 
@@ -361,12 +339,6 @@ func (a *outlivingAsks) calls() ([]string, []bool) {
 	return slices.Clone(a.asked), slices.Clone(a.locked)
 }
 
-// A sign-in of another Google account asks whether the address has access that outlives the
-// browser, while it holds the address's row, and holds the address in its own transaction when
-// the answer is yes or the question fails, recording the earlier account. A later sign-in of the
-// new account asks again while that hold stands, and releases it once the answer is no. A first
-// sign-in, a sign-in of the account the row records with no such hold, a row that records no
-// Google account, and a nil question ask nothing.
 func TestASignInOfAnotherAccountAsksWhileItHoldsTheRow(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -468,9 +440,6 @@ func TestASignInOfAnotherAccountAsksWhileItHoldsTheRow(t *testing.T) {
 	}
 }
 
-// Claims of the membership pass's refresh step take each due row once, longest due first, where a
-// row is due when the later of its confirmation and its last attempt is older than the age. A row
-// another claimer holds is skipped, not waited on, so two claimers never take one row.
 func TestClaimOverdueConfirmationTakesEachDueRowOnceLongestDueFirst(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -587,7 +556,6 @@ func TestReleaseOverdueConfirmationDoesNotUndoANewerClaim(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("take the first claim: ok=%t, error=%v", ok, err)
 	}
-	// Time passes and another pass takes the same row.
 	if _, err := database.Pool.Exec(ctx, `update people set confirm_tried_at = now() - interval '2 hours' where email = $1`, email); err != nil {
 		t.Fatal(err)
 	}
@@ -624,7 +592,6 @@ func TestReleaseWaitsForAnUncommittedClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Keep the claim's transaction live. The release sees its old row
-			// version until the COMMIT lands, even if the claim's caller left.
 			done := make(chan error, 1)
 			go func() {
 				if col == "outliving_checked_at" {
@@ -665,9 +632,6 @@ func TestReleaseWaitsForAnUncommittedClaim(t *testing.T) {
 	}
 }
 
-// Claims of the membership pass's sign-out step take a signed-out row with a stored token whose
-// last check is missing or older than the age, the missing first, then the oldest, and answer the
-// sign-out and sign-in times a guarded forget compares.
 func TestClaimSignedOutHolderTakesTheLongestUncheckedSignedOutRowFirst(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -745,16 +709,12 @@ func TestClaimSignedOutHolderTakesTheLongestUncheckedSignedOutRowFirst(t *testin
 	}
 }
 
-// overdueClaim is what one claim of the membership pass answered.
 type overdueClaim struct {
 	email string
 	ok    bool
 	err   error
 }
 
-// answersBesideTheHolder runs claim while the test holds a due row in a transaction of its own,
-// and fails t at once when claim's backend waits on a lock instead of answering: a claim skips a
-// row another claimer holds.
 func answersBesideTheHolder(t *testing.T, database *store.Store, claim func() overdueClaim) overdueClaim {
 	t.Helper()
 	answered := make(chan overdueClaim, 1)
@@ -776,8 +736,6 @@ func answersBesideTheHolder(t *testing.T, database *store.Store, claim func() ov
 	})
 }
 
-// The pass forgets a signed-out row's token only while the row holds the sign-out and the sign-in
-// it read: a sign-in since, or another sign-out since, keeps the token.
 func TestForgetSignedOutForgetsOnlyTheSignOutItRead(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -820,10 +778,6 @@ func TestForgetSignedOutForgetsOnlyTheSignOutItRead(t *testing.T) {
 	}
 }
 
-// The boot's one read counts the rows it can check (a stored token, whether or not it opens, and
-// a recorded Google account), the rows with a recorded hold, and every row in neither, and lists
-// the distinct domains of full members' rows that hold a token and record one. Forgetting the
-// recorded domains clears every one and answers how many.
 func TestBootPeopleCountsEachRowAndTheDomainsFullMembersRecord(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -881,8 +835,6 @@ func TestBootPeopleCountsEachRowAndTheDomainsFullMembersRecord(t *testing.T) {
 	}
 }
 
-// waitBlocked waits until a backend of the test's own database queues on a lock another holds,
-// failing t if done answers first.
 func waitBlocked[T any](t *testing.T, database *store.Store, what string, done <-chan T) {
 	t.Helper()
 	testwait.Until(t, what, func() (int, bool) {
@@ -902,9 +854,6 @@ func waitBlocked[T any](t *testing.T, database *store.Store, what string, done <
 	})
 }
 
-// A mint and a scope change take the owner's row for share: another account's sign-in waits for
-// such a transaction before it asks its question, and such a transaction waits for a sign-in that
-// is asking, so it reads the hold that sign-in records. No row reads as no membership.
 func TestLockForShareOrdersAMintAndAnotherAccountsSignIn(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -999,10 +948,6 @@ func TestLockForShareOrdersAMintAndAnotherAccountsSignIn(t *testing.T) {
 	}
 }
 
-// Membership tells a stored token that does not open (sealed under another key, or stored in
-// plain text) from no token, and answers with it the row's sign-in, hosted domain and the
-// database's time of the read, all from one statement. An address with no row is found false,
-// and its answer still carries that statement's time.
 func TestMembershipTellsATokenThatDoesNotOpenFromNoToken(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)

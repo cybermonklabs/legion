@@ -68,11 +68,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("unset: IdentityHeader = %q, want cookie identity", boot.IdentityHeader)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "basic"}, "DISPATCH_IDENTITY")
-		// IAP identity refuses the boot before the sign-in settings it cannot take are judged.
 		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": " iap "}, "DISPATCH_IDENTITY=iap is not supported")
 		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "iap-proxy", "DISPATCH_SIGNIN_DOMAIN": "example.com"}, `DISPATCH_IDENTITY="iap-proxy"`)
-		// The identity main builds for the router: a header server names the person the
-		// header names, lowercased, and records them.
 		t.Run("router", func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "Alice@Example.com")
@@ -224,13 +221,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if !boot.TestSignInDomainIssuer || boot.SignInIssuer != pool.URL() || boot.SignInDomain != "example.com" {
 			t.Errorf("%s=1: TestSignInDomainIssuer = %t, SignInIssuer = %q, SignInDomain = %q, want the fake issuer for example.com", name, boot.TestSignInDomainIssuer, boot.SignInIssuer, boot.SignInDomain)
 		}
-		// Only 1 sets it: unset or any other value leaves the domain to Google's issuer alone.
 		for _, value := range []string{"", "true"} {
 			refusedWith(t, domain(map[string]string{name: value}), "DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com")
 		}
 		refusedWith(t, domain(map[string]string{name: "1", "DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// The sign-in main builds for it signs an account of example.com in at the fake issuer, and
-		// refuses an account of another domain.
 		t.Run("router", func(t *testing.T) {
 			handler := signInRouter(t, boot, peopleStore(t))
 			if response := googleSignIn(t, handler, pool, "example.com"); response.Code != http.StatusFound || !sessionCookieSet(response) {

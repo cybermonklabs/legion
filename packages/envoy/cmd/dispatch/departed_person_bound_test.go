@@ -27,7 +27,6 @@ import (
 )
 
 func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
-	// Not parallel: the assertions bound real cache and network waits.
 	for _, tc := range []struct {
 		name, email       string
 		googleWait, bound time.Duration
@@ -57,8 +56,6 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 
 			age := time.Hour
 			if tc.alreadyLapsed {
-				// Backdating the row does not age the broker's 30-second answer or the
-				// Dispatch verifier's 5-second answer. Let both expire without asking again.
 				if err := clock.Real().Sleep(t.Context(), 35*time.Second); err != nil {
 					t.Fatal(err)
 				}
@@ -79,7 +76,6 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 }
 
 func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
-	// Not parallel: the assertions bound real ticks, PostgreSQL writes and network waits.
 	t.Run("worst schedule", testHoldBoundWorstSchedule)
 	t.Run("compiled default sweep", testHoldBoundCompiledDefaultSweep)
 }
@@ -139,7 +135,6 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 			lapsing <- boundLapse{err: fmt.Errorf("mark the signed-out rows: %w", err)}
 			return
 		}
-		// Stagger the lapses to put Ada last without relying on address sort order.
 		var due time.Time
 		err := pool.QueryRow(ctx, `with stamp as (select statement_timestamp() as at), changed as (
 				update people p set confirmed_at = stamp.at - interval '1 hour' + ordered.n * interval '1 millisecond'
@@ -187,7 +182,6 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 	if lap.err != nil {
 		t.Fatalf("set up the lapses after the empty sweep: %v", lap.err)
 	}
-	// Wait beyond the bound so a late refresh is distinguished from a sweep that never runs.
 	latest := lap.at.Add(210 * time.Second)
 	var claim boundClaim
 	var arrived time.Time
@@ -201,8 +195,6 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 			t.Fatalf("the fake issuer received an extra request before the pass claimed %s", email)
 		}
 	}
-	// The claim returns immediately before Membership.Confirm; its time includes
-	// the confirmation's database reads before any request can reach Google.
 	const refusalBound = 55 * time.Second
 	if !arrived.Before(claim.at.Add(refusalBound)) {
 		t.Fatalf("%s's 55-second refusal deadline from the confirmation claim expired before Google received the refresh (%s after claim)",
@@ -241,7 +233,6 @@ type boundClaim struct {
 	at    time.Time
 }
 
-// Bind the lapse to a real empty claim, rather than sleeping until a guessed point in the first tick.
 type boundPassPeople struct {
 	identity.PassPeople
 	claimed    chan<- boundClaim
@@ -264,7 +255,6 @@ func (p *boundPassPeople) ClaimOverdueConfirmation(ctx context.Context, age time
 	return claim, ok, err
 }
 
-// The issuer calls Sleep at the token endpoint, before replying even to a refused refresh.
 type boundIssuerClock struct {
 	clock.Clock
 	arrivals chan<- time.Time
@@ -433,7 +423,6 @@ func sampleBoundRead(ctx context.Context, read boundRead, firstSlot, deadline ti
 		if err := clock.Real().Sleep(ctx, time.Until(due)); err != nil {
 			break
 		}
-		// A pending response must not consume a later slot, even on this same credential.
 		inFlight.Go(func() {
 			request, cancel := context.WithTimeout(ctx, 8*time.Second)
 			defer cancel()
@@ -449,8 +438,6 @@ func sampleBoundRead(ctx context.Context, read boundRead, firstSlot, deadline ti
 
 func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Time, samples []boundSample) {
 	t.Helper()
-	// A quarter-slot allows scheduler jitter without allowing a request in a later slot
-	// to stand for one we missed.
 	const startSlack = 250 * time.Millisecond
 	var firstRefusal time.Time
 	for _, sample := range samples {

@@ -14,25 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// bootDomainSigningKey is the DISPATCH_SIGNING_KEY of each process the sign-in domain test starts,
-// and the key its people rows' refresh tokens are sealed under: the boot's retirement of plain-text
-// refresh tokens runs before the check, and would take a token it cannot open as plain text.
 const bootDomainSigningKey = "boot-domain-signing-key"
 
-// signInDomainRefusal is the message of the line a Dispatch logs when it refuses to start over its
-// DISPATCH_SIGNIN_DOMAIN.
 const signInDomainRefusal = "dispatch: check DISPATCH_SIGNIN_DOMAIN against the people rows"
 
-// bootDomainPerson is a people row the test writes before a process boots on its database.
 type bootDomainPerson struct {
 	email, hostedDomain string
 	restricted          bool
 }
 
-// The compiled envoy-dispatch under DISPATCH_SIGNIN_DOMAIN does not start while full members' rows
-// hold a refresh token and record a Workspace domain, and none records the setting byte for byte,
-// as a refresh compares hd (oidc.WorkspaceLogin). It starts when no such row gives it a domain to
-// compare, and after envoy-dispatch forget-hosted-domains clears the domains for a new one.
 func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -62,9 +52,7 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 	for _, row := range []struct {
 		name, domain string
 		people       []bootDomainPerson
-		// refusal holds the words the refusal must carry; a row with none starts and serves.
 		refusal []string
-		// census is the people census a row that starts logs, when the row names one.
 		census string
 	}{
 		{
@@ -126,8 +114,6 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 			}
 			return string(output), command.ProcessState.ExitCode()
 		}
-		// The command takes no domain: given one, it refuses, and the next run still finds both
-		// rows' domains to clear.
 		if output, code := forget("new.example"); code != 2 || !strings.Contains(output, `"new.example"`) {
 			t.Fatalf("envoy-dispatch forget-hosted-domains new.example: exit %d, want 2 naming the argument:\n%s", code, output)
 		}
@@ -138,9 +124,6 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 	})
 }
 
-// writeBootDomainPeople signs each of rows in through the people store, under the key the test's
-// processes open refresh tokens with, recording its hosted domain, and makes a restricted one's row
-// restricted.
 func writeBootDomainPeople(t *testing.T, database *store.Store, rows []bootDomainPerson) {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey(bootDomainSigningKey), nil)

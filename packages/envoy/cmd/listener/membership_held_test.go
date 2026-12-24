@@ -105,7 +105,6 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	assertBrokerRejectionLog(t, logged, "", token, "")
 }
 
-// afterProofSpend runs the test's clock and broker change after the proof is recorded.
 type afterProofSpend struct {
 	spentProofsInMemory
 	after func()
@@ -214,7 +213,6 @@ func TestAPIAuthDoesNotKeepAFallbackWhileDispatchIsAnswering(t *testing.T) {
 		t.Fatalf("the ordinary session token before the hold was %+v; want active and not held for %s", live, person)
 	}
 
-	// The broker last asked before R+15, so its not-held cache expires just before R+45.
 	clock.Set(refresh.Add(15 * time.Second))
 	dispatch.SetHeld(person, true)
 	armed.Store(true)
@@ -273,7 +271,6 @@ func TestAPIAuthDoesNotKeepAFallbackWhileDispatchIsAnswering(t *testing.T) {
 	}()
 	select {
 	case <-brokerAnswer:
-		// The baseline has already obtained a not-held fallback.
 	case deadline := <-clock.joins:
 		if want := refresh.Add(48*time.Second + 10*time.Millisecond); !deadline.Equal(want) {
 			t.Fatalf("the joined hold check waits until R+%s, want R+%s", deadline.Sub(refresh), want.Sub(refresh))
@@ -306,13 +303,6 @@ func TestAPIAuthDoesNotKeepAFallbackWhileDispatchIsAnswering(t *testing.T) {
 	t.Logf("the ordinary listener request at R+56s answered 401 MEMBERSHIP_HELD after only one current question to Dispatch")
 }
 
-// TestAPIAuthRefusesAHeldBoxTokenNamingNoName: an agent box's broker token, traded under its
-// person's session name, names no person, and the broker answers it held while Dispatch holds
-// that person (oauth.ClaimHeldFor). It is refused 401 MEMBERSHIP_HELD like a person's own, in
-// words that name the session's person by that role rather than an empty name.
-//
-// Control: the refusal formatting the empty person into the person's words; the test fails naming
-// the text it got.
 func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

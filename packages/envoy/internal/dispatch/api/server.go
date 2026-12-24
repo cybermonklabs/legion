@@ -100,11 +100,6 @@ type AgentPublisher interface {
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
-// PeopleLocks takes email's people row `for share` inside tx and answers the membership it
-// records, with no row the zero membership (store.PgPeopleStore.LockForShare). Another Google
-// account's sign-in takes the row `for update` before it asks whether the address still has
-// access that outlives the browser, so a mint that reads the hold under this lock falls wholly
-// before that question or after the sign-in's write.
 type PeopleLocks interface {
 	LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error)
 }
@@ -117,9 +112,7 @@ type Deps struct {
 	Identity      identity.Identity
 	IdentityCache *identity.Cache
 	AgentTokens   *auth.SharedAgentTokens
-	// Standing answers whether a credential's person is held (nil means nobody is held).
 	Standing identity.StandingReader
-	// People reads the hold under the same lock as each credential write or relay.
 	People         PeopleLocks
 	CIStamps       CIStamps
 	Admins         []string
@@ -530,9 +523,7 @@ const defaultSocketCheckBound = 3 * time.Second
 type DepsInput struct {
 	Store    *store.Store
 	Identity identity.Identity
-	// IdentityCache is shared by token and sign-in checks on this process.
 	IdentityCache *identity.Cache
-	// IdentityCacheOff is a test setting: each personal-token request runs its lookup.
 	IdentityCacheOff bool
 	AgentTokens      *auth.SharedAgentTokens
 	Standing         identity.StandingReader
@@ -1103,10 +1094,7 @@ func (s *server) background() Background {
 	}
 }
 
-// Background gives the host router access to the registered server's work and shared middleware.
 type Background struct {
-	// DecideServiceToken applies the registered server's service-account refusal to an API
-	// handler mounted outside its route table. It runs before that handler authenticates a caller.
 	DecideServiceToken func(http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
@@ -1884,14 +1872,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it. The document socket checks only the credential that opened it, a sign-in cookie
-// or a broker-issued token. The check uses its own mark for the pool and leaves the admission
-// credential on the access-log line (poolguard.ForConcurrentWorker, accesslog.Detached).
 //
 // The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
-// can reuse the identity cache and a broker token's kept answer. Broker tokens naming a person
-// also check Dispatch's locally recorded hold. The document socket's read of its
 // credential's project (readsRoom), which is statements, runs once each roomReadInterval
 // (roomReadDue), on a goroutine of its own, at most one at a time: the checks of the credential
 // go on each second while it runs, and the wake at a broker token's kept answer's end too, and its
@@ -2065,7 +2048,6 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
-// signInLogin resolves the sign-in cookie without reading Authorization.
 func (s *server) signInLogin(r *http.Request) (string, error) {
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
@@ -2074,8 +2056,6 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 }
 
 // signInStillReadsRoom answers whether the browser credential a document socket was admitted with
-// still resolves and reads the room's project. The credential check does not read the project;
-// this separate read does so at roomReadInterval.
 func (s *server) signInStillReadsRoom(r *http.Request) error {
 	login, err := s.signInLogin(r)
 	if err != nil {
@@ -3662,9 +3642,6 @@ func (s *server) log() *slog.Logger {
 	return s.deps.Logger
 }
 
-// standing is whether email's person is held (Deps.Standing names who answers): Deps.Standing's
-// answer, or not held where that is nil, for a server Register builds and for one built directly
-// alike, so no caller reads Deps.Standing itself.
 func (s *server) standing(ctx context.Context, email string) (identity.Standing, error) {
 	if s.deps.Standing == nil {
 		return identity.Standing{}, nil

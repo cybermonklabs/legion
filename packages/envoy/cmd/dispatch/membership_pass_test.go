@@ -32,9 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The people of the first membership pass test besides ada, whom Google refuses, and bob, whom it
-// confirms: Google answers eve's refresh 503; fay's row records her Google account and no refresh
-// token; gus's records neither; and hal signed out holding nothing that outlives the browser.
 const (
 	passUnreachable = "eve@example.com"
 	passNoToken     = "fay@example.com"
@@ -42,26 +39,13 @@ const (
 	passSignedOut   = "hal@example.com"
 )
 
-// membershipPassSigningKey is the DISPATCH_SIGNING_KEY of each process a membership pass test
-// starts, so the second opens the refresh tokens the first sealed.
 const membershipPassSigningKey = "membership-pass-signing-key"
 
-// The maintenance sweep's interval in the two processes a membership pass test starts: none in the
-// first, which writes the rows, since its first tick comes a day after its start, and a short one in
-// the second, whose passes the test reads.
 const (
 	sweepAfterADay       = "24h"
 	sweepEveryTwoSeconds = "2s"
 )
 
-// The compiled envoy-dispatch, on a database whose people rows look as they did before this
-// change, checks every row that stores a refresh token, though nobody makes a request. Each person
-// signs in through a first process, which is then stopped; SQL makes the rows look as before the
-// change; a second process boots with the same signing key, logs its people census, and its first
-// maintenance pass holds ada, whom Google refuses, confirms bob, could not ask about eve, for whom
-// Google answers 503, and forgets the refresh token of hal, signed out holding nothing that
-// outlives the browser. The rows of fay and gus, which store no refresh token, are left as they
-// were, and the passes after it ask Google about none of the three rows the first one tried.
 func TestMembershipPassChecksEveryStoredToken(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -77,8 +61,6 @@ func TestMembershipPassChecksEveryStoredToken(t *testing.T) {
 	for _, email := range []string{rigAda, rigBob, passUnreachable, passNoToken, passNoAccount, passSignedOut} {
 		cookies[email] = processSignIn(t, first, google, email, googleSubject(email))
 	}
-	// hal signs out while the broker cannot be asked, as each sign-out does until the broker
-	// serves its person-access route: his refresh token is kept for the pass to ask again.
 	broker.stop(true)
 	processSignOut(t, first, cookies[passSignedOut])
 	broker.stop(false)
@@ -91,8 +73,6 @@ func TestMembershipPassChecksEveryStoredToken(t *testing.T) {
 		`update people set refresh_token = null, confirmed_at = null where email = $1`, passNoToken)
 	passExec(t, pool, "make gus a row with no Google account and no refresh token",
 		`update people set sub = null, refresh_token = null, confirmed_at = null where email = $1`, passNoAccount)
-	// eve's confirmation is the oldest, so a pass that picked by confirmed_at alone would take her
-	// row again and again and leave the others unasked.
 	for email, age := range map[string]time.Duration{passUnreachable: 3 * time.Hour, rigAda: 150 * time.Minute, rigBob: 2 * time.Hour, passSignedOut: time.Minute} {
 		passExec(t, pool, "date "+email+"'s confirmation "+age.String()+" back",
 			`update people set confirmed_at = now() - make_interval(secs => $2) where email = $1`, email, age.Seconds())
@@ -144,11 +124,6 @@ func TestMembershipPassChecksEveryStoredToken(t *testing.T) {
 	}
 }
 
-// One membership pass is bounded. Of 25 rows due for confirmation, on a database seeded as one made
-// before this change, it asks Google about 20, the row due longest first, and the next pass asks
-// about the other 5 and none whose refresh failed in the pass before. With Google answering
-// nothing, it starts no refresh 20 seconds or more after its refresh step began and ends within 50
-// seconds: each refresh runs to its own 15-second bound on the fake clock the test moves.
 func TestMembershipPassBoundsEachRun(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -158,8 +133,6 @@ func TestMembershipPassBoundsEachRun(t *testing.T) {
 	pool := database.Pool
 	ctx := testwait.Context(t)
 	people := peoplestore.NewPgPeopleStore(pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
-	// row01 was confirmed 2 h 1 min ago and row25 2 h 25 min ago, so the row due longest is the
-	// last by address, and a pass that took the rows by address would ask the wrong ones.
 	rows := make([]string, 25)
 	for i := range rows {
 		rows[i] = fmt.Sprintf("row%02d@example.com", i+1)
@@ -309,7 +282,6 @@ func (q *passTokenReadAtCutoff) QueryRow(ctx context.Context, _ string, _ ...any
 		if !q.returnsAnswer && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// The other row gets a database answer just as its context ends.
 		*dest[0].(*bool) = false
 		return nil
 	})
@@ -540,8 +512,6 @@ func checkMembershipPassCanceledClaim(t *testing.T, atCommit bool) {
 			})
 			fake.Advance(row.window)
 			if atCommit {
-				// A correct release waits on the claim's row lock. The old release
-				// instead skips the uncommitted stamp and lets the pass finish.
 				testwait.Until(t, "the release to wait for COMMIT or incorrectly skip the row", func() (struct{}, bool) {
 					select {
 					case counts := <-done:
@@ -570,7 +540,6 @@ func checkMembershipPassCanceledClaim(t *testing.T, atCommit bool) {
 					t.Fatal(err)
 				}
 			}
-			// This DDL waits for the claim's server transaction to finish.
 			passExec(t, pool, "drop the trigger after the claim transaction ends", `drop trigger test_wait_for_claim on people`)
 			var stamp *time.Time
 			if err := pool.QueryRow(ctx, `select `+row.stamp+` from people where email = $1`, person).Scan(&stamp); err != nil {
@@ -654,11 +623,6 @@ func TestMembershipPassReleasesAClaimAfterLosingTheCommitReply(t *testing.T) {
 	}
 }
 
-// After ada's last dsp_ token is revoked, a membership pass forgets the refresh token her sign-out
-// kept, also when 20 other signed-out rows that keep their access come before hers: each signed out
-// holding a machine login, and none has been checked, while ada's row was last checked two hours
-// ago. The first pass takes those 20 and keeps their tokens; a later one takes ada's row and
-// forgets her token.
 func TestMembershipPassForgetsASignedOutToken(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -727,9 +691,6 @@ func TestMembershipPassForgetsASignedOutToken(t *testing.T) {
 	t.Logf("the second process's membership pass lines:\n%s", strings.Join(lines, "\n"))
 }
 
-// startMembershipPassProcess starts the compiled envoy-dispatch on database under the Google domain
-// rule with google in Google's place and broker as its secrets broker, its maintenance sweep every
-// sweep, and waits for it to serve.
 func startMembershipPassProcess(t *testing.T, database *store.Store, google *oidctest.Issuer, broker *brokerStandIn, sweep string) *dispatchProcess {
 	t.Helper()
 	env := broker.env(t)
@@ -739,15 +700,12 @@ func startMembershipPassProcess(t *testing.T, database *store.Store, google *oid
 	return process
 }
 
-// stopDispatch stops p in order (SIGTERM) and waits for it to exit.
 func stopDispatch(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	p.Terminate(t)
 	p.WaitExit(t, "SIGTERM")
 }
 
-// maintenancePassesRan counts the maintenance passes p has run to their end: the lines the lease
-// they run under logs once each pass returns (duty.Exclusive).
 func maintenancePassesRan(t *testing.T, p *dispatchProcess) int {
 	t.Helper()
 	select {
@@ -758,7 +716,6 @@ func maintenancePassesRan(t *testing.T, p *dispatchProcess) int {
 	return len(p.logLines(`msg="dispatch duty: leased pass ran"`, "lease=suggestion-outcomes"))
 }
 
-// awaitMaintenancePasses waits until p has run at least n maintenance passes to their end.
 func awaitMaintenancePasses(t *testing.T, p *dispatchProcess, n int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("Dispatch to run %d maintenance passes", n), func() (int, bool) {
@@ -767,8 +724,6 @@ func awaitMaintenancePasses(t *testing.T, p *dispatchProcess, n int) {
 	})
 }
 
-// processSignOut signs the person of cookie out at p, as Dispatch's Sign out does, and fails the
-// test unless the sign-out answers 200.
 func processSignOut(t *testing.T, p *dispatchProcess, cookie *http.Cookie) {
 	t.Helper()
 	if answer := processCookieSend(t, p, cookie, http.MethodPost, "/auth/logout", ""); answer.status != http.StatusOK {
@@ -776,7 +731,6 @@ func processSignOut(t *testing.T, p *dispatchProcess, cookie *http.Cookie) {
 	}
 }
 
-// processMintPersonalTokenWithID mints a personal token at p with cookie, and answers it and its id.
 func processMintPersonalTokenWithID(t *testing.T, p *dispatchProcess, cookie *http.Cookie) (token, id string) {
 	t.Helper()
 	answer := processCookieSend(t, p, cookie, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"membership pass"}`)
@@ -790,7 +744,6 @@ func processMintPersonalTokenWithID(t *testing.T, p *dispatchProcess, cookie *ht
 	return minted.Token, minted.ID
 }
 
-// processBearerSend is a request of method to path at p with bearer and no body.
 func processBearerSend(t *testing.T, p *dispatchProcess, bearer, method, path string) credentialAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, p.url(path), nil)
@@ -801,8 +754,6 @@ func processBearerSend(t *testing.T, p *dispatchProcess, bearer, method, path st
 	return processAnswer(t, request)
 }
 
-// passExec runs statement on pool with args, and fails the test naming what it was for when it
-// fails.
 func passExec(t *testing.T, pool *store.Pool, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := pool.Exec(testwait.Context(t), statement, args...); err != nil {
@@ -810,8 +761,6 @@ func passExec(t *testing.T, pool *store.Pool, what, statement string, args ...an
 	}
 }
 
-// confirmedWithin reports whether email's row records a confirmation younger than age by the
-// database's clock.
 func confirmedWithin(t *testing.T, pool *store.Pool, email string, age time.Duration) bool {
 	t.Helper()
 	var within bool
@@ -821,7 +770,6 @@ func confirmedWithin(t *testing.T, pool *store.Pool, email string, age time.Dura
 	return within
 }
 
-// sameFields reports whether got holds each of want's fields with want's value.
 func sameFields(got, want map[string]string) bool {
 	for name, value := range want {
 		if got[name] != value {
@@ -831,14 +779,12 @@ func sameFields(got, want map[string]string) bool {
 	return true
 }
 
-// passRow is the columns of one people row the membership pass reads and writes.
 type passRow struct {
 	Sub, RefreshToken, HostedDomain, HeldEarlierSub                         *string
 	SignedInAt                                                              time.Time
 	ConfirmedAt, HeldSince, SignedOutAt, ConfirmTriedAt, OutlivingCheckedAt *time.Time
 }
 
-// readPassRow reads email's people row, failing the test when there is none.
 func readPassRow(t *testing.T, pool *store.Pool, email string) passRow {
 	t.Helper()
 	var row passRow
@@ -851,10 +797,8 @@ func readPassRow(t *testing.T, pool *store.Pool, email string) passRow {
 	return row
 }
 
-// held is a recorded hold: held_since later than signed_in_at.
 func (r passRow) held() bool { return r.HeldSince != nil && r.HeldSince.After(r.SignedInAt) }
 
-// signedOut is a sign-out that kept the refresh token: signed_out_at later than signed_in_at.
 func (r passRow) signedOut() bool { return r.SignedOutAt != nil && r.SignedOutAt.After(r.SignedInAt) }
 
 func (r passRow) String() string {
@@ -879,13 +823,8 @@ func (r passRow) String() string {
 		at(r.SignedOutAt), at(r.ConfirmTriedAt), at(r.OutlivingCheckedAt))
 }
 
-// passRefreshToken is the refresh token the bound test stores for email, which its Google reads
-// the person back from.
 func passRefreshToken(email string) string { return "refresh-" + email }
 
-// passRefresher is Google as the bound test drives it: it records whose refresh each call was,
-// and fails it at once as Google not reached, or, while silent, sends the call with the fake
-// clock's time on calls and answers nothing until the refresh's own bound ends it.
 type passRefresher struct {
 	clock  *clocktest.Fake
 	reply  error
@@ -896,15 +835,11 @@ type passRefresher struct {
 	asked []string
 }
 
-// passRefresh is one refresh passRefresher was asked while silent: whose, and when on the fake
-// clock.
 type passRefresh struct {
 	email string
 	at    time.Time
 }
 
-// passEnd is how the silent pass ended: its counts, or a third refresh it should not have
-// started.
 type passEnd struct {
 	counts *identity.PassCounts
 	third  *passRefresh
@@ -926,7 +861,6 @@ func (r *passRefresher) Refresh(ctx context.Context, refreshToken string) (oidc.
 	return oidc.Session{}, context.Cause(ctx)
 }
 
-// takeAsked is whose refreshes r was asked since the last take, in order.
 func (r *passRefresher) takeAsked() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

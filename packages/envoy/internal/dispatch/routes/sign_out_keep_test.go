@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// signOutRig is a router under a sign-in rule, with the real people and session stores on a
-// database of its own, whose broker client reaches a stand-in for the broker's
-// GET /v1/person-access: the stand-in answers each person with what the test gave it, and records
-// whom it was asked about. The router ends sessions through revokes, which can sign a person in
-// right after a sign-out's revoke.
 type signOutRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -37,8 +32,6 @@ type signOutRig struct {
 	asked    []string
 }
 
-// signInAfterRevoke is a session store whose RevokeSessions, once after is set, runs it right after
-// the revoke commits: the window between a sign-out's revoke and anything the sign-out does next.
 type signInAfterRevoke struct {
 	auth.SessionStore
 	after func()
@@ -107,8 +100,6 @@ func newSignOutRig(t *testing.T, rule identity.SignInRule, answers map[string]ht
 	return rig
 }
 
-// signIn records email's sign-in with refreshToken under the rig's rule, as the sign-in callback
-// records it, and answers the session cookie it issues.
 func (rig *signOutRig) signIn(t *testing.T, email, refreshToken string) *http.Cookie {
 	t.Helper()
 	ctx := context.Background()
@@ -132,7 +123,6 @@ func (rig *signOutRig) signIn(t *testing.T, email, refreshToken string) *http.Co
 	return cookie
 }
 
-// personalToken stores an unrevoked dsp_ token of owner.
 func (rig *signOutRig) personalToken(t *testing.T, owner string) {
 	t.Helper()
 	hash := sha256.Sum256([]byte("dsp_" + owner))
@@ -143,7 +133,6 @@ func (rig *signOutRig) personalToken(t *testing.T, owner string) {
 	}
 }
 
-// post posts /auth/logout with cookie, as the dashboard's Sign out does.
 func (rig *signOutRig) post(cookie *http.Cookie) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/auth/logout", nil)
 	request.Header.Set("Origin", "http://dispatch.test")
@@ -153,7 +142,6 @@ func (rig *signOutRig) post(cookie *http.Cookie) *httptest.ResponseRecorder {
 	return response
 }
 
-// signOut signs email out with cookie and wants 200.
 func (rig *signOutRig) signOut(t *testing.T, email string, cookie *http.Cookie) {
 	t.Helper()
 	if response := rig.post(cookie); response.Code != http.StatusOK {
@@ -161,7 +149,6 @@ func (rig *signOutRig) signOut(t *testing.T, email string, cookie *http.Cookie) 
 	}
 }
 
-// expect checks email's row after what: holding refreshToken ("" for none), and signed out or not.
 func (rig *signOutRig) expect(t *testing.T, what, email, refreshToken string, signedOut bool) {
 	t.Helper()
 	membership, _, err := rig.people.Membership(context.Background(), email)
@@ -173,7 +160,6 @@ func (rig *signOutRig) expect(t *testing.T, what, email, refreshToken string, si
 	}
 }
 
-// takeAsked answers whom the broker was asked about since the last take.
 func (rig *signOutRig) takeAsked() []string {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
@@ -182,7 +168,6 @@ func (rig *signOutRig) takeAsked() []string {
 	return asked
 }
 
-// personAccess answers GET /v1/person-access with body, the broker's 200.
 func personAccess(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -190,7 +175,6 @@ func personAccess(body string) http.HandlerFunc {
 	}
 }
 
-// warned answers whether logged holds a WARN line naming email.
 func warned(logged *logtest.Buffer, email string) bool {
 	for line := range strings.Lines(logged.Lines(email)) {
 		if strings.Contains(line, `"level":"WARN"`) {
@@ -200,25 +184,12 @@ func warned(logged *logtest.Buffer, email string) bool {
 	return false
 }
 
-// Under the Google rule a sign-out keeps the refresh token, for membership checks, of a person
-// whose access outlives the browser, and forgets everyone else's. Ada, holding a dsp_ token, keeps
-// hers, and the broker is not asked. Bob, holding nothing, has his forgotten. Carol, holding a
-// machine login, keeps hers. A broker answering 500 or 404 cannot be asked, so erin and frank keep
-// theirs, and the sign-out logs a WARN naming the person. A sign-in that commits while the broker
-// delays its answer keeps its own token, not signed out, whether the answer would have forgotten
-// the old one (dave) or kept it (gail). So does a sign-in that commits right after the sign-out's
-// revoke, whose session is live, whether the answer would forget (ivy) or keep (jo). Under the
-// sign-in pool's rule, hana's token is forgotten as on main, though she holds a dsp_ token, and the
-// broker is not asked.
 func TestSignOutKeepsTheTokenOfAPersonWhoseAgentsStillAct(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s is unset: the sign-out reads and writes the people and personal token tables, so it needs a disposable test database server", storetest.DatabaseURLEnv)
 	}
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-	// The broker holds its answer about dave and gail until the test has signed each in again, or
-	// until the sign-out gives its ask up.
 	held := map[string]chan struct{}{"dave@example.com": make(chan struct{}), "gail@example.com": make(chan struct{})}
 	asked := map[string]chan struct{}{"dave@example.com": make(chan struct{}), "gail@example.com": make(chan struct{})}
 	delayed := func(email, body string) http.HandlerFunc {

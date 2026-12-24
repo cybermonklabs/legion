@@ -579,9 +579,6 @@ type PrivateProjectChannels struct {
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 }
 
-// PersonAnswer carries the database time of each read separately so the broker can order the
-// member kind and the credential hold independently. MemberKindAsOf is present even when
-// the hold cannot be read and both Held and AsOf are absent. NotHeldUntil is not served.
 type PersonAnswer struct {
 	Person         string     `json:"person"`
 	MemberKind     string     `json:"member_kind" enum:"full,restricted,none"`

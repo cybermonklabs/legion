@@ -140,9 +140,6 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 	return goingBarCaller(person, true, run), nil
 }
 
-// goingSignInStands checks the cookie's generation and expiry before it checks
-// the person's hold and membership. A deployment without session cookies
-// cannot check the grant.
 func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
@@ -192,8 +189,6 @@ func (s *server) goingMembershipStands(ctx context.Context, login string) error 
 	return err
 }
 
-// goingHoldStands checks the same hold for every stored grant. The worker has
-// no presenting credential to drive the ordinary request's hold check.
 func (s *server) goingHoldStands(ctx context.Context, q queryer, login string) error {
 	if !s.holdsPeople() {
 		return nil
@@ -212,12 +207,6 @@ func (s *server) goingHoldStands(ctx context.Context, q queryer, login string) e
 	return nil
 }
 
-// goingTokenCaller resolves an unexpired, unrevoked token grant whose owner is
-// not held: the person, with the token's credential and
-// scopes its row holds now, which the route's scope gate reads - and an act naming the token. So
-// each change of the run is the person's own, as every route records a person, and its history
-// names the token and the command bar; a route the token's scopes do not open refuses the call as
-// it refuses the token's own request.
 func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}

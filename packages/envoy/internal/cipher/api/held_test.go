@@ -146,8 +146,6 @@ func TestARelayedDenialCannotUseAnOldHoldAnswerAfterAShortWait(t *testing.T) {
 				}
 			}
 			slow.Store(true)
-			// Start at the end of the relay body read, with a real deadline
-			// for the remaining time rather than waiting out the full request.
 			call := func(ctx context.Context) *httptest.ResponseRecorder {
 				request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/credential-requests/"+id+"/deny",
 					strings.NewReader(`{"approver":"`+heldAda+`","code":"`+code+`"}`))
@@ -181,7 +179,6 @@ func TestARelayedDenialCannotUseAnOldHoldAnswerAfterAShortWait(t *testing.T) {
 	}
 }
 
-// hold has Dispatch answer ada held, past every answer the gate's client keeps.
 func (b *holdBroker) hold() {
 	b.dispatch.SetHeld(heldAda, true)
 	b.clock.pastCache()

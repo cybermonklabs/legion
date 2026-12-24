@@ -529,9 +529,6 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 	return true, nil
 }
 
-// personalTokenActor checks revocation and expiry before the owner's hold. A cache miss reads
-// the token and the owner's hold facts together; a hit uses them for at most the identity
-// cache's five-second lifetime. A local hold write drops the cached answer at commit.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	token, held := s.deps.IdentityCache.Token(hash)
@@ -590,9 +587,6 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
 // IdentityCacheTTL, since neither changes back.
 //
-// The statement also says whether the token's use is due: none written yet, or the last more than
-// a minute ago. The lookup shares that work with the cache entry; the first admitted caller
-// records it after checking the hold, even when the lookup ran for an earlier request.
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
 	var token identity.KeptToken
 	var left time.Duration

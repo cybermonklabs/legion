@@ -29,20 +29,13 @@ const keepFailedMessage = "broker: Dispatch's answer for a person could not be k
 
 const forgetKindFailedMessage = "broker: Dispatch's person answer carries no member_kind_as_of, and the member kind kept for the person could not be removed; this process refuses their member-kind read while Dispatch cannot be asked"
 
-// errKeepsNothing is KeptHold's failure, and a held answer's Unkept, on a client never given a
-// keeper (Keep): it keeps no answer to serve while Dispatch cannot be asked.
 var errKeepsNothing = errors.New("projectaccess: this client keeps no answer of Dispatch's (Keep)")
 
 var errNotKeptYet = errors.New("projectaccess: no write has kept Dispatch's answer that holds the person yet")
 
 type Keeper interface {
-	// KeepPersonAnswer writes the member kind ("" for none) by kindAsOf and, if held is not nil,
-	// the hold and its deadline by asOf, in one transaction when writing both.
-	// It reports whether the kind write changed a row and committed.
 	KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error)
-	// ForgetMemberKind removes the member kind without changing the hold.
 	ForgetMemberKind(ctx context.Context, person string) error
-	// KeptMemberKind is the member kind kept for person. found is false when no kind is kept.
 	KeptMemberKind(ctx context.Context, person string) (member store.MemberKind, found bool, err error)
 	PersonStanding(ctx context.Context, person string) (standing store.Standing, found bool, err error)
 	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding) error
@@ -54,38 +47,12 @@ type keeping struct {
 	log              *slog.Logger
 	kindUnchecked    *metrics.Counter
 	projectUnchecked *metrics.Counter
-	// unkept is, for each person, the latest answer of the person route naming a kind other than
-	// full that no write has kept: while Dispatch cannot be asked it stands over an older kept
-	// answer, so a kind this process last read as not full is never served on an older full. It is
-	// forgotten once a write keeps that answer or a later one, and never otherwise.
 	unkept map[string]unkeptKind
-	// kindRemoveFailed blocks outage fallback to a row this process could not remove.
 	kindRemoveFailed map[string]struct{}
-	// unkeptHeld is, for each person, the latest answer that Dispatch holds them that no write has
-	// kept. It is written again at each read that rests on it (keepHeldAgain), and while Dispatch
-	// cannot be asked it stands over an older kept answer (KeptHold), so a person this process last
-	// read as held is never served on an older answer that they were not. It is forgotten once a
-	// write keeps it, or once an answer of whether Dispatch holds them as of later arrives, and
-	// never otherwise.
 	unkeptHeld map[string]cachedPerson
-	// unkeptProjects is, for each person and project, when the latest answer that hides the
-	// project from the person, which no write has kept, was asked: it stands over an older kept
-	// answer as unkept does, and is forgotten the same way.
 	unkeptProjects map[accessKey]time.Time
-	// unkeptExists is, for each project, when the latest answer that it exists, for any person,
-	// which no write has kept, was asked: a kept answer that Dispatch holds no such project asked
-	// no later is no longer the project's, as the Keeper reads one beside a kept answer that it
-	// exists (Keeper.KeptProjectStanding), so it refuses as nothing kept. It is forgotten once a
-	// write for that project asked no earlier takes, and never otherwise.
 	unkeptExists map[string]time.Time
-	// unkeptPrivate is, for each project, when the latest answer that it is private, for any
-	// person or for none, which no write has kept, was asked: a kept public answer asked no later
-	// is no longer the project's, as the Keeper reads one beside a kept answer that it is private,
-	// so it refuses as nothing kept. It is forgotten once a write of a private or no-project
-	// answer for that project asked no earlier takes, and never otherwise.
 	unkeptPrivate map[string]time.Time
-	// kindNoted and projectNoted are when MemberKind last counted each person's read, and Access
-	// each person and project's read, answered from what was kept, and under which label (noted).
 	kindNoted    map[string]keptNote
 	projectNoted map[accessKey]keptNote
 }
@@ -257,8 +224,6 @@ func deadline(answer cachedPerson) *time.Time {
 	return &until
 }
 
-// settleLocked remembers refused writes of non-full kinds by member_kind_as_of and of holds
-// by as_of. A newer hold supersedes a remembered one even if its own write fails. c.mu is held.
 func (k *keeping) settleLocked(person string, answer cachedPerson, kindWritten bool, err error) {
 	if kindWritten {
 		delete(k.kindRemoveFailed, person)

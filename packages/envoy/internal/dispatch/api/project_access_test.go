@@ -746,9 +746,6 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	}
 }
 
-// A listed access account can read an answer about a private project without seeing the project.
-// Other callers get the usual sight refusal for a project they cannot see, or the access answer's
-// own refusal when they reach its handler.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

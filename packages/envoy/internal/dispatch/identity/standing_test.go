@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The people of these tests: ada, a full member of holdDomain whom the fake Google refuses, and
-// bob, one it confirms.
 const (
 	adaEmail   = "ada@example.com"
 	adaSubject = "g-ada"
@@ -31,18 +29,14 @@ const (
 	holdDomain = "example.com"
 )
 
-// googleClaims is a Google ID token's claims for a verified account of holdDomain.
 func googleClaims(email, subject string) map[string]any {
 	return map[string]any{"sub": subject, "email": email, "email_verified": true, "hd": holdDomain}
 }
 
-// spelled is email as a caller may spell it: upper case, with space around it.
 func spelled(email string) string {
 	return "  " + strings.ToUpper(email) + " "
 }
 
-// requireDispatchDatabase fails t when DISPATCH_TEST_DATABASE_URL names no server, where
-// storetest.Open skips: a check that names these tests passes only on a run that reached Postgres.
 func requireDispatchDatabase(t *testing.T) {
 	t.Helper()
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
@@ -50,8 +44,6 @@ func requireDispatchDatabase(t *testing.T) {
 	}
 }
 
-// countingRefresher is the fake Google's code flow, counting each refresh Dispatch starts, and
-// calling began, when a test sets it before the refresh starts, as each one begins.
 type countingRefresher struct {
 	flow  *oidc.CodeFlow
 	calls atomic.Int32
@@ -66,9 +58,6 @@ func (c *countingRefresher) Refresh(ctx context.Context, refreshToken string) (o
 	return c.flow.Refresh(ctx, refreshToken)
 }
 
-// holdRig is the real people store on a database of its own, the fake Google of oidctest, whose
-// code flow signs people in and refreshes them, and a Membership under rule, as one Dispatch
-// process holds them.
 type holdRig struct {
 	t          *testing.T
 	database   *store.Store
@@ -87,7 +76,6 @@ func newHoldRig(t *testing.T, rule SignInRule) *holdRig {
 	database := storetest.Open(t)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret", memberRedirect)
-	// A Google flow reads the Workspace claims (email, hd); the sign-in pool's reads neither.
 	hostedDomain := ""
 	if rule.Holds() {
 		hostedDomain = holdDomain
@@ -107,15 +95,10 @@ func newHoldRig(t *testing.T, rule SignInRule) *holdRig {
 	return r
 }
 
-// newProcess is another Dispatch process over the same database and Google: a Membership with no
-// refresh in flight and no pause.
 func (r *holdRig) newProcess() {
 	r.membership = &Membership{People: r.people, Sessions: r.sessions, SignIn: r.refresher, Rule: r.rule}
 }
 
-// signIn signs claims in through the fake Google as the sign-in callback does, and answers the
-// person's address: the rule names the person, WriteSignIn records them with their account and
-// refresh token, and they hold a session.
 func (r *holdRig) signIn(claims map[string]any) string {
 	r.t.Helper()
 	ctx := context.Background()
@@ -142,8 +125,6 @@ func (r *holdRig) signIn(claims map[string]any) string {
 	return email
 }
 
-// signInWithNoAccount records ada's sign-in as a row that records no Google account (a sign-in
-// from before the column, or under the sign-in pool), with a refresh token Google issued her.
 func (r *holdRig) signInWithNoAccount() string {
 	r.t.Helper()
 	ctx := context.Background()
@@ -166,7 +147,6 @@ func (r *holdRig) signInWithNoAccount() string {
 	return adaEmail
 }
 
-// confirmedAgo dates email's last confirmation age back, on the database's clock.
 func (r *holdRig) confirmedAgo(email string, age time.Duration) {
 	r.t.Helper()
 	if _, err := r.database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - make_interval(secs => $2) where email = $1`, email, age.Seconds()); err != nil {
@@ -174,7 +154,6 @@ func (r *holdRig) confirmedAgo(email string, age time.Duration) {
 	}
 }
 
-// holdRow is what the people table holds of a person's sign-in and hold.
 type holdRow struct {
 	RefreshToken *string
 	ConfirmedAt  *time.Time
@@ -183,7 +162,6 @@ type holdRow struct {
 	SignedInAt   time.Time
 }
 
-// held is a recorded hold: held_since later than signed_in_at.
 func (h holdRow) held() bool {
 	return h.HeldSince != nil && h.HeldSince.After(h.SignedInAt)
 }
@@ -199,7 +177,6 @@ func (r *holdRig) row(email string) holdRow {
 	return row
 }
 
-// databaseNow is the database's clock_timestamp().
 func (r *holdRig) databaseNow() time.Time {
 	r.t.Helper()
 	var now time.Time
@@ -209,7 +186,6 @@ func (r *holdRig) databaseNow() time.Time {
 	return now
 }
 
-// generation is email's session generation.
 func (r *holdRig) generation(email string) int64 {
 	r.t.Helper()
 	generation, _, err := r.sessions.CurrentSessionGeneration(context.Background(), email)
@@ -219,7 +195,6 @@ func (r *holdRig) generation(email string) int64 {
 	return generation
 }
 
-// standing is Standing's answer for email as a caller spells it, failing on an error.
 func (r *holdRig) standing(email string) Standing {
 	r.t.Helper()
 	answer, err := r.membership.Standing(context.Background(), spelled(email))
@@ -229,17 +204,6 @@ func (r *holdRig) standing(email string) Standing {
 	return answer
 }
 
-// Each refusal of a refresh, against the real people store. These hold the person: Google's
-// invalid_grant; a refreshed ID token naming another Google account; one naming another address;
-// one with no subject, no email, or an email Google has not verified; and, for a full member's
-// row, one outside the Workspace domain. Each ends the person's sessions, forgets the refresh
-// token and records held_since, so Standing answers held by the recorded hold, and the
-// confirmation answers ErrEndedHeld. These hold nobody, and answer ErrEndedForgot: a row with no
-// recorded Google account, whose token is forgotten without asking Google, and any refusal under
-// the sign-in pool's rule.
-//
-// Control: set the hold flag on every end. The row with no recorded Google account and the sign-in
-// pool's refusals fail.
 func TestHoldTriggerRefusals(t *testing.T) {
 	t.Parallel()
 	domain := DomainRule{Domain: holdDomain}
@@ -255,7 +219,6 @@ func TestHoldTriggerRefusals(t *testing.T) {
 		signIn func(r *holdRig) string
 		refuse func(r *holdRig, email string)
 		held   bool
-		// asked is whether the refresh asks Google at all.
 		asked bool
 	}{
 		{name: "Google refuses the refresh (invalid_grant)", rule: domain, signIn: signInAda,
@@ -321,9 +284,6 @@ func TestHoldTriggerRefusals(t *testing.T) {
 	}
 }
 
-// An end that keeps the refresh token for membership checks (auth.EndKeep), as a lost invitation
-// ends a sign-in, answers ErrEndedKept, which is ErrNoIdentity: the row keeps its token, is signed
-// out and holds nobody.
 func TestDomainRuleEndThatKeepsTheTokenAnswersErrEndedKept(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})
@@ -340,14 +300,6 @@ func TestDomainRuleEndThatKeepsTheTokenAnswersErrEndedKept(t *testing.T) {
 	}
 }
 
-// Nothing but those refusals holds a person. While Google refuses ada, bob, whom it confirms, is
-// not held. A refreshed ID token that spells ada's address in capitals still names ada, as
-// model.CanonicalLogin spells it. Google's refusal of a refresh that read ada's token before she
-// signed in again holds nobody, and her new sign-in keeps its token. A sign-out, whether it keeps
-// the refresh token or forgets it, leaves held_since null. The boot's retirement of a refresh token
-// stored in plain text ends the unopenable rule's hold of its person and records none. A row with
-// no recorded Google account is not held by the 24-hour rule: its refresh forgets the token, and
-// nothing is recorded; and it is not held while that forget is waiting, or when it fails.
 func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 	t.Parallel()
 	domain := DomainRule{Domain: holdDomain}
@@ -542,13 +494,10 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 	}
 }
 
-// revokesEveryToken is a sign-in pool that revokes every refresh token it is sent.
 type revokesEveryToken struct{}
 
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
 
-// failingPeople wraps the real people store. A test may pause EndSubject before it writes;
-// EndSubject and ConfirmSubject return endErr and confirmErr, when set, without writing.
 type failingPeople struct {
 	*peoplestore.PgPeopleStore
 	beforeEnd          func(context.Context) error
@@ -574,12 +523,6 @@ func (p failingPeople) ConfirmSubject(ctx context.Context, email, subject, token
 	return p.PgPeopleStore.ConfirmSubject(ctx, email, subject, tokenRead, refreshToken, hostedDomain)
 }
 
-// Any refresh failure but Google not reached is a failure, not an answer, while the last
-// confirmation is younger than 24 hours, and the 24-hour rule after: Google confirms ada, and the
-// write of that confirmation fails. At 2 hours Standing returns the failure, which a personal
-// token's check answers 503; at 25 hours it answers held by the 24-hour rule.
-//
-// Control: answer the 24-hour rule for that failure at every age. The 2-hour call answers not held.
 func TestStandingFailsWhileAFailedRefreshIsYoungerThanTwentyFourHours(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})
@@ -599,12 +542,6 @@ func TestStandingFailsWhileAFailedRefreshIsYoungerThanTwentyFourHours(t *testing
 	}
 }
 
-// With Google answering 503, Standing answers not held at 2 hours after the last confirmation and
-// held by the 24-hour rule at 25 hours, and writes nothing. Within 60 seconds after that refresh,
-// the same process starts no other: the pause answers by the 24-hour rule. Another process starts
-// its own. Once the pause has passed, the process refreshes again.
-//
-// Control: remove the 24-hour ceiling from Standing. The 25-hour call answers not held.
 func TestStandingAfterGoogleCannotBeReached(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})
@@ -649,14 +586,6 @@ func TestStandingAfterGoogleCannotBeReached(t *testing.T) {
 	}
 }
 
-// At 25 hours after the last confirmation, a refresh that Google answers after 4 seconds answers
-// held by the 24-hour rule within 3 seconds; a call 3 seconds into that refresh is answered held at
-// once, without waiting on it; and once the refresh has confirmed ada, she is not held. At 2 hours,
-// a refresh Google refuses after 4 seconds answers not held within 3 seconds, and goes on to record
-// the hold, which Standing then answers.
-//
-// Control: make Standing wait for the refresh's own end past 24 hours. The first call answers after
-// the 4-second wait.
 func TestStandingAnswersTheRuleAfterTwoSecondsPastTwentyFourHours(t *testing.T) {
 	t.Parallel()
 	t.Run("a refresh Google confirms after 4 seconds, at 25 hours", func(t *testing.T) {
@@ -716,11 +645,6 @@ func TestStandingAnswersTheRuleAfterTwoSecondsPastTwentyFourHours(t *testing.T) 
 	})
 }
 
-// A stored refresh token that does not open, on a row that records a Google account, answers by
-// the unopenable rule: not held at 2 hours after the last confirmation, held at 25, and Google is
-// never asked. A token does not open when it is stored in plain text, sealed under a key no longer
-// in the key set, or sealed for another person. A sign-in ends the hold. A row that records no
-// Google account is not held by the rule.
 func TestStandingOfAnUnopenableTokenIsTheGraceRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -781,7 +705,6 @@ func TestStandingOfAnUnopenableTokenIsTheGraceRule(t *testing.T) {
 	})
 }
 
-// setToken stores value as email's refresh token, as it is.
 func (r *holdRig) setToken(email, value string) {
 	r.t.Helper()
 	if _, err := r.database.Pool.Exec(context.Background(), `update people set refresh_token = $2 where email = $1`, email, value); err != nil {
@@ -789,11 +712,6 @@ func (r *holdRig) setToken(email, value string) {
 	}
 }
 
-// Each answer carries the database time of the read it rests on. An answer from the row alone
-// carries that read's time. A not-held answer by the 24-hour rule carries the first read's, earlier
-// than the moment the refresh began, and a held answer after a refresh carries the read after it,
-// later than both. An address with no people row is not held, as of the read that found none: on a
-// database whose now() is fixed, its answer and a row's carry that instant exactly.
 func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})
@@ -848,15 +766,7 @@ func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 	}
 }
 
-// A refresh that panics is a refresh that failed as if Google could not be reached, and the
-// process goes on. Confirm answers an error matching ErrSignInUnavailable. The panic is logged at
-// ERROR naming the person. Nothing of the row or the sessions is written, so nobody is held or
-// forgotten by it. Within the pause, Standing starts no refresh and answers the 24-hour rule. The
-// next refresh, in another process, confirms the person.
-//
-// Control: take the recover out of the shared refresh. The panic ends the test binary.
 func TestARefreshThatPanicsIsARefreshThatFailed(t *testing.T) {
-	// Not parallel: it reads the default logger, which it swaps for its own.
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})

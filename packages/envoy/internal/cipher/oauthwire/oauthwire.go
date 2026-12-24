@@ -405,7 +405,6 @@ type Introspection struct {
 	// hold ends. It is false for every other token naming no person.
 	Held bool `json:"held,omitempty"`
 	// NotHeldUntil is when the broker's answer that the person this token names is not held stops
-	// being good, in seconds since the epoch, rounded down. The hold gate serves until the deadline
 	// and not at (hold.Gate.Decide). The broker's introspection writes it beside a not-held
 	// answer that has one, and counts the answer's validity (ValidFor) no later than it. A reader
 	// in this tree times nothing by it: the verifier (internal/ciphertoken) and the NATS auth

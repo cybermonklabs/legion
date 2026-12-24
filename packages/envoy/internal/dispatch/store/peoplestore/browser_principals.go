@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// SignInPrincipal records a verified sign-in through a Cognito sign-in pool as SignIn does, with
-// the ID token's hostedDomain, and in the same transaction binds principal, the account the pool's
-// verified ID token names, to email's browsers (auth.PrincipalStore.SignInPrincipal). It answers
-// the binding's run, which the browser's principal cookie carries (auth.IssuePrincipalSession).
 func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken, name, hostedDomain string, principal auth.Principal) (string, error) {
 	if !principal.Valid() {
 		return "", fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
@@ -23,11 +19,6 @@ func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken
 	return run, err
 }
 
-// SignInSubjectPrincipal records a verified sign-in for a Workspace domain as SignInSubject does,
-// ending the address's sessions where another Google account held it and asking outlives where
-// SignInSubject asks it, and in the same transaction binds principal to email's browsers
-// (auth.PrincipalStore.SignInSubjectPrincipal), answering the binding's run and whether the
-// sign-in recorded a hold.
 func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, bool, error) {
 	if !principal.Valid() {
 		return "", false, fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)

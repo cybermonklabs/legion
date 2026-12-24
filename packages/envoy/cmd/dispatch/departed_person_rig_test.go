@@ -42,30 +42,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The people of the tests of a refused sign-in, as the verification names them: Google refuses
-// ada's refresh, confirms bob's, and carol holds only a machine login.
 const (
 	rigAda   = "ada@example.com"
 	rigBob   = "bob@example.com"
 	rigCarol = "carol@example.com"
 )
 
-// rigOrigin is the address the rig's own requests reach its Dispatch at: the sign-in client
-// registers its callback there (signInPool), and a broker token's proof names it.
 const rigOrigin = "http://dispatch.test"
 
-// The broker's account at Dispatch's access routes, as production names it: the subject of the
-// broker's projected ServiceAccount token, the audience it is projected for, and the setting
-// that names the file the broker reads it from.
 const (
 	brokerAccountSubject   = "system:serviceaccount:dispatch:envoy-broker"
 	brokerAccountAudience  = "dispatch"
 	brokerAccountTokenFile = "BROKER_PROJECT_ACCESS_TOKEN_FILE"
 )
 
-// The rig signs ada and bob in, and each makes a machine login, enrolls a session, obtains two
-// grants and trades its machine token with the broker's gate at Dispatch's real person route.
-// Both database settings are required so a skip cannot hide a broken gate.
 func TestTheRigSignsPeopleInAndMintsTheirCredentials(t *testing.T) {
 	t.Parallel()
 	r := newCredentialsRig(t, rigOptions{machineSignIn: true})
@@ -89,9 +79,6 @@ func TestTheRigSignsPeopleInAndMintsTheirCredentials(t *testing.T) {
 	}
 }
 
-// A test's own options cannot move the broker's gate off Dispatch: given a WithDispatchAccess of
-// its own, pointed at a stand-in for the person route, the rig's broker still asks Dispatch's
-// person route when ada's machine enrols a session, and never asks the stand-in.
 func TestTheRigsBrokerAsksDispatchWhateverOptionsATestGives(t *testing.T) {
 	t.Parallel()
 	stand := projectaccesstest.NewServer(t, nil, map[string]string{rigAda: "full"})
@@ -110,53 +97,23 @@ func TestTheRigsBrokerAsksDispatchWhateverOptionsATestGives(t *testing.T) {
 	}
 }
 
-// credentialsRig is the real Dispatch router and a real broker (ciphertest.NewRig), each on a
-// Postgres database of its own, wired to each other as production wires them:
-//
-//   - Dispatch relays machine-login and secret approvals to the broker and checks the broker's
-//     tokens against its introspection (DISPATCH_AGENT_SECRETS_URL, with the broker's API account
-//     token as Dispatch's own), through a front the test can stop or slow (stopBroker,
-//     slowBroker);
-//   - the broker's hold gate asks Dispatch's person route (ciphertest.WithDispatchAccess, as
-//     BROKER_PROJECT_ACCESS_URL), on a loopback listener that serves Dispatch's router, with a
-//     projected token of brokerAccountSubject for brokerAccountAudience that the rig's cluster
-//     issuer mints;
-//   - Dispatch verifies that token against the same issuer (DISPATCH_OIDC_ISSUER,
-//     DISPATCH_OIDC_AUDIENCE) and lists its subject in DISPATCH_ACCESS_ACCOUNTS;
-//   - Dispatch signs people in under DISPATCH_SIGNIN_DOMAIN example.com against google, a fake
-//     Google (DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER), whose RefuseRefreshOf, DelayRefreshOf and
-//     FailRefreshOf make it refuse, slow or fail one person's refresh.
-//
-// The rig's own requests reach Dispatch's router in-process at rigOrigin, and the broker through
-// client, at its own address.
 type credentialsRig struct {
 	t *testing.T
-	// google is the fake Google Dispatch signs people in with, and googleKey the key it signs
-	// identity tokens with.
 	google    *oidctest.Issuer
 	googleKey *oidctest.Key
 	broker    *ciphertest.Rig
 	client    *ciphertest.Client
-	// handler is Dispatch's router, as main builds it from the rig's boot settings, and dispatch
-	// the loopback listener the broker reaches it at.
 	handler       http.Handler
 	dispatch      *laterHandler
 	people        testPeople
 	identityCache *identity.Cache
-	// brokerFront is what Dispatch reaches the broker through.
 	brokerFront         *brokerFront
 	brokerAccessTimeout time.Duration
-	// transport carries the token exchange and the front's calls to the broker. It is the rig's,
-	// so a test server's Close beside it breaks none of them.
 	transport *http.Transport
-	// secrets is each person's agent-tier secret, made by agentSecretOf on first use.
 	secretsMu sync.Mutex
 	secrets   map[string]string
 }
 
-// rigOptions is what a test varies about the rig: options for its broker, and whether the broker
-// takes a person's sign-in on a machine with the rig's own fake Google
-// (ciphertest.WithPersonSignIn).
 type rigOptions struct {
 	broker              []ciphertest.Option
 	machineSignIn       bool
@@ -164,9 +121,6 @@ type rigOptions struct {
 	withoutPrincipal    bool
 }
 
-// newCredentialsRig builds the rig under options. The broker's options come before the rig's own
-// ciphertest.WithDispatchAccess, so no option moves the broker's gate off Dispatch's person route,
-// and ciphertest.NewRig refuses a ciphertest.WithProjectAccess beside it.
 func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	t.Helper()
 	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv} {
@@ -177,9 +131,6 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 
-	// Dispatch's listener comes first, since the broker is built with its URL; it serves the
-	// router once that is built, and until then answers 503, which the broker reads as a
-	// Dispatch that cannot be asked.
 	dispatch := &laterHandler{}
 	listener := httptest.NewServer(dispatch)
 	t.Cleanup(listener.Close)
@@ -252,8 +203,6 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	}
 }
 
-// laterHandler serves the handler serve gives it, and 503 before, and records whom each ask of
-// Dispatch's person route named.
 type laterHandler struct {
 	handler atomic.Pointer[http.Handler]
 	mu      sync.Mutex
@@ -262,8 +211,6 @@ type laterHandler struct {
 
 func (l *laterHandler) serve(handler http.Handler) { l.handler.Store(&handler) }
 
-// personRouteAsks is whom each ask of Dispatch's person route that reached the listener named,
-// in order.
 func (l *laterHandler) personRouteAsks() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -283,7 +230,6 @@ func (l *laterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "Dispatch is not built yet", http.StatusServiceUnavailable)
 }
 
-// clusterIssuer is a cluster's OIDC issuer, which mints projected ServiceAccount tokens.
 type clusterIssuer struct {
 	issuer *oidctest.Issuer
 	key    *oidctest.Key
@@ -295,22 +241,16 @@ func newClusterIssuer(t *testing.T) *clusterIssuer {
 	return &clusterIssuer{issuer: issuer, key: issuer.PublishKey(t, "cluster-key")}
 }
 
-// token is a projected token of subject for audience, valid for an hour.
 func (c *clusterIssuer) token(t *testing.T, subject, audience string) string {
 	t.Helper()
 	return c.issuer.Mint(t, c.key, c.issuer.Claims(subject, audience))
 }
 
-// tokenFile is the path of a file holding token(subject, audience), as the kubelet projects one.
 func (c *clusterIssuer) tokenFile(t *testing.T, subject, audience string) string {
 	t.Helper()
 	return writeFile(t, filepath.Join("projected", strings.NewReplacer(":", "-").Replace(subject), "token"), c.token(t, subject, audience)+"\n")
 }
 
-// brokerFront passes Dispatch's calls to the broker on, unless the test has stopped it, when it
-// closes each connection with no answer, as a broker that is not there fails a call, or slowed
-// it, when it waits that long before it passes a call on. It records every call it receives,
-// stopped, slowed or not.
 type brokerFront struct {
 	lookupHook     atomic.Pointer[func(*http.Request)]
 	accessCanceled atomic.Pointer[func()]
@@ -322,14 +262,11 @@ type brokerFront struct {
 	received []brokerAsk
 }
 
-// brokerAsk is one call Dispatch made to the broker: its method and path, the person its
-// ?person= names, and when it arrived.
 type brokerAsk struct {
 	method, path, person string
 	at                   time.Time
 }
 
-// asks is every call the front received, in the order they arrived.
 func (f *brokerFront) asks() []brokerAsk {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -380,23 +317,12 @@ func newBrokerFront(t *testing.T, brokerURL string, transport http.RoundTripper)
 	return front
 }
 
-// stopBroker makes every later call Dispatch makes to the broker fail with no answer, or, with
-// stopped false, reach the broker again.
 func (r *credentialsRig) stopBroker(stopped bool) { r.brokerFront.stopped.Store(stopped) }
 
-// slowBroker makes every later call Dispatch makes to the broker wait delay before the broker
-// is asked; zero asks at once again.
 func (r *credentialsRig) slowBroker(delay time.Duration) { r.brokerFront.delay.Store(int64(delay)) }
 
-// rigPerson is one person's credentials: at Dispatch, a session cookie and a personal token; at
-// the broker, a machine login approved through Dispatch, a session enrolled under it, an
-// agent-tier grant of the person's own secret, a human-tier grant approved by ada, a broker
-// token the exchange minted from the machine login's access token, and a sign-in on a machine
-// with its box key, the box's credential and the token the sign-in minted. Each is empty until a
-// helper mints it.
 type rigPerson struct {
 	email string
-	// subject is the Google account the person signed in with.
 	subject          string
 	cookie           *http.Cookie
 	dsp              string
@@ -413,8 +339,6 @@ type rigPerson struct {
 	signInToken      string
 }
 
-// personWithEveryCredential signs email in with the Google account its row then records and
-// mints each credential of rigPerson.
 func (r *credentialsRig) personWithEveryCredential(email string) *rigPerson {
 	r.t.Helper()
 	p := r.signIn(email)
@@ -426,11 +350,8 @@ func (r *credentialsRig) personWithEveryCredential(email string) *rigPerson {
 	return p
 }
 
-// googleSubject is the Google account the rig signs email in with unless a test names another.
 func googleSubject(email string) string { return "google-" + email }
 
-// signIn signs email in to Dispatch through the fake Google, as the Google account googleSubject
-// names, a verified Workspace account of example.com.
 func (r *credentialsRig) signIn(email string) *rigPerson {
 	r.t.Helper()
 	p := &rigPerson{email: email, subject: googleSubject(email)}
@@ -438,8 +359,6 @@ func (r *credentialsRig) signIn(email string) *rigPerson {
 	return p
 }
 
-// signInAs signs p in again through the fake Google as the Google account subject, and keeps the
-// session cookie that sign-in set. It fails the test when the sign-in sets none.
 func (r *credentialsRig) signInAs(p *rigPerson, subject string) {
 	r.t.Helper()
 	response := codeFlowSignIn(r.t, r.handler, r.google, map[string]any{"sub": subject, "email": p.email, "email_verified": true, "hd": "example.com"})
@@ -452,9 +371,6 @@ func (r *credentialsRig) signInAs(p *rigPerson, subject string) {
 	r.t.Fatalf("sign %s in as %s: %d %s, and no session cookie", p.email, subject, response.Code, response.Body.String())
 }
 
-// setConfirmationAge dates email's last confirmation age back by the clock of the database pool
-// serves, and fails the test unless the row holds a refresh token, which is what a confirmation
-// refreshes.
 func setConfirmationAge(t *testing.T, pool *store.Pool, email string, age time.Duration) {
 	t.Helper()
 	tag, err := pool.Exec(testwait.Context(t), `update people set confirmed_at = now() - make_interval(secs => $2)
@@ -467,15 +383,12 @@ func setConfirmationAge(t *testing.T, pool *store.Pool, email string, age time.D
 	}
 }
 
-// dateConfirmationBack simulates the elapsed time of the old confirmation, including expiry
-// of this process's much younger cached answer. It does not perform the refresh or hold.
 func (r *credentialsRig) dateConfirmationBack(email string, age time.Duration) {
 	r.t.Helper()
 	setConfirmationAge(r.t, r.people.pool, email, age)
 	r.identityCache.ForgetLogin(email)
 }
 
-// mintPersonalToken mints p a personal token with p's cookie.
 func (r *credentialsRig) mintPersonalToken(p *rigPerson) {
 	r.t.Helper()
 	minted := r.cookieSend(p, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"refused sign-in rig"}`)
@@ -488,9 +401,6 @@ func (r *credentialsRig) mintPersonalToken(p *rigPerson) {
 	p.dsp = answer.Token
 }
 
-// mintMachineLogin logs a machine of p's in at the broker, approves the login at Dispatch with
-// p's cookie, which Dispatch relays to the broker, and redeems the device code for the machine's
-// token pair.
 func (r *credentialsRig) mintMachineLogin(p *rigPerson) {
 	r.t.Helper()
 	p.machineKey = ciphertest.NewSigningKey(r.t)
@@ -503,9 +413,6 @@ func (r *credentialsRig) mintMachineLogin(p *rigPerson) {
 	p.token = token
 }
 
-// approveMachineLogin approves the pending machine login whose confirmation code is code at
-// Dispatch, with p's cookie, as p does on Dispatch's machine-login page (the v1 routes), and
-// answers the launcher credential the broker minted.
 func (r *credentialsRig) approveMachineLogin(p *rigPerson, code string) string {
 	r.t.Helper()
 	looked := r.cookieSend(p, http.MethodPost, "/api/v1/credential-requests/machine-lookup", fmt.Sprintf(`{"code":%q}`, code))
@@ -526,15 +433,11 @@ func (r *credentialsRig) approveMachineLogin(p *rigPerson, code string) string {
 	return decided.CredentialID
 }
 
-// enrollSession enrolls a session under p's machine login.
 func (r *credentialsRig) enrollSession(p *rigPerson) {
 	r.t.Helper()
 	p.enrollment, p.sessionKey = r.client.EnrollSession(r.t, p.machineKey, p.credential, p.email+"-session")
 }
 
-// mintGrants gives p's session an agent-tier grant of p's own secret, which the broker releases
-// at once, and a human-tier grant of TEST_SECRET, which ada, its owner, approves at the broker's
-// approval page.
 func (r *credentialsRig) mintGrants(p *rigPerson) {
 	r.t.Helper()
 	p.agentGrant = r.client.RequestAgentSecret(r.t, p.sessionKey, p.enrollment, "refused sign-in rig", r.agentSecretOf(p.email))
@@ -551,7 +454,6 @@ func (r *credentialsRig) mintGrants(p *rigPerson) {
 	p.humanGrant = read.GrantID
 }
 
-// agentSecretOf is an agent-tier secret email owns, made in the broker's store on first ask.
 func (r *credentialsRig) agentSecretOf(email string) string {
 	r.t.Helper()
 	r.secretsMu.Lock()
@@ -568,8 +470,6 @@ func (r *credentialsRig) agentSecretOf(email string) string {
 	return name
 }
 
-// askHumanSecretPending asks for TEST_SECRET, human-tier and ada's, from p's session, and answers
-// the request and the approval record the broker made, failing the test unless it made one.
 func (r *credentialsRig) askHumanSecretPending(p *rigPerson) (requestID, recordID string) {
 	r.t.Helper()
 	signed, err := record.Sign(p.sessionKey, r.broker.URL, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "TEST_SECRET", Actions: []string{"inject"}}}, "refused sign-in rig", "", nil, time.Now())
@@ -587,7 +487,6 @@ func (r *credentialsRig) askHumanSecretPending(p *rigPerson) (requestID, recordI
 	return created.RequestID, *created.RecordID
 }
 
-// mintBrokerToken mints p a broker token by the exchange of p's machine login's access token.
 func (r *credentialsRig) mintBrokerToken(p *rigPerson) {
 	r.t.Helper()
 	token, answer := r.exchange(p)
@@ -597,9 +496,6 @@ func (r *credentialsRig) mintBrokerToken(p *rigPerson) {
 	p.brokerToken = token
 }
 
-// credentialAnswer is what one use of a credential was answered: its HTTP status, the code of a
-// refusal (Dispatch's and the broker's code, or an OAuth error) or the state the broker put a
-// secret request in, and the body.
 type credentialAnswer struct {
 	status int
 	code   string
@@ -613,7 +509,6 @@ func (a credentialAnswer) String() string {
 	return fmt.Sprintf("%d %s", a.status, clipped(a.body))
 }
 
-// answerOf reads status and body as a credentialAnswer.
 func answerOf(status int, body []byte) credentialAnswer {
 	var fields struct {
 		Code  string `json:"code"`
@@ -635,17 +530,11 @@ func clipped(s string) string {
 	return s
 }
 
-// credentialRead is one credential's answer, named by what was used.
 type credentialRead struct {
 	what   string
 	answer credentialAnswer
 }
 
-// readEach uses each credential p holds once: Dispatch's cookie and personal token, the machine
-// login's refresh, a new enrolment under it, the session's lease, a new broker token, the broker
-// token minted before, and, from p's session, a request of p's agent-tier secret, a read of each
-// grant and a request of the human-tier secret. It answers what each was answered. A credential
-// p does not hold is not used.
 func (r *credentialsRig) readEach(p *rigPerson) []credentialRead {
 	r.t.Helper()
 	var reads []credentialRead
@@ -689,7 +578,6 @@ func (r *credentialsRig) readEach(p *rigPerson) []credentialRead {
 	return reads
 }
 
-// cookieGet is a GET of path at Dispatch with p's cookie.
 func (r *credentialsRig) cookieGet(p *rigPerson, path string) credentialAnswer {
 	r.t.Helper()
 	request := httptest.NewRequest(http.MethodGet, rigOrigin+path, nil)
@@ -697,7 +585,6 @@ func (r *credentialsRig) cookieGet(p *rigPerson, path string) credentialAnswer {
 	return r.serve(request)
 }
 
-// cookieSend is a write of body to path at Dispatch with p's cookie, from Dispatch's own page.
 func (r *credentialsRig) cookieSend(p *rigPerson, method, path, body string) credentialAnswer {
 	r.t.Helper()
 	request := httptest.NewRequest(method, rigOrigin+path, strings.NewReader(body))
@@ -707,7 +594,6 @@ func (r *credentialsRig) cookieSend(p *rigPerson, method, path, body string) cre
 	return r.serve(request)
 }
 
-// personalTokenGet is a GET of path at Dispatch with p's personal token.
 func (r *credentialsRig) personalTokenGet(p *rigPerson, path string) credentialAnswer {
 	r.t.Helper()
 	request := httptest.NewRequest(http.MethodGet, rigOrigin+path, nil)
@@ -715,8 +601,6 @@ func (r *credentialsRig) personalTokenGet(p *rigPerson, path string) credentialA
 	return r.serve(request)
 }
 
-// brokerTokenGet is a GET of path at Dispatch with token, a broker token bound to p's machine
-// key, under a DPoP proof that key signs.
 func (r *credentialsRig) brokerTokenGet(p *rigPerson, token, path string) credentialAnswer {
 	r.t.Helper()
 	capture := &proofCapture{}
@@ -736,7 +620,6 @@ func (r *credentialsRig) brokerTokenGet(p *rigPerson, token, path string) creden
 	return r.serve(request)
 }
 
-// proofCapture keeps the last request a DPoP transport signed, and answers it 200 unsent.
 type proofCapture struct{ last *http.Request }
 
 func (c *proofCapture) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -744,15 +627,12 @@ func (c *proofCapture) RoundTrip(request *http.Request) (*http.Response, error) 
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
 }
 
-// serve answers request from Dispatch's router.
 func (r *credentialsRig) serve(request *http.Request) credentialAnswer {
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, request)
 	return answerOf(response.Code, response.Body.Bytes())
 }
 
-// refreshMachineLogin redeems p's machine login's refresh token, keeping the new pair when the
-// broker grants one.
 func (r *credentialsRig) refreshMachineLogin(p *rigPerson) credentialAnswer {
 	r.t.Helper()
 	refreshed, err := r.client.Refresh(r.t, p.machineKey, p.token)
@@ -768,7 +648,6 @@ func (r *credentialsRig) refreshMachineLogin(p *rigPerson) credentialAnswer {
 	return credentialAnswer{}
 }
 
-// enrollNewSession enrolls a new session under p's machine login.
 func (r *credentialsRig) enrollNewSession(p *rigPerson) credentialAnswer {
 	r.t.Helper()
 	key := ciphertest.NewSigningKey(r.t)
@@ -781,14 +660,12 @@ func (r *credentialsRig) enrollNewSession(p *rigPerson) credentialAnswer {
 	return answerOf(status, body)
 }
 
-// renewLease renews the lease of p's session.
 func (r *credentialsRig) renewLease(p *rigPerson) credentialAnswer {
 	r.t.Helper()
 	status, body := r.client.Session(r.t, p.sessionKey, p.enrollment, http.MethodPost, "/v1/enrollments/"+p.enrollment+"/renew", map[string]any{})
 	return answerOf(status, body)
 }
 
-// askSecret asks for name from p's session.
 func (r *credentialsRig) askSecret(p *rigPerson, name string) credentialAnswer {
 	r.t.Helper()
 	answer := r.client.AskForAgentSecret(r.t, p.sessionKey, p.enrollment, "refused sign-in rig", name)
@@ -799,7 +676,6 @@ func (r *credentialsRig) askSecret(p *rigPerson, name string) credentialAnswer {
 	return read
 }
 
-// readGrant reads the values grant releases to p's session.
 func (r *credentialsRig) readGrant(p *rigPerson, grant string) credentialAnswer {
 	r.t.Helper()
 	status, body := r.client.Session(r.t, p.sessionKey, p.enrollment, http.MethodPost, "/v1/grants/"+grant+"/values", nil)
@@ -809,8 +685,6 @@ func (r *credentialsRig) readGrant(p *rigPerson, grant string) credentialAnswer 
 	return answerOf(status, body)
 }
 
-// exchange trades p's machine login's access token at the broker for a broker token bound to p's
-// machine key, and answers the token, empty when the broker minted none, and the answer.
 func (r *credentialsRig) exchange(p *rigPerson) (string, credentialAnswer) {
 	r.t.Helper()
 	minted, answer := r.tokenRequest(p.machineKey, url.Values{
@@ -821,12 +695,6 @@ func (r *credentialsRig) exchange(p *rigPerson) (string, credentialAnswer) {
 	return minted.AccessToken, answer
 }
 
-// signInOnMachine signs p in on a machine of ciphertest.GoogleMachineAccount at the broker, as
-// `agent-secrets login` does: p's own identity token from the rig's fake Google, for
-// ciphertest.GooglePersonAudience, traded with the machine's own, for
-// ciphertest.GoogleMachineAudience, as the actor, under a new box key of p's. On a grant it keeps
-// the box key, the box's credential and the minted token in p. A rig built without
-// rigOptions.machineSignIn refuses the trade.
 func (r *credentialsRig) signInOnMachine(p *rigPerson) credentialAnswer {
 	r.t.Helper()
 	box := ciphertest.NewSigningKey(r.t)
@@ -854,8 +722,6 @@ func (r *credentialsRig) machineSignInForm(p *rigPerson) url.Values {
 	}
 }
 
-// tokenAnswer is what the broker's token endpoint granted: the access token, and the box's
-// credential a sign-in on a machine names.
 type tokenAnswer struct {
 	AccessToken    string `json:"access_token"`
 	CredentialID   string `json:"credential_id"`
@@ -865,8 +731,6 @@ type tokenAnswer struct {
 	} `json:"approve_request"`
 }
 
-// tokenRequest posts form to the broker's token endpoint under a DPoP proof key signs, and answers
-// what it granted, empty when it granted nothing, and the answer.
 func (r *credentialsRig) tokenRequest(key *ecdsa.PrivateKey, form url.Values) (tokenAnswer, credentialAnswer) {
 	r.t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(r.t), http.MethodPost, r.broker.URL+"/v1/oauth/token", strings.NewReader(form.Encode()))

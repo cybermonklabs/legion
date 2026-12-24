@@ -76,7 +76,6 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 		}
 		keptLogin("before the hold")
 		inSession := func(ctx context.Context, args ...string) clientRun {
-			// Register answers before enrollment; wait for the broker to enroll the session.
 			return runClient(t, ctx, cli, env, append([]string{"register", "--wait", "5", "--exec", "--", cli}, args...)...)
 		}
 		if source := inSession(t.Context(), "identity", "--source"); source.err != nil || !strings.HasPrefix(source.firstLine(), "helper: ") {
@@ -105,7 +104,6 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 		r := newCredentialsRig(t, rigOptions{machineSignIn: true})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
-		// Refuse only the existing Dispatch grant. Google's later device grant stays live.
 		r.google.RefuseRefreshOf(ada.email)
 		const deviceSecret = "test-device-client-secret"
 		r.google.EnableDeviceFlow(r.googleKey, ciphertest.GooglePersonAudience, deviceSecret)
@@ -147,8 +145,6 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 		}
 		original := signIn()
 
-		// Wait for the broker's cached answer to expire before forcing a new trade. Otherwise
-		// it can re-enroll the session while still using its pre-hold answer.
 		holdClientPerson(t, r, ada)
 		waitForClient(t, "the hold on the existing session", func(run clientRun) bool { return !run.served() }, useSecret).expectHeld(t, "MEMBERSHIP_HELD")
 		lapseClientSignIn(t, r, original)
@@ -180,8 +176,6 @@ func clientMachineEnv(t *testing.T, r *credentialsRig) []string {
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "XDG_STATE_HOME=" + filepath.Join(home, "state"), "XDG_RUNTIME_DIR=" + home, cipherclient.BrokerURLVar + "=" + r.broker.URL}
 }
 
-// A foreground command can leave a detached renewer. Its PID file is only a hint: check that
-// the process still belongs to this test's own sign-in store before signaling it.
 func stopClientRenewers(t *testing.T, store cipherclient.SignInStore) {
 	t.Helper()
 	dir := filepath.Join(store.RenewalDir(rigAda), "renewers")

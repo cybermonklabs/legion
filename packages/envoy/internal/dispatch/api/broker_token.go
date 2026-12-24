@@ -114,13 +114,6 @@ func (s *server) callerStillResolves(r *http.Request) error {
 	return err
 }
 
-// brokerTokenHold refuses a broker-issued token whose person Dispatch holds, once the verifier
-// has admitted it: the hold the person's people row records, read under a sign-in rule that holds
-// people alone (recordedHold), and then the broker introspection's held (ciphertoken.Caller.Held),
-// the answer the broker had of Dispatch's person route, which carries the holds the row does not
-// record, by the 24-hour rule and the unopenable rule. A held answer names no rule:
-// brokerReportedHold uses the same words for each. The broker can also report a hold on the
-// person whose session name a token uses without naming that person.
 func (s *server) brokerTokenHold(ctx context.Context, caller ciphertoken.Caller) error {
 	if caller.Held && caller.Person == "" {
 		return brokerReportedHold("")
@@ -148,29 +141,6 @@ func brokerReportedHold(person string) error {
 	return errorf(apicode.MembershipHeld, "Dispatch holds %s's credentials; they work again once Dispatch confirms them", person)
 }
 
-// brokerTokenStillLive is the check an open socket asks at each of its checks of the
-// broker-issued token its upgrade presented, the live socket's and the document socket's alike:
-// whether the broker still holds the token live, read from the broker's answer alone and never
-// from the proof the upgrade spent (ciphertoken.Verifier.LiveKeptUntil). It spends nothing of the
-// source address's introspection bucket: the upgrade spent it, and a check each second would
-// otherwise spend it at each kept answer's end, so a stranger who empties the bucket of an address
-// that every client behind one load balancer shares would close every socket opened from it.
-// register sets server.brokerTokenCheck to it.
-//
-// The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
-// kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
-// CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
-// cache). whileCallerResolves asks this only once the upgrade's own verification has returned,
-// so the first check's kept end is the one that verification left (seedBrokerSocketKept), and no
-// check's deadline ends the context the upgrade's verification waits on. A fresh live answer by
-// then updates the kept end and keeps the socket open; no answer by then
-// (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even when
-// joined to another caller's singleflight) returns identity.ErrCredentialExpired, so
-// whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
-// answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
-// refused asks the broker again, spending nothing, within the same deadline
-// (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
-// the broker's answer and is returned as it is, which closes the socket as a revoke.
 func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if s.deps.BrokerTokens == nil {
 		return errNoBrokerConfigured()

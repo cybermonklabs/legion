@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// personalTokenOf writes a personal token of owner holding the person scope straight to the
-// database's agent_tokens, as a mint stores one, and answers its plaintext.
 func personalTokenOf(t *testing.T, database *store.Store, owner string) string {
 	t.Helper()
 	random := make([]byte, 32)
@@ -36,8 +34,6 @@ func personalTokenOf(t *testing.T, database *store.Store, owner string) string {
 	return plaintext
 }
 
-// routerBearerWhoami answers GET /api/v1/whoami at origin from handler, the token presented as a
-// bearer.
 func routerBearerWhoami(handler http.Handler, origin, token string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, origin+"/api/v1/whoami", nil)
 	request.RemoteAddr = "127.0.0.1:40000"
@@ -47,8 +43,6 @@ func routerBearerWhoami(handler http.Handler, origin, token string) *httptest.Re
 	return response
 }
 
-// routerCookieMint answers POST /api/v1/me/agent-tokens from handler with the session cookie
-// signIn set, from Dispatch's own page.
 func routerCookieMint(handler http.Handler, signIn *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/me/agent-tokens", strings.NewReader(`{"name":"from the browser"}`))
 	request.RemoteAddr = "127.0.0.1:40000"
@@ -64,23 +58,7 @@ func routerCookieMint(handler http.Handler, signIn *httptest.ResponseRecorder) *
 	return response
 }
 
-// TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused: main hands the router the sign-in's
-// membership as the reader of whether a credential's person is held (appContextOptions). Under
-// DISPATCH_SIGNIN_DOMAIN, against a fake issuer in Google's place, alice signs in and her personal
-// token answers 200. Once the issuer refuses her refresh and her confirmation is two hours old, the
-// token's next request refreshes through that membership and is refused 401 MEMBERSHIP_HELD. A dev
-// sign-in server's cookie identity holds no membership, and main hands its router none: a personal
-// token there answers 200, where a nil membership handed on would be called and fail the request.
-// While another Google account's sign-in holds alice's address, her browser's mint, which the
-// router's people store locks, is refused 401 MEMBERSHIP_HELD, and is served once that hold is gone.
-//
-// Controls: drop the hand-off from appContextOptions, and alice's token answers 200 after the
-// refusal; hand the API no people locks, and her browser's mint under the other account's hold
-// answers 201. The test fails naming each.
 func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
-	// Not parallel: the refused token's request is refused only once the membership's refresh has
-	// finished inside its 2-second wait (identity's standingWait), a bound on the wall clock that
-	// the package's parallel load can pass.
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL is unset: the test of a held person's token needs a disposable test database server")
 	}
@@ -103,9 +81,6 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 		if response := routerBearerWhoami(handler, "http://dispatch.test", token); response.Code != http.StatusOK {
 			t.Fatalf("alice's personal token while the issuer confirms her: GET /api/v1/whoami = %d %s, want 200", response.Code, response.Body.String())
 		}
-		// Another Google account's sign-in to alice's address holds it and leaves her browser its
-		// session; the router hands the API the people store's row lock, under which a mint reads
-		// that hold.
 		setHold := func(earlier string) {
 			t.Helper()
 			if _, err := database.Pool.Exec(context.Background(), `

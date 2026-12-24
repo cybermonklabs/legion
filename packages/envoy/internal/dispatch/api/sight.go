@@ -430,8 +430,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if route.AccessAccountsReach {
-				// This handler admits only an issuer-and-subject match. A verified workload
-				// that misses its list receives the same refusal for any project key.
 				r = s.withResolvedCaller(r)
 				if caller, _, err := s.optionalActor(r); err == nil && caller.Credential != nil && caller.Credential.ServiceAccount {
 					next(w, r)

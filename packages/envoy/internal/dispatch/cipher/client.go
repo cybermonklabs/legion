@@ -73,8 +73,6 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	return answer, err
 }
 
-// sendStatus is send that also answers the broker's 2xx status, for a caller that takes one
-// status alone.
 func (c *Client) sendStatus(ctx context.Context, method, path string, body json.RawMessage, browser bool) (int, json.RawMessage, error) {
 	token, err := c.Account.Read()
 	if err != nil {
@@ -203,25 +201,14 @@ func (c *Client) RevokeSignIn(ctx context.Context, signInID, person string) (jso
 	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body)
 }
 
-// PersonAccess is what a person holds at the broker that outlives their browser session, as GET
-// /v1/person-access counts it (wire.PersonAccessResponse): their own live machine logins, their
-// unrevoked sign-ins on a machine, the exchange entries that name them and the Kubernetes service
-// accounts BROKER_POD_OPERATORS maps to them.
 type PersonAccess struct {
 	MachineLogins, SignIns, ExchangeEntries, PodOperatorMappings int
 }
 
-// Any reports whether the person holds anything at the broker that outlives their browser.
 func (a PersonAccess) Any() bool {
 	return a.MachineLogins > 0 || a.SignIns > 0 || a.ExchangeEntries > 0 || a.PodOperatorMappings > 0
 }
 
-// PersonAccess asks the broker what person holds there that outlives their browser session (GET
-// /v1/person-access), within the client's window (CallTimeout). The broker reads person as
-// fold.Login spells a login and names it so in its answer. Any answer but the broker's 200 for that
-// person with all four counts is an error and no counts: another 2xx is an *Error of its status,
-// and so is a 404, since the route needs a broker that serves it and any other 404 is a wrong
-// DISPATCH_AGENT_SECRETS_URL or a proxy in the way.
 func (c *Client) PersonAccess(ctx context.Context, person string) (PersonAccess, error) {
 	query := url.Values{"person": {person}}
 	status, body, err := c.sendStatus(ctx, http.MethodGet, "/v1/person-access?"+query.Encode(), nil, false)
@@ -231,8 +218,6 @@ func (c *Client) PersonAccess(ctx context.Context, person string) (PersonAccess,
 	if err != nil {
 		return PersonAccess{}, fmt.Errorf("agent-secrets: ask what %s holds that outlives the browser: %w", person, err)
 	}
-	// A count the answer leaves out keeps -1, which no count the broker writes is, so an answer
-	// lacking one is refused below and never read as none.
 	answer := wire.PersonAccessResponse{MachineLogins: -1, SignIns: -1, ExchangeEntries: -1, PodOperatorMappings: -1}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return PersonAccess{}, fmt.Errorf("agent-secrets: read what %s holds that outlives the browser: %w", person, err)
@@ -249,8 +234,6 @@ func (c *Client) PersonAccess(ctx context.Context, person string) (PersonAccess,
 	}, nil
 }
 
-// signInRevoke is the body the broker's sign-in revoke takes. It is not a Decision because a
-// sign-in has no approver: it is the person's own, and what they do to it is end it.
 type signInRevoke struct {
 	Person string `json:"person"`
 }

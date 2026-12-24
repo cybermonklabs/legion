@@ -54,7 +54,6 @@ func TestTheBrokersAccountReadsThePersonAnswer(t *testing.T) {
 				t.Errorf("broker client reading Ada: %+v, want a full member who is not held with a nonzero as_of", person)
 			}
 
-			// The deployed client calls v1. Ask the v2 mount with the same projected credential.
 			broker, err := account.Read()
 			if err != nil {
 				t.Fatal(err)

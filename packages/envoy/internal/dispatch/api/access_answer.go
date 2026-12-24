@@ -78,7 +78,6 @@ func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The broker can only order hold answers that have the time of the standing read.
 	if standing, err := s.standing(r.Context(), answer.Person); err == nil && !standing.AsOf.IsZero() {
 		answer.Held = new(standing.Held)
 		answer.AsOf = standing.AsOf

@@ -193,14 +193,6 @@ func (c *countedLogins) end() { c.ended.Store(true) }
 
 func (c *countedLogins) returned() int64 { return c.resolved.Load() + c.refused.Load() }
 
-// resolvedThrough moves fake, the server's clock, through n heartbeats of the one socket open, from
-// first, each every after the one before (driveHeartbeats), and waits for each of those heartbeats'
-// lookups of the socket's caller (logins) to return: the lookups that return past those started
-// before the first move are the heartbeats' own, since no heartbeat comes before the row moves
-// there, and a heartbeat that skips a beat or keeps an answer past one leaves the wait short. It
-// fails the test when one of them refused the caller, so a socket read open once it returns was
-// left open by each of the n heartbeats, and answers the heartbeat after them, which the socket has
-// armed.
 func resolvedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, logins *countedLogins) time.Time {
 	t.Helper()
 	looked, refused := logins.looked.Load(), logins.refused.Load()
@@ -297,10 +289,6 @@ func presentedHeaders(presented *http.Request) http.Header {
 	return headers
 }
 
-// driveHeartbeats moves fake through n heartbeats, starting with no check in flight. It waits
-// for all sockets to arm each heartbeat, then waits for their checks to finish before moving
-// the clock again. The server arms the next heartbeat before checking, so the arm alone does
-// not tell the test that a check has finished reading or caching its answer.
 func driveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
@@ -361,7 +349,6 @@ func TestDrivingAHeartbeatWaitsForItsDelayedResolution(t *testing.T) {
 	})
 }
 
-// checkedThrough waits for the credential and room reads driven by each check.
 func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
@@ -395,12 +382,6 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 			peer := rig.openDocument(t, rig.artifactID, true, http.Header{"Authorization": {authorization}})
 			looked := rig.logins.looked.Load()
 
-			// While the cookie resolves the socket outlives several heartbeats and still
-			// answers its editor. The server arms its next heartbeat before it checks the
-			// caller, so the fifth is armed before the fourth check's lookup may have run;
-			// resolvedThrough waits for that lookup to return, so the fourth check finds the
-			// session and the fifth is the one that refuses, however late a loaded machine runs
-			// the fourth.
 			next := resolvedThrough(t, rig.served, fake, opened.Add(heartbeat), 4, heartbeat, rig.logins)
 			peer.barrier(t)
 
@@ -452,8 +433,6 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 			rig.createSpec(t)
 			peer := rig.openDocument(t, rig.artifactID, true, beside.headers)
 
-			// The server re-checks the cookie at each heartbeat. The barrier confirms the socket
-			// still answers once all four checks have returned.
 			driveHeartbeats(t, rig.served, fake, opened.Add(heartbeat), 4, heartbeat, 1)
 			peer.barrier(t)
 			if asked := rig.broker.Count(); asked != 0 {
@@ -694,21 +673,8 @@ func TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt(t *testing.T) {
 	}
 }
 
-// poolMarkSocketPath is the path TestASocketHeartbeatTakesAPoolMarkOfItsOwn sends its socket's
-// request to; no other test sends one there.
 const poolMarkSocketPath = "/ws/doc/1d1d1d1d-0000-4000-8000-000000000001"
 
-// A socket's heartbeat checks its caller on a pool mark of its own (poolguard.ForConcurrentWorker),
-// never the request's. The document socket's heartbeat runs inside trackTransactions, so the
-// request it copies carries the mark of the goroutine that admits and serves the socket, which may
-// hold a pooled connection while the heartbeat reads: a shared mark would refuse the heartbeat's
-// read (poolguard.ErrNestedAcquire), close a sound socket, and let either goroutine's release clear
-// the other's hold. The row holds a connection on the request's mark (poolguard.HoldsConnection)
-// and moves the server's fake clock to the first heartbeat; the check that heartbeat runs reads
-// whether its own context's mark holds a connection (poolguard.Check), which must answer nil.
-//
-// Control: the check's context built with poolguard.WithTransactionTracking, which keeps the
-// request's mark, answers poolguard.ErrNestedAcquire, and the row fails.
 func TestASocketHeartbeatTakesAPoolMarkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

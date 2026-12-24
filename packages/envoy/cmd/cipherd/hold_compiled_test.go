@@ -78,7 +78,6 @@ type holdPerson struct {
 	proxyPassword string
 	sessionToken  string
 	browser       *ciphertest.Browser
-	// spareDeviceCode is approved before a hold, then offered to the redemption probe while held.
 	spareDeviceCode approvedHoldDeviceCode
 }
 
@@ -303,8 +302,6 @@ func (r *holdRig) approveDeviceCode(t *testing.T, p *holdPerson) approvedHoldDev
 	return approvedHoldDeviceCode{key: key, authorization: authorization}
 }
 
-// redeemADeviceCode uses an already approved code when testing redemption under a hold:
-// the broker now also refuses an approval sent after the hold starts.
 func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
 	code := p.spareDeviceCode
@@ -327,8 +324,6 @@ func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
 	return holdAnswer{answeredNeither, said}
 }
 
-// introspectTheSessionToken is Dispatch reading back the token the first boot's trade minted for
-// p: held when the answer is active and held, served when it is active and not held.
 func (r *holdRig) introspectTheSessionToken(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
 	status, answer := newPlainBroker(r.frontAddr).introspect(t, p.sessionToken, r.f.dispatchToken(t))

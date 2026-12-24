@@ -423,19 +423,6 @@ func TestOnlyACheckThatCannotFinishReopensASocket(t *testing.T) {
 	}
 }
 
-// A live socket whose upgrade's read of its caller outlasts a check and that check's bound still
-// opens: no check of the socket runs before its upgrade has resolved its caller
-// (whileCallerResolves), so none joins the read the upgrade waits on and cancels it there. On B,
-// checkPerson's cookie opens a live socket while the table its sign-in's read reads,
-// user_sessions, is held under an ACCESS EXCLUSIVE lock. Once that read waits on the lock, B's
-// clock moves to the check CredentialCheck after the request came, and ten of B's bounds on a
-// check (socketCheckBound, short here) pass on the real clock with the upgrade unanswered. The
-// lock then goes, the upgrade is answered 101, the socket's first check is armed CredentialCheck
-// after its resolution, and the socket stays open through it.
-//
-// Control: the live socket mounted without awaitLiveUpgrade arms its first check at the request's
-// arrival; that check joins the held read, passes its bound and cancels the upgrade, which then
-// answers while the lock still holds its read, and the row fails there.
 func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
 	t.Parallel()
 	const check = time.Second

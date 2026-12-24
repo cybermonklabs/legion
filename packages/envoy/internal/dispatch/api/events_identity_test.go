@@ -48,9 +48,6 @@ func (i *endableIdentity) Login(*http.Request) (string, error) {
 
 const lookupCheck = time.Second
 
-// serveLiveSockets serves deps on a test server whose live sockets' pings
-// (Deps.LiveSocketPingClock) and read deadlines (Deps.LiveSocketClock) run on fakes no one moves,
-// so a ping or pong cannot time out the socket while the test moves its credential-check clock.
 func serveLiveSockets(t *testing.T, deps Deps) (*httptest.Server, *server) {
 	t.Helper()
 	deps.LiveSocketClock = clocktest.Held()
@@ -161,9 +158,6 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			peer.connect(t)
 			testcleanup.Add(t, peer.close)
 
-			// While they are a member the socket outlives several heartbeats, each resolving them
-			// again (three of its lookups, counted at the Identity they ask), and stays writable:
-			// their edit reaches the room.
 			next := resolvedThrough(t, rig.served, fake, opened.Add(lookupCheck), 3, lookupCheck, rig.logins)
 			peer.appendParagraph(t, "typed while a member")
 			peer.barrier(t)

@@ -71,26 +71,10 @@ var (
 	ErrListRequired      = errors.New("projectaccess: a restricted member's credential names its projects")
 	ErrUnknownMemberKind = errors.New("projectaccess: dispatch answered a member kind this broker does not know")
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
-	// ErrUnchecked is ListAllowed's answer for an empty list whose person's member kind Dispatch
-	// could not be asked for: the list is allowed, but unchecked, so the caller that goes on to
-	// mint or enroll logs that it did so. It wraps the failure it stands for.
 	ErrUnchecked = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
-	// ErrNoHeldField tells the gate to use the last kept hold. An older Dispatch sends no
-	// member_kind_as_of; a Dispatch that cannot read the hold leaves out held.
 	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
-	// ErrNoMemberKindTime distinguishes the older Dispatch answer within ErrNoHeldField.
 	ErrNoMemberKindTime = errors.New("projectaccess: dispatch's answer for a person names no member_kind_as_of")
-	// errUnavailable is a status that says Dispatch is not answering now (Unanswered): a 408 or a
-	// 429, whatever its body names (RFC 9110 section 15.5.9, RFC 6585 section 4: the request was
-	// not taken in time, or is to be made later); a 502, 503 or 504 whose body names no code of
-	// Dispatch's, a gateway's or a load balancer's page in front of it, or one that names a code
-	// Dispatch answers for its own outage (outageCodes); and a 500 whose body names no code or
-	// names internalCode.
 	errUnavailable = errors.New("projectaccess: dispatch is unavailable")
-	// errStillAsking is a read's answer when a call of the person route for the same person has
-	// already run failureTTL with no answer: a Dispatch that hangs, where waiting the reader's own
-	// bound would gain nothing. It is Unanswered, so a kept answer serves and the hold reads the
-	// kept row, as a timed-out ask does.
 	errStillAsking = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 

@@ -93,11 +93,6 @@ export function databaseAddress(url: string): DatabaseAddress {
   return host.startsWith("/") ? { path: `${host}/.s.PGSQL.${number}` } : { host, port: number };
 }
 
-/** `url` reaching Postgres over TCP at `host`, an IP address or a host name, and `port`: both in
- *  its hosts, in place of every host it names, and no `host=`, `hostaddr=` or `port=` left in its
- *  query string, each of which libpq or pgx reads in place of the hosts. Everything else stays as
- *  written: the credentials, the database and every other query parameter. It refuses what the
- *  split refuses, and throws for a host or a port no URL can carry as written. */
 export function withTcpAddress(url: string, host: string, port: number): string {
   if (!/^[0-9A-Za-z.:-]+$/.test(host)) {
     throw new Error("withTcpAddress needs an IP address or a host name");

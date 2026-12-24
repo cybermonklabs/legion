@@ -22,11 +22,8 @@ var authSecondsBuckets = []float64{0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 
 type authCredential string
 
 const (
-	// authCookie is Dispatch's own session cookie (identity.CookieIdentity).
 	authCookie authCredential = "cookie"
-	// authHeader is a person a test or local harness names in a header (identity.HeaderIdentity).
 	authHeader authCredential = "header"
-	// authPersonalToken is a person's agent token (personalTokenActor).
 	authPersonalToken authCredential = "personal_token"
 	authBrokerToken   authCredential = "broker_token"
 	authSharedToken   authCredential = "shared_token"

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// With the broker answering nothing until its 5 s CallTimeout, the membership pass's first step
-// asks at +0 s and +5 s and starts no ask 10 s or more after the pass began, so its second step
-// begins within 15 s of the pass, whatever the number of signed-out rows that keep a token.
 func TestMembershipPassStartsNoSignedOutAskTenSecondsAfterItBegan(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})
@@ -40,8 +37,6 @@ func TestMembershipPassStartsNoSignedOutAskTenSecondsAfterItBegan(t *testing.T) 
 	}
 }
 
-// A due row whose sign-in recorded no Google account is forgotten by the pass's refresh step
-// without asking Google, and the pass counts it forgotten.
 func TestMembershipPassCountsARefreshThatForgets(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})

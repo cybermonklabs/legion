@@ -169,7 +169,6 @@ type bootConfig struct {
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
-	// Diagnose the retired sign-in mode before any of its other settings.
 	if strings.TrimSpace(env.get("DISPATCH_IDENTITY")) == "iap" {
 		return bootConfig{}, identityModeRefusal("iap")
 	}

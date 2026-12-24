@@ -631,8 +631,6 @@ func TestTheDeviceApprovalControlRefusesACallerOffLoopback(t *testing.T) {
 	}
 }
 
-// postRefuseRefresh posts body to the issuer's /_dev/refuse-refresh, as the browser harness does
-// to make Google refuse one person, and answers the status and the body.
 func postRefuseRefresh(t *testing.T, issuerURL, body string) (int, string) {
 	t.Helper()
 	response, err := http.Post(issuerURL+"/_dev/refuse-refresh", "application/json", strings.NewReader(body))
@@ -644,9 +642,6 @@ func postRefuseRefresh(t *testing.T, issuerURL, body string) (int, string) {
 	return response.StatusCode, string(answer)
 }
 
-// signInFor completes one sign-in at the issuer whose endpoints are authorizeEndpoint and
-// tokenEndpoint, as the person queued or else --sign-in-as's, and answers the refresh token the
-// code exchange issued.
 func signInFor(t *testing.T, authorizeEndpoint, tokenEndpoint, state string) string {
 	t.Helper()
 	code := authorize(t, authorizeURL(authorizeEndpoint, testClientID, state, "nonce-"+state), state)
@@ -660,19 +655,12 @@ func signInFor(t *testing.T, authorizeEndpoint, tokenEndpoint, state string) str
 	return tokens.RefreshToken
 }
 
-// refreshAt posts one refresh with token to tokenEndpoint as Dispatch's client, and answers the
-// status and the body.
 func refreshAt(t *testing.T, tokenEndpoint, token string) (int, string) {
 	t.Helper()
 	status, body := postAs(t, tokenEndpoint, testClientID, testClientSecret, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}})
 	return status, string(body)
 }
 
-// TestTheRefuseRefreshControlRefusesOnePersonsEarlierRefreshTokens makes the issuer refuse alice's
-// refresh at POST /_dev/refuse-refresh, as Google refuses a suspended account's: it answers 204,
-// the refresh token alice was issued before it answers invalid_grant, bob's is still served, and
-// the token of the sign-in alice completes afterwards is served. A body that names no address is
-// refused 400 and refuses nobody.
 func TestTheRefuseRefreshControlRefusesOnePersonsEarlierRefreshTokens(t *testing.T) {
 	issuerURL := startRun(t, clocktest.New(testStart), "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
 	authorizeEndpoint, tokenEndpoint := discoveryEndpoints(t, issuerURL)
@@ -715,9 +703,6 @@ func TestTheRefuseRefreshControlRefusesOnePersonsEarlierRefreshTokens(t *testing
 	}
 }
 
-// TestTheRefuseRefreshControlRefusesACallerOffLoopback sends /_dev/refuse-refresh a request from an
-// address that is not loopback: it is refused 403, as the sign-in control is, and alice's refresh
-// is still served.
 func TestTheRefuseRefreshControlRefusesACallerOffLoopback(t *testing.T) {
 	issuer := oidctest.NewOn(t, clocktest.New(testStart))
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), testClientID, testClientSecret, testCallback)

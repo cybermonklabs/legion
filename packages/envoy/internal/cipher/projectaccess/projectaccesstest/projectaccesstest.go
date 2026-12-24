@@ -47,12 +47,7 @@ type Server struct {
 	stall        time.Duration
 	held         map[string]bool
 	answerForms  map[string]AnswerForm
-	// until is the not_held_until the person route answers each person with while it answers them
-	// not held. A person with none is answered with none.
 	until map[string]time.Time
-	// asOf is the as_of of the person route's last answer: each answer's is the wall clock at
-	// Postgres's microsecond, moved past the last one's when the clock has not moved, as the times
-	// of Dispatch's reads only move forward.
 	asOf time.Time
 }
 
@@ -61,7 +56,6 @@ type rawAnswer struct {
 	body   string
 }
 
-// AnswerForm selects which version of Dispatch's person response the server sends.
 type AnswerForm int
 
 const (
@@ -70,7 +64,6 @@ const (
 	AnswerWithNoHeld
 )
 
-// StaticAccount is a bearer that never rotates: a ciphertoken.Account for a test.
 type StaticAccount string
 
 func (a StaticAccount) Read() (string, error) { return string(a), nil }
@@ -154,15 +147,12 @@ func (s *Server) SetHeld(person string, held bool) {
 	s.held[person] = held
 }
 
-// AnswerAs changes the form of person's next and later answers.
 func (s *Server) AnswerAs(person string, form AnswerForm) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.answerForms[person] = form
 }
 
-// SetNotHeldUntil sets the deadline the person route includes in a not-held answer for person.
-// Zero clears it; a held answer never names a deadline.
 func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,9 +163,6 @@ func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.until[person] = until
 }
 
-// standing is whether person is held, the as_of of this answer, later than every as_of the
-// stand-in answered before, and the not_held_until it answers a not-held person with (the zero
-// time for none).
 func (s *Server) standing(person string) (bool, time.Time, time.Time, AnswerForm) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

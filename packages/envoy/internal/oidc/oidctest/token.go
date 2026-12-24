@@ -178,10 +178,6 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 	return body, http.StatusOK, ""
 }
 
-// refreshPerson is the address, lowercased (personKey), of the sign-in the refresh token form
-// names was issued to: empty for a form that is no refresh, names a token the issuer never issued,
-// or one issued to a sign-in with no email, so no person's delay or failure applies to it. The
-// caller holds i.mu.
 func (f *codeFlow) refreshPerson(form url.Values) string {
 	if form.Get("grant_type") != "refresh_token" {
 		return ""
@@ -193,15 +189,11 @@ func (f *codeFlow) refreshPerson(form url.Values) string {
 	return personKey(grant.email)
 }
 
-// emailOf is the email claims sign a person in as, empty when they carry none.
 func emailOf(claims map[string]any) string {
 	email, _ := claims["email"].(string)
 	return email
 }
 
-// writeTokenGrant writes a granted answer. With a delay (SlowTokenBodyOn) it sends the headers,
-// with the whole body's Content-Length, and the first half of the body, then waits delay on c, or
-// until the client hangs up, before it sends the rest.
 func writeTokenGrant(w http.ResponseWriter, r *http.Request, body map[string]any, c clock.Clock, delay time.Duration) {
 	w.Header().Set("Content-Type", "application/json")
 	if delay <= 0 {

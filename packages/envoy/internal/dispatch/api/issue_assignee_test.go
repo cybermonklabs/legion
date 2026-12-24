@@ -485,11 +485,6 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 
 // GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
 // decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
-// person at a browser, p0 among them; the set its own row names for a personal token;
-// none for the deployment's shared token; and legion-status alone for a Legion daemon's own
-// broker token, whose broker granted it. The pod token is refused rather than answered with
-// an empty scope list. Of the broker tokens only a Dispatch sign-in's holds p0, where its
-// person ticked it, which consented_token_test.go answers. A named
 // broker token that names a person and no project holds none, even when its answer holds
 // legion-status: Dispatch reads that scope only on a token scoped to one project. A credential
 // holding none is answered an empty array and never null, so a reader need not tell "this
@@ -586,7 +581,6 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.mint(t, serviceTokenAudience))
 			},
-			// A service-account token is refused, so the answer names no kind or scopes.
 		},
 		{
 			name: "a Legion daemon's own broker token, named, whose broker granted legion-status",

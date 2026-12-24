@@ -48,18 +48,12 @@ func (w personCredentialWrite) failure(err error) error {
 	return err
 }
 
-// beginPersonCredentialWrite is the final authorization of a credential-creating or
-// widening action. Refresh and introspection can call back into Dispatch, so they
-// must finish before the person row is locked. Local writers retain that lock until
-// commit; relays release it before contacting the broker, which checks hold on receipt.
 func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, outgoingScopes []string, target string, relay bool) (personCredentialWrite, error) {
 	person := model.CanonicalLogin(actor.ID)
 	presented, token := s.credentialOf(r)
 	ctx := r.Context()
 	write := personCredentialWrite{ctx: ctx}
 	if presented == credentialBrokerToken {
-		// The broker reads liveness before sending its answer. That exchange
-		// must spend the same budget as the lock, commit and decision relay.
 		ctx, write.cancel = context.WithTimeout(ctx, brokerCredentialWriteBudget)
 		write.ctx = ctx
 	}
@@ -70,7 +64,6 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 		return personCredentialWrite{}, err
 	}
 
-	// The relay's check commits no local action and must not complete a keyed write.
 	if relay {
 		ctx = store.WithoutBeforeCommit(ctx)
 	}
@@ -179,9 +172,6 @@ func (s *server) writeCredentialGuardError(w http.ResponseWriter, r *http.Reques
 	s.writeAuthenticationError(w, r, err)
 }
 
-// Reuse the mounted declaration and the same decoded request that admission used.
-// In particular a v2 credential decision requires the scopes for its state, not
-// the scopes that suffice to enter the state route or to dismiss a request.
 func recheckCredentialRouteScopes(r *http.Request, current []string) error {
 	route, mounted := mountedRoute(r.Context())
 	if !mounted {
@@ -220,7 +210,6 @@ type personCredentialPrecheck struct {
 	brokerHeld     bool
 }
 
-// Refresh and broker introspection run before opening a local transaction.
 func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, presented credentialKind, person string) (personCredentialPrecheck, error) {
 	var pre personCredentialPrecheck
 	switch presented {
@@ -261,8 +250,6 @@ func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, p
 	return pre, nil
 }
 
-// Lock in ID order so revocation and narrowing cannot race the action. The presenting
-// token must still be live when the locks are acquired, even if it passed admission.
 func lockPresentingPersonalToken(ctx context.Context, tx pgx.Tx, token, person, target string) ([]string, error) {
 	hash := sha256.Sum256([]byte(token))
 	rows, err := tx.Query(ctx, `select owner, revoked_at is not null, scopes, token_hash = $1, expires_at
@@ -297,7 +284,6 @@ func lockPresentingPersonalToken(ctx context.Context, tx pgx.Tx, token, person, 
 		return nil, errorf(apicode.TokenRevoked, "agent token has been revoked")
 	}
 	if expiry != nil {
-		// A lock wait can outlive the token. now() is the start of this transaction.
 		rows.Close()
 		var expired bool
 		if err := tx.QueryRow(ctx, `select clock_timestamp() >= $1`, *expiry).Scan(&expired); err != nil {

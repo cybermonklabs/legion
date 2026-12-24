@@ -32,9 +32,6 @@ func TestASCIIIsToLowerOnASCIIText(t *testing.T) {
 	}
 }
 
-// WhiteSpaceSQL, the set LoginSQL trims, holds every character strings.TrimSpace trims and no
-// other, and no quote that would end the SQL literal it is written into. The database tests of
-// LoginSQL's callers pad logins with this set, so they cannot see a character it leaves out.
 func TestWhiteSpaceSQLIsTheSetTrimSpaceTrims(t *testing.T) {
 	if strings.ContainsRune(WhiteSpaceSQL, '\'') {
 		t.Fatalf("WhiteSpaceSQL %q holds a quote", WhiteSpaceSQL)

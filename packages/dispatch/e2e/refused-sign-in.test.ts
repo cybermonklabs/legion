@@ -6,7 +6,6 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import { dropDatabase, resetSession, sql, sqlAt } from "./psql";
 import { ageConfirmation } from "./refused-sign-in";
 
-/** The PostgreSQL server this run may make a database on. */
 const server = process.env.LEGION_TEST_PG_DSN ?? "";
 const missing = [
   ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
@@ -22,10 +21,6 @@ if (!live) {
   );
 }
 
-/** This file's own database, holding a `people` table with the three columns `ageConfirmation`
- *  reads and writes, and the check of migration 0068_people that ties two of them: a row holds a
- *  confirmation only while it holds a refresh token. The rows of e2e/signin.multiprocess.e2e.ts
- *  and e2e/refused-sign-in.multiprocess.e2e.ts run the helper on the server's real table. */
 const database = `dispatch_refused_sign_in_${randomUUID().replaceAll("-", "_")}`;
 let restoreNames: (() => void) | undefined;
 
@@ -55,10 +50,6 @@ afterAll(async () => {
   await dropDatabase(server, database);
 }, 60_000);
 
-// A sign-out that forgets the sign-in, as one does for a person with no access that outlives the
-// browser, sets the refresh token and the confirmation to null together, and a browser row can age
-// the confirmation after such a sign-out: the helper leaves that row as it is, since Dispatch has
-// no refresh token to ask the issuer with, and dates back a row that holds one.
 test.skipIf(!live)(
   "dates back a confirmation, and leaves a forgotten sign-in as it is",
   async () => {

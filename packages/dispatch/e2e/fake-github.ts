@@ -1299,9 +1299,6 @@ const fake = {
   },
 };
 
-// FAKE_GITHUB_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads. A browser reaches the fake as localhost
-// (fakeGithubWebOrigin), so it holds the port at both addresses of that name.
 const [server] = serveAtLocalhost(harnessPorts().fakeGithub.port, (hostname, port) =>
   Bun.serve({
     hostname,

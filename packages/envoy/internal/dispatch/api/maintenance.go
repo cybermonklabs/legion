@@ -28,14 +28,7 @@ const maintenanceLease = "suggestion-outcomes"
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), settles owed delivery attempts nothing can send
-// any more (settleDeliveries), and runs the Google rule's membership pass. A nil callback skips
-// its step. The sweep stops when ctx is done.
 //
-// No commit announces the passage of a deadline, the death of the process holding a delivery or
-// the lapse of a person's confirmation, so the work needs a timer. The sweeps share one timer
-// and lease connection because a separate leased loop for each would need another connection
-// and store.LeasePoolSize has no spare slots.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's
@@ -62,14 +55,6 @@ func runMaintenanceSweepOn(
 	})
 }
 
-// maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
-// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil,
-// and last the membership pass where membershipPass is not nil, so a slow refresh of Google holds
-// back none of the others. Each sweep's failure is logged and the next still runs. A test triggers
-// one pass by calling it, rather than running the loop on an interval shortened to bring a tick
-// sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error, membershipPass func(context.Context)) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)

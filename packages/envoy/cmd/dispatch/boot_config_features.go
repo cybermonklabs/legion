@@ -629,7 +629,6 @@ func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems 
 	}
 }
 
-// identityModeRefusal reports an invalid or removed identity mode. Header identity of
 // any other header is refused, so no setting can make it read a credential header such as
 // Authorization or Cookie as a person.
 func identityModeRefusal(mode string) error {

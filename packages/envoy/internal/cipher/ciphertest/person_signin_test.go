@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Rig given WithPersonSignIn takes a person's sign-in on a machine: ada's own identity token
-// from the test's fake Google, for GooglePersonAudience and of SignInDomain, traded with the
-// machine's own for GoogleMachineAudience as the actor, mints a token the broker reads back as
-// ada on GoogleMachineAccount, and the trade records her sign-in. A Rig without the option refuses
-// the same trade.
 func TestARigWithPersonSignInTakesAPersonsSignInOnAMachine(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {

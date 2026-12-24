@@ -125,8 +125,6 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in")
 		return
 	}
-	// 24 bytes: 192 bits make a nonce nobody can guess, and nothing reads its length (the
-	// callback checks only that it is not empty and that the state's and the flow's match).
 	nonce := auth.RandomToken("", 24)
 	exp := r.now().Add(githubLinkTTL).Unix()
 	state, err := signValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, githubLinkState{
@@ -354,10 +352,6 @@ func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLin
 	return flow, true
 }
 
-// writeGitHubLinkFailure answers a completion whose step what with GitHub failed with err: 400
-// GITHUB_LINK_REFUSED where GitHub refused the code or the token (githuboauth.ErrRefused), and 502
-// GITHUB_LINK_FAILED for every other failure, a refusal of the client's own credentials among
-// them, which is the deployment's to fix. It logs err, which names no token or code.
 func writeGitHubLinkFailure(w http.ResponseWriter, email, what string, err error) {
 	if errors.Is(err, githuboauth.ErrRefused) {
 		slog.Warn("dispatch: GitHub refused a GitHub account link", "email", email, "step", what, "error", err)
@@ -390,9 +384,6 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 	return email, principal, found, nil
 }
 
-// githubLinkCookieFor is the flow cookie set to value for maxAge seconds (-1 clears it), below
-// /auth/github, HttpOnly and SameSite=Strict: the completion is a same-origin request at the origin
-// the link started at, so the cookie never needs to ride a cross-site request.
 func githubLinkCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	return &http.Cookie{
 		Name:     githubLinkCookie,

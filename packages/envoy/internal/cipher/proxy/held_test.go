@@ -39,7 +39,6 @@ const (
 
 var bobPlaceholder = placeholder.Prefix + "bobbobbobbobbobbobbobbobbobbob01"
 
-// The expected refusal text is independent of the gate under test.
 const (
 	adaHeld          = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
 	adaUncheckable   = "whether Dispatch holds ada@example.com cannot be read: "
@@ -94,8 +93,6 @@ func (h *heldStand) Answer(w http.ResponseWriter, request *http.Request, seen pr
 	}
 }
 
-// heldRig runs the real proxy and gate. Its Dispatch stand-in and clock let the cases change
-// a person's standing or expire a deadline without waiting for the wall clock.
 type heldRig struct {
 	*rig
 	dispatch *projectaccesstest.Server
@@ -504,9 +501,6 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 	})
 }
 
-// TestHeldAirlockCarriedCallUnderADeadline: the proxy cuts a carried call when Dispatch holds
-// its person or when the deadline on their not-held answer passes. Each row also checks a new
-// request and controls with Bob's calls, whose deadline has not passed.
 //
 // Controls: readCarried ending a held person's call in the words of a broker that requires no
 // deadline (the held row fails naming the cut's words); readCarried leaving a call alone once its
@@ -567,8 +561,6 @@ func (h *heldRig) dispatchDown() {
 //     before the outage (person_standing), and the gate's 30-second cache of her earlier answer
 //     lapses. Her joined connection and streamed answer are cut within the watch, 403
 //     MEMBERSHIP_HELD in the gate's words: an outage releases nobody Dispatch held.
-//   - A deadline passed: the gate's clock passes ada's kept deadline during the outage. Her
-//     carried calls are cut 503 HOLD_UNCHECKABLE, naming the passed deadline.
 //
 // In each, bob, whom nothing holds and whose deadline has not passed, keeps his calls: a project
 // check that cannot ask Dispatch ends no carried call.

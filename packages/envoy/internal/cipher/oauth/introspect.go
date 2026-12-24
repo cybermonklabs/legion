@@ -22,8 +22,6 @@ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identi
 	return p.introspectAs(ctx, token, reader, false)
 }
 
-// IntrospectForNATS reads a token for the auth callout. A session admitted on a
-// saved answer while a timely hold check is pending receives a short-lived user.
 func (p *Provider) IntrospectForNATS(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	return p.introspectAs(ctx, token, reader, true)
 }
@@ -79,8 +77,6 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-// introspect is IntrospectAs's answer before its ValidFor: every check of the token, of its
-// binding to reader and of its person's hold.
 func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, limitPendingHold bool) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
@@ -244,9 +240,6 @@ func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Intro
 	return answer, nil
 }
 
-// NATSHoldAnswer also expires a provisional session at the pending question's
-// deadline, rounded up to the next whole second for the user JWT. An earlier
-// standing deadline still applies. The server will decide the reconnect anew.
 func NATSHoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {
 	answer, err := HoldAnswer(answer, v)
 	if err != nil || v.Kind != hold.Served || v.PendingUntil.IsZero() {
@@ -262,10 +255,6 @@ func NATSHoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.I
 	return answer, nil
 }
 
-// HoldUncheckableError is IntrospectAs's failure when the hold gate cannot tell whether Dispatch
-// holds the person a live token names (Verdict). Its text is the one the introspection route
-// answers 503 HOLD_UNCHECKABLE with, naming the person and why in fixed words
-// (hold.Verdict.Words); it wraps the gate's own error, which is for the log alone.
 type HoldUncheckableError struct {
 	Verdict hold.Verdict
 }

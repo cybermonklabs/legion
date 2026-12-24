@@ -139,8 +139,6 @@ func issuerError(issuer string, err error) error {
 	return redact.Class(err)
 }
 
-// NewKeysAt returns a source for the key set at jwksURI. It fetches the set on the first Key
-// call. WithWaitArm replaces the bound on those reads; nil keeps FetchTimeout.
 func NewKeysAt(jwksURI string, options ...LazyOption) *Keys {
 	return &Keys{
 		Lifetime:       DefaultKeysLifetime,

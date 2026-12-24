@@ -585,7 +585,6 @@ func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 		session("the workload's second broker session", "ses_workload_second", "the-workload's-second-token"),
 	}
 
-	// A previous version could store the workload itself as the author.
 	lensID := writeAuthorOnlyLens(t, rig.database, issue, model.Actor{Service: &workload}, "an earlier workload finding")
 	lens := graphstore.KindLens + "/" + lensID
 	node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lensID)

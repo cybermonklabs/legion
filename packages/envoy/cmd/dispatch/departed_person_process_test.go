@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The compiled envoy-dispatch signs a person in under DISPATCH_SIGNIN_DOMAIN against the fake
-// Google, takes a personal token minted with that sign-in's cookie, and dates the person's
-// confirmation back; the broker stand-in answers its person-access route as Dispatch's own
-// broker client reads it, and fails a call while it is stopped.
 func TestACompiledDispatchSignsAPersonInWithTheFakeGoogle(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -69,8 +65,6 @@ func TestACompiledDispatchSignsAPersonInWithTheFakeGoogle(t *testing.T) {
 	if access, err := client.PersonAccess(testwait.Context(t), rigAda); err == nil {
 		t.Errorf("Dispatch's broker client at the stopped stand-in: %+v and no error, want the call to fail", access)
 	}
-	// Go's transport sends a GET again once when its connection closes with no answer, so the
-	// stopped stand-in can be asked about ada more than once.
 	var asked []string
 	for _, ask := range broker.asks() {
 		asked = append(asked, ask.person)
@@ -80,8 +74,6 @@ func TestACompiledDispatchSignsAPersonInWithTheFakeGoogle(t *testing.T) {
 	}
 }
 
-// newProcessGoogle is a fake Google a compiled Dispatch signs people in with: the issuer serves
-// the client cookieClientID, whose callback is any loopback address's (loopbackCallback).
 func newProcessGoogle(t *testing.T) *oidctest.Issuer {
 	t.Helper()
 	google := oidctest.New(t)
@@ -89,16 +81,8 @@ func newProcessGoogle(t *testing.T) *oidctest.Issuer {
 	return google
 }
 
-// processOrigin is the DISPATCH_SERVER_URL of a process domainSignInOptions starts, the origin its
-// own page writes from: a Dispatch with DISPATCH_AGENT_SECRETS_URL refuses to start without one,
-// since a broker token's proof is checked against it, and the process's port is chosen at its
-// start. Its sign-in callback is then loopbackCallback itself.
 const processOrigin = "http://127.0.0.1"
 
-// domainSignInOptions is options with the settings of a Dispatch that signs people in with their
-// Google accounts for the Workspace domain example.com, with google in Google's place
-// (DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER, which needs the test hooks startDispatchProcessWith turns
-// on), and no header identity. A row options.Env names wins.
 func domainSignInOptions(google *oidctest.Issuer, options dispatchOptions) dispatchOptions {
 	env := map[string]string{
 		"DISPATCH_SIGNIN_ISSUER":             google.URL(),
@@ -115,16 +99,12 @@ func domainSignInOptions(google *oidctest.Issuer, options dispatchOptions) dispa
 	return options
 }
 
-// processSignIn signs email in on p through google as the Google account subject, a verified
-// account of example.com, walking the code flow a browser walks, and answers the session cookie.
 func processSignIn(t *testing.T, p *dispatchProcess, google *oidctest.Issuer, email, subject string) *http.Cookie {
 	t.Helper()
 	google.SignInAs(map[string]any{"sub": subject, "email": email, "email_verified": true, "hd": "example.com"})
 	return processCodeFlow(t, p, google, email)
 }
 
-// processCodeFlow walks the code flow a browser walks on p through issuer, as the person
-// issuer.SignInAs queued, and answers the session cookie; email names that person in a failure.
 func processCodeFlow(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer, email string) *http.Cookie {
 	t.Helper()
 	started := browserGet(t, p.url("/auth/start"), nil)
@@ -151,7 +131,6 @@ func processCodeFlow(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer, 
 	return nil
 }
 
-// processCookieSend is a write of body to path at p with cookie, from p's own page.
 func processCookieSend(t *testing.T, p *dispatchProcess, cookie *http.Cookie, method, path, body string) credentialAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, p.url(path), strings.NewReader(body))
@@ -164,8 +143,6 @@ func processCookieSend(t *testing.T, p *dispatchProcess, cookie *http.Cookie, me
 	return processAnswer(t, request)
 }
 
-// processBearerGet is a GET of path at p with bearer: a personal token, or a service account's
-// projected token.
 func processBearerGet(t *testing.T, p *dispatchProcess, bearer, path string) credentialAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url(path), nil)
@@ -176,7 +153,6 @@ func processBearerGet(t *testing.T, p *dispatchProcess, bearer, path string) cre
 	return processAnswer(t, request)
 }
 
-// processAnswer sends request on a transport of its own and reads the answer.
 func processAnswer(t *testing.T, request *http.Request) credentialAnswer {
 	t.Helper()
 	transport := &http.Transport{}
@@ -193,7 +169,6 @@ func processAnswer(t *testing.T, request *http.Request) credentialAnswer {
 	return answerOf(response.StatusCode, body)
 }
 
-// processMintPersonalToken mints a personal token at p with cookie.
 func processMintPersonalToken(t *testing.T, p *dispatchProcess, cookie *http.Cookie) string {
 	t.Helper()
 	answer := processCookieSend(t, p, cookie, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"refused sign-in rig"}`)
@@ -206,15 +181,8 @@ func processMintPersonalToken(t *testing.T, p *dispatchProcess, cookie *http.Coo
 	return minted.Token
 }
 
-// brokerStandIn stands in for the broker's GET /v1/person-access, which a compiled Dispatch asks
-// what a person holds at the broker that outlives their browser. It answers each person the
-// counts setAccess gave them, none otherwise, in the broker's own wire form; it takes only the
-// bearer in tokenFile, as the broker takes only its listed accounts. While stopped it closes each
-// connection with no answer, and while slowed it waits before it answers. Every other route is
-// 404 NOT_FOUND.
 type brokerStandIn struct {
 	url string
-	// tokenFile holds the bearer it takes, Dispatch's DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE.
 	tokenFile string
 	token     string
 	stopped   atomic.Bool
@@ -225,8 +193,6 @@ type brokerStandIn struct {
 	answered []standInAsk
 }
 
-// standInAsk is one ask of the person-access route: whom it asked about, as the broker reads the
-// login, and when it arrived.
 type standInAsk struct {
 	person string
 	at     time.Time
@@ -246,28 +212,21 @@ func newBrokerStandIn(t *testing.T) *brokerStandIn {
 	return b
 }
 
-// env is the settings that point a Dispatch at the stand-in.
 func (b *brokerStandIn) env(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{"DISPATCH_AGENT_SECRETS_URL": b.url, dispatchcipher.TokenFileSetting: b.tokenFile}
 }
 
-// setAccess makes the stand-in answer person with access from now on.
 func (b *brokerStandIn) setAccess(person string, access dispatchcipher.PersonAccess) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.access[fold.Login(person)] = access
 }
 
-// stop makes the stand-in fail every later call with no answer, or, with stopped false, answer
-// again.
 func (b *brokerStandIn) stop(stopped bool) { b.stopped.Store(stopped) }
 
-// slow makes the stand-in wait delay before it answers each later call; zero answers at once.
 func (b *brokerStandIn) slow(delay time.Duration) { b.delay.Store(int64(delay)) }
 
-// asks is every ask of the person-access route that reached the stand-in, stopped or not, in the
-// order they arrived.
 func (b *brokerStandIn) asks() []standInAsk {
 	b.mu.Lock()
 	defer b.mu.Unlock()

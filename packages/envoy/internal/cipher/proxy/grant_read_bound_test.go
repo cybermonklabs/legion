@@ -415,9 +415,6 @@ func TestACarriedCallCutsAHeldPersonBeforeSlowGrantReads(t *testing.T) {
 }
 
 func heldBeforeGrantReads(t *testing.T) {
-	// The last not-held answer can come from a question asked just before
-	// the refresh's 15-second write bound. Give the watcher one production
-	// interval from that answer's cache expiry to cut the call.
 	refresh := time.Now()
 	asked := refresh.Add(15*time.Second - time.Millisecond)
 	expires := asked.Add(projectaccess.CacheTTL)
@@ -551,8 +548,6 @@ func heldDuringAnotherValuesRead(t *testing.T) {
 	}
 }
 
-// watchValueGrants can model a Slack refresh that must finish its rotation even after
-// the caller stops waiting. The other row's read ends with its context.
 type watchValueGrants struct {
 	*fakeGrants
 	detached bool
@@ -722,7 +717,6 @@ func carriedCallWithOlderAsk(t *testing.T, timely bool) {
 	}
 	clk.Set(reply)
 	dispatch.SetHeld(holdPerson, true)
-	// Let the same in-flight request answer; there is no second ask to Dispatch.
 	answer()
 	if got := testwait.Receive(t, "the original ask's held reply", (<-chan hold.Verdict)(first)); got.Kind != hold.Held {
 		t.Fatalf("the original ask got %+v at R+%s, want held before its 3s deadline", got, clk.Now().Sub(refresh))
@@ -748,9 +742,6 @@ func deadlinesAt(armed []time.Time, at time.Time) int {
 	return count
 }
 
-// TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a carried call
-// (carryHold) that waits until its context ends, whose call then ends, leaves the call alone and
-// writes the hold's caller-ended line at INFO, naming the person, and no ERROR line.
 //
 // The control: carryHold writing holdUnreadable at ERROR whatever ended the check's context; the
 // row fails naming that line.

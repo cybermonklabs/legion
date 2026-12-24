@@ -1080,8 +1080,6 @@ func (s *Server) watchHold(ctx context.Context, operator string) *cutCall {
 	return s.carryHold(reads, operator)
 }
 
-// carryHold checks the person named by the enrollment that opened the carried call. A held
-// answer or a passed deadline cuts the call; other unreadable answers do not.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil

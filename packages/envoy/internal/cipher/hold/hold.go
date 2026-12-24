@@ -21,22 +21,14 @@ var errUncheckable = errors.New("hold: whether Dispatch holds this person cannot
 
 var errDeadlinePassed = errors.New("hold: the answer that the person is not held has passed its deadline")
 
-// askTimeout bounds one ask of Dispatch, inside ciphertoken's 5-second introspection bound beside
-// the client's write of the answer it fetched and the read of the kept one.
 const askTimeout = 3 * time.Second
 
 const readReserve = 500 * time.Millisecond
 
-// DecisionBudget gives a caller room for the Dispatch ask and, if it cannot
-// answer, for a read of the kept answer.
 const DecisionBudget = askTimeout + readReserve
 
-// errNoTimeToAsk is the cause of a check that has no time left and neither
-// a young answer nor a known failure to ask Dispatch.
 var errNoTimeToAsk = errors.New("hold: the caller had no time left to ask Dispatch")
 
-// errAdmissionAskBudget means a new direct request cannot use an older
-// answer in place of a check it did not have time to finish.
 var errAdmissionAskBudget = errors.New("hold: the request ran out of time to check the person's hold")
 
 type checkMode uint8
@@ -47,36 +39,15 @@ const (
 	natsCheck
 )
 
-// logEvery is how often the gate logs the same thing about one person while it goes on: a person
-// it serves while Dispatch cannot be asked, and, for every person at once, Dispatch refusing the
-// broker's own account and Dispatch answering with no held field.
 const logEvery = time.Minute
 
 const maxRemembered = 4096
 
 type Config struct {
-	// Access asks Dispatch's person route (BROKER_PROJECT_ACCESS_URL): the client the token
-	// exchange asks too, so the two share one cache of person answers and one call per person.
-	// It keeps each answer it fetches (projectaccess.Client.Keep), which the gate answers from
-	// while Dispatch cannot be asked; a client that keeps nothing holds every such check
-	// uncheckable.
 	Access *projectaccess.Client
-	// Log is where the gate's WARN and ERROR lines go; nil is slog.Default().
 	Log *slog.Logger
-	// Metrics is the registry broker_hold_unchecked_total is counted on; nil counts nothing.
 	Metrics *metrics.Registry
-	// Now is the clock the gate's memories are timed by; nil is time.Now. In production it and
-	// Clock are both the wall clock; a test may move them as two timelines. Now is not Clock's
-	// Now because the callers that set Now alone, to a moment their tests move, check under
-	// contexts whose deadlines are the wall clock's: one clock for both would read those
-	// deadlines against the test's moment, and bound the ask by a span no caller chose.
 	Now func() time.Time
-	// Clock is what each ask of Dispatch is bounded on: the timer of askTimeout, or of the
-	// caller's deadline less readReserve, and the reading of how much of that deadline is left;
-	// nil is clock.Real(), as cmd/cipherd leaves it. A test hands it a clocktest.Fake it moves to
-	// the ask's bound, apart from Now, and sets a caller's deadline on a real context at a moment
-	// of that fake's timeline, since a fake's own deadline context reports its parent's deadline
-	// (clocktest, "Deadline contexts").
 	Clock clock.Clock
 }
 
@@ -85,13 +56,11 @@ type Gate struct {
 	log       *slog.Logger
 	unchecked *metrics.Counter
 	now       func() time.Time
-	// clock is Config.Clock, clock.Real() when that is nil.
 	clock clock.Clock
 
 	mu            sync.Mutex
 	warned        map[string]time.Time
 	refusalLogged time.Time
-	// The two sources have separate stamps so a rollout does not hide a failed hold read.
 	noKindTimeLogged time.Time
 	noHeldLogged     time.Time
 }
@@ -117,31 +86,6 @@ func New(cfg Config) *Gate {
 	return g
 }
 
-// checkUntil is the check Decide reads (decode): errHeld for a held person and errUncheckable when
-// it cannot decide, each wrapped with the person, and nil for everyone else, with beside a person
-// it serves the deadline of the not-held answer it served them on (not_held_until), which
-// introspection carries: the zero time for an answer naming none or a person served with no
-// answer kept. A held answer its client cannot keep is
-// errors.Join(errUncheckable, errHeld), and a passed deadline errUncheckable and
-// errDeadlinePassed. An empty person is an error. A nil *Gate answers nil.
-//
-// It asks Dispatch about person as record.CanonicalLogin spells them, bounded by askTimeout and,
-// for a caller with a deadline, by that deadline less readReserve, and answers from Dispatch's
-// answer, which its client keeps in person_standing, deadline included, whichever read fetched it
-// (projectaccess.Client.Keep). Dispatch refusing the broker's own account is errUncheckable for
-// every person, logged at ERROR once a minute. A fresh or cached ErrNoHeldField, from an older
-// Dispatch or a failed hold read, uses the kept answer and logs at WARN once a minute per source
-// for all people, without counting it. Every other failure to ask, including a timeout, is answered
-// from the later, by as_of, of the kept row and a held answer the client could not keep
-// (projectaccess.Client.KeptHold), read in the time the bound left the caller. The client's one
-// failure memory (projectaccess.failureTTL) is shared with MemberKind, so a trade's membership
-// decision and its hold retry together. If the caller has no time left to
-// ask, a young cached answer or a known outage can still decide admission.
-// The ask budget uses Config.Clock. Standing is judged on Config.Now.
-//
-// A held answer, fresh or kept, is errHeld whatever deadline it carries. A not-held answer, fresh,
-// cached or kept, whose deadline is not after the gate's clock is errUncheckable, and so is
-// Dispatch's unavailable answer, whose deadline is its own as_of, whatever the gate's clock says.
 func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pendingUntil *time.Time) (time.Time, error) {
 	if g == nil {
 		return time.Time{}, nil
@@ -201,10 +145,6 @@ func (g *Gate) answered(person string, answer projectaccess.PersonAnswer) (time.
 	return time.Time{}, fmt.Errorf("%w: %s", errHeld, person)
 }
 
-// unasked is the check answered while Dispatch cannot be asked (cause): from the later, by as_of,
-// of the row person_standing keeps and a held answer the client could not keep
-// (projectaccess.Client.KeptHold). A kept not-held answer is judged by its kept deadline as a
-// fresh one is.
 func (g *Gate) unasked(ctx context.Context, person string, cause error, mode checkMode, pendingUntil *time.Time) (time.Time, error) {
 	kept, found, readErr := g.access.KeptHold(ctx, person)
 	switch {

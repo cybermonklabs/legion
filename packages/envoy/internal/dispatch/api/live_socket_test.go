@@ -750,8 +750,6 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	client := rig.dial(t, withBearer(minted.Token))
 
 	next := driveHeartbeats(t, rig.served, resolutions, opened.Add(check), 3, check, 1)
-	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
-	// is read here without a wait.
 	client.sentNothingUnread(t, "the idle socket of a token that resolves")
 	if response := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())

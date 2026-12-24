@@ -86,14 +86,6 @@ test("a held grant says why the run stopped and offers no Continue", () => {
   });
 });
 
-// A run the model's provider stopped - its content filter refused a model call of the run, also
-// with every result the agent could not vouch for withheld (`filterStopped`,
-// `going/agent/run.go`) - says so in words, never its code: what the provider refused to read, as
-// the reason says it (part of what the run found, or, where the refused call held nothing the run
-// found, what the person asked), and what the person can do: Continue, or ask in other words,
-// where its end offers Continue (a stop that offers it is `stopped_bound`), else ask in other
-// words. Continue in Deep is no help with a refusal, which Deep would meet again, so it is not
-// offered.
 test("a stop the model's provider refused says so, with Continue where its end offers it, else Ask in other words", () => {
   const refused =
     "MODEL_CONTENT_FILTER: the chat model's provider refused to read part of what this run found, also with the 3 results it could not vouch for withheld (jailbreak); Continue starts a follow-up with a new budget, or ask in other words";

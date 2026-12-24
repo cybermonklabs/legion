@@ -19,22 +19,8 @@ func (p Principal) Valid() bool {
 }
 
 type PrincipalStore interface {
-	// SignInPrincipal records a verified sign-in through a Cognito sign-in pool, its verified
-	// name and the ID token's hostedDomain, as PeopleStore.SignIn does, and in the same
-	// transaction binds principal to email's browsers, answering the binding's run. The run is the
-	// one email's binding already holds when that binding names principal and no sign-in has
-	// written email's row since it was bound; it is a new one otherwise, so no principal cookie of
-	// an earlier binding binds again. A pool's sign-in compares no account, so it asks nothing and
-	// holds nobody.
 	SignInPrincipal(ctx context.Context, email, refreshToken, name, hostedDomain string, principal Principal) (run string, err error)
-	// SignInSubjectPrincipal records a verified sign-in for a Workspace domain, its verified name
-	// and the ID token's hostedDomain, as PeopleStore.SignInSubject does, asking outlives and
-	// answering held as it does, and binds principal as SignInPrincipal binds it.
 	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives SignInOutlivingAsk, principal Principal) (run string, held bool, err error)
-	// BoundPrincipal is the principal email's binding at run names while it stands: found is false
-	// for a run that is not the binding's, for an address whose row a sign-in has written since the
-	// binding (a sign-in of a build that binds no principal among them), and for an address with no
-	// binding.
 	BoundPrincipal(ctx context.Context, email, run string) (principal Principal, found bool, err error)
 }
 
