@@ -13,7 +13,7 @@ export const manifest = JSON.parse(
 export const kinds = [
   "plain",
   ...manifest.types
-    .filter((type) => (type.since ?? 1) <= manifest.version)
+    .filter((type) => (type.creatable_since ?? 1) <= manifest.version)
     .map((type) => type.name),
 ];
 
