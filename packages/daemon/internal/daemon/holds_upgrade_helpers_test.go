@@ -139,16 +139,16 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 		t.Fatalf("record the failed testing claim: %v", err)
 	}
 	var state, from, taskState, reason, kind string
-	var place int
+	var heldPlace int
 	if err := pool.QueryRow(ctx, `select i.phase, i.held_from, t.state, t.hold_reason, t.running_kind, t.position
 		from issues i join plan_tasks t on t.issue=i.key and t.generation=i.generation
 		where i.key=$1 and i.generation=$2 and t.task=$3`, key, generation, task).
-		Scan(&state, &from, &taskState, &reason, &kind, &place); err != nil {
+		Scan(&state, &from, &taskState, &reason, &kind, &heldPlace); err != nil {
 		t.Fatalf("read the predecessor's held issue and task: %v", err)
 	}
-	if state != "held" || from != "testing" || taskState != "held" || reason != "" || kind != "step" || place != 2 {
+	if state != "held" || from != "testing" || taskState != "held" || reason != "" || kind != "step" || heldPlace != 2 {
 		t.Fatalf("predecessor issue %s from %s, task %s with reason %q at %s %d; want a failed-claim hold from testing at step 2",
-			state, from, taskState, reason, kind, place)
+			state, from, taskState, reason, kind, heldPlace)
 	}
 	held := roleEntryRun(t, pool, key, role)
 	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
