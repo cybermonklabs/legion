@@ -237,6 +237,10 @@ func (o *Owner) WitnessCheckpoint(ctx context.Context) (*listenerwire.FanoutChec
 // ends with a 404 on a failed load (filestore.go MultiLastMsgs), so a chunk that returns the
 // checkpoint message stored at witness proves that its own store reached witness: each chunk names
 // the checkpoint's key beside its keys, and a chunk without that exact message proves nothing.
+// Only a chunk that ends on a failed load (bus.ErrDirectLoadFailed) reads a listed key as
+// unavailable (ErrKeyUnavailable), with an alert: any replica answers a direct get, so a chunk
+// answered by one that has not stored up to witness, which ends "404 No Results" or with keys
+// missing, is read again with a warning.
 func ReadState(ctx context.Context, client *bus.Client, log *slog.Logger, witness uint64, prefixes ...string) (map[string][]byte, error) {
 	checkpoint, err := client.MessageAt(ctx, stateStream, witness)
 	if err != nil || !strings.HasPrefix(checkpoint.Subject, stateSubject("checkpoint.")) || nats.Header(checkpoint.Header).Get(witnessedIdentityHeader) == "" {
@@ -320,15 +324,21 @@ func readStateAt(ctx context.Context, client *bus.Client, log *slog.Logger, chec
 				for _, subject := range chunk[1:] {
 					keys = append(keys, strings.TrimPrefix(subject, stateSubject("")))
 				}
-				log.Error("a witnessed state chunk is unavailable; the takeover lists and reads it again",
-					"stream", stateStream, "keys", keys, "error", fmt.Errorf("%w: %w", ErrKeyUnavailable, err))
+				if errors.Is(err, bus.ErrDirectLoadFailed) {
+					err = fmt.Errorf("%w: %w", ErrKeyUnavailable, err)
+					log.Error("a witnessed state chunk is unavailable; the takeover lists and reads it again",
+						"stream", stateStream, "keys", keys, "error", err)
+				} else {
+					log.Warn("a witnessed state chunk's answer decides nothing, as one from a store that has not stored up to the witness; the takeover lists and reads it again",
+						"stream", stateStream, "keys", keys, "error", err)
+				}
 			}
 			results[i], errs[i] = values, err
 		})
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("%w: %w: witnessed state chunk: %w", ErrUndecided, ErrKeyUnavailable, err)
+		return nil, fmt.Errorf("%w: witnessed state chunk: %w", ErrUndecided, err)
 	}
 	out := map[string][]byte{}
 	for _, values := range results {

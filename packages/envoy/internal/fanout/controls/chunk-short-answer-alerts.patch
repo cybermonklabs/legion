@@ -1,0 +1,19 @@
+Control chunk-short-answer-alerts of fanout-v-engine: a witnessed state chunk that decides nothing
+reads its keys as unavailable (store.ErrKeyUnavailable) with an Error alert, whatever ended it, so a
+chunk a replica short of the witness answers, "404 No Results", alerts as a failed load does,
+against ReadState's rule that only a failed load (bus.ErrDirectLoadFailed) is an alert.
+It must fail the short-answer takeover test:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -324,7 +324,8 @@
+ 				for _, subject := range chunk[1:] {
+ 					keys = append(keys, strings.TrimPrefix(subject, stateSubject("")))
+ 				}
+-				if errors.Is(err, bus.ErrDirectLoadFailed) {
++				// Control chunk-short-answer-alerts: every chunk that decides nothing is an unavailable key.
++				if err != nil {
+ 					err = fmt.Errorf("%w: %w", ErrKeyUnavailable, err)
+ 					log.Error("a witnessed state chunk is unavailable; the takeover lists and reads it again",
+ 						"stream", stateStream, "keys", keys, "error", err)

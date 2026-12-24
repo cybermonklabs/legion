@@ -75,6 +75,8 @@ func TestTheProxyRecordsEveryPublishedSubjectInOrder(t *testing.T) {
 // through the proxy on a subject that begins with its prefix, from the call on, in the order the
 // proxy reads them: an HPUB with and without a reply subject, a PUB, whose message has no header
 // block, a header block that takes more than one of the proxy's reads, and a second client's HPUB.
+// The block of two lines holds two values of one key, since nats.go writes a header's keys in the
+// order its map gives them and the values of a key in their order.
 // It keeps no publish sent before the call, none on a subject outside the prefix, and none that a
 // payload holds the text of.
 func TestTheProxyRecordsTheHeadersOfEachPublishUnderAPrefix(t *testing.T) {
@@ -88,14 +90,14 @@ func TestTheProxyRecordsTheHeadersOfEachPublishUnderAPrefix(t *testing.T) {
 	publishAll(t, first,
 		&natsgo.Msg{Subject: "proxy.headers.kept.one", Header: natsgo.Header{"Envoy-Test": {"one"}}, Data: []byte("one")},
 		&natsgo.Msg{Subject: "proxy.headers.other", Header: natsgo.Header{"Envoy-Test": {"other"}}, Data: []byte("other")},
-		&natsgo.Msg{Subject: "proxy.headers.kept.reply", Reply: "proxy.headers.inbox", Header: natsgo.Header{"Envoy-Test": {"two"}, "Envoy-Two": {"lines"}}, Data: []byte("two")},
+		&natsgo.Msg{Subject: "proxy.headers.kept.reply", Reply: "proxy.headers.inbox", Header: natsgo.Header{"Envoy-Test": {"two", "lines"}}, Data: []byte("two")},
 		&natsgo.Msg{Subject: "proxy.headers.kept.plain", Data: []byte("HPUB proxy.headers.kept.inside 12 15\r\nNATS/1.0\r\n\r\nnot\r\n")},
 		&natsgo.Msg{Subject: "proxy.headers.kept.large", Header: natsgo.Header{"Envoy-Test": {large}}, Data: []byte("three")},
 	)
 	publishAll(t, second, &natsgo.Msg{Subject: "proxy.headers.kept.second", Header: natsgo.Header{"Envoy-Test": {"second"}}, Data: []byte("four")})
 	want := []Publish{
 		{Subject: "proxy.headers.kept.one", Header: []byte("NATS/1.0\r\nEnvoy-Test: one\r\n\r\n")},
-		{Subject: "proxy.headers.kept.reply", Header: []byte("NATS/1.0\r\nEnvoy-Test: two\r\nEnvoy-Two: lines\r\n\r\n")},
+		{Subject: "proxy.headers.kept.reply", Header: []byte("NATS/1.0\r\nEnvoy-Test: two\r\nEnvoy-Test: lines\r\n\r\n")},
 		{Subject: "proxy.headers.kept.plain"},
 		{Subject: "proxy.headers.kept.large", Header: []byte("NATS/1.0\r\nEnvoy-Test: " + large + "\r\n\r\n")},
 		{Subject: "proxy.headers.kept.second", Header: []byte("NATS/1.0\r\nEnvoy-Test: second\r\n\r\n")},

@@ -330,45 +330,53 @@ type aheadTimer struct {
 
 func (t aheadTimer) ResetAt(at time.Time) bool { return t.Timer.ResetAt(t.ahead.wall(at)) }
 
-// DamageAlert is the stream and the sequence the first Error record of records names, the alert of
-// an owner that a record it cannot load stops (store.DamagedError), and false where none does.
+// DamageAlert is the stream and the sequence of the first damage alert of records (damageAlert),
+// the alert of an owner that a record it cannot load stops (store.DamagedError), and false where
+// none is there.
 func DamageAlert(records []slog.Record) (stream string, seq uint64, ok bool) {
 	for _, record := range records {
-		if record.Level != slog.LevelError {
-			continue
-		}
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "stream":
-				stream = attr.Value.String()
-			case "seq":
-				seq = attr.Value.Uint64()
-			}
-			return true
-		})
-		if stream != "" {
+		if stream, seq, ok := damageAlert(record); ok {
 			return stream, seq, true
 		}
 	}
 	return "", 0, false
 }
 
-// DamageAlerts is how many Error records of records name a stream: the alert of an owner that
+// DamageAlerts is how many damage alerts records holds (damageAlert): the alert of an owner that
 // damage stopped (DamageAlert), and of a holder whose read of the damage finds it holding
 // (store.Owner.HoldDamaged).
 func DamageAlerts(records []slog.Record) int {
 	n := 0
 	for _, record := range records {
-		if record.Level != slog.LevelError {
-			continue
+		if _, _, ok := damageAlert(record); ok {
+			n++
 		}
-		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "stream" {
-				n++
-				return false
-			}
-			return true
-		})
 	}
 	return n
+}
+
+// damageAlert is the stream and the sequence record names where it is a damage alert: an Error
+// that names the damaged record as store.DamagedError holds it, its stream, the stream's identity
+// and its sequence. Other alerts name a stream too, such as a key the stream's index lists and a
+// read cannot load (store.ErrKeyUnavailable), and are no damage alert.
+func damageAlert(record slog.Record) (stream string, seq uint64, ok bool) {
+	if record.Level != slog.LevelError {
+		return "", 0, false
+	}
+	var identity, sequence bool
+	record.Attrs(func(attr slog.Attr) bool {
+		switch attr.Key {
+		case "stream":
+			stream = attr.Value.String()
+		case "stream_id":
+			identity = true
+		case "seq":
+			seq, sequence = attr.Value.Uint64(), true
+		}
+		return true
+	})
+	if stream == "" || !identity || !sequence {
+		return "", 0, false
+	}
+	return stream, seq, true
 }

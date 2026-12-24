@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1043,6 +1044,85 @@ func (r *takeoverRig) awaitAlert(t *testing.T, b *replica, stream, key string) {
 	if owned := b.Owned(); len(owned) != 0 {
 		t.Fatalf("B owns %v while %s of %s reads as not found", owned, key, stream)
 	}
+}
+
+// A takeover's state read that a replica short of the witness answers decides nothing and is read
+// again with a warning, not an alert: any replica of envoy_fanout answers a direct get, and one
+// that has not stored up to the witness ends a multi_last with "404 No Results" (nats-server
+// v2.15.4 stream.go, getDirectMulti), which B's chunk reads are answered here. Answered so once, B
+// logs no Error and takes the partition over. Answered so until released, B alerts once, with an
+// Error naming envoy_fanout's stream, only when its clock has passed store.StateReadAlertAfter
+// since the first, owns nothing meanwhile, and takes the partition over once the answers end.
+func TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound(t *testing.T) {
+	shortAnswer := testnats.Answer{Header: []byte("NATS/1.0 404 No Results\r\n\r\n")}
+	chunkRead := `"multi_last":["` + fanouttest.StateSubject(store.CheckpointKey(0)) + `"`
+	direct := "$JS.API.DIRECT.GET." + fanouttest.StateStream
+	stateReadAlerts := func(records []slog.Record) []slog.Record {
+		var alerts []slog.Record
+		for _, record := range records {
+			if record.Level == slog.LevelError && strings.HasPrefix(record.Message, "a takeover's read of the partition's state has decided nothing") {
+				alerts = append(alerts, record)
+			}
+		}
+		return alerts
+	}
+	t.Run("answered short once", func(t *testing.T) {
+		r := startTakeoverRig(t)
+		r.a.crash(t)
+		short := r.bProxy.StaleAnswers(direct, chunkRead, 1, shortAnswer)
+		b := r.startB(t)
+		testwait.Receive(t, "B's state read answered short of its witness", short.Replaced())
+		r.requireCopiedToBoth(t, b)
+		for _, record := range r.logs.Records() {
+			if record.Level == slog.LevelError {
+				t.Fatalf("B logged an Error, %q, over a state read a replica answered short of the witness once", record.Message)
+			}
+		}
+	})
+	t.Run("answered short past the bound", func(t *testing.T) {
+		r := startTakeoverRig(t)
+		r.a.crash(t)
+		short := r.bProxy.StaleAnswers(direct, chunkRead, testnats.UntilReleased, shortAnswer)
+		ahead := fanouttest.Ahead()
+		cfg := r.config("replica-b")
+		cfg.Logger = slog.New(&r.logs)
+		cfg.Clock = ahead
+		b := r.startArmOn(t, r.bConn, r.bProxy, cfg)
+		testwait.Until(t, "B to read its state again after a short answer", func() (int, bool) {
+			return short.Requests(), short.Requests() >= 2
+		})
+		if n := len(stateReadAlerts(r.logs.Records())); n != 0 {
+			t.Fatalf("B alerted %d times that its state read decides nothing, before store.StateReadAlertAfter had passed", n)
+		}
+		ahead.Advance(store.StateReadAlertAfter)
+		testwait.Until(t, "B to alert that its state read decides nothing", func() (int, bool) {
+			n := len(stateReadAlerts(r.logs.Records()))
+			return n, n > 0
+		})
+		reads := short.Requests()
+		testwait.Until(t, "B to read its state again after its alert", func() (int, bool) {
+			return short.Requests(), short.Requests() >= reads+2
+		})
+		alerts := stateReadAlerts(r.logs.Records())
+		if len(alerts) != 1 {
+			t.Fatalf("B alerted %d times that its state read decides nothing, want once", len(alerts))
+		}
+		var stream string
+		alerts[0].Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "stream" {
+				stream = attr.Value.String()
+			}
+			return true
+		})
+		if stream != fanouttest.StateStream {
+			t.Fatalf("B's alert names stream %q, want %s", stream, fanouttest.StateStream)
+		}
+		if owned := b.Owned(); len(owned) != 0 {
+			t.Fatalf("B owns %v while its state read decides nothing", owned)
+		}
+		short.Release()
+		r.requireCopiedToBoth(t, b)
+	})
 }
 
 // openingReadsWait bounds the transport wait while the replica's clock is stopped. A sleep before

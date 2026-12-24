@@ -47,6 +47,8 @@ func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoin
 	go func() {
 		defer close(read.done)
 		defer cancel()
+		var since time.Time
+		alerted := false
 		for {
 			identity := ""
 			if opening != nil {
@@ -73,6 +75,15 @@ func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoin
 			if !errors.Is(read.err, ErrUndecided) {
 				return
 			}
+			now := c.clock().Now()
+			if since.IsZero() {
+				since = now
+			}
+			if !alerted && now.Sub(since) >= StateReadAlertAfter {
+				alerted = true
+				logger(c.cfg).Error("a takeover's read of the partition's state has decided nothing for 15 seconds, the time a lost replica's partitions have to resume in; the contender reads it again each retry interval",
+					"partition", c.cfg.Partition, "stream", stateStream, "since", since, "error", read.err)
+			}
 			if err := c.sleep(ctx); err != nil {
 				read.err = err
 				return
@@ -81,19 +92,30 @@ func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoin
 	}()
 }
 
+// StateReadAlertAfter is how long a takeover's state read decides nothing before the contender
+// alerts, once, and goes on reading: the 15 seconds in which a lost replica's partitions are to
+// resume, which a takeover still reading its state by then has missed. A read answered by a
+// replica short of the witness decides nothing and is read again with a warning alone
+// (readStateAt), so the alert is what shows one that never decides.
+const StateReadAlertAfter = 15 * time.Second
+
 // retryEvery is the arms' default retry interval (scan.DefaultRetryEvery), which store cannot
 // import: what store makes again by itself waits it, at the pace any other undecided takeover read
 // uses: an undecided snapshot's relist, a fence store refused for room, and a delete of a replaced
 // mailbox-fence version that failed.
 const retryEvery = 250 * time.Millisecond
 
+// clock is the contender's clock, the real one where its Config names none.
+func (c *Contender) clock() clock.Clock {
+	if c.cfg.Clock == nil {
+		return clock.Real()
+	}
+	return c.cfg.Clock
+}
+
 // sleep waits retryEvery on the contender's clock, or until ctx ends.
 func (c *Contender) sleep(ctx context.Context) error {
-	clk := c.cfg.Clock
-	if clk == nil {
-		clk = clock.Real()
-	}
-	return clk.Sleep(ctx, retryEvery)
+	return c.clock().Sleep(ctx, retryEvery)
 }
 
 // Close cancels and joins a contender's outstanding raw-state branch.
