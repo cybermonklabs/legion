@@ -22,7 +22,12 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
-import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  pressOfWrite,
+  useFocusPlace,
+  type WritePress,
+} from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -62,21 +67,35 @@ function uploadName(file: File, name: string | undefined): string {
   return name ?? (file.name || "artifact");
 }
 
-export type UploadBase = { readonly token: string | undefined } | { readonly unreadable: unknown };
+/**
+ *
+ */
+export type UploadBase =
+  | { readonly token: string | undefined; readonly deleteCount: number | undefined }
+  | { readonly unreadable: unknown };
 
+/**
+ *
+ *
+ */
 export async function captureUploadBase(
   owner: ArtifactOwner,
   file: File,
   name?: string
 ): Promise<UploadBase> {
   if ("session" in owner || mediaTypeOf(file) !== "text/markdown") {
-    return { token: undefined };
+    return { deleteCount: undefined, token: undefined };
   }
   try {
-    return { token: (await api.ownerArtifactText(owner, uploadName(file, name))).token };
+    const text = await api.ownerArtifactText(owner, uploadName(file, name));
+    return { deleteCount: text.delete_count, token: text.token };
   } catch (error) {
-    if (isArtifactNotFound(error) || isDocumentSchemaError(error)) {
-      return { token: undefined };
+    if (isArtifactNotFound(error)) {
+      return { deleteCount: undefined, token: undefined };
+    }
+    if (error instanceof ApiError && isDocumentSchemaError(error)) {
+      const count = error.body.delete_count;
+      return { deleteCount: typeof count === "number" ? count : undefined, token: undefined };
     }
     return { unreadable: error };
   }
@@ -98,14 +117,15 @@ export async function uploadFile(
   if ("unreadable" in options.base) {
     throw new UploadBaseUnreadableError(options.base.unreadable);
   }
-  const base = options.base.token;
+  const { deleteCount, token } = options.base;
   return api.uploadArtifact(
     owner,
     {
+      delete_count: deleteCount,
       file,
       name: uploadName(file, options.name),
       summary: options.summary,
-      ...(base === undefined ? {} : { precondition: { document: base } }),
+      ...(token === undefined ? {} : { precondition: { document: token } }),
       uploadSource: options.uploadSource,
     },
     bounds
@@ -155,9 +175,10 @@ export function refreshOwnerArtifacts(
   owner: ArtifactOwner
 ): Promise<void> {
   if ("issue" in owner) {
-    const list = queryClient.invalidateQueries({ queryKey: ["artifacts", owner.issue] });
-    void queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] });
-    return list;
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["artifacts", owner.issue] }),
+      queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
+    ]).then(() => undefined);
   }
   if ("project" in owner) {
     return queryClient.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
@@ -398,8 +419,14 @@ export function useArtifactUpload(
   {
     immediate = false,
     name,
+    onReplaced,
     refusal = null,
-  }: { immediate?: boolean; name?: string; refusal?: string | null } = {}
+  }: {
+    immediate?: boolean;
+    name?: string;
+    onReplaced?: (press: WritePress) => Promise<void>;
+    refusal?: string | null;
+  } = {}
 ): ArtifactUpload {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -408,7 +435,7 @@ export function useArtifactUpload(
   const [isDragging, setIsDragging] = useState(false);
   const chosenBase = useRef<Promise<UploadBase> | undefined>(undefined);
   const pressGuard = useSubmitGuard();
-  const upload = useKeyedWrite<UploadResult, UploadPress>({
+  const upload = useKeyedWrite<UploadResult, UploadPress, WritePress>({
     method: "POST",
     write: ({ base, file, name, summary }, bounds) =>
       uploadFile(owner, file, { base, name, summary }, bounds),
@@ -416,13 +443,16 @@ export function useArtifactUpload(
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
     onSettled: () => pressGuard.release(),
-    onSuccess: (result) => {
-      setPendingFile(null);
-      setSummary("");
+    onMutate: pressOfWrite,
+    onSuccess: async (result, _input, press) => {
       void refreshOwnerArtifacts(queryClient, owner);
-      if (result !== null) {
+      if (onReplaced !== undefined) {
+        await onReplaced(press);
+      } else if (result !== null) {
         void queryClient.invalidateQueries({ queryKey: ["artifact", result.artifact.id] });
       }
+      setPendingFile(null);
+      setSummary("");
     },
   });
   const held =

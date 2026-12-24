@@ -1,5 +1,3 @@
-// Command seaweedready is the health check of //bazel/seaweedfs:server. It preserves
-// rules_itest 0.0.61's GET / check and records the process's first successful readiness.
 package main
 
 import (

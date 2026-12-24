@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -10,8 +10,10 @@ import {
   type SetRoleResult,
 } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { settled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
@@ -30,6 +32,9 @@ import {
 } from "../src/legion-claim"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
+
+setDefaultTimeout(HANG_GUARD_MS)
+beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
@@ -703,11 +708,11 @@ test("a claim under this session's own id that is never granted stops the pane o
 })
 
 // If this test fails because it is brittle, delete it.
-test("a registration the daemon failed (5xx) is logged and leaves the pane to the registration deadline", async () => {
+test("a registration the daemon failed (5xx) stops the pane without replaying", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const { fetch } = daemonAnswering(() =>
+  const { fetch, posted } = daemonAnswering(() =>
     Response.json({ error: "register failed" }, { status: 503 }),
   )
   const lines: string[] = []
@@ -730,11 +735,10 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
     onFirstTurn: firstTurnNow,
   })
   await claim.claimed
-  expect(lines).toEqual([
-    "claims/register registration failed (503): register failed",
-    "claim boot failed before a registration; the daemon's registration deadline relaunches the pane: POST /legion/v1/claims/register failed with 503: register failed",
-  ])
-  expect(stops).toBe(0)
+  expect(lines).toEqual(["claims/register registration failed (503): register failed"])
+  expect(posted.map(({ path }) => path)).toEqual(["/legion/v1/claims/register"])
+  expect(claim.capability()).toBeUndefined()
+  expect(stops).toBe(1)
 })
 
 async function bootOn(

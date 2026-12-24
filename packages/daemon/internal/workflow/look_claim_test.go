@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestALooksRetirementReachesTheClaimItsStartReached pins that a look of a production check ends on
-// the claim it was started on. The checking role's step was worked by a second agent of the role
-// (`tester-2`, its own claim, as a numbered name gives it), so the role's phases row names that
-// claim. The look's start (lookStart) names no claim, so the executor starts the role's own token
-// (record.SuperviseRequest.ClaimOf); a look that ends unreported (here at its bound) queues a
-// retire_look row, and that row must reach the claim the start reached. A retirement that names
-// another claim leaves the look's task on the claim that runs it.
 func TestALooksRetirementReachesTheClaimItsStartReached(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)

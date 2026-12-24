@@ -120,7 +120,7 @@ function connectInbox(
 
 export interface InboxNotifier extends ChannelNotifier {
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
-  reminder(text: string): Promise<ChannelNotificationOutcome>
+  reminder(text: string, carried?: string): Promise<ChannelNotificationOutcome>
   watchInputs(signal?: AbortSignal): () => void
   senderOf(uuid: string): PaneRowSender
   reported(event: ModEvent): Promise<void> | undefined
@@ -201,6 +201,7 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
         content: notification.content,
         blocks: notification.blocks,
         message: notification.messageId,
+        carried: notification.carried,
       })}\n`,
     )
     return settle.promise
@@ -238,7 +239,8 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
                 : { dispatchMessageId: notification.dispatchMessageId }),
             },
       ),
-    reminder: (text) => write({ content: text }, { kind: "reminder" }),
+    reminder: (text, carried) =>
+      write({ content: text, ...(carried === undefined ? {} : { carried }) }, { kind: "reminder" }),
     watchInputs(signal) {
       let socket: Socket | undefined
       let firstAnswer: ReturnType<typeof setTimeout> | undefined

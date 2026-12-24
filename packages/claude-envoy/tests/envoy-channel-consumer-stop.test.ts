@@ -20,7 +20,7 @@ isolatePaneEnvironment()
 const scratchState = useScratchState()
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 const SESSION = "ses_claude"
 

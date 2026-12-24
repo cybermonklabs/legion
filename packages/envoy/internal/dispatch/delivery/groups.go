@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
-// stable id, a name and the agent sessions it holds. A pull request whose first session is a
-// member shows the group as its Parent agent, under ParentAgentValue, instead of the session.
-// The contracts package generates DeliverySessionGroup from this Go type
-// (packages/contracts/scripts/gen-api.ts).
 type SessionGroup struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
@@ -31,9 +26,6 @@ type SessionGroup struct {
 	UpdatedAt time.Time   `json:"updated_at"`
 }
 
-// SessionGroupValuePrefix starts the Parent agent value of a group: `group:<id>`. The value names
-// the group by its id, so a rename keeps every filter, colour choice and shared link that names
-// it; the page shows the group's name.
 const SessionGroupValuePrefix = "group:"
 
 func (g SessionGroup) ParentAgentValue() string {
@@ -42,12 +34,8 @@ func (g SessionGroup) ParentAgentValue() string {
 
 var ErrSessionGroupNotFound = errors.New("no such session group")
 
-// ErrSessionGroupEmpty is a write that would leave a group holding no session: a group with none
-// changes nothing, so it is deleted rather than kept.
 var ErrSessionGroupEmpty = errors.New("a session group holds at least one session; delete the group instead")
 
-// SessionInGroupError is a session another group already holds: a session belongs to at most one
-// group, so its pull requests have one Parent agent.
 type SessionInGroupError struct {
 	Session   string
 	GroupID   string
@@ -58,8 +46,6 @@ func (e *SessionInGroupError) Error() string {
 	return fmt.Sprintf("session %s is already in the group %q; remove it there first", e.Session, e.GroupName)
 }
 
-// SessionGroupNameTakenError is a name another group already has, compared without regard to
-// case, since the page would show the two as one label.
 type SessionGroupNameTakenError struct {
 	Name string
 }
@@ -68,8 +54,6 @@ func (e *SessionGroupNameTakenError) Error() string {
 	return fmt.Sprintf("a session group named %q already exists", e.Name)
 }
 
-// SessionGroupNameIsTitleError is a group name that is the latest title of a session the group
-// does not hold: the page would show that session and the group under one label.
 type SessionGroupNameIsTitleError struct {
 	Name    string
 	Session string
@@ -130,7 +114,7 @@ func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGr
 }
 
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
 		return fmt.Errorf("lock session groups: %w", err)
 	}
 	return nil
@@ -221,11 +205,6 @@ func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, remo
 	return nil
 }
 
-// CreateSessionGroup writes a new group named name holding sessions, in tx, after refusing a
-// session another group holds, a name another group has, and a name that is the title of a
-// session outside the group. name is already trimmed and sessions de-duplicated and non-empty.
-// The group's id is drawn here, a random UUID as the column's default draws one, so its writes and
-// the read of it go in one round trip (writeSessionGroup).
 func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []string, actor model.Actor) (SessionGroup, error) {
 	if len(sessions) == 0 {
 		return SessionGroup{}, ErrSessionGroupEmpty
@@ -258,22 +237,12 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	})
 }
 
-// SessionGroupUpdate is one edit of a group: a new name, sessions to add and sessions to remove,
-// each optional. Adding a session the group holds, or removing one it does not, changes nothing,
-// and neither does naming the group's own name.
 type SessionGroupUpdate struct {
 	Name   *string
 	Add    []string
 	Remove []string
 }
 
-// UpdateSessionGroup applies update to the group id in tx, after the same refusals as
-// CreateSessionGroup for what it adds and names, and ErrSessionGroupEmpty for an edit that
-// removes every session. An edit that changes neither the name nor the members writes nothing and
-// answers the group as it stands, whoever sends it: the change trigger of delivery_session_groups
-// (migration 0100) logs no update that moves updated_at alone, so writing one would leave a live
-// view answering the old updated_at while the read answers the new. That decision is a read under
-// the session groups' lock, so such an edit never takes the change log's lock.
 func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, error) {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
@@ -345,9 +314,6 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	})
 }
 
-// DeleteSessionGroup deletes the group id and its memberships in tx, so its sessions show as
-// themselves again; ErrSessionGroupNotFound when no group has that id. Its delete is sent with the
-// change log's lock before it in one round trip, as writeSessionGroup sends a write's statements.
 func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return err

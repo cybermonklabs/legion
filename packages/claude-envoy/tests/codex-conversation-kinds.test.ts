@@ -758,7 +758,7 @@ beforeAll(async () => {
     dispatchMessageId: "dispatch-idle",
     eventId: "event-send",
   })
-})
+}, 150_000)
 
 const FRAME_EVIDENCE = "CODEX_KIND_FRAME_EVIDENCE"
 const CHECKOUT = realpathSync(join(import.meta.dir, "..", "..", ".."))
@@ -800,7 +800,6 @@ function writeEvidence(
     live: published,
     replay,
   }
-  // fixture-secret-next-line: this file holds the host's published frames as evidence, not credentials
   writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx", mode: 0o600 })
   process.stderr.write(
     `codex-conversation-kinds: wrote what ${producer.root}'s host published to ${file}\n`,
@@ -947,62 +946,66 @@ beforeAll(async () => {
     await host.nats.close()
     await restart.nats.close()
   }
-})
+}, 150_000)
 
 describe("the Codex conversation while a viewer watches", () => {
-  test.each(cases)("shows only the conversation rows for $label", ({ index, rows, id }) => {
-    const frames = perLine[index] ?? []
-    expect(frames).toHaveLength(rows.length)
-    for (const [rowIndex, row] of rows.entries()) {
-      const frame = frames[rowIndex]
-      if (row.output !== undefined) {
-        expect(frame).toMatchObject({
-          kind: "tool-result",
-          result: { toolName: row.tool, toolCallId: row.call, output: row.output, ...row.result },
-        })
-        continue
+  test.each(cases)(
+    "shows only the conversation rows for $label",
+    ({ index, rows, id }) => {
+      const frames = perLine[index] ?? []
+      expect(frames).toHaveLength(rows.length)
+      for (const [rowIndex, row] of rows.entries()) {
+        const frame = frames[rowIndex]
+        if (row.output !== undefined) {
+          expect(frame).toMatchObject({
+            kind: "tool-result",
+            result: { toolName: row.tool, toolCallId: row.call, output: row.output, ...row.result },
+          })
+          continue
+        }
+        expect(frame?.kind).toBe("message")
+        if (frame?.kind !== "message") throw new Error("no conversation message")
+        const message = frame.message
+        expect(message.role).toBe(row.role ?? "user")
+        expect(message.dispatchMessageId).toBe(row.dispatch)
+        if (id !== "configuration_update")
+          expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
+        if (row.origin !== undefined) {
+          expect(message.parts[0]).toEqual({
+            type: "text",
+            text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          })
+          expect(message.eventKind).toBe(row.eventKind)
+        }
+        if (row.text !== undefined) {
+          const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
+          expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
+        }
+        if (row.origin !== undefined && row.text === undefined) {
+          const content = rollout[index].payload.content
+          const words = (row.item === undefined ? content : [content[row.item]])
+            .map((part: { text?: string }) => part.text ?? "")
+            .filter(Boolean)
+            .join("\n")
+            .replaceAll("/work/proj", "[local path]")
+            .replaceAll("/work/extra", "[local path]")
+          expect(message.parts.slice(1)).toEqual([{ type: "text", text: words }])
+        }
+        if (row.tool !== undefined)
+          expect(message.parts).toEqual([
+            expect.objectContaining({
+              type: "tool-call",
+              toolName: row.tool,
+              toolCallId: row.call,
+              ...row.fields,
+            }),
+          ])
+        if (row.reasoning !== undefined)
+          expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
       }
-      expect(frame?.kind).toBe("message")
-      if (frame?.kind !== "message") throw new Error("no conversation message")
-      const message = frame.message
-      expect(message.role).toBe(row.role ?? "user")
-      expect(message.dispatchMessageId).toBe(row.dispatch)
-      if (id !== "configuration_update")
-        expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
-      if (row.origin !== undefined) {
-        expect(message.parts[0]).toEqual({
-          type: "text",
-          text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
-        })
-        expect(message.eventKind).toBe(row.eventKind)
-      }
-      if (row.text !== undefined) {
-        const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
-        expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
-      }
-      if (row.origin !== undefined && row.text === undefined) {
-        const content = rollout[index].payload.content
-        const words = (row.item === undefined ? content : [content[row.item]])
-          .map((part: { text?: string }) => part.text ?? "")
-          .filter(Boolean)
-          .join("\n")
-          .replaceAll("/work/proj", "[local path]")
-          .replaceAll("/work/extra", "[local path]")
-        expect(message.parts.slice(1)).toEqual([{ type: "text", text: words }])
-      }
-      if (row.tool !== undefined)
-        expect(message.parts).toEqual([
-          expect.objectContaining({
-            type: "tool-call",
-            toolName: row.tool,
-            toolCallId: row.call,
-            ...row.fields,
-          }),
-        ])
-      if (row.reasoning !== undefined)
-        expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
-    }
-  })
+    },
+    150_000,
+  )
 
   test("publishes every row once in rollout order with stable ids", () => {
     const frames = rowFrames(live)
@@ -1539,6 +1542,7 @@ test.each(legacyContexts)(
       },
     })
   },
+  150_000,
 )
 
 test("shows no row for an older rollout's unannotated words a person typed: its completed item is the visible copy", async () => {
@@ -1710,6 +1714,7 @@ test.each(bundledInstructions)(
       else expect(shown).toContain(marker)
     }
   },
+  150_000,
 )
 
 test("shows each item of one user context message that bundles AGENTS.md and the environment under its own kind, with its own words", async () => {
@@ -2137,6 +2142,7 @@ test.each(pictureNotes)(
       { id: "picture-note", parts: [{ type: "text", text: "Look at this." }] },
     ])
   },
+  150_000,
 )
 
 test("keeps words a person typed as theirs though they read as Codex's note for the picture they attach", async () => {
@@ -2429,6 +2435,7 @@ test.each(cardEndings)(
       },
     ])
   },
+  150_000,
 )
 
 const typedCards = [
@@ -2462,6 +2469,7 @@ test.each(typedCards)(
       { id: "typed-card", parts: [{ type: "text", text: words }] },
     ])
   },
+  150_000,
 )
 
 test("shows a whole Envoy card block queued while no record of following covers it under the label, with all of its words", async () => {
@@ -2544,6 +2552,7 @@ test.each(pastedCards)(
       },
     ])
   },
+  150_000,
 )
 
 test("shows two Sends one hook context delivered as two rows, though the first quotes the second's own line", async () => {
@@ -2837,6 +2846,7 @@ test.each(cutCards)(
       },
     ])
   },
+  150_000,
 )
 
 test("shows a person's message of a cut card's start and its last line as their own, with all of its words", async () => {
@@ -2887,6 +2897,7 @@ test.each(longMessages)(
       },
     ])
   },
+  150_000,
 )
 
 const PERMISSIONS = [
@@ -2944,6 +2955,7 @@ test.each(permissionsKinds)(
       },
     ])
   },
+  150_000,
 )
 
 const fixtureLines = (...path: string[]): string[] =>

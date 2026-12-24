@@ -1,7 +1,3 @@
-// dpopproof_origin_test.go drives the verifier with a result write that reaches Dispatch at an
-// address other than its public origin, as the broker's airlock proxy sends a CI run's write to
-// Dispatch's in-cluster address: the proof is good when it names Dispatch's own origin, and only
-// then. The rig is brokertoken_test.go's, and the token resultstoken_test.go's.
 package ciphertoken_test
 
 import (

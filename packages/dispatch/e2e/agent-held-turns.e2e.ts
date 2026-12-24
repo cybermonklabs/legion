@@ -581,10 +581,11 @@ test("a fling right after a long thread lands, before the held turns it passes a
     frames.at(-1)?.message.id,
     { polling: "raf", timeout: 60_000 }
   );
-  const { away, delta, end, lineInLaterPart, read } = await flingToLaterAnswer(
+  const { away, delta, end, read } = await flingToLaterAnswer(
     page,
     view.getByTestId("agent-thread")
   );
+  const lineInLaterPart = read.frames.at(-1)?.line === true;
   console.log(
     `words at the reading line across a fling right after the thread lands: ${JSON.stringify({ away, delta, end, heldAtEnd: read.heldAtEnd, heldAtWheel: read.heldAtWheel, laidAtWheel: read.laidAtWheel, lineInLaterPart, tallerThanEstimate: read.tallerThanEstimate })}`
   );
@@ -592,7 +593,7 @@ test("a fling right after a long thread lands, before the held turns it passes a
     read.laidAtWheel,
     "held boxes laid out ahead as the fling begins, against the held turns"
   ).toBeLessThan(read.heldAtWheel);
-  expect(lineInLaterPart, "the reading line runs through the later answer").toBe(true);
+  expect(lineInLaterPart, "the settled reading line runs through the later answer").toBe(true);
   expect(read.tallerThanEstimate, "the turn is taller than its held estimate").toBe(true);
   expect(read.heldAtEnd, "the held turns on screen swapped to their full forms").toBe(0);
   expect(

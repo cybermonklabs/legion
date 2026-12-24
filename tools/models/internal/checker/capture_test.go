@@ -51,7 +51,6 @@ func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
 		Timeout:  time.Hour,
 		Deadline: time.Now().Add(time.Minute),
 	}
-	// Trigger the selected command deadline after the real child has started.
 	deadline, expire := context.WithCancel(watchdog)
 	defer expire()
 	observed := make(chan time.Time, 1)
@@ -95,9 +94,6 @@ func (c slowDeadline) Deadline() (time.Time, bool) {
 	return c.Context.Deadline()
 }
 
-// A command whose deadline passes while Capture prepares its start, so that exec's Start refuses
-// it, reports the deadline as a command whose deadline had already passed does: its Timeout, the
-// bound the deadline closes, and no start.
 func TestCaptureReportsADeadlineThatPassedBeforeTheStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "started")
@@ -132,8 +128,6 @@ func clockTick(t *testing.T) time.Duration {
 	return time.Second / time.Duration(n)
 }
 
-// A checker's CPU time holds what the children it waited for used: more than the checker alone
-// could have used.
 func TestCaptureCountsTheCPUOfTheChildrenWaitedFor(t *testing.T) {
 	tick := clockTick(t)
 	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", waitedFor, "sh", spinFiveTicks}})
@@ -149,11 +143,6 @@ func TestCaptureCountsTheCPUOfTheChildrenWaitedFor(t *testing.T) {
 	}
 }
 
-// A wait that fails leaves no process state, so Capture reads no CPU and keeps the wait's error as
-// the problem. With SIGCHLD ignored the kernel reaps the child itself, and the wait finds none; the
-// test runs in a process of its own so that no other test loses its children's exit status. It pins
-// no errno, only that the problem is the wait's own syscall error ("wait: ..." or "waitid: ..."):
-// Linux gives ECHILD, and gVisor at times ESRCH.
 func TestCaptureKeepsAFailedWaitAsTheProblem(t *testing.T) {
 	if os.Getenv("CHECKER_TEST_FAILED_WAIT") == "1" {
 		signal.Ignore(syscall.SIGCHLD)
@@ -197,8 +186,6 @@ func TestCaptureTimeout(t *testing.T) {
 	}
 }
 
-// A command that its own timeout stopped is the one Capture records a timeout for: the problem
-// text decides nothing, so a checker that writes a timeout of its own is not one.
 func TestTimedOutReadsTheRecordedTimeout(t *testing.T) {
 	if (Output{Problem: TimedOutAfter(30 * time.Second), Code: -1}).TimedOut() {
 		t.Fatal("an output with no timeout of its own reads as timed out")

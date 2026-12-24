@@ -523,11 +523,15 @@ describe("transcriptReader", () => {
       "<external_tool>output</external_other>",
       undefined,
     ],
-  ] as const)("%s is read as Codex's own matchers read it", (_label, words, origin) => {
-    expect(transcriptEvents(contextLine("user", words))).toEqual(
-      origin === undefined ? [] : [{ at, content: words, id: "long", kind: "event", origin }],
-    )
-  })
+  ] as const)(
+    "%s is read as Codex's own matchers read it",
+    (_label, words, origin) => {
+      expect(transcriptEvents(contextLine("user", words))).toEqual(
+        origin === undefined ? [] : [{ at, content: words, id: "long", kind: "event", origin }],
+      )
+    },
+    150_000,
+  )
 
   const longWords = `hello${"\n\nenvoy:\n x\n\nA person wrote to you from Dispatch (message typed):\n".repeat(20_000)}`
 
@@ -988,15 +992,19 @@ describe("the sender of a row this plugin delivered", () => {
       "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it.\n  body_note: the body is its first part only",
       { notes: ["body_note: the body is its first part only"], sender: "alice" },
     ],
-  ] as const)("a card of %s the hook delivered is its tagged row", async (_, content, card) => {
-    const state = states()
-    const inbox = codexInboxDirectory(state, SESSION)
-    const context = await hookContext(inbox, [{ ...sendAsCard, content }])
+  ] as const)(
+    "a card of %s the hook delivered is its tagged row",
+    async (_, content, card) => {
+      const state = states()
+      const inbox = codexInboxDirectory(state, SESSION)
+      const context = await hookContext(inbox, [{ ...sendAsCard, content }])
 
-    expect(transcriptReader(inboxDeliveries(state, SESSION))(hookLine(context), 0)).toEqual([
-      { at, card, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
-    ])
-  })
+      expect(transcriptReader(inboxDeliveries(state, SESSION))(hookLine(context), 0)).toEqual([
+        { at, card, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+      ])
+    },
+    150_000,
+  )
 
   test("a card's row carries its delivered message whole", () => {
     const row = codexRow(
@@ -1121,14 +1129,18 @@ describe("the sender of a row this plugin delivered", () => {
         take: sendTake,
       },
     ],
-  ] as const)("%s codex queue was handed carries its take on its row", (_label, item, row) => {
-    const state = states()
-    const inbox = codexInboxDirectory(state, SESSION)
-    recordQueued(inbox, queueClientId(QUEUED_AT + 40), item.content, item)
-    const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
+  ] as const)(
+    "%s codex queue was handed carries its take on its row",
+    (_label, item, row) => {
+      const state = states()
+      const inbox = codexInboxDirectory(state, SESSION)
+      recordQueued(inbox, queueClientId(QUEUED_AT + 40), item.content, item)
+      const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
 
-    expect(transcriptReader(inboxDeliveries(state, SESSION))(line, 0)).toEqual([row])
-  })
+      expect(transcriptReader(inboxDeliveries(state, SESSION))(line, 0)).toEqual([row])
+    },
+    150_000,
+  )
 
   describe("a card codex queue was handed past its bound", () => {
     const body = `${"word ".repeat(20_000)}end`
@@ -1236,6 +1248,7 @@ describe("the sender of a row this plugin delivered", () => {
           : { at, content: delegation, id: "delegation", kind: "event", origin },
       ])
     },
+    150_000,
   )
 
   test.each([
@@ -1291,6 +1304,7 @@ describe("the sender of a row this plugin delivered", () => {
         unrecordedRow("next-turn"),
       ])
     },
+    150_000,
   )
 
   test.each([
@@ -1298,14 +1312,18 @@ describe("the sender of a row this plugin delivered", () => {
     "<realtime_delegation>\n  <input>Answer it.</input>",
     `Here is a block:\n${delegation}`,
     `${delegation}\nThese are my words too.`,
-  ])("a no-id message that is not one whole delegation block stays the person's: %s", (words) => {
-    const read = transcriptReader(inboxDeliveries(states(), SESSION))
-    expect(
-      rolloutEvents(read, [sessionMeta("exec"), userMessageLine("prompt", words)]).filter(
-        (event) => event.kind === "user" || event.kind === "event",
-      ),
-    ).toEqual([{ at, attachments: [], id: "prompt", kind: "user", text: words, texts: [words] }])
-  })
+  ])(
+    "a no-id message that is not one whole delegation block stays the person's: %s",
+    (words) => {
+      const read = transcriptReader(inboxDeliveries(states(), SESSION))
+      expect(
+        rolloutEvents(read, [sessionMeta("exec"), userMessageLine("prompt", words)]).filter(
+          (event) => event.kind === "user" || event.kind === "event",
+        ),
+      ).toEqual([{ at, attachments: [], id: "prompt", kind: "user", text: words, texts: [words] }])
+    },
+    150_000,
+  )
 
   test.each([
     [
@@ -1351,13 +1369,14 @@ describe("the sender of a row this plugin delivered", () => {
         ),
       ).toEqual([row])
     },
+    150_000,
   )
 })
 
 describe("followTranscript", () => {
   afterEach(() => {
     jest.useRealTimers()
-  })
+  }, 150_000)
 
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")

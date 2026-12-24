@@ -10,7 +10,6 @@ func skillScenariosUnguarded(outcome EditOutcome, _ []model.EditBlockPreconditio
 	return outcome
 }
 
-// SkillScenariosUnguardedBlocks answers none: this commit's edit route has no such member.
 func SkillScenariosUnguardedBlocks(EditOutcome) []model.EditBlockPrecondition {
 	return nil
 }

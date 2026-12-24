@@ -1,4 +1,4 @@
-import { beforeEach, expect, spyOn, test } from "bun:test"
+import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -22,6 +22,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -77,8 +78,11 @@ import {
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import { beforeTheGuard, collected, rowStarted } from "./row-deadline"
+import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+
+setDefaultTimeout(ROW_GUARD_MS)
+beforeEach(() => useRowGuard(ROW_GUARD_MS))
 
 standInPodBroker()
 isolatePaneEnvironment()

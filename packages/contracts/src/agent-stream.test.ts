@@ -22,8 +22,6 @@ import {
 } from "./agent-stream";
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
 
-// The one rule the session's publisher lists a command by and the page accepts one by: a name a
-// person types after the slash, as one token.
 test("a command name is one token a person can type", () => {
   expect(isTypableCommandName("compact")).toBe(true);
   expect(isTypableCommandName("skill:dispatch")).toBe(true);
@@ -88,9 +86,6 @@ test("an Envoy card's heading names its sender, or names none", () => {
   });
 });
 
-// The one layout a frame that delivers a Dispatch message an Envoy card brought is written in and
-// read back by: the heading naming its sender, the body, then each later part, each a part of its
-// own, so the body is the second part whatever it holds.
 describe("the parts of a card that delivers a Dispatch message", () => {
   const text = (parts: readonly string[]) =>
     parts.map((part) => ({ text: part, type: "text" as const }));
@@ -156,14 +151,10 @@ describe("the parts of a card that delivers a Dispatch message", () => {
 
 const BOUND = DISPATCH_EVENT_BODY_MAX;
 
-/** A text as the fixture writes one: runs of `repeat`, each written `times` over. */
 function joinRuns(runs: readonly { readonly repeat: string; readonly times: number }[]): string {
   return runs.map(({ repeat, times }) => repeat.repeat(times)).join("");
 }
 
-// Each case is a body `model.EventBody`'s own tests cut, with the answer the Go server gives for
-// it, as packages/envoy/internal/dispatch/model/event_body_test.go writes them, so the two cuts
-// agree.
 describe("the body an event carries for a stored body, as Dispatch's server cuts it", () => {
   test.each(eventBodies.cases.map((entry) => [entry.name, entry] as const))(
     "%s is cut as the server cuts it",
@@ -227,7 +218,6 @@ test("a history page is read for its own session, with its cursor, and an image 
   ).toBeUndefined();
 });
 
-// The Go readers use the same rows, including values at and just past the wire limits.
 for (const { name, valid, value } of stop.turnFrames) {
   test(`turn frame: ${name}`, () => {
     expect(isAgentStreamTurnFrame(value)).toBe(valid);

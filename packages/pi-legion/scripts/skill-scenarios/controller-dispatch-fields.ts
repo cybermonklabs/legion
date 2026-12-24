@@ -118,6 +118,14 @@ const SCOPED_BODY = [
     match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      [
+        "PUT",
+        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
+      [
+        "PUT",
+        "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
     ]),
     fields: exclusions(
       [
@@ -125,10 +133,6 @@ const SCOPED_BODY = [
         "the attesting run's step record id and its handoff id, references to other records",
       ],
       ["source_head read_head", "commit ids, references to code"],
-      [
-        "task_block_id attester_block_id",
-        "the block identities of the attested and the attesting task in the plan, references to plan blocks",
-      ],
       ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
     ),
   },
@@ -137,13 +141,10 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions(
-      [
-        "tasks.[].attesters.[].task",
-        "the id of a plan task that attests another, a task identifier",
-      ],
-      ["tasks.[].block_id", "the task's block identity in the plan, a reference to a plan block"]
-    ),
+    fields: exclusions([
+      "tasks.[].attesters.[].task",
+      "the id of a plan task that attests another, a task identifier",
+    ]),
   },
   {
     match: routes([
@@ -333,6 +334,23 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/github/age"],
     ]),
     fields: exclusions(["github_user_id person repository", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/artifacts/_test/safe-delete"],
+      ["PUT", "/api/v2/_test/artifacts/safe-delete"],
+    ]),
+    fields: exclusions([
+      "fail_next_append hold_off_artifact parked_append_pause settlement_commit_pause",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
+      ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
+    ]),
+    fields: exclusions(["action", "test-only control input"]),
   },
   {
     match: routes([

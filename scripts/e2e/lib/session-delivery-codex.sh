@@ -15,7 +15,7 @@
 # Sourced, never run: it defines functions and starts nothing of its own.
 #
 # The caller sets work, repo_root, plugins_tree, plugins_label, codex_plugins_from, heartbeat_ms,
-# anthropic_key, dispatch_url, agent_token, nats_url, real_codex_model, real_codex_base_url,
+# real_codex_key, dispatch_url, agent_token, nats_url, real_codex_model, real_codex_base_url,
 # real_codex_tmux_bin and real_codex_socket_dir, and defines refuse, note, fail, isolated_exec,
 # listener_url, registered, instance_id and add_transcript, and the arrays sid, transcript and home.
 
@@ -406,7 +406,7 @@ real_codex_start() {
   real_codex_launches=$((real_codex_launches + 1))
   if ! (cd "$real_codex_cwd" && isolated_exec "" HOME="$real_codex_base/home" CODEX_HOME="$real_codex_home" \
     TMPDIR="$real_codex_base/tmp" TERM=xterm-256color LANG=C.UTF-8 ENVOY_CONFIG_FILE="$real_codex_base/envoy.json" \
-    ENVOY_HEARTBEAT_MS="$heartbeat_ms" SESSION_DELIVERY_CODEX_MODEL_KEY="$anthropic_key" -- \
+    ENVOY_HEARTBEAT_MS="$heartbeat_ms" SESSION_DELIVERY_CODEX_MODEL_KEY="$real_codex_key" -- \
     "$real_codex_tmux_bin" -S "$real_codex_socket" -f "$real_codex_base/tmux.conf" new-session -d -s codex -x 200 -y 50 \
     -c "$real_codex_cwd" "${codex_argv[@]}") >>"$work/logs/codex-tmux.log" 2>&1; then
     real_codex_problem="tmux did not start Codex; see $work/logs/codex-tmux.log"

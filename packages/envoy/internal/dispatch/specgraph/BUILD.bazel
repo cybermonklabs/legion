@@ -88,7 +88,6 @@ go_test(
         "waits_test.go",
         "yamlinput_test.go",
     ],
-    # Its tests read spec-check's testdata.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
@@ -104,9 +103,9 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specgraph/specgraph_test.tsv",
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_all",

@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A slot the waiting line does not refill stays free until a person hands Legion an issue; the
-// controller names it in its summary and report. Admission wakes a registered controller once per
-// fact, on the controller's role topic alone (the daemon's outbox publishes it there once the
-// registered controller session holds the role live), naming the first root whose slot it
-// released, whether the tree finished or a human took the root out of the workflow, live or found
-// at boot. A slot the waiting line refilled wakes nobody
-// (TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead pins that), and with no
-// controller registered nobody is woken (the slot wakes' rule, controller_wake_test.go).
 func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 	t.Parallel()
 	slotFree := func(issue string) []effect {
@@ -64,9 +56,6 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A fact that releases no slot wakes nobody, even while a slot has stood free all along: the
-// controller learned of the free slot at the release that emptied it, and a wake on every fact
-// would be a wake on every Dispatch event of the project.
 func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -78,14 +67,11 @@ func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T)
 	assertControllerNotices(t, pool, nil)
 }
 
-// assertControllerNotices compares the controller notices in the outbox, oldest first, with want;
-// the other effects a fact has (a real engine's suspend of a parked tree) are not these tests'.
 func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	t.Helper()
 	var got []effect
 	for _, row := range effects(t, pool) {
 		if row.kind == record.OutboxKindControllerNotice {
-			// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
 			if notice, isNotice := row.payload.(record.ControllerNotice); isNotice {
 				notice.Slots = nil
 				row.payload = notice

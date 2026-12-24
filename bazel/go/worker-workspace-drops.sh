@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Only the go-modules stage's workspace edits should invalidate the Go workspace check.
 set -euo pipefail
 
 file=$1

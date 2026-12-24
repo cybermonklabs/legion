@@ -4,7 +4,7 @@
  * (`processStartedAt`, `ClaudeSessionRecordsOptions`' `processStarted`).
  */
 import { expect, test } from "bun:test"
-import { processStartedAt } from "../src/session-identity"
+import { processStartedAt } from "../src/codex/codex-process-reads"
 
 test("a process's start is read on the clock its records are dated by", () => {
   const started = processStartedAt(process.pid)

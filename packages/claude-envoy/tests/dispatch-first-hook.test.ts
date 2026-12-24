@@ -12,7 +12,6 @@ const hookEntry = join(packageRoot, "hooks", "session-hook.ts")
 const sessionStart = {
   session_id: "s-1",
   source: "startup",
-  cwd: "/tmp",
   hook_event_name: "SessionStart",
 }
 
@@ -23,7 +22,7 @@ async function runHook(
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
   const run = Bun.spawn([process.execPath, hookEntry, ...mode.split(" ")], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
-    stdin: new TextEncoder().encode(JSON.stringify(input)),
+    stdin: new TextEncoder().encode(JSON.stringify({ cwd: env["HOME"], ...input })),
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -114,7 +113,6 @@ test("a subagent gets the skill under its own SubagentStart event", async () => 
       { HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot, ...withDispatch },
       {
         session_id: "s-1",
-        cwd: "/tmp",
         hook_event_name: "SubagentStart",
         agent_id: "agent-1",
         agent_type: "general-purpose",

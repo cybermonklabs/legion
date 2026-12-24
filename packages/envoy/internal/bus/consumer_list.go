@@ -42,14 +42,6 @@ func (p consumerListPage) positions() map[string]struct{} {
 	return names
 }
 
-// ListConsumers reads the consumers of stream with the paged consumer list
-// ($JS.API.CONSUMER.LIST.<stream>) on conn, asked on the JetStream API with no domain or prefix, as
-// listConsumers reads it: each consumer once, and every consumer the stream held all through the
-// read, or an error when no read adds up (readConsumerList), where nats.go's lister
-// (jetstream.Stream.ListConsumers) moves its offset on by the records a page answered alone
-// (nats.go v1.55.0 jetstream/stream.go:812-837), so it answers a consumer twice when another
-// closed while the server read a page, and misses one when a consumer is deleted between two
-// pages.
 func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*jetstream.ConsumerInfo, error) {
 	subject := "$JS.API.CONSUMER.LIST." + stream
 	return listConsumers(ctx, stream, func(ctx context.Context, offset int) (consumerListPage, error) {

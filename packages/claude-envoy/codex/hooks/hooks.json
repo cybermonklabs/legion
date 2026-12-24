@@ -17,7 +17,7 @@
           {
             "type": "command",
             "command": "bun \"${PLUGIN_ROOT}/dist/session-hook.js\" answers --host codex",
-            "timeout": 5
+            "timeout": 20
           }
         ]
       }

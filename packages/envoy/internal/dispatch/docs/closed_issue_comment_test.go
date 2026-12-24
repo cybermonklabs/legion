@@ -53,16 +53,6 @@ func closeIssueAgo(t *testing.T, database *store.Store, issueKey string, ago tim
 	}
 }
 
-// A comment's anchor written while no room of this process holds the document is a cold write,
-// and its publish arms the settlement the room's update observer would have armed for a
-// published update (publishLiveWrite). That settlement runs on the closed issue as on an open
-// one: its warm-up load carries the owner-verified mark, which allowInject admits on a closed
-// issue, and it commits, taking the document's pending-settlement row (clearSettlementPending).
-// When the warm-up load was refused (ErrIssueClosed) and the refusal counted as a failure, each
-// refusal was retried and the third failed the room (retrySettleLocked): three ERROR lines
-// behind the comment's 201, and then every write to the document answered 503 until the room
-// recovered. The settlement is held as it starts until the test has read the row the comment's
-// write left, so the row's going is the settlement's doing.
 func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -146,14 +136,6 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	}
 }
 
-// A comment's anchor written while a room of this process holds the document, on a process whose
-// listener has not heard the close (its redial outlasts closeMargin), meets a room still taking
-// its browsers' keystrokes. A warm fork is made on them, so the write must store them ahead of
-// its own append (recordLiveOperation), and the gate refuses an update the room took that long
-// after the close (gateAppend, appendBrowser) - which turned the comment a closed issue takes
-// into a 409 ISSUE_CLOSED. The write forks cold instead (readFork): the mark goes on the text the
-// store holds, the room's own update is left for the append that closes the room for its issue
-// (refuseClosedIssueAppend), and the comment is written.
 func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpdate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -196,14 +178,6 @@ func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpda
 	}
 }
 
-// A comment anchored to a mark already in the document - a reply or a comment the browser points
-// at an existing anchor (api/anchors.go, resolveAnchor's mark_id branch) - writes nothing to the
-// document: it verifies the mark and pins the version its anchor names (VerifyMark,
-// SnapshotVersion). With no write of its own, that version is captured from the room
-// (captureLiveTextAndAuthors), which stores the room's updates ahead of it - and the gate refuses
-// the one this room took after the close, which answered the comment 409 ISSUE_CLOSED. The
-// version is taken from the stored document instead (closedIssueCommentVersion), as a version of
-// a room behind the head is, and stores nothing of the room.
 func TestAnAnchoredCommentOnAClosedIssuePinsAStoredVersionWhileItsRoomHoldsAnUnstoredUpdate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -313,15 +287,6 @@ func storedVersions(t *testing.T, database *store.Store, artifactID string) int 
 	return versions
 }
 
-// The mark a mark_id anchor names is usually one the browser wrote itself (ProofDocument.tsx,
-// onMarkAction): on a process that has not heard the close its editor is still writable, so that
-// mark can be in the room while no stored row holds it - the gate refuses the update carrying it
-// (gateAppend, appendBrowser). The version the anchor is pinned to comes from the stored
-// document (captureLiveTextAndAuthors), so a mark verified against the room would pin a tree
-// that does not hold it: a 201 whose anchor the next refresh orphans at once, told to nobody.
-// The mark is read from that same stored document (closedIssueCommentAnchor), so a mark only the
-// room holds is no anchor: ErrAnchorMissing, which the API answers 409 ANCHOR_MISSING and the
-// browser's margin recovers from, and no version is written behind it.
 func TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -368,11 +333,6 @@ func TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor(t *testing.T) {
 	}
 }
 
-// The same mark, taken by the room inside closeMargin of the close: the gate admits it
-// (observedBeforeClose), the store takes it, and the stored document the anchor reads holds it.
-// The mark anchors and the version pinned after it holds it. An append still in flight when the
-// anchor is read is the same case a moment earlier: VerifyMark's wait ends in one last read, of
-// the store it lands in.
 func TestAMarkAClosedIssuesRoomTookInsideTheMarginStillAnchors(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

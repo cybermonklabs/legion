@@ -1,7 +1,3 @@
-// packages/envoy/internal/googleidentity/googleidentity_test.go
-//
-// The metadata reader against a stub metadata server: what it asks for, what it answers, how it
-// refuses, and that no proxy variable can take the token.
 package googleidentity
 
 import (

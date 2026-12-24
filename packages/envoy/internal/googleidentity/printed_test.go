@@ -1,7 +1,3 @@
-// packages/envoy/internal/googleidentity/printed_test.go
-//
-// What the metadata reader prints of GCE_METADATA_HOST: the host as written when it is a plain
-// host, and no part of a value that is not one.
 package googleidentity
 
 import (

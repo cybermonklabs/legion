@@ -6,24 +6,6 @@ import {
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
-/**
- * The priority an issue takes from the issues above it, as `@legion/contracts` carries it
- * (dispatch://INFRA-5793, J1 and J2).
- *
- * An issue with no priority of its own takes the priority of the nearest issue above it that has
- * one. Every issue read, and the issue of every `issue.*` event, carries that priority as
- * `resolved_priority` (0 to 3, or null) and the key of the issue it comes from as `priority_from`
- * (null where the priority is the issue's own, or where there is none), beside `priority`, which
- * stays the issue's own. The server writes both on every body, null where there is none, so the
- * OpenAPI document marks them required and nullable. The schemas here take them as optional: a
- * Dispatch older than the walk sends neither, and its answers and events still parse.
- *
- * `IssueSchema` and `WrittenIssueEventPayloadSchema` are `z.strictObject`: each refuses a key it
- * does not declare. `IssueEventPayloadSchema` is `z.object`: it drops a key it does not declare,
- * so a parse that did not declare the new fields would succeed and hand its caller nothing of
- * them. Each row therefore reads what the parse answers, not only whether it succeeded.
- */
-
 const ISSUE = {
   key: "ACME-2",
   project: "ACME",
@@ -50,9 +32,6 @@ const ISSUE = {
   last_seq: 3,
 } as const;
 
-/** The four bodies a reader meets, each as the fields it sets on ACME-2: the three readings a
- *  current Dispatch writes (a priority taken from ACME-1, a priority of the issue's own, and no
- *  priority anywhere on the chain), and an older Dispatch's, which sends neither field. */
 const READINGS = [
   ["a priority it takes from ACME-1", { resolved_priority: 0, priority_from: "ACME-1" }],
   ["a priority of its own", { priority: 2, resolved_priority: 2, priority_from: null }],
@@ -86,8 +65,6 @@ describe("the contract's issue schemas carry the priority an issue takes", () =>
   }
 
   test("the bus's reading of an issue.* payload keeps both fields, and still reads one without them", () => {
-    // A J3 event: ACME-2's resolved priority moved because a write reached ACME-1, so `changed`
-    // names the resolved fields alone.
     const moved = {
       title: "Wire the importer",
       status: "todo",

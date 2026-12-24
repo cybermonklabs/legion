@@ -1,6 +1,5 @@
 import ts from "typescript";
 
-/** A class without its variants and its important mark: `md:!h-10` gives `h-10`. */
 export function utilityOf(word: string): string {
   let depth = 0;
   let start = 0;
@@ -12,8 +11,6 @@ export function utilityOf(word: string): string {
   return word.slice(start).replace(/^!|!$/g, "");
 }
 
-/** The words of every string literal under `node`, every branch of a condition included, with the
- *  node that holds each. */
 export function classWords(node: ts.Node): { word: string; at: ts.Node }[] {
   const words: { word: string; at: ts.Node }[] = [];
   const visit = (child: ts.Node) => {

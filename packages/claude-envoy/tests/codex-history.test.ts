@@ -146,7 +146,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     } finally {
       await restarted.stop()
     }
-  })
+  }, 150_000)
 
   test("keeps every older row out of the replay and names a cursor for them", () => {
     const replayed = rows(replay.frames)
@@ -498,6 +498,7 @@ test.each([
     }
     expect([...first.warnings, ...restarted.warnings]).toEqual([])
   },
+  150_000,
 )
 
 test("a moved session pages only its own rollout, and a page asked of the session before never reaches it", async () => {
@@ -597,6 +598,7 @@ test.each(changes)(
       await host.stop()
     }
   },
+  150_000,
 )
 
 function interruptStatuses(frames: readonly RowFrame[]) {

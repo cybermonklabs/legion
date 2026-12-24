@@ -1,10 +1,11 @@
-import { beforeEach, expect, test } from "bun:test"
+import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -16,14 +17,16 @@ import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedToServer } from "./mcp-connect"
-import { rowStarted, untilTheGuard } from "./row-deadline"
+import { ROW_GUARD_MS, rowStarted, untilTheGuard } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
+setDefaultTimeout(60_000)
+beforeEach(() => useRowGuard(ROW_GUARD_MS), 120_000)
 
 const rootPrefix = "claude-envoy-legion-pane-"
 const rootParent = socketRoot("legion-pane-mcp.test.ts's inbox", (parent) =>

@@ -1,11 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { measureTargets, openControls, pointers } from "./rows";
 
-// Review Focus 3 of INFRA-8370's plan: a laptop with a fine primary pointer and a touch screen.
-// `hasTouch` makes the primary pointer coarse in both engines, so this file launches Chromium
-// with Blink's pointer settings instead. Launch options force a worker of their own, so the row
-// has a file of its own.
-
 test.skip(
   ({ browserName }) => browserName !== "chromium",
   "only Chromium can report a fine primary pointer beside a coarse one"

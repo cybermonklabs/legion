@@ -223,8 +223,6 @@ func TestDelegationAllowedOperations(t *testing.T) {
 			uploadDocument(t, rig.handler, "/api/v1/issues/"+project.issue, "verification.md", twoChecks)
 		}
 		storeRankOrder(t, rig.database, own.key, "board_rank_alone")
-		// The rank answers the issue and project sequences it read, so the two tokens' answers match
-		// only once no earlier write is still moving them.
 		settlePendingDocuments(t, rig.database, rig.served)
 		awaitBackgroundWrites(t, rig.served)
 		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
@@ -252,7 +250,6 @@ func TestDelegationAllowedOperations(t *testing.T) {
 				bands := []deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{own.issue}}}
 				named := requireDeliveryRank(t, ordinary(t, path, request), own.key, bands)
 				delegated := requireDeliveryRank(t, rig.send(t, http.MethodPost, path, request, ""), own.key, bands)
-				// Each call reads a new snapshot, so its timestamp need not match the other's.
 				delegated.ReadAt = named.ReadAt
 				if !reflect.DeepEqual(delegated, named) {
 					t.Fatalf("delegated rank = %+v; want ordinary named session's %+v", delegated, named)

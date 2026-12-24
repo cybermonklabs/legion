@@ -8,6 +8,7 @@ import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-
 
 interface ArtifactQueryState {
   error: unknown;
+  isFetching: boolean;
   isPending: boolean;
   refetch: () => unknown;
 }
@@ -71,5 +72,11 @@ export function ArtifactQueryStates({
   if (deleted !== undefined && isArtifactDeleted(query.error)) {
     return deleted;
   }
-  return <QueryError message={errorMessage} onRetry={() => void query.refetch()} />;
+  return (
+    <QueryError
+      message={errorMessage}
+      onRetry={() => void query.refetch()}
+      retrying={query.isFetching}
+    />
+  );
 }

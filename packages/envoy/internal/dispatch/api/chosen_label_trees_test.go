@@ -13,21 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The labels of one ask's options, each holding markdown of its own, so a tree read from one
-// label is never the tree of another and a list in the wrong order fails.
 const (
-	chosenBrass  = "The **brass** sextant"
-	chosenCopper = "The `copper` astrolabe"
-	chosenBronze = "The *bronze* quadrant"
-	// renamedBronze is what the ask's third option is called once the answer that chose
-	// chosenBronze has been replaced: that earlier answer names an option the ask no longer
-	// holds.
+	chosenBrass   = "The **brass** sextant"
+	chosenCopper  = "The `copper` astrolabe"
+	chosenBronze  = "The *bronze* quadrant"
 	renamedBronze = "The ~~bronze~~ iron quadrant"
 )
 
-// chosenLabelAsk is an ask answered twice: first with chosenBronze, then with chosenBrass and
-// chosenCopper, after which its bronze option is renamed. It answers the issue's key and the
-// ask's id.
 func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
@@ -49,8 +41,6 @@ func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 		"text":               "Both, **checked** against each other.",
 		"expected_answer_at": timestampValue(first.At),
 	})
-	// An answered ask cannot be reworded through the API, while a document's ask block can
-	// change under its answers; the row is renamed in place to stand for that.
 	if _, err := database.Pool.Exec(context.Background(),
 		`update asks set options = jsonb_set(options, '{2,label}', to_jsonb($2::text)) where id = $1`,
 		askID, renamedBronze,
@@ -60,13 +50,6 @@ func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 	return handler, issue.Key, askID
 }
 
-// Every read that answers a chosen option's label to the dashboard answers, beside the answer's
-// `selected`, a `selected_trees` list holding the tree of the label at the same index: the
-// tree pmdoc.ReadForDisplay makes of exactly that label, present under `Dispatch-Trees: 1` and
-// absent without it. The reads are the caller's answer history (the Answers page), one ask with
-// its thread of answers (an ask card's earlier answers, one of which chose an option the ask no
-// longer holds), an issue's ask list, and a search hit's ask (the palette's `Chose …` line). The
-// route table's own 200 schema declares each list where the answer carries it.
 func TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, askID := chosenLabelAsk(t)
@@ -74,12 +57,10 @@ func TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	document, _ := node.(map[string]any)
 
 	for _, test := range []struct{ name, pattern, target, answer string }{
-		// Newest first: the second answer, then the first.
 		{"the caller's answer history, the current answer", "/api/v1/me/answers", "/api/v1/me/answers",
 			"rows.0.answer"},
 		{"the caller's answer history, an answer that chose a renamed option", "/api/v1/me/answers",
 			"/api/v1/me/answers", "rows.1.answer"},
-		// Oldest first: the earlier answer, whose option the ask no longer holds, then the current.
 		{"one ask's earlier answer", "/api/v1/asks/{id}", "/api/v1/asks/" + askID, "answers.0"},
 		{"one ask's current answer in its thread", "/api/v1/asks/{id}", "/api/v1/asks/" + askID, "answers.1"},
 		{"one ask's own answer", "/api/v1/asks/{id}", "/api/v1/asks/" + askID, "ask.answer"},
@@ -109,9 +90,6 @@ func TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	})
 }
 
-// requireChosenLabelTrees states that the answer standing at answerPath of target's body carries,
-// under the header and only there, the tree of each label it chose at that label's own index,
-// and no tree beyond its labels. The labels are read from the answer itself.
 func requireChosenLabelTrees(t *testing.T, handler http.Handler, target, answerPath string) {
 	t.Helper()
 	raw, held := valueAt(t, treesRequest(t, handler, target, false), answerPath+".selected")
@@ -133,11 +111,6 @@ func requireChosenLabelTrees(t *testing.T, handler http.Handler, target, answerP
 	}
 }
 
-// An ask.answered event that replaced an answer carries the tree of each label the replaced
-// answer chose in its trees map, under `payload.previous_answer.selected.<n>`: the Activity tab's
-// `was:` line draws them, and one of them names an option the ask no longer holds, so no option
-// in the payload stands for it. The REST log carries them under the header alone, and a live
-// frame's own reading of the same payload answers the same keys.
 func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -185,9 +158,6 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		}
 		replaced++
 		requireChosenLabelEventTrees(t, "the event log", event.Trees, want)
-		// The live frame reads the payload afresh, so it is handed the event without the map the
-		// log's read filled: the two share that map, and a reading that answered nothing would
-		// otherwise pass on the log's trees.
 		live := event
 		live.Trees = nil
 		requireChosenLabelEventTrees(t, "a live frame", eventDisplayTrees(live), want)
@@ -197,8 +167,6 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	}
 }
 
-// requireChosenLabelEventTrees states that trees holds want's tree under each of want's keys, and
-// no tree of a label beyond them: the current answer's labels are drawn from their options.
 func requireChosenLabelEventTrees(t *testing.T, what string, trees, want map[string]json.RawMessage) {
 	t.Helper()
 	for path, tree := range want {

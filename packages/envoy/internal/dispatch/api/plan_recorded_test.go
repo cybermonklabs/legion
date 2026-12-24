@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// planEventsOf is every plan.recorded of issue, oldest first.
 func planEventsOf(t *testing.T, database *store.Store, issue string) []recordedEvent[model.PlanRecordedEventPayload] {
 	t.Helper()
 	return recordedEventsOf[model.PlanRecordedEventPayload](t, database, issue, model.PlanRecordedEventType)
 }
 
-// planRead is the plan of the finished issue as a person reads the project's plans
-// (GET /api/v1/projects/{key}/plans), a read of its own over HTTP, apart from the write and its
-// event.
 func planRead(t *testing.T, handler http.Handler, project, issue string) model.PlanRecord {
 	t.Helper()
 	for _, finished := range readPlans(t, handler, project, "").Issues {
@@ -58,9 +54,6 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 	if read := planRead(t, handler, "LEG", issue); !reflect.DeepEqual(made.Record.PlanRecord, read) {
 		t.Fatalf("the plan's event carries %+v, want the plan the project's plans read lists, %+v", made.Record.PlanRecord, read)
 	}
-	// The event names the plan's workflow node by its id, which a copy of the node row is keyed by,
-	// and holds what the write sent, each value read off the body rather than off a read that
-	// shares the event's own conversion (planRecord).
 	if plan := made.Record.PlanRecord; plan.ID != id || plan.Issue != issue || plan.Generation != 1 || plan.Source != "default" ||
 		plan.ArtifactID != nil || plan.Version != nil || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "default" ||
 		!slices.Equal(plan.Tasks[0].Steps, defaultStepLine) {

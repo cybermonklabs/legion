@@ -3,8 +3,6 @@ import { keepAnswerPlace, theAnswerKeeperMovedIt } from "./answer-place";
 
 const original = globalThis.ResizeObserver;
 
-/** A ResizeObserver the test resizes by hand: `resize` calls each observer watching one of the
- *  elements it names, in the order the observers were made, as a browser does. */
 class FakeObserver {
   readonly targets = new Set<Element>();
   constructor(readonly callback: ResizeObserverCallback) {
@@ -33,8 +31,6 @@ function heightOf(room: HTMLElement): number {
   return Number.parseFloat(room.style.height) || 0;
 }
 
-/** A reading column of 600 px under a top at 100 px, holding a card whose answer form starts
- *  300 px down its content; `contentHeight` is how tall the content is before any change. */
 function column(contentHeight = 1000, withTurn = true) {
   let growth = 0;
   let headerGrowth = 0;
@@ -63,7 +59,6 @@ function column(contentHeight = 1000, withTurn = true) {
   content.append(above, card, below);
   scroller.append(content);
   document.body.append(scroller);
-  // Where the room above the card and the scroll put the card.
   const shift = () => heightOf(above) - scroll;
   Object.defineProperty(scroller, "clientHeight", { value: 600 });
   Object.defineProperty(scroller, "clientTop", { value: 0 });
@@ -96,7 +91,6 @@ function column(contentHeight = 1000, withTurn = true) {
     }
   };
   const stop = keepAnswerPlace(card, { above, below });
-  // A browser reports every element an observer starts watching once, at its first frame.
   resize(header, thread, ...turn.children);
   return {
     stop,
@@ -148,8 +142,6 @@ function column(contentHeight = 1000, withTurn = true) {
       form.setAttribute("data-growth", String(formGrowth));
       resize(thread);
     },
-    /** The column narrows: the question and the thread wrap onto more lines, with nothing
-     *  written in either. */
     narrow(questionReflow: number, threadReflow: number) {
       width -= 200;
       growth += questionReflow + threadReflow;

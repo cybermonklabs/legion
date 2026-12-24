@@ -385,7 +385,6 @@ test("an event row draws from its agent-event data part whatever its id, under a
   );
 });
 
-// If this test fails because it is brittle, delete it.
 test("a long delivered message folds behind the shared fold control, which names the body it controls", async () => {
   const user = userEvent.setup();
   const body = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"].join("\n");

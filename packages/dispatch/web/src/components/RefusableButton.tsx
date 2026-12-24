@@ -8,6 +8,7 @@ import {
   secondaryButton,
   secondaryButtonCompact,
 } from "../theme/shell-classes";
+import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 const LOOKS = {
@@ -77,6 +78,7 @@ export function RefusableButton({
             event.preventDefault();
             return;
           }
+          armHeldClick(event);
           onPress?.(event);
         }}
         onMouseDown={onMouseDown}

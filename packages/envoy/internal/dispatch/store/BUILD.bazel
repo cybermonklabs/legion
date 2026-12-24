@@ -13,8 +13,6 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
-    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -25,6 +23,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -55,22 +54,13 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        # version_text_inventory_test.go reads the module's non-test Go source and module path.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
-        "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        # stored_order_export_delta_test.go sources cluster.sh and its common scripts.
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":store"],
-    # The apply-order test pairs the migrations this binary embeds with the change base's, which
-    # @dispatch_migrations_base holds as bytes (bazel/change_base.bzl): the key holds both sets and
-    # not the base's commit id, so a new base with the same migrations leaves the result cached.
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
@@ -88,10 +78,10 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
@@ -99,6 +89,8 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -128,6 +120,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -149,6 +142,7 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
+    case_caps = {"store_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv", "store_test_shard_10": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_10.tsv", "store_test_shard_11": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_11.tsv", "store_test_shard_12": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_12.tsv", "store_test_shard_13": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_13.tsv", "store_test_shard_14": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_14.tsv", "store_test_shard_15": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_15.tsv", "store_test_shard_16": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_16.tsv", "store_test_shard_17": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_17.tsv", "store_test_shard_18": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_18.tsv", "store_test_shard_19": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_19.tsv", "store_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_2.tsv", "store_test_shard_20": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_20.tsv", "store_test_shard_21": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_21.tsv", "store_test_shard_22": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_22.tsv", "store_test_shard_23": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_23.tsv", "store_test_shard_24": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_24.tsv", "store_test_shard_25": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_25.tsv", "store_test_shard_26": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_26.tsv", "store_test_shard_27": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_27.tsv", "store_test_shard_28": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_28.tsv", "store_test_shard_29": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_29.tsv", "store_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_3.tsv", "store_test_shard_30": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_30.tsv", "store_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_4.tsv", "store_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_5.tsv", "store_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_6.tsv", "store_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_7.tsv", "store_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_8.tsv", "store_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_9.tsv"},
 )
 
 # keep
@@ -172,8 +166,9 @@ go_test(
 # keep
 filegroup(
     name = "files_migrations_any",
-    srcs = glob(["migrations/*"]),
+    srcs = glob(["migrations/**"]),
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
@@ -185,6 +180,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/graphcensus:__pkg__",
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+        "//packages/envoy/internal/dispatch/issuetree:__pkg__",
         "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
         "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
@@ -195,9 +191,6 @@ filegroup(
     ],
 )
 
-# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
-# mutate this package's migrations, each applied to a copy of the package and the copy compiled
-# (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_issue_create_clients_old_constraint",

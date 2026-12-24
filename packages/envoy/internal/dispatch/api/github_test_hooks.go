@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// githubAgeInput changes only a durable timestamp. It never updates a process's hot caches.
 type githubAgeInput struct {
 	Kind         string `json:"kind" enum:"visibility,proof,denial,token,pending_link,read_claim"`
 	Repository   string `json:"repository,omitempty"`
@@ -102,8 +101,6 @@ func (s *server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 		invalid()
 		return
 	}
-	// In a transaction of the shared pool, as every write a keyed request makes is, so the
-	// request's commit mark hooks it (markRequestKeyCommitted).
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

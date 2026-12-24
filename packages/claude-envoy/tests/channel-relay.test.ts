@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
@@ -10,6 +10,7 @@ import {
 } from "@legion/envoy-client/test/relay-socket-stand-in"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { ModEvent } from "../hooks/mod-protocol"
@@ -29,6 +30,9 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
+
+setDefaultTimeout(HANG_GUARD_MS)
+beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 standInPodBroker()
 isolatePaneEnvironment()

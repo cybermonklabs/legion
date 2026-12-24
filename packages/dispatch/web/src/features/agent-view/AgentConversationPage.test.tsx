@@ -54,8 +54,10 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -91,6 +93,7 @@ import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { useDialog } from "../shell/useDialog";
@@ -263,15 +266,26 @@ function EventFeed(): null {
   return null;
 }
 
-function ConversationFixture({ sidebar, links }: { sidebar: boolean; links: boolean }): ReactNode {
+function ConversationFixture({
+  inMain,
+  links,
+  sidebar,
+}: {
+  inMain: boolean;
+  links: boolean;
+  sidebar: boolean;
+}): ReactNode {
   const workspace = useAgentWorkspace("sami", false);
+  const routes = (
+    <Routes>
+      <Route element={<LiveView />} path="/agents/:sessionId/live" />
+    </Routes>
+  );
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
       {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
       {links ? <SessionLinks /> : null}
-      <Routes>
-        <Route element={<LiveView />} path="/agents/:sessionId/live" />
-      </Routes>
+      {inMain ? <main>{routes}</main> : routes}
     </AgentWorkspaceNavigation.Provider>
   );
 }
@@ -279,15 +293,18 @@ function ConversationFixture({ sidebar, links }: { sidebar: boolean; links: bool
 function renderPage(
   queryClient: QueryClient,
   session: string,
-  sidebar = false,
-  links = false,
-  events = false
+  {
+    events = false,
+    inMain = false,
+    links = false,
+    sidebar = false,
+  }: { events?: boolean; inMain?: boolean; links?: boolean; sidebar?: boolean } = {}
 ): RenderResult {
   return render(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
       <QueryClientProvider client={queryClient}>
         {events ? <EventFeed /> : null}
-        <ConversationFixture links={links} sidebar={sidebar} />
+        <ConversationFixture inMain={inMain} links={links} sidebar={sidebar} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -344,6 +361,7 @@ function renderLiveView({
   capabilities = agent.capabilities ?? [],
   dispatchCards = true,
   events,
+  inMain,
   messages,
   other,
   putAgentState,
@@ -355,6 +373,7 @@ function renderLiveView({
   capabilities?: string[];
   dispatchCards?: boolean;
   events?: boolean;
+  inMain?: boolean;
   messages: AgentConversationRead[] | Promise<AgentConversationRead[]>;
   other?: { replay?: AgentStreamFrame[] };
   putAgentState: Mock<typeof api.putAgentState>;
@@ -372,7 +391,12 @@ function renderLiveView({
     putAgentState,
   });
   const queryClient = newClient();
-  renderPage(queryClient, SESSION, true, other !== undefined, events);
+  renderPage(queryClient, SESSION, {
+    events,
+    inMain,
+    links: other !== undefined,
+    sidebar: true,
+  });
   let socket: FakeLiveSocket | undefined;
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
@@ -845,6 +869,122 @@ describe("Stop", () => {
     }
   });
 
+  test("Send again hands the focus on once the read its send's landing starts draws the new attempt", async () => {
+    const withdrawn = withdrawnRead("m1", "Queued for the session");
+    const [first] = withdrawn.message.deliveries ?? [];
+    if (first === undefined) throw new Error("Expected a withdrawn delivery attempt");
+    const answer = Promise.withResolvers<Message>();
+    const send = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
+    spies.push(send);
+    const user = userEvent.setup();
+    openStopView({ inMain: true, messages: [withdrawn] });
+    const fixup = emulateChromiumFocusFixup();
+    try {
+      const again = await screen.findByRole("button", { name: "Send again" });
+      act(() => again.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      const reread = Promise.withResolvers<AgentConversationRead[]>();
+      (api.listAgentMessages as Mock<typeof api.listAgentMessages>).mockReturnValue(reread.promise);
+      await act(async () => answer.resolve(message("sent-again", "Queued for the session")));
+      await afterFrameAndTasks();
+      expect(again).toHaveFocus();
+      expect(heldNotDisabled(again as HTMLButtonElement, "Send again")).toBe(true);
+      const { withdrawn_at: _withdrawnAt, ...prior } = first;
+      const second = {
+        ...prior,
+        accepted_at: "2026-09-27T21:16:19Z",
+        attempt: 2,
+        created_at: "2026-09-27T21:16:18Z",
+        envelope_id: "envelope-m1-retry",
+      };
+      await act(async () =>
+        reread.resolve([
+          { ...withdrawn, message: { ...withdrawn.message, deliveries: [first, second] } },
+        ])
+      );
+      await afterFrameAndTasks();
+      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("agent-view-header")).getByRole("button", { name: "Pin Planner" })
+      ).toHaveFocus();
+    } finally {
+      disarm();
+      fixup();
+    }
+  });
+
+  test("Send again stays held through its own landing's read while another turn's Send again lands", async () => {
+    const withdrawn = [
+      withdrawnRead("m1", "Queued for the session"),
+      withdrawnRead("m2", "Queued after it"),
+    ];
+    const firstAnswer = Promise.withResolvers<Message>();
+    const secondAnswer = Promise.withResolvers<Message>();
+    const send = spyOn(api, "createAgentMessage")
+      .mockReturnValueOnce(firstAnswer.promise)
+      .mockReturnValueOnce(secondAnswer.promise);
+    spies.push(send);
+    const user = userEvent.setup();
+    openStopView({ inMain: true, messages: withdrawn });
+    const fixup = emulateChromiumFocusFixup();
+    try {
+      const [firstAgain, secondAgain] = await waitFor(() => {
+        const buttons = screen.getAllByRole("button", { name: "Send again" });
+        expect(buttons).toHaveLength(2);
+        return buttons as HTMLButtonElement[];
+      });
+      if (firstAgain === undefined || secondAgain === undefined) {
+        throw new Error("Expected two Send again buttons");
+      }
+      act(() => firstAgain.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      act(() => secondAgain.focus());
+      await user.keyboard("{Enter}");
+      expect(heldNotDisabled(secondAgain, "the second Send again")).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+      const firstRead = Promise.withResolvers<AgentConversationRead[]>();
+      read.mockReturnValue(firstRead.promise);
+      await act(async () => firstAnswer.resolve(message("sent-again-1", "Queued for the session")));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(heldNotDisabled(firstAgain, "the first Send again")).toBe(true);
+      const reread = Promise.withResolvers<AgentConversationRead[]>();
+      read.mockReturnValue(reread.promise);
+      await act(async () => secondAnswer.resolve(message("sent-again-2", "Queued after it")));
+      await afterFrameAndTasks();
+      expect(heldNotDisabled(firstAgain, "the first Send again")).toBe(true);
+      expect(heldNotDisabled(secondAgain, "the second Send again")).toBe(true);
+
+      await act(async () =>
+        reread.resolve(
+          withdrawn.map((turn) => {
+            const [prior] = turn.message.deliveries ?? [];
+            if (prior === undefined) throw new Error("Expected a withdrawn delivery attempt");
+            const { withdrawn_at: _withdrawnAt, ...attempt } = prior;
+            const retry = {
+              ...attempt,
+              accepted_at: "2026-09-27T21:16:19Z",
+              attempt: 2,
+              created_at: "2026-09-27T21:16:18Z",
+              envelope_id: `${prior.envelope_id}-retry`,
+            };
+            return { ...turn, message: { ...turn.message, deliveries: [prior, retry] } };
+          })
+        )
+      );
+      await afterFrameAndTasks();
+      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+    } finally {
+      disarm();
+      fixup();
+    }
+  });
+
   test("15: nothing to stop is shown", async () => {
     mockInterrupt().mockResolvedValue({ outcome: "nothing_to_stop", turn_id: "turn-1" });
     openStopView({ replay: [RUNNING_TURN] });
@@ -1101,6 +1241,111 @@ describe("Stop", () => {
       v: 1,
     });
     expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+  });
+
+  test.each([
+    ["before its answer", true],
+    ["after its answer", false],
+  ] as const)("Stop hands the focus on once the turn ends %s", async (_order, endsFirst) => {
+    const { answer } = heldInterrupt();
+    const user = userEvent.setup();
+    const view = openStopView({ inMain: true, replay: [RUNNING_TURN] });
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const stop = stopButton();
+      act(() => stop.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("button", { name: "Stopping…" });
+      if (endsFirst) view.frame(IDLE_TURN);
+      await act(async () => answer.resolve(STOPPED));
+      expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
+        "The turn stopped."
+      );
+      await afterFrameAndTasks();
+      if (!endsFirst) view.frame(IDLE_TURN);
+      await afterFrameAndTasks();
+      noStopButton();
+      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveFocus();
+    } finally {
+      disarm();
+      stopFixup();
+    }
+  });
+
+  test.each([
+    [
+      "a landing with no answer",
+      new ApiError(409, { code: "KEY_COMMITTED", error: "made" }),
+      "Dispatch could not confirm whether the turn stopped.",
+    ],
+    [
+      "AGENT_NO_ANSWER timeout",
+      new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" }),
+      "The session did not answer. The turn may still stop.",
+    ],
+    [
+      "a stopped write",
+      new SendStoppedError(),
+      "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop.",
+    ],
+  ] as const)(
+    "a stop that may have been made (%s) hands the focus on once the turn ends",
+    async (_answer, ending, outcome) => {
+      const { answer } = heldInterrupt();
+      const user = userEvent.setup();
+      const view = openStopView({ inMain: true, replay: [RUNNING_TURN] });
+      const stopFixup = emulateChromiumFocusFixup();
+      try {
+        const stop = stopButton();
+        act(() => stop.focus());
+        await user.keyboard("{Enter}");
+        await screen.findByRole("button", { name: "Stopping…" });
+        await act(async () => answer.reject(ending));
+        expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(outcome);
+        await afterFrameAndTasks();
+        view.frame(IDLE_TURN);
+        await afterFrameAndTasks();
+        noStopButton();
+        expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveFocus();
+      } finally {
+        disarm();
+        stopFixup();
+      }
+    }
+  );
+
+  test("a stop that reached no session (no_responder) leaves Stop pressable", async () => {
+    const { answer, interrupt } = heldInterrupt();
+    const user = userEvent.setup();
+    openStopView({ inMain: true, replay: [RUNNING_TURN] });
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const stop = stopButton();
+      act(() => stop.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("button", { name: "Stopping…" });
+      await act(async () =>
+        answer.reject(
+          new ApiError(409, { cause: "no_responder", code: "AGENT_NO_ANSWER", error: "no answer" })
+        )
+      );
+      expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
+        "The stop reached no session. Nothing stopped."
+      );
+      await afterFrameAndTasks();
+      expect(screen.queryByRole("button", { name: "Stopping…" })).not.toBeInTheDocument();
+      expect(stopButton()).not.toHaveAttribute("aria-disabled");
+      expect(stopButton()).toHaveFocus();
+      interrupt.mockResolvedValue(STOPPED);
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.")
+      );
+      expect(interrupt).toHaveBeenCalledTimes(2);
+    } finally {
+      disarm();
+      stopFixup();
+    }
   });
 });
 
@@ -4678,7 +4923,7 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
       expect(links.filter((link) => link.getAttribute("href") === href)).toHaveLength(3);
       expect(getAsk).toHaveBeenCalledWith(askId);
     });
-    expect(getReferences).toHaveBeenCalledWith(prefix);
+    expect(getReferences).toHaveBeenCalledWith(prefix, { view: "node" });
     expect(getAsk).not.toHaveBeenCalledWith("41");
   } finally {
     cleanup();
@@ -7415,7 +7660,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
   cleanup();
   expect(screen.queryByTestId("agent-conversation")).not.toBeInTheDocument();
 
-  renderPage(queryClient, SESSION, true);
+  renderPage(queryClient, SESSION, { sidebar: true });
   expect((await modeSettled("steer")).value).toBe("half a question for the planner");
 });
 

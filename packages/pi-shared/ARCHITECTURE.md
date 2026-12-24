@@ -123,6 +123,11 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - A runtime adapter whose replies carry their own ending hands the publisher the notice of it, which the publisher keeps right after the reply through every record of the reply.
   A later record of the runtime that changes a notice's words sends it again under its id; one that withdraws it replaces the conversation as a branch move does, with a replay-needed notice, since no frame removes one row.
 
+- The phase reminder, not the daemon, wakes a claim that sits between turns: a due timer of a phase worker that owes its phase sends the task the daemon records for its step (`POST /legion/v1/claims/task`), an architect's timer sends the task the daemon records for it, a timer whose owed read fails asks again at the reminder's interval, and a turn closed with no `session_stop` pass arms a timer for the reminder it earned.
+  An empty answer does not end the asking: a timer that finds a worker owes nothing, or an architect's that finds no task, asks again at the reminder's interval and reports no wake, so the daemon's silence rule reads the claim's quiet as before.
+  The daemon keeps the record of each step and its task and sends no task because an agent is silent.
+  No task is read while a declared wait stands.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

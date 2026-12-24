@@ -936,8 +936,6 @@ function unboxed(text: Text): boolean {
   return text.parentElement?.closest(`[${UNBOXED}]`) != null;
 }
 
-/** A part draws its words a line for each line break of the words before them, whatever text
- *  nodes hold them; words with no box draw no line. */
 function charTop(text: Text, offset: number): number {
   const part = text.parentElement?.closest(`[${TURN_PART_ATTRIBUTE}]`) ?? text.parentElement;
   if (part == null) throw new Error("the words stand in no part");
@@ -959,7 +957,6 @@ function wordsBox(range: Range): DOMRect | undefined {
   return box(top, Math.max(WORDS_LINE_PX, bottom - top));
 }
 
-/** The boxes of a range of a part's words, as a browser answers them: happy-dom answers none. */
 function installWords(): () => void {
   const rect = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Range
@@ -1088,7 +1085,6 @@ test("a turn that swaps after a jump none of the reader's inputs made, as a link
   }
 });
 
-/** Turn `id` in its full form, one part `height` px tall, holding `words`. */
 function fullTurn(id: string, height: number, words = ""): HTMLElement {
   const full = document.createElement("div");
   full.setAttribute("data-message-id", id);
@@ -1112,7 +1108,6 @@ test("a jump that puts a short turn at the top of the screen, as a link does, ke
   }
 });
 
-/** Selects `length` letters of `words` from `at`, as a page's own search does, and says so. */
 function select(words: Text, at: number, length: number): void {
   getSelection()?.setBaseAndExtent(words, at, words, at + length);
   document.dispatchEvent(new Event("selectionchange"));
@@ -1238,8 +1233,6 @@ test("Enter on a link whose own turn stays on the screen is a jump to the link's
     link.focus();
     link.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
     link.click();
-    // The browser's hashchange runs before the frame the link's scroll lands in; happy-dom's a
-    // task later.
     window.dispatchEvent(new HashChangeEvent("hashchange"));
     live.scroll({ scrollTop: 260 });
     expect(offsetOf(live, "c")).toBe(-60);
@@ -1261,7 +1254,6 @@ test("Enter on a link whose own turn stays on the screen is a jump to the link's
 
 const FIGURE = Array.from({ length: 100 }, (_, index) => `node${index}`).join(" ");
 
-/** `lines` as a part's words, a figure's source with no box standing after the line `boxless`. */
 function wordsOf(lines: readonly string[], gap: string, boxless?: number): Node[] {
   if (boxless === undefined) return [document.createTextNode(lines.join(gap))];
   const figure = document.createElement("span");
@@ -2100,7 +2092,6 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a view that wakes at a stored place reports the reader placed only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
   const live = startHarness([], { id: "c", top: -10 });
@@ -2121,6 +2112,7 @@ test("a view that wakes at a stored place reports the reader placed only once th
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a waking Send anchor waits for its stored row even after the live replay", async () => {
   jest.useFakeTimers();
   const place = { dispatchTurn: "dispatch:m1", id: "send:k1", top: -10 };

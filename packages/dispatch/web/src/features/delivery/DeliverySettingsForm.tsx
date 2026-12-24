@@ -7,8 +7,9 @@ import { deliverySettingsQuery } from "../../api/queries";
 import { isLiveQuery } from "../../api/query-refresh";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldField } from "../../components/held-press";
+import { heldField, heldOrDisabled } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -18,7 +19,6 @@ import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DELIVERY_TIMELINE_NOT_LOADED } from "./delivery-words";
-import { useHoldUntilDrawn } from "./useHoldUntilDrawn";
 
 const SEPARATOR_CHARACTERS = String.raw`\s,`;
 
@@ -422,7 +422,7 @@ function DeliverySettingsFields({
           </div>
         </fieldset>
         <button
-          aria-disabled={held || undefined}
+          {...heldOrDisabled(held, false)}
           className={`justify-self-start ${settingsSubmitButton}`}
           type="submit"
         >

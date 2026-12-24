@@ -1,10 +1,8 @@
 // Package gitfs reads the files of one directory of a git repository as a commit holds them, as a
 // file system pgmigrate.Load reads: a check that compares a commit's migrations with a tree's
 // reads the commit's set here, with git, from a checkout that holds the commit, and needs no
-// worktree of it. The edited-migrations command (internal/pgmigrate/cmd/edited-migrations) reads
-// the base commit's migrations of each store through it, and the Dispatch store's apply-order test
-// reads a commit its caller names (DISPATCH_MIGRATION_BASE, DISPATCH_MIGRATION_HEAD) through it, so
-// the git read is written once.
+// worktree of it. The Dispatch store's apply-order test reads a commit its caller names
+// (DISPATCH_MIGRATION_BASE, DISPATCH_MIGRATION_HEAD) through it.
 package gitfs
 
 import (

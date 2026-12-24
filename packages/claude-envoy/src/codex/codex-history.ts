@@ -8,7 +8,6 @@ import {
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
 import { type FileLine, fileLineAt, lineBytes } from "../file-lines"
-import { processStarted } from "../session-identity"
 import {
   followTranscript,
   type TranscriptFileFollower,
@@ -19,6 +18,7 @@ import {
 } from "../transcript-follower"
 import type { CodexAgentStream } from "./codex-agent-stream"
 import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
+import { processStarted } from "./codex-process-reads"
 import {
   type CodexCallItemEvent,
   type CodexRow,

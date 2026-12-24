@@ -25,9 +25,6 @@ interface BuilderCase {
   readonly want: string;
 }
 
-// The builders' rows of fixtures/subject-project.json, which the Go twins of these builders run
-// too (packages/envoy/internal/contracts/subject_project_test.go), so a name both sides build is
-// one name.
 const builders: Record<string, (...args: string[]) => string> = {
   dispatchIssueSubject: (project = "", key = "", type = "") =>
     dispatchIssueSubject(project, key, type),

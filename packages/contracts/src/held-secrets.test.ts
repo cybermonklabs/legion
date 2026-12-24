@@ -93,8 +93,6 @@ describe("scrub", () => {
     expect((error.cause as Error).message).toBe(`inner ${WITHHELD}`);
   });
 
-  // Bun's console prints an error's own fields beside its message, so they are scrubbed too: an
-  // `EnvoyApiError`'s `details.responseBody` is the listener's raw body (#4140, R-b).
   test("an error's own fields, and the plain objects it holds, are scrubbed", () => {
     const held = holdSecret(secret());
     const error = Object.assign(new Error("the listener refused"), {
@@ -111,8 +109,6 @@ describe("scrub", () => {
   });
 });
 
-// A URL's user info is sent by Bun's fetch as `Authorization: Basic <base64 of user:password>`,
-// decoded, so a server that echoes the header or the URL prints neither once the URL is held.
 describe("holdUrlUserinfo", () => {
   test("holds the password, the decoded pair and the Basic value", () => {
     const password = `pw-${randomBytes(9).toString("hex")}`;

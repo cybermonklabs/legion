@@ -1,7 +1,7 @@
 /*
  * `admittedAfterContent` and `typedBlockContent` are moved from `src/block-schema.ts`, a copy of
  * the `sjawhar/proof-sdk` fork's file at commit 24a5fc94915cda5704897c497af6312c140db40d, with the
- * edits `docs/copied-files.md` lists (94); the rest of this file is legion's own.
+ * edits `docs/copied-files.md` lists (95); the rest of this file is legion's own.
  *
  * Under the fork's MIT License (its `LICENSE` file, as this package's `LICENSE`):
  *

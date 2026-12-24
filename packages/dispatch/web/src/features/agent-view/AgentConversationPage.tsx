@@ -16,12 +16,14 @@ import { Link } from "react-router-dom";
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { dispatchNow } from "../../api/dispatch-clock";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
-import { useFocusPlace } from "../../components/focus-place";
+import { pressOfWrite, useFocusPlace } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   connectionDotConnecting,
@@ -39,6 +41,7 @@ import {
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
+import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentStates } from "../refs/agent-registry";
@@ -58,6 +61,7 @@ import {
 import { PillSheetContainer } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { type CallChild, sessionCommands, sessionSettingsView } from "./conversation";
+import { interruptWrite } from "./interrupt-write";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -165,6 +169,11 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
     (left, right) => MODE_ORDER[left] - MODE_ORDER[right]
   );
   return advertised.length === 0 ? ["aside"] : advertised;
+}
+
+function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
+  const [scope, , action, turn] = mutationKey;
+  return scope === "agent-live" && action === "send-again" ? turn : undefined;
 }
 
 export function AgentConversationPage({
@@ -275,8 +284,13 @@ export function AgentConversationPage({
         : "The session did not answer. The turn may still stop."
       : stopPress?.result;
   const stopping = useRef(false);
+  const stopTurn =
+    status === "live" && turn?.running === true && turn.stoppable ? turn.turnId : null;
+  const [stopEnding, holdUntilTurnEnds] = useHoldUntilDrawn(stopTurn);
   const stopWrite = useKeyedWrite({
+    detail: () => null,
     inline: true,
+    kind: interruptWrite,
     label: () => "Stop turn",
     made: STOPPED_TURN_STOP_WORDS.made,
     request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),
@@ -285,12 +299,14 @@ export function AgentConversationPage({
   const onStop = async (turnId: string) => {
     if (stopping.current) return;
     stopping.current = true;
+    const press = pressOfWrite();
     setStopPress({ ended: false, turnId });
     let result: string | null;
     try {
       const answer = await stopWrite.mutateAsync(turnId);
       switch (answer?.outcome) {
         case "stopped":
+          holdUntilTurnEnds(press);
           void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
           result = "The turn stopped.";
           break;
@@ -323,21 +339,28 @@ export function AgentConversationPage({
     setStopPress((press) => (press === null ? null : { ...press, result }));
   };
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
+  const [, holdThroughRead] = useReadBound(agentMessagesQuery(sessionId).queryKey);
+  const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
+  useSessionSendLandings(sessionId, (send, _answer, readBack) => {
+    const turn = sentAgainTurn(send.mutationKey);
+    if (turn === undefined || readBack === undefined) return;
+    setAgainReads((turns) => new Set(turns).add(turn));
+    void holdThroughRead(readBack, send.focus ?? null).then(() =>
+      setAgainReads((turns) => {
+        const rest = new Set(turns);
+        rest.delete(turn);
+        return rest;
+      })
+    );
+  });
   const sendingAgain = useMemo(() => {
-    const turns = new Set<string>();
+    const turns = new Set(againReads);
     for (const { mutationKey, status } of sends.pending) {
-      const [scope, , action, turn] = mutationKey;
-      if (
-        scope === "agent-live" &&
-        action === "send-again" &&
-        turn !== undefined &&
-        status !== "refused"
-      ) {
-        turns.add(turn);
-      }
+      const turn = sentAgainTurn(mutationKey);
+      if (turn !== undefined && status !== "refused") turns.add(turn);
     }
     return turns;
-  }, [sends.pending]);
+  }, [againReads, sends.pending]);
   const onSend = useCallback(
     (body: string, again?: string, press?: Event) => {
       setStopPress((press) => (press?.result === undefined ? press : null));
@@ -519,12 +542,12 @@ export function AgentConversationPage({
                 sessionId={sessionId}
                 stop={{
                   control:
-                    status === "live" && turn?.running === true && turn.stoppable
-                      ? {
-                          busy: stopPress !== null && stopPress.result === undefined,
-                          press: () => void onStop(turn.turnId),
-                        }
-                      : undefined,
+                    stopTurn === null
+                      ? undefined
+                      : {
+                          busy: (stopPress !== null && stopPress.result === undefined) || stopEnding,
+                          press: () => void onStop(stopTurn),
+                        },
                   outcome: stopOutcome,
                   unavailable: stopUnavailable,
                 }}

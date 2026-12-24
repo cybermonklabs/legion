@@ -1,7 +1,3 @@
-/**
- * Rows of the answers read (`GET /api/v1/me/answers`) and Done's answered asks, as the tests of
- * Done build them (`done.test.ts`, `DoneControls.test.tsx`, `Inbox.done.test.tsx`).
- */
 import type {
   AskAnswer,
   MyAnswerRow,
@@ -13,7 +9,6 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { replyRow } from "../threads/replies-fixture";
 import type { AnsweredAsk } from "./list-row";
 
-/** The reader's answer to the fixture question, chosen in the browser. */
 export const SHIP_ANSWER: AskAnswer = {
   at: "2026-10-08T03:00:00Z",
   selected: ["Ship"],
@@ -21,8 +16,6 @@ export const SHIP_ANSWER: AskAnswer = {
   user: "alice",
 };
 
-/** One answer of the reader's, as the answers read lists it: the current answer to an answered
- *  question on CORE-1, made in the browser, with its event id. */
 export function answerEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
   return {
     answer: SHIP_ANSWER,
@@ -41,8 +34,6 @@ export function answerEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
   };
 }
 
-/** One reply of the reader's on an ask, as the answers read lists it: never current, and with no
- *  answer or event id. */
 export function replyEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
   return {
     ask_id: "ask-1",
@@ -60,13 +51,10 @@ export function replyEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
   };
 }
 
-/** A personal token an answer was made through: an agent session's, holding `scopes`. */
 export function throughToken(scopes: string[] | null, session = "session-agent"): MyAnswerToken {
   return { scopes, session, token_name: "ship-bot" };
 }
 
-/** An ask's reply thread the reader dismissed, as the Dismissed read lists it: its thread id is
- *  the ask's id. */
 export function dismissedAskThread(
   askId: string,
   dismissedAt: string,
@@ -80,7 +68,6 @@ export function dismissedAskThread(
   });
 }
 
-/** An answered ask of Done out of its entries, newest first, and its dismissed thread if any. */
 export function answeredAsk(
   entries: readonly [MyAnswerRow, ...MyAnswerRow[]],
   thread?: MyReplyThreadRow
@@ -99,7 +86,6 @@ export function answeredAsk(
   };
 }
 
-/** One page of the answers read. */
 export function answersPage(
   rows: readonly MyAnswerRow[],
   total = rows.length,

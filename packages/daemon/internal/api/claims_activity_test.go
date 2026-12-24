@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// storedActivity is the four activity columns of a claim's row, which is where the report lives
-// and what the idle rule reads: a route that wrote onto the claim's machine and nothing else
-// would pass against the machine and fail here. No claim read carries them.
 type storedActivity struct {
 	at         time.Time
 	background bool
@@ -37,8 +34,6 @@ func readActivity(t *testing.T, h *harness, token claim.Token) storedActivity {
 	return read
 }
 
-// INFRA-945: the four values the idle rule reads of a live session reach the claim's row and come
-// back from it. The route decides nothing about the claim, so nothing but those four moves.
 func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -76,8 +71,6 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 		t.Errorf("activity_next_reminder_at = %s, want %s", stored.reminder, wake)
 	}
 
-	// The work ended and no reminder is armed any more: an empty kind list and no wake are
-	// written as such, never left at what the last report said.
 	later := read.Add(time.Minute)
 	if recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
@@ -94,7 +87,6 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	}
 }
 
-// A turn can end after its retro's completion has closed the issue's claim.
 func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -122,7 +114,6 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	wrong := report
 	wrong.Secret = "wrong secret"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
-	// A stored retired claim answers identically when the daemon no longer holds its machine.
 	h.supervisor.mu.Lock()
 	delete(h.supervisor.machines, token)
 	h.supervisor.mu.Unlock()
@@ -134,8 +125,6 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A failed retirement write can leave the machine retired while the row still holds its live
-// state (TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
 func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -166,8 +155,6 @@ func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
 }
 
-// A report nobody can prove they own tells the daemon nothing: a wrong secret, a claim the daemon
-// does not hold, and a body naming no claim are all refused, and the claim keeps what it had.
 func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

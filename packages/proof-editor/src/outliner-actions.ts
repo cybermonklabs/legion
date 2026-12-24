@@ -18,14 +18,8 @@ import { readThePage } from "./progressive-build";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 import { creatable } from "./typed-block-attributes";
 
-// Replace only the preset's unguarded task rule, which made a task on any Enter after a box, with
-// a modifier held too, and where the manifest lets the editor make no list item. A space typed
-// after the box (below) and a plain Enter in the item (./list-tab.ts) make it through
-// `taskFromBox`. The preset's schema and checkbox renderer stay.
 export const outlinerGfm = gfm.filter((plugin) => plugin !== wrapInTaskListInputRule);
 
-/** The outliner actions' plugin, whose state says whether the manifest lets the editor make a list
- *  item, and so make one a task. */
 const outlinerActionsKey = new PluginKey<boolean>("outliner-actions");
 
 function mayCreate(
@@ -40,8 +34,6 @@ function mayCreate(
   return creatable(manifest.version, element);
 }
 
-/** Whether the manifest lets the editor of `state` make a list item, and so make one a task: the
- *  outliner actions' plugin's state, false where that plugin is not installed. */
 export function mayMakeTask(state: EditorState): boolean {
   return outlinerActionsKey.getState(state) === true;
 }
@@ -67,10 +59,6 @@ function selectedText(view: EditorView): LinkRange | undefined {
   return text && allowed ? { from: selection.from, to: selection.to } : undefined;
 }
 
-/** The task that a box, `[ ]` or `[x]`, at the start of a list item's first paragraph and ending
- *  at `at` asks for: the box deleted and the item made a task, checked for `[x]`. Null where the
- *  manifest lets the editor make no list item (`outlinerActionsPlugin`), anywhere else, and in an
- *  item that is a task already. */
 export function taskFromBox(state: EditorState, at: number): Transaction | null {
   if (!mayMakeTask(state)) return null;
   const $at = state.doc.resolve(at);
@@ -137,7 +125,6 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
               } else if (view.editable && move !== undefined) {
                 const tr = moveSelectedOutline(view.state, move, visibleSiblings(view.state));
                 if (tr) dispatchAsOwnUndoStep(view, tr);
-                // A boundary move is still an editor command, not a browser selection command.
                 handled = true;
               } else if (mod && event.key.toLowerCase() === "k" && canLink()) {
                 const range = selectedText(view);
@@ -168,7 +155,6 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
             if (view.isDestroyed || !view.editable || text !== " " || from !== to) return false;
             const tr = taskFromBox(view.state, from);
             if (!tr) return false;
-            // The existing task plugin owns the sole checkbox renderer.
             dispatchAsOwnUndoStep(view, tr);
             return true;
           },

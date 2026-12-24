@@ -39,12 +39,13 @@ go_test(
         "horizon_test.go",
         "horizon_wait_test.go",
         "issue_newest_event_test.go",
+        "lock_waits_test.go",
         "observer_test.go",
         "reset_test.go",
         "stream_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/events/events_test.tsv",
     embed = [":events"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",

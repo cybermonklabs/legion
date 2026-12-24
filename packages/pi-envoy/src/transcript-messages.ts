@@ -10,12 +10,7 @@ import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shar
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import type { ReplyIndex } from "./omp-call-records";
 import { asyncResultChildren } from "./omp-jobs";
-import { discardedEntryId, droppedReply, retryStamps } from "./retried-replies";
-import {
-  ANSWERS_SENT_ENTRY,
-  answersSentRecord,
-  isAnswersSentRecord,
-} from "./session-answers-context";
+import { discardedEntryId, droppedReply, retryStamps, stampsReplies } from "./retried-replies";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
@@ -725,12 +720,6 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           origin = "Envoy Dispatch instructions";
           readContent = () => text(fields(entry.data)?.content);
           break;
-        case ANSWERS_SENT_ENTRY: {
-          if (!isAnswersSentRecord(entry)) return undefined;
-          origin = "Envoy Dispatch answers context";
-          readContent = () => answersSentRecord(entry)?.blocks.join("\n\n") ?? "";
-          break;
-        }
         case RUNTIME_CONTEXT_ENTRY: {
           const data = runtimeContextRecordOnce(entry);
           if (data === undefined) return undefined;
@@ -928,4 +917,106 @@ export function transcriptMessages(
     if (step.done === true) return { ...step.value, messages };
     messages.push(step.value);
   }
+}
+
+export interface BranchReads {
+  readonly entryOf?: (id: string) => unknown;
+  readonly replies?: ReplyIndex;
+}
+
+export interface KeptBranchProjection {
+  readonly read: (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    reads?: BranchReads
+  ) => Iterable<unknown>;
+  readonly messages: (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    reads?: BranchReads
+  ) => readonly unknown[];
+}
+
+export function keptBranchProjection(
+  keepHeardStop: (message: unknown) => void,
+  noteDispatchFirst: (hasDispatchFirst: boolean) => void
+): KeptBranchProjection {
+  let kept:
+    | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
+    | undefined;
+  function* projectAgain(
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    { entryOf, replies }: BranchReads
+  ): Generator<unknown, unknown[], undefined> {
+    const messages: unknown[] = [];
+    replies?.begin();
+    const stream = transcriptMessageStream(
+      branch,
+      branch.slice(start),
+      keepHeardStop,
+      legionOriginOf,
+      entryOf,
+      replies
+    );
+    for (;;) {
+      const step = stream.next();
+      if (step.done === true) {
+        noteDispatchFirst(step.value.hasDispatchFirst);
+        if (!step.value.placedByWholeBranch) {
+          kept = { length: branch.length, messages, start, tip: branch.at(-1) };
+        }
+        return messages;
+      }
+      messages.push(step.value);
+      yield step.value;
+    }
+  }
+  const read = (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    reads: BranchReads = {}
+  ): unknown[] | Generator<unknown, unknown[], undefined> => {
+    const held = kept;
+    if (
+      held !== undefined &&
+      held.start === start &&
+      branch.length >= held.length &&
+      branch[held.length - 1] === held.tip
+    ) {
+      const added = branch.slice(held.length);
+      if (!added.some((entry) => placedByWholeBranch(entry) || stampsReplies(entry))) {
+        const grown = transcriptMessages(
+          added,
+          added,
+          keepHeardStop,
+          legionOriginOf,
+          reads.entryOf,
+          reads.replies
+        );
+        if (grown.hasDispatchFirst) noteDispatchFirst(true);
+        for (const message of grown.messages) held.messages.push(message);
+        held.length = branch.length;
+        held.tip = branch.at(-1);
+        return held.messages;
+      }
+    }
+    kept = undefined;
+    return projectAgain(branch, start, legionOriginOf, reads);
+  };
+  return {
+    read,
+    messages: (branch, start, legionOriginOf, reads) => {
+      const projection = read(branch, start, legionOriginOf, reads);
+      if (Array.isArray(projection)) return projection;
+      for (;;) {
+        const step = projection.next();
+        if (step.done === true) return step.value;
+      }
+    },
+  };
 }

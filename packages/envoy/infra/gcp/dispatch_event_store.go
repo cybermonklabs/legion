@@ -15,17 +15,12 @@ import (
 
 const dispatchEventStorePasswordKey = "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"
 
-// DispatchEventStoreArgs is the ClickHouse of Legion's event store, which Dispatch applies the
-// event schema to (eventStore). Each field is an Input, since a consumer takes all three from the
-// store's own outputs.
 type DispatchEventStoreArgs struct {
 	Url            pulumi.StringInput `pulumi:"url"`
 	SchemaUser     pulumi.StringInput `pulumi:"schemaUser"`
 	SchemaPassword pulumi.StringInput `pulumi:"schemaPassword" provider:"secret"`
 }
 
-// Annotate names the type gcp:DispatchEventStore in the schema, for the reason NATSUserArgs's
-// gives.
 func (e *DispatchEventStoreArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchEventStore") }
 
 func refuseDispatchEventStore(store *DispatchEventStoreArgs) error {

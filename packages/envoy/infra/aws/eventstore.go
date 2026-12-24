@@ -28,11 +28,6 @@ const (
 	eventStoreDataDevice          = "/dev/sdf"
 )
 
-// EventStoreArgs are the inputs of an envoy-infra:aws:EventStore: the event store's ClickHouse and
-// its bus reader on one EC2 instance, with ClickHouse's data on an EBS volume that outlives the
-// instance. Only what has no safe value is required: the two images, the NATS servers and the
-// reader's seed. Every other input names an existing piece or sets a value; left out, the component
-// makes the piece or derives the value from its name (resolveEventStore).
 type EventStoreArgs struct {
 	Image       string `pulumi:"image"`
 	ReaderImage string `pulumi:"readerImage"`
@@ -62,7 +57,6 @@ type EventStoreArgs struct {
 	BaseTags         map[string]string `pulumi:"baseTags,optional"`
 }
 
-// EventStore is the event store's ClickHouse and its bus reader on one EC2 instance.
 type EventStore struct {
 	pulumi.ResourceState
 	HttpUrl                         pulumi.StringOutput `pulumi:"httpUrl"`
@@ -147,11 +141,6 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	return s, nil
 }
 
-// NewEventStore registers the event store. It resolves its inputs (resolveEventStore), then
-// requires an aws and a random provider, and only then registers anything. Each child is named
-// <name>-<part>. What the consumer names it runs on; what it leaves out the component makes. Reads
-// it makes through its aws provider (the region, the zones, the subnet's zone, the default AMI) go
-// through the component, so they take the provider the consumer passed.
 func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts ...pulumi.ResourceOption) (*EventStore, error) {
 	if err := refuseSeededName(eventStoreType, name); err != nil {
 		return nil, err

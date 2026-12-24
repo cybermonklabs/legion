@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -6,9 +6,11 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { type RoleSkillRow as Role, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { until } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
@@ -160,7 +162,7 @@ afterAll(async () => {
   for (const directory of [pluginScratch, pluginCopy]) {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 
 const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "600000",
@@ -171,7 +173,10 @@ const QUIET_LIMITS: Record<string, string> = {
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-})
+}, 150_000)
+
+const ROW_TIMEOUT_MS = 180_000
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 function backgroundCommand() {
   const finished = Promise.withResolvers<void>()
@@ -309,7 +314,7 @@ async function runWorker(options: {
       await readFile(resolve(PACKAGE, "../contracts/fixtures/daemon-api", name), "utf8"),
     ) as Record<string, unknown>
   const registered = await fixture("register.json")
-  const ready = Promise.withResolvers<void>()
+  let ready = false
   let answered = 0
   const events: Record<string, unknown>[] = []
   const eventWaiters: (() => void)[] = []
@@ -357,7 +362,7 @@ async function runWorker(options: {
       })
     }
     if (url.pathname === "/legion/v1/claims/ready") {
-      ready.resolve()
+      ready = true
       return new Response(null, { status: 204 })
     }
     if (url.pathname === "/legion/v1/claims/owed") {
@@ -488,7 +493,10 @@ async function runWorker(options: {
         if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
         continue
       }
-      await ready.promise
+      await until(
+        "the pane's ready report to the daemon stand-in (POST /legion/v1/claims/ready), which its legion MCP server sends once the claim boots",
+        () => ready,
+      )
       assigned = true
       prompt(next)
     }
@@ -611,7 +619,7 @@ test.skipIf(skipped)(
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -650,7 +658,7 @@ test.skipIf(skipped)(
     })
     expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -718,7 +726,7 @@ test.skipIf(skipped)(
       lastMessage: "I will complete the step.",
     })
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 const resultQueued = (events: readonly Record<string, unknown>[]): boolean =>
@@ -827,6 +835,7 @@ test.skipIf(skipped)(
         roleSkills(role)[source].map((name) => `${source}:${name}`),
       )
       expect(seen.row, role).toEqual(expected.sort())
+      expect(seen.others, role).not.toContain("claude-envoy:sdd")
       expect(seen.initTools, role).not.toContain("AskUserQuestion")
       expect(seen.requestTools, role).not.toContain("AskUserQuestion")
     }
@@ -837,7 +846,7 @@ test.skipIf(skipped)(
     expect(planner.others).toEqual(architect.others)
     expect(tester.others).toContain("claude-envoy:dispatch-first")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -897,7 +906,7 @@ test.skipIf(skipped)(
     expect(ran).toContain(`base: ${head}`)
     expect(ran).not.toContain("Permission denied")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -932,5 +941,5 @@ test.skipIf(skipped)(
     expect(implementer).toContain('"is_error":true')
     expect(implementer).not.toContain(join("compound-engineering", "skills", "ce-dogfood"))
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )

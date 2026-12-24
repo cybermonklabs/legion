@@ -36,6 +36,7 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 | | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
 
 Twelve patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh`, which its driver applies when it runs; `send-order-case1`, `send-order-case3`, `history-page-omits-python`, `old-clients-step1-drops-envoy-notice`, `old-clients-step1-goal-mode-twice`, `old-clients-step1-ask-drops-question-notice`, `old-clients-step1-ask-failed-call-completed` and `old-clients-step2-no-failed-reply-notice` of `live-conversation.ts`, which a person applies to the tree a control's run builds from ([Live conversation](live-conversation.md)); `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
 

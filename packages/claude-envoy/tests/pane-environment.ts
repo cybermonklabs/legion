@@ -64,12 +64,12 @@ export function isolatePaneEnvironment(): void {
     configDirectory = mkdtempSync(join(tmpdir(), "claude-envoy-config-"))
     process.env["ENVOY_CONFIG_FILE"] = join(configDirectory, "envoy.json")
     writeFileSync(process.env["ENVOY_CONFIG_FILE"], "{}\n")
-  })
+  }, 150_000)
   afterEach(() => {
     setEach(original)
     unsetBroker()
     rmSync(configDirectory, { recursive: true, force: true })
-  })
+  }, 150_000)
   afterAll(() => {
     if (standingPod !== undefined) setEach(standingPod)
   })

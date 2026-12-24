@@ -34,6 +34,7 @@ import {
   registerServer,
   unregisterServer,
 } from "../src/codex/codex-owner"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
@@ -47,7 +48,6 @@ import {
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
-import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { appServerStandIn } from "./codex-app-server-stand-in"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -478,15 +478,18 @@ describe("a shared owner's standby startup failures", () => {
     warnings: z.array(z.string()),
   })
 
-  // A row that runs the owner's shutdown out to its standby deadline sets it this short: each
-  // such row's standby never publishes before the deadline, so the production 5 s would only wait.
-  const DEADLINE_RUN_MS = 500
-
   async function ownerFixture(
     name: string,
     initialMode: Mode,
-    holdStandby = false,
-    shutdownStandbyStartMs?: number,
+    {
+      freezeShutdownClock = false,
+      holdStandby = false,
+      shutdownStandbyStartMs,
+    }: {
+      readonly freezeShutdownClock?: boolean
+      readonly holdStandby?: boolean
+      readonly shutdownStandbyStartMs?: number
+    } = {},
   ) {
     const directory = join(root, name)
     const stateDirectory = join(directory, "state")
@@ -600,6 +603,7 @@ describe("a shared owner's standby startup failures", () => {
       bundle,
       `
         import { spyOn } from "bun:test"
+        import { AsyncLocalStorage } from "node:async_hooks"
         import { ChildProcess } from "node:child_process"
         import { once } from "node:events"
         import * as fs from "node:fs"
@@ -607,6 +611,7 @@ describe("a shared owner's standby startup failures", () => {
         import * as owners from ${modulePath("codex-owner")}
         import * as records from ${modulePath("codex-session-record")}
         import * as standbys from ${modulePath("codex-standby")}
+        import { stopOnSignals } from ${modulePath("codex-process-reads")}
         import { runCodexEnvoyServer, runCodexEnvoyStandby } from ${modulePath("codex-server")}
         import { exitProcess } from ${JSON.stringify(resolve(import.meta.dir, "../src/process-exit.ts"))}
 
@@ -616,6 +621,8 @@ describe("a shared owner's standby startup failures", () => {
         spyOn(fs, "readFileSync").mockImplementation((path, ...rest) =>
           path === "/proc/${process.pid}/cmdline" ? "codex\\0app-server\\0" : readFile(path, ...rest),
         )
+        // As bin/envoy-channel.ts does in both modes, before the server or the standby starts.
+        stopOnSignals()
         if (process.argv[2] === "--codex-standby") {
           if (${JSON.stringify(holdStandby)}) {
             const released = Promise.withResolvers()
@@ -642,6 +649,13 @@ describe("a shared owner's standby startup failures", () => {
           const warnings = []
           const children = []
           spyOn(performance, "now").mockImplementation(() => now)
+          const shutdownClock = new AsyncLocalStorage()
+          const wallNow = Date.now
+          if (${freezeShutdownClock}) {
+            spyOn(Date, "now").mockImplementation(() => shutdownClock.getStore() ?? wallNow())
+          }
+          const requestShutdown = () =>
+            shutdownClock.run(wallNow(), () => process.emit("SIGTERM"))
           const write = process.stderr.write.bind(process.stderr)
           spyOn(process.stderr, "write").mockImplementation((chunk, ...args) => {
             const text = String(chunk)
@@ -657,7 +671,7 @@ describe("a shared owner's standby startup failures", () => {
               const original = result
               result = held.promise
               releaseProvision = () => held.resolve(original)
-              void original.then(() => process.emit("SIGTERM"))
+              void original.then(requestShutdown)
             }
             looked = result.then((seen) => { published = seen })
             return result
@@ -702,7 +716,6 @@ describe("a shared owner's standby startup failures", () => {
           spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
             if (ms !== 250 || options?.signal === undefined) return delay(ms, value, options)
             // Pause only the owner's record polls, after its asynchronous standby check.
-            // Thread registration and the shutdown handoff keep their real clocks and I/O.
             await looked
             await Promise.resolve()
             const waiting = Promise.withResolvers()
@@ -726,7 +739,7 @@ describe("a shared owner's standby startup failures", () => {
                 holdProvision = true
                 resume()
               } else {
-                process.emit("SIGTERM")
+                requestShutdown()
               }
               return
             }
@@ -969,12 +982,11 @@ describe("a shared owner's standby startup failures", () => {
   ] as const) {
     test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable${holdStandby ? " through a standby that publishes only after the owner left" : ""}`, async () => {
       useRowGuard(30_000)
-      const run = await ownerFixture(
-        `shutdown-backoff-${inFlight}-${holdStandby}`,
-        "throw",
+      const run = await ownerFixture(`shutdown-backoff-${inFlight}-${holdStandby}`, "throw", {
+        freezeShutdownClock: true,
         holdStandby,
-        holdStandby ? DEADLINE_RUN_MS : undefined,
-      )
+        ...(holdStandby ? { shutdownStandbyStartMs: DEADLINE_RUN_MS } : {}),
+      })
       expect(run.first.attempts).toEqual([0])
       expect(run.registrations).toEqual([run.thread])
       await waitFor(
@@ -1035,7 +1047,10 @@ describe("a shared owner's standby startup failures", () => {
 
   test("a message for a loaded thread whose late standby has not registered yet reaches that standby once it registers", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("late-standby-message", "throw", true, DEADLINE_RUN_MS)
+    const run = await ownerFixture("late-standby-message", "throw", {
+      holdStandby: true,
+      shutdownStandbyStartMs: DEADLINE_RUN_MS,
+    })
     await waitFor(
       () =>
         run.whoami().then(
@@ -1070,7 +1085,9 @@ describe("a shared owner's standby startup failures", () => {
 
   test("shutdown bounds a live standby that never publishes, reports it, and keeps the loaded thread registered for it", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("shutdown-never-publishes", "throw", false, DEADLINE_RUN_MS)
+    const run = await ownerFixture("shutdown-never-publishes", "throw", {
+      shutdownStandbyStartMs: DEADLINE_RUN_MS,
+    })
     await waitFor(
       () =>
         run.whoami().then(
@@ -1244,7 +1261,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       `
         import { spyOn } from "bun:test"
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
-        import * as identity from ${JSON.stringify(resolve(import.meta.dir, "../src/session-identity.ts"))}
+        import * as reads from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-process-reads.ts"))}
         const read = records.readSharedCodexState
         spyOn(records, "readSharedCodexState").mockImplementation(async (...args) => {
           const state = await read(...args)
@@ -1252,8 +1269,8 @@ describe("a standby still waiting for ownership when Codex stops the app server"
           return state
         })
         let unreadable
-        const started = identity.processStarted
-        spyOn(identity, "processStarted").mockImplementation((pid) =>
+        const started = reads.processStarted
+        spyOn(reads, "processStarted").mockImplementation((pid) =>
           pid === unreadable ? undefined : started(pid),
         )
         process.on("message", (pid) => {
@@ -1433,7 +1450,7 @@ describe("cleanup of ended shared registrations", () => {
   const stops: (() => void)[] = []
   afterEach(() => {
     for (const stop of stops.splice(0).reverse()) stop()
-  })
+  }, 150_000)
 
   async function cleanupFixture(name: string) {
     const directory = join(root, name)

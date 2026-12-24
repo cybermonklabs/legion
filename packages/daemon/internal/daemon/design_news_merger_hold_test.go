@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A merger released before it reads what changed could merge it, so its start waits while its
-// member is owed news whose change set is not recorded yet; once the pair is recorded the same row
-// runs, and the merger's task carries the news.
 func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -51,15 +48,6 @@ func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) 
 	}
 }
 
-// The review history is read under the bound a change set is: a merger whose record knows no
-// version it took waits while Dispatch keeps failing to say which version came before, each attempt
-// of the design_changes row returning the failure for its retry. The row's third attempt records the
-// history unread, naming the failed read, and writes no version: the told row still knows none, and
-// no pair from version 0 is recorded, since a read that failed says nothing about the document.
-// That releases the merger within the row's bounded attempts, and its task says the version its
-// phase last took could not be read and why, never that the version is a first approval, carrying
-// the item with no earlier version. Once Dispatch answers, the next reconcile reads the history
-// again, fills the told row with the version it gives and clears what it recorded unread.
 func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseTheMerger(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -125,7 +113,6 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 		!news.Items[0].HistoryUnread.ReadAt.Equal(unread.ReadAt) {
 		t.Fatalf("the merger's task = %q carrying %+v, want no first approval and the item with no earlier version, carrying the unread history", task, news)
 	}
-	// The moment read back through the delivery's JSON is the recorded one; compare the rest whole.
 	news.Items[0].HistoryUnread.ReadAt = unread.ReadAt
 	unknown := heldItem(reconcileRoot, 0)
 	unknown.From = nil
@@ -146,9 +133,6 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 	}
 }
 
-// queueReconcile queues the tree's design_changes row (record.QueueDesignNews), due now, as the
-// attempt after attempts failed ones, for the outbox's own drain (outbox.RunOnce) to claim, lease,
-// run and finish as a lane does.
 func (r *newsReconcileRig) queueReconcile(attempts int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -160,7 +144,6 @@ func (r *newsReconcileRig) queueReconcile(attempts int) {
 	})
 }
 
-// reconcilesQueued is how many design_changes rows of the tree the outbox holds.
 func (r *newsReconcileRig) reconcilesQueued() int {
 	r.t.Helper()
 	var queued int
@@ -170,12 +153,6 @@ func (r *newsReconcileRig) reconcilesQueued() int {
 	return queued
 }
 
-// An unread review history stands only while no reconcile of its tree is pending: a pending one
-// reads the history again and replaces the row. So a merger whose news is an unread history that a
-// finished reconcile recorded is released on it, but once a transition queues the tree's reconcile
-// beside the merger's start, as it does in production, the start waits and its news says nothing of
-// the old failure; and when that reconcile has run, Dispatch answering now, the merger is released
-// with the version the history gives, and never told the failure its confirmation would have kept.
 func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -194,7 +171,6 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 	start := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}
 	row := mustOutboxRow(t, reconcileRoot, start, time.Now())
 
-	// The reconcile's last attempt runs in the outbox and finishes, the history unread.
 	r.queueReconcile(designChangesAttempts - 1)
 	if err := r.runner.RunOnce(r.ctx); err != nil {
 		t.Fatalf("run the tree's reconcile: %v", err)
@@ -203,13 +179,10 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 		t.Fatalf("after the reconcile's last attempt the history is recorded unread %t with %d reconciles queued, want it recorded and the row finished",
 			held, r.reconcilesQueued())
 	}
-	// The control: with no reconcile pending, the unread history stands and the merger would be
-	// released on it.
 	if err := r.runner.mergerWaitsForTheDesignGate(r.ctx, root, claim.RoleMerger); err != nil {
 		t.Fatalf("the merger's hold with the history unread and no reconcile pending = %v, want it released", err)
 	}
 
-	// Dispatch answers again, and a transition queues the tree's reconcile beside the merger's start.
 	answers = true
 	r.queueReconcile(0)
 	if err := r.runner.mergerWaitsForTheDesignGate(r.ctx, root, claim.RoleMerger); !errors.Is(err, wait.ErrWaiting) {
@@ -230,7 +203,6 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 			held.task, held.news)
 	}
 
-	// The pending reconcile runs, reads the history again, and replaces the unread row.
 	if err := r.runner.RunOnce(r.ctx); err != nil {
 		t.Fatalf("run the pending reconcile: %v", err)
 	}
@@ -255,24 +227,13 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 	}
 }
 
-// A merger released on an unread review history carries the item its start attached until its
-// task is taken, with the history's reason (record.DeliveryNewsItem.HistoryUnread), and supervise
-// renders that task again from the record at its send (workflowRuntime.designNews). The record
-// moves before the send in one of two ways: Dispatch answers and a reconcile fills the told row and
-// records the pair, or a reconcile is queued while Dispatch still fails. Neither loses what the
-// start attached. Once the told row knows the version and the pair is recorded, the send tells
-// that pair and the delivery goes on carrying the item from that version; while it does not, the
-// send tells the unread history the start attached, with its reason, and the delivery keeps it.
-// The merger's task never goes as its bare text, with none of the news it was held for.
 func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// answers says whether Dispatch answers the review history once the merger is released.
+		name    string
 		answers bool
 		says    []string
 		never   []string
-		// rekeyed says the send re-keys the item to version 3, the version the told row came to know.
 		rekeyed bool
 	}{
 		{name: "Dispatch answered and the pair is recorded", answers: true, rekeyed: true,
@@ -362,10 +323,6 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 	}
 }
 
-// The reconcile that records an unread history settles on it in the same run: the outbox leases its
-// own row while it runs, so the row is not a pending reconcile, and the news goes. A reconcile that
-// records it while another of the tree is still to run settles nothing on it, since that one reads
-// the history again.
 func TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -375,7 +332,6 @@ func TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending
 	r.client.before = func(string, int) (int, error) { return 0, errors.New("dispatch: 502 BAD_GATEWAY") }
 	question := record.DesignHistoryQuestion{ArtifactID: reconcileDoc, To: 5}
 
-	// Another reconcile of the tree is queued while this one gives up on the history.
 	r.queueReconcile(designChangesAttempts - 1)
 	if err := r.reconcile(designChangesAttempts - 1); err != nil {
 		t.Fatalf("the last attempt beside a queued reconcile = %v, want the row finished", err)
@@ -387,7 +343,6 @@ func TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending
 		t.Fatalf("the news-only starts beside a queued reconcile = %v, want none: that reconcile reads the history again", startsTo(starts))
 	}
 
-	// The queued reconcile runs in the outbox, under its lease, and its own last attempt settles.
 	if err := r.runner.RunOnce(r.ctx); err != nil {
 		t.Fatalf("run the queued reconcile: %v", err)
 	}

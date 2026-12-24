@@ -93,8 +93,9 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const submitGuard = useSubmitGuard();
   const [unsettledOf, holdThrough] = useListReadBound(credentialPendingQuery().queryKey);
   const unsettled = unsettledOf(row.record_id);
-  const label =
-    `Dismiss expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const request =
+    `expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const label = `Dismiss ${request}`;
   const dismiss = useKeyedWrite({
     inline: true,
     label: (press: { readonly label: string; readonly recordId: string }) => press.label,
@@ -119,14 +120,14 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
         <button
-          aria-label={label}
+          aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
           className={secondaryButtonCompact}
           {...heldPress(dismiss.isPending, () =>
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
           )}
           type="button"
         >
-          Dismiss
+          {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </button>
       </div>
       <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>

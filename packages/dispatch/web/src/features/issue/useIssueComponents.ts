@@ -83,10 +83,11 @@ export function useIssueComponents(
         queryClient.setQueryData<ArchitectureTree>(treeKey, snapshot.tree);
       }
     },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: treeKey });
-      void queryClient.invalidateQueries({ queryKey: ["issue"] });
-    },
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: treeKey }),
+        queryClient.invalidateQueries({ queryKey: ["issue"] }),
+      ]),
   });
   return {
     error:

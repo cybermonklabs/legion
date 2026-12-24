@@ -1,11 +1,21 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -72,6 +82,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
+import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
@@ -127,7 +138,7 @@ export interface AskBodyProps {
   palette?: AskPalette;
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   renderText: AskTextRenderer;
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
   thread?: ReactNode;
 }
@@ -183,7 +194,6 @@ export function AskBody({
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
-    refusedWhileOut,
     refusing,
     selectRealOption,
     selected,
@@ -204,6 +214,11 @@ export function AskBody({
     words,
   } = form;
   const inBlock = frame === "block";
+  const retriedNote = useRef<typeof mutation.kept>(undefined);
+  useLayoutEffect(() => {
+    if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
+  });
+  const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
   const source = askTextSource(displayedAsk);
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -268,6 +283,34 @@ export function AskBody({
     root,
   });
   const { draft, original } = rewriting;
+  const boxSlot = useContext(BlockInstructionsSlot);
+  const instructionsBox =
+    rewriting.instructions === undefined ? null : (
+      <RewriteInstructionsBox
+        onClose={rewriting.instructions.close}
+        onSend={rewriting.instructions.send}
+        onTextChange={rewriting.instructions.setText}
+        returnFocus={() => root?.querySelector<HTMLElement>("[data-ask-menu-button]")?.focus()}
+        running={rewriting.instructions.running}
+        selectAll={rewriting.instructions.selectAll}
+        text={rewriting.instructions.text}
+      />
+    );
+  const shownRewrite = rewriting.badge.rewrite;
+  const ruleLine =
+    isApproval ||
+    rewriting.running ||
+    shownRewrite?.instructions === undefined ||
+    shownRewrite.reason === undefined ||
+    (shownRewrite.state !== "failed" && shownRewrite.state !== "rewritten") ? null : (
+      <p
+        aria-hidden="true"
+        className={`min-w-0 basis-full text-xs xl:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+        data-ask-rewrite-rule=""
+      >
+        {shownRewrite.reason}
+      </p>
+    );
   const ownWording = draft ?? original?.body;
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
@@ -301,12 +344,9 @@ export function AskBody({
     return choiceShown ? (
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
-          aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
+          {...heldPress(refusing, sendClarification)}
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
           disabled={uploading}
-          onClick={() => {
-            if (!refusing) sendClarification();
-          }}
           ref={focusAskBackInstead}
           type="button"
           {...marks?.pageChrome}
@@ -355,15 +395,12 @@ export function AskBody({
           {ASK_FORM_WORDS.save_answer}
         </RefusableButton>
         <button
-          aria-disabled={refusedWhileOut}
+          {...heldPress(refusing, cancelChanging)}
           className={
             tooltips
               ? secondaryButton
               : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`
           }
-          onClick={() => {
-            if (!refusing) cancelChanging();
-          }}
           type="button"
           {...marks?.pageChrome}
         >
@@ -401,6 +438,7 @@ export function AskBody({
               askAnswer={true}
               className={`font-normal ${growingField}`}
               fieldRef={answerFieldRef}
+              held={refusing}
               issueKey={displayedAsk.issue_key ?? undefined}
               label={
                 menu.asksBack
@@ -425,7 +463,7 @@ export function AskBody({
             words.set(text);
             setQuestionChoice(false);
           }}
-          readOnly={refusedWhileOut === true}
+          readOnly={refusing}
           reasonMark={marks?.pageChrome}
           refusals={
             choiceShown
@@ -577,19 +615,19 @@ export function AskBody({
       {...marks?.authorText}
     >
       {(displayedAsk.options ?? []).length === 0 ? null : (
-        <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
+        <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
           <legend className="sr-only" {...marks?.pageChrome}>
             {ASK_FORM_WORDS.options}
           </legend>
           {(displayedAsk.options ?? []).map((option) => (
             <AskChoiceRow
               checked={selected.includes(option.label)}
+              held={refusing}
               hotkey
               key={option.label}
               multiple={displayedAsk.multiple}
               name={`ask-${displayedAsk.id}`}
               onChange={() => {
-                if (refusing) return;
                 focusReasonOnShow.current = requiresReason(option.label);
                 selectRealOption(option.label);
               }}
@@ -602,11 +640,10 @@ export function AskBody({
           {isApproval ? null : (
             <AskChoiceRow
               checked={otherSelected}
+              held={refusing}
               multiple={displayedAsk.multiple}
               name={`ask-${displayedAsk.id}`}
-              onChange={() => {
-                if (!refusing) toggleOther();
-              }}
+              onChange={toggleOther}
               option={{ label: ASK_FORM_WORDS.other }}
               palette={palette}
               renderText={renderText}
@@ -632,16 +669,20 @@ export function AskBody({
           onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
           retrying={answerOut}
         />
-      ) : mutation.kept === undefined ? null : (
+      ) : keptAnswer === undefined ? null : (
         <KeptWriteNotice
-          alert={mutation.kept.alert}
+          alert={keptAnswer.alert}
           message={keptNote(
-            mutation.kept,
+            keptAnswer,
             ASK_FORM_WORDS.stopped.answer,
             ASK_FORM_WORDS.stopped.answer_done
           )}
-          onDiscard={mutation.kept.discard}
-          onRetry={mutation.kept.retry}
+          onDiscard={keptAnswer.discard}
+          onRetry={() => {
+            retriedNote.current = keptAnswer;
+            keptAnswer.retry();
+          }}
+          retrying={mutation.kept === undefined}
         />
       )}
       {clarification.error === null ? (
@@ -687,6 +728,9 @@ export function AskBody({
         owner={askOwner}
         place="card"
       >
+        {}
+        {ruleLine}
+        {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
           ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
@@ -716,6 +760,7 @@ export function AskBody({
           </div>
         )}
       </AskHeader>
+      {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />
