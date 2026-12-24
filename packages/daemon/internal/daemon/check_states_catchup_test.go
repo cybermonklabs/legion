@@ -408,11 +408,54 @@ func TestTheBootCatchUpSubmitsNoFactForAStateEventTheHeldStatesCarry(t *testing.
 			applied, got, want)
 	}
 	if want := []int64{16}; !slices.Equal(applied, want) {
-		t.Fatalf("the boot's catch-up submitted facts for the state events at %v, want only %v: the held states carry each event at 10 to 15 (the set and k2 at 15, k1 at 14), so applying one changes no row",
+		t.Fatalf("the boot's catch-up committed facts for the state events at %v, want only %v: the held states carry each event at 10 to 15 (the set and k2 at 15, k1 at 14), so applying one changes no row",
 			applied, want)
 	}
 	if got := statesCursor(t, pool, "ACME-1"); got != 16 {
 		t.Fatalf("the cursor after the boot's catch-up = %d, want 16, the end of the log", got)
+	}
+}
+
+func TestTheBootCatchUpCommitsNoFactForABacklogItsHeldStatesAreAheadOf(t *testing.T) {
+	t.Parallel()
+	checks := []string{"k1", "k2"}
+	log := make([]json.RawMessage, 0, 6)
+	for i := range 6 {
+		log = append(log, passedAt(t, "ACME-1", int64(10+i), int64(i+1), statesHeadOne, checks[i%2], checks...))
+	}
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": log}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
+			return err
+		}
+		if err := records.SetCheckStatesSeq(ctx, tx, "ACME-1", 5, 0); err != nil {
+			return err
+		}
+		if _, err := records.PutCheckSet(ctx, tx, "ACME-1", "acme/widgets", statesHeadOne, checks, 30); err != nil {
+			return err
+		}
+		for _, check := range checks {
+			state := record.HeldCheckState{Issue: "ACME-1", Repo: "acme/widgets", Head: statesHeadOne, Check: check, State: "yes", Roles: []string{"tester"}, Seq: 30}
+			if _, err := records.PutCheckState(ctx, tx, state); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	if err := w.catchUpCheckStates(context.Background()); err != nil {
+		t.Fatalf("the boot's catch-up: %v", err)
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 15 {
+		t.Fatalf("the cursor after the boot's catch-up = %d, want 15, the tail of the backlog read from cursor 5", got)
+	}
+	const heldSeqs = `select check_id || '@' || dispatch_seq from check_states where issue = $1 order by check_id`
+	if got, want := textRows(t, pool, heldSeqs, "ACME-1"), []string{"k1@30", "k2@30"}; !slices.Equal(got, want) {
+		t.Fatalf("ACME-1 holds %v after the boot's catch-up, want %v: no event of the backlog is newer than a held state", got, want)
+	}
+	if applied := catchUpSeqs(t, pool, "ACME-1"); len(applied) != 0 {
+		t.Fatalf("the boot's catch-up committed facts for the state events at %v, want none: the held set and each held state are at 30, ahead of every event of the backlog at 10 to 15", applied)
 	}
 }
 
@@ -564,34 +607,25 @@ func TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost(t *testing.T) {
 
 type heldPageLogs struct {
 	*stateLogs
-	held            string
-	holding         atomic.Bool
-	served, expired chan struct{}
+	held, peer, queued string
+	holding            atomic.Bool
+	release            chan struct{}
+	released           sync.Once
 }
 
 func (d *heldPageLogs) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
 	switch {
 	case key == d.held && d.holding.CompareAndSwap(true, false):
-		select {
-		case <-d.served:
-		case <-ctx.Done():
-			return dispatch.EventPage{}, ctx.Err()
-		}
-		close(d.expired)
 		return dispatch.EventPage{}, fmt.Errorf("the page of %s ran past its deadline: %w", key, context.DeadlineExceeded)
-	case key != d.held && after == 0:
+	case key == d.queued:
+		d.released.Do(func() { close(d.release) })
+	case key == d.peer && after == 0:
 		page, err := d.stateLogs.EventsPage(ctx, key, after)
 		page.Events, page.Last, page.More = page.Events[:1], 20, true
-		close(d.served)
 		return page, err
 	case key != d.held:
 		select {
-		case <-d.expired:
-		case <-ctx.Done():
-			return dispatch.EventPage{}, ctx.Err()
-		}
-		select {
-		case <-time.After(200 * time.Millisecond):
+		case <-d.release:
 		case <-ctx.Done():
 			return dispatch.EventPage{}, ctx.Err()
 		}
@@ -602,14 +636,19 @@ func (d *heldPageLogs) EventsPage(ctx context.Context, key string, after int64) 
 func TestOneIssuesPageDeadlineLeavesTheOtherReadersToFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	keys := make([]string, 0, checkStatesReaders+1)
+	for index := range checkStatesReaders + 1 {
+		keys = append(keys, fmt.Sprintf("ACME-%d", 101+index))
+	}
+	held, peer, queued := keys[0], keys[1], keys[checkStatesReaders]
 	client := &heldPageLogs{stateLogs: &stateLogs{logs: map[string][]json.RawMessage{
-		"ACME-1": {passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1")},
-		"ACME-2": {passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, 2, statesHeadTwo, "k2", "k1", "k2")},
-	}}, held: "ACME-1", served: make(chan struct{}), expired: make(chan struct{})}
+		held: {passedAt(t, held, 10, 1, statesHeadOne, "k1", "k1")},
+		peer: {passedAt(t, peer, 20, 1, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, peer, 21, 2, statesHeadTwo, "k2", "k1", "k2")},
+	}}, held: held, peer: peer, queued: queued, release: make(chan struct{})}
 	client.holding.Store(true)
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		for _, key := range []string{"ACME-1", "ACME-2"} {
+		for _, key := range keys {
 			if err := seedCheckStateIssue(ctx, tx, records, acmeIssue(key, phase.Implementing, "in_progress")); err != nil {
 				return err
 			}
@@ -620,21 +659,21 @@ func TestOneIssuesPageDeadlineLeavesTheOtherReadersToFinish(t *testing.T) {
 	err := w.catchUpCheckStates(ctx)
 	var transient *dispatch.TransientError
 	if !errors.As(err, &transient) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the attempt whose read of ACME-1's page ran past its deadline = %v, want the page's deadline as an error the boot's readiness runs the catch-up again after (dispatch.TransientError)", err)
+		t.Fatalf("the attempt whose read of %s's page ran past its deadline = %v, want the page's deadline as an error the boot's readiness runs the catch-up again after (dispatch.TransientError)", held, err)
 	}
-	if got, want := heldStates(t, pool, "ACME-2", statesHeadTwo), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-2") != 21 {
-		t.Fatalf("after the attempt ACME-2 holds %v at cursor %d, want %v at 21: the deadline of ACME-1's page leaves ACME-2's reader to finish reading its log in the same attempt",
-			got, statesCursor(t, pool, "ACME-2"), want)
+	if got, want := heldStates(t, pool, peer, statesHeadTwo), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, peer) != 21 {
+		t.Fatalf("after the attempt %s holds %v at cursor %d, want %v at 21: the deadline of %s's page frees its reader's slot to %s, queued behind %d readers, and leaves the readers that hold the other slots to finish reading their logs in the same attempt",
+			peer, got, statesCursor(t, pool, peer), want, held, queued, checkStatesReaders)
 	}
 
 	if err := w.catchUpCheckStates(ctx); err != nil {
 		t.Fatalf("the next attempt: %v", err)
 	}
-	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 10 {
-		t.Fatalf("after the next attempt ACME-1 holds %v at cursor %d, want %v at 10", got, statesCursor(t, pool, "ACME-1"), want)
+	if got, want := heldStates(t, pool, held, statesHeadOne), []string{"k1=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, held) != 10 {
+		t.Fatalf("after the next attempt %s holds %v at cursor %d, want %v at 10", held, got, statesCursor(t, pool, held), want)
 	}
-	if got, want := client.readsOf("ACME-2"), []string{"ACME-2>0", "ACME-2>20"}; !slices.Equal(got, want) {
-		t.Fatalf("the reads of ACME-2's log = %v, want %v: the next attempt reads only the issue whose page ran past its deadline", got, want)
+	if got, want := client.readsOf(peer), []string{peer + ">0", peer + ">20"}; !slices.Equal(got, want) {
+		t.Fatalf("the reads of %s's log = %v, want %v: the next attempt reads only the issue whose page ran past its deadline", peer, got, want)
 	}
 }
 
