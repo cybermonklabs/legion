@@ -29,7 +29,6 @@ var firstTestRun = testRun{goos: "linux", goarch: "amd64"}
 
 var targetOrder = []string{"darwin/arm64", "darwin/amd64", "windows/amd64"}
 
-// String is r as READ and UNREAD lines name it: its GOOS/GOARCH, -race, and its tags.
 func (r testRun) String() string {
 	name := r.goos + "/" + r.goarch
 	if r.race {

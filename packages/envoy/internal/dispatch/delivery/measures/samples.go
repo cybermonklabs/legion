@@ -7,31 +7,14 @@ import (
 	"sort"
 )
 
-// SortedSamples is every sample of one series among a set of parts, in ascending order: the one
-// list a quantile reads (MergedSamples). It is that list merged and sorted, or, where each part's
-// samples already ascend and hold no -0 and no NaN (SortableSamples), the parts' lists as they
-// stand, of which each rank a fold reads is selected across the lists when it is read (At).
-//
-// The stored figures of cybermonklabs/legion#3976 fold one series' days into many ranges, each of
-// up to 85 days, so the fold sorts each day's samples once, and every range that holds the day
-// reads them sorted: a range's median and 90th percentile are two selections across its days'
-// lists, each of the two adjacent ranks a quantile reads (adjacent), where a merge and a sort of
-// every sample is paid again for each range. k8 measured selection on the bench's busiest quantile
-// series (dispatch://INFRA-2916, k8 phase C, qbench), one rank at a time: for the ranges a change
-// 60 days back rewrites, selection took 19-26 ms where the merge and sort took 108-227 ms, and the
-// two answered every range alike, bit for bit. A rank selected is the value the sort puts at that
-// rank: the lists hold no -0 and no NaN, and of the values left no two that compare equal differ in
-// their bits.
 type SortedSamples struct {
 	merged []float64
 	lists  [][]float64
 	n      int
 }
 
-// Len is how many samples s holds.
 func (s SortedSamples) Len() int { return s.n }
 
-// At is the k-th smallest sample (from 0) of s; k is below Len.
 func (s SortedSamples) At(k int) float64 {
 	if s.lists == nil {
 		return s.merged[k]
@@ -54,13 +37,8 @@ func (s SortedSamples) adjacent(k int) (float64, float64) {
 	return kth(s.lists, k)
 }
 
-// Max is the largest sample of s, which holds at least one.
 func (s SortedSamples) Max() float64 { return s.At(s.n - 1) }
 
-// Quantile is p's quantile of s, which holds at least one sample, by Quantile's rule: linear
-// between the two nearest ranks, each product converted to float64 before the sum it feeds, for
-// the reason Quantile gives. It reads the two ranks together (adjacent), which across the lists is
-// one selection where two reads of At would be two.
 func (s SortedSamples) Quantile(p float64) float64 {
 	i := float64(float64(s.n-1) * p)
 	lo := int(math.Floor(i))
@@ -89,12 +67,6 @@ func interpolateQuantile(low, high, frac float64) float64 {
 	return float64(low*(1-frac)) + float64(high*frac)
 }
 
-// MergedSamples is every sample of series among parts in ascending order: the one list a quantile
-// reads. Where each part of series among parts holds samples that already ascend and hold no -0
-// and no NaN (as the stored figures' fold leaves them), it reads their lists as they stand
-// (SortedSamples), which answers every rank as the sort would; else it merges them, in the parts'
-// order, and sorts the merge. A part read for a request holds its samples in the order they were
-// stored, whose first descent ends the check.
 func MergedSamples(parts []DayPart, series string) SortedSamples {
 	var lists [][]float64
 	n, ascending := 0, true
@@ -123,11 +95,6 @@ func ascends(samples []float64) bool {
 	return slices.IsSorted(samples) && SortableSamples(samples)
 }
 
-// SortableSamples reports whether samples hold no -0 and no NaN, the lists MergedSamples reads as
-// they stand once sorted: sorted, such a list holds each value at the one rank selection finds it
-// at. A -0 beside a 0, which the sort holds equal, may stand on either side of it after a sort,
-// and a quantile that reads the two would differ in its sign of zero between the sort and a
-// selection.
 func SortableSamples(samples []float64) bool {
 	for _, value := range samples {
 		if math.IsNaN(value) || value == 0 && math.Signbit(value) {

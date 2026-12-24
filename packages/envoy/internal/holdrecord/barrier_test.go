@@ -44,12 +44,6 @@ func lastBySubject(t *testing.T, conn *natsgo.Conn, stream, subject string) (str
 	return string(answer.Message.Data), nil
 }
 
-// The barrier is an acknowledged put to the bucket's own barrier key: on a three-server cluster
-// Barrier returns once the bucket's three-copy stream has stored the put, so its leader holds it
-// for the next read, and a barrier on a bucket no stream holds fails, since no stream acknowledges
-// it. A barrier that published without waiting for its acknowledgement would return nil there,
-// and fail this test. A bucket or hold id that is not one subject token, whose put the held grant
-// would not cover, is refused before anything is sent.
 func TestTheBarrierIsAnAcknowledgedPut(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())

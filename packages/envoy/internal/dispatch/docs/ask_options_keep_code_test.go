@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// An option sent back as its stored line, inline code included, is that option unchanged, so the
-// edit that adds another option beside it succeeds, keeps the line's code and leaves the ask open,
-// since an option an agent adds retracts no ask; a question an ask edit writes keeps its inline
-// code as code; and a question sent back as its stored text, inline code included, is that
-// question unchanged, so the edit writes nothing and the question keeps its block ids, and the
-// anchors in it (INFRA-4345 R4, from dispatch://INFRA-2374: the option was refused as a rewrite
-// of a line holding markup, and the question stored each backtick escaped).
 // If this test fails because it is brittle, delete it.
 func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	t.Parallel()
@@ -128,26 +121,6 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	})
 }
 
-// A doc-edit moving an option out of the options of its owner is refused, naming the owner, where
-// the owner is open: the nearest waiting block above the option, with a bullet list between them.
-// A move within the owner's options stands, and so does a move of an option whose owner is answered
-// or resolved. Each row but one sets the blocks' states on the parsed tree, since a parse of written
-// markdown keeps no state, the server's attribute; a block with no state yet is open, as no
-// settlement has answered it.
-//   - Flat: under a manifest where poll waits and ask does not, an open poll block, an answered one,
-//     a resolved one and an ask block; under one where ask and poll both wait, ask first, an open
-//     block of each. The whole option list is the block's options too.
-//   - Nested, a waiting block in an option of another: the inner block owns its options, whatever
-//     the outer block's state or either type; an answered inner block's option moves freely; the
-//     outer block owns its own options, the paragraph beside the inner block among them, and the
-//     inner block's question, which is that option's content; a non-waiting block in an option is
-//     that option's content; a sub-item under an option is the option's.
-//   - A direct option stays one: the ask record lists only the direct items of the option list, so
-//     an option moved into a sub-list under another option of the same open block, by its
-//     paragraph or by its own list item, is refused, whichever option it is, and so is a batch that
-//     moves the whole option list under one of its options; an option moved among the direct options
-//     stands, and so does a sub-item promoted to one.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // installs pmdoc's process-wide block schema. Both manifests are built from the shipped one before either is installed.
@@ -309,11 +282,6 @@ func typedBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
 	return found
 }
 
-// An ask edit takes every part it keeps as the block holds it. An ask block an older edit wrote,
-// whose question and first option hold backticks stored as text (main's edit-ask before INFRA-4345
-// R4, dispatch://INFRA-2374), takes an edit that sends those parts back as the row reads them or as
-// their stored line; a stored line holding bold, an escape or a link, sent back as stored, is that
-// option unchanged. Each edit keeps the line the document held, and an option it adds is added.
 // If this test fails because it is brittle, delete it.
 func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
 	t.Parallel()
@@ -388,10 +356,6 @@ func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
 	})
 }
 
-// Settlement's restore of a decided wording writes the decided row's text as text: the row reads a
-// code span as its code alone, so a backtick in it was text in the block, and is written so. A
-// block whose decided option holds such a backtick, and whose line a person changed, gets its
-// decided wording back.
 func TestADecidedWordingHoldingABacktickIsWrittenBackAsText(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +

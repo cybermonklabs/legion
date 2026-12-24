@@ -27,7 +27,9 @@ export const DECISION_ACT_WORDS = Object.freeze({
   change: "Change",
   change_to: "Change to",
   keep: "Keep",
+  keeping: "Keeping…",
   send_change: "Send change",
+  sending_change: "Sending…",
   stopped: Object.freeze({
     change: "your change",
     change_anew: "Send posts it again as a new comment.",

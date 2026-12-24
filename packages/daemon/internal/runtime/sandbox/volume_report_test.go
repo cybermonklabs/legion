@@ -1,10 +1,5 @@
 package sandbox
 
-// What the launcher's cache trimmer reports of its pod's volume, and what the daemon does with
-// the frame: it serves it, where a frame type the switch does not name closes the connection, and
-// it hands one report per sweep to the seam the daemon's fact path hangs off
-// (Options.VolumeReported, runtime.VolumeReported).
-
 import (
 	"bufio"
 	"bytes"
@@ -22,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// volumeSeam is the daemon's VolumeReported as a test holds it: every report it was given, in
-// order, and the error it answers with.
 type volumeSeam struct {
 	reports chan volumeReport
 	err     error
@@ -42,7 +35,6 @@ func (v *volumeSeam) reported(_ context.Context, issue, podUID string, report sh
 	return v.err
 }
 
-// took is the next report the seam was given, or a failure naming what the test waited for.
 func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 	t.Helper()
 	select {
@@ -54,23 +46,10 @@ func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 	}
 }
 
-// volumeLaunchers is a launchers whose volume seam is the test's, with the leak-check reader and
-// the memory guard's two receivers, an issue pod's and the controller pod's, which no test of the
-// launcher protocol here drives, left nil. It is the one constructor these tests build a
-// launchers with: testLaunchers (rig_test.go) is this one with no seam behind it.
 func volumeLaunchers(seam runtime.VolumeReported) *launchers {
 	return newLaunchers(testLeakCheck, nil, nil, nil, nil, seam, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-// The frame the daemon had no case for closed the connection: ServeLauncher's switch ends in
-// `default: return`, and the launcher of a pod whose trimmer reports redials once a second, for
-// every role of that pod, for as long as the volume is filling. So the report is served like any
-// other frame — the session is still connected after it, and answers the frame that follows —
-// and what it carries reaches the daemon's seam.
-//
-// The negative control is the code at the merge base, where this switch has no
-// launcher_volume_report case: the report falls to the default, ServeLauncher returns, its
-// deferred close removes the session, and the state read below finds nothing connected.
 func TestTheLauncherServesAVolumeReportAndHandsItToTheSeam(t *testing.T) {
 	t.Parallel()
 	seam := newVolumeSeam()
@@ -107,8 +86,6 @@ func TestTheLauncherServesAVolumeReportAndHandsItToTheSeam(t *testing.T) {
 		t.Fatalf("the seam was given %+v, want the sweep the launcher reported", got.report)
 	}
 
-	// The connection is still the session's: a frame after the report is read, and the session
-	// still answers as connected. A `default: return` would have closed both.
 	if err := writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 7}}); err != nil {
 		t.Fatalf("write the state frame after the report: %v", err)
 	}
@@ -121,10 +98,6 @@ func TestTheLauncherServesAVolumeReportAndHandsItToTheSeam(t *testing.T) {
 	}
 }
 
-// One report per sweep, each handed over on its own and in the order the trimmer made them: the
-// daemon's notice bounds count episodes, so two reports that arrived out of order would be two
-// counts against the wrong line. The frame loop is what gives the order — each report is handed
-// over on it, as a memory guard's kill report is — so this drives three sweeps down one connection.
 func TestEverySweepsVolumeReportReachesTheSeamInOrder(t *testing.T) {
 	t.Parallel()
 	seam := newVolumeSeam()
@@ -149,10 +122,6 @@ func TestEverySweepsVolumeReportReachesTheSeamInOrder(t *testing.T) {
 	}
 }
 
-// A store that does not answer is logged and the report is dropped there: the launcher cannot
-// hold it again once the daemon has read it, and nothing acknowledges the frame. What must not
-// happen is the connection going: the trimmer sweeps on and its next report carries the same
-// volume, which is the whole reason a dropped one costs nothing.
 func TestAVolumeReportTheDaemonCannotRecordLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	seam := newVolumeSeam()
@@ -176,8 +145,6 @@ func TestAVolumeReportTheDaemonCannotRecordLeavesTheConnection(t *testing.T) {
 	}
 }
 
-// A runtime given no seam reads the frame, logs that no receiver took it, and drops it, and the
-// connection stays open all the same.
 func TestALauncherWithNoVolumeSeamStillServesTheReport(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
@@ -202,16 +169,6 @@ func TestALauncherWithNoVolumeSeamStillServesTheReport(t *testing.T) {
 	}
 }
 
-// A report the frame's own rule refuses never reaches the seam (LauncherVolumeReport.Validate):
-// one naming no trimmer, which is the identity the notice bounds count a restarted roles
-// container apart by, one whose episode is below the 1 the trimmer counts from, and one holding
-// more entries in a list than that list's cap, every entry of which the notice would carry. Each
-// is logged as a report the daemon refuses, with the reason the rule gives, and dropped, and the
-// connection is left open: closing it costs a redial a second of the one role's connection that
-// carries the pod's reports, and would not have the report sent again. The control is the valid
-// report after them, which reaches the seam on the same connection. The negative control for the
-// line's words is the warning as it stood at a3f5d0965f3f, which called each of the three a
-// report the daemon cannot count.
 func TestAVolumeReportTheFramesRuleRefusesIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
@@ -241,8 +198,6 @@ func TestAVolumeReportTheFramesRuleRefusesIsDroppedAndLeavesTheConnection(t *tes
 		t.Fatalf("write the report the daemon can count: %v", err)
 	}
 
-	// The frame loop hands the reports over in the order they arrived, so the first the seam is
-	// given is the first one that was not dropped.
 	got := seam.took(t, "the report the daemon can count")
 	if got.report.Trimmer != "trim-1" || got.report.Episode != 2 {
 		t.Fatalf("the seam was given trimmer %q episode %d, want the valid report alone: a report the frame's rule refuses must be dropped",
@@ -259,8 +214,6 @@ func TestAVolumeReportTheFramesRuleRefusesIsDroppedAndLeavesTheConnection(t *tes
 		}
 	}
 
-	// The connection is still the session's: the state frame after the dropped reports is read,
-	// and the session answers as connected.
 	if err := writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 9}}); err != nil {
 		t.Fatalf("write the state frame after the dropped reports: %v", err)
 	}

@@ -37,9 +37,7 @@ def target_selection(directory, names, allowances, whole):
         if test.tag is not None:
             continue
         run, skip = (flag_value(test.args, f"-test.{option}") for option in ("run", "skip"))
-        selected = candidates if not run else go_name_lists.matched(run, candidates)
-        if skip:
-            selected = selected - go_name_lists.matched(skip, selected)
+        selected = go_name_lists.select_go_names(candidates, run, skip)
         if opt_in:
             for name in selected:
                 opted_in.setdefault(name, label)

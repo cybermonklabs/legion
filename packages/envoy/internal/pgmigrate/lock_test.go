@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -400,6 +401,152 @@ func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
 	if !strings.Contains(err.Error(), migration.Name) {
 		t.Errorf("RetryLockTimeouts = %v, want it to name %s", err, migration.Name)
 	}
+}
+
+// A migration that declares a statement bound (Migration.StatementTimeout, read by Load from its
+// -- pgmigrate:statement-timeout line) runs its own statements under it: Exec sets it
+// transaction-local after its first Pin and its first lock. Its second Pin restores
+// MigrationStatementTimeout for the runner's statements after the migration's, its insert of the
+// version among them, even when the migration leaves a search_path whose schema shadows
+// pg_catalog.set_config. A migration that declares none runs under MigrationStatementTimeout too.
+// The session sets a value of its own, 45s, which must be restored after the transaction commits.
+func TestExecSetsADeclaredStatementTimeoutOnTheMigrationsStatementsAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const statements = "alter table seen add column note text; insert into seen select current_setting('statement_timeout')"
+	for _, row := range []struct {
+		name, sql string
+		want      string
+	}{
+		{"a migration that declares 2s", "-- pgmigrate:statement-timeout 2s\n" + statements, "2s"},
+		{"a migration that declares 20m", "-- 0001_seen.up.sql\n--\n-- pgmigrate:statement-timeout 20m\n" + statements, "20min"},
+		{"a migration that declares 2s and leaves a search_path shadowing set_config",
+			"-- pgmigrate:statement-timeout 2s\n" + statements +
+				"; create schema decoy; create function decoy.set_config(text, text, boolean) returns text language sql as $$ select 'decoy' $$; " +
+				"set local search_path = decoy, pg_catalog",
+			"2s"},
+		{"a migration that declares none", statements, "5min"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			migrations, err := Load(fstest.MapFS{"migrations/0001_seen.up.sql": file(row.sql)}, "migrations")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			conn := connect(t, ctx, testpg.URL(t))
+			if _, err := conn.Exec(ctx, "create table seen (statement_timeout text); set statement_timeout = '45s'"); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := Exec(ctx, tx, migrations[0], nil); err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			var after string
+			if err := tx.QueryRow(ctx, "select current_setting('statement_timeout')").Scan(&after); err != nil {
+				t.Fatalf("read the transaction's statement_timeout after Exec: %v", err)
+			}
+			if after != "5min" {
+				t.Errorf("after Exec the transaction runs under statement_timeout %q, want 5min, the runner's bound", after)
+			}
+			var seen string
+			if err := tx.QueryRow(ctx, "select statement_timeout from seen").Scan(&seen); err != nil {
+				t.Fatalf("read the statement_timeout the migration ran under: %v", err)
+			}
+			if seen != row.want {
+				t.Errorf("the migration's statements ran under statement_timeout %q, want %q", seen, row.want)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			var restored string
+			if err := conn.QueryRow(ctx, "select current_setting('statement_timeout')").Scan(&restored); err != nil || restored != "45s" {
+				t.Errorf("after commit the session runs under statement_timeout %q, %v; want 45s, the session's own", restored, err)
+			}
+		})
+	}
+}
+
+// A Migration built in Go with a StatementTimeout that Postgres cannot take (statementTimeoutRefusal)
+// is refused by both Exec and ExecNonTransactional before the transaction or session is pinned, so
+// nothing runs and search_path stays as the caller left it. A zero StatementTimeout (no
+// declaration) stays allowed in both.
+func TestExecAndExecNonTransactionalRefuseAnUnpinnableStatementTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bound := range []time.Duration{
+		500 * time.Microsecond,
+		-time.Millisecond,
+		1500 * time.Microsecond,
+		2147483648 * time.Millisecond,
+	} {
+		t.Run("Exec/"+bound.String(), func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, "set local search_path = pg_catalog"); err != nil {
+				t.Fatal(err)
+			}
+			err = Exec(ctx, tx, Migration{Name: "0001_note.up.sql", SQL: "create table public.should_not_exist (id int)", StatementTimeout: bound}, nil)
+			if !errors.Is(err, errUnpinnableTimeout) {
+				t.Fatalf("Exec with StatementTimeout %v returned %v, want errUnpinnableTimeout", bound, err)
+			}
+			var path string
+			if err := tx.QueryRow(ctx, "select current_setting('search_path')").Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			if path != "pg_catalog" {
+				t.Errorf("refused Exec changed search_path to %q, want pg_catalog untouched before Pin", path)
+			}
+			var table *string
+			if err := tx.QueryRow(ctx, "select to_regclass('public.should_not_exist')::text").Scan(&table); err != nil {
+				t.Fatal(err)
+			}
+			if table != nil {
+				t.Errorf("refused Exec created table %q", *table)
+			}
+		})
+		t.Run("ExecNonTransactional/"+bound.String(), func(t *testing.T) {
+			session := connect(t, ctx, url)
+			if _, err := session.Exec(ctx, "set search_path = pg_catalog"); err != nil {
+				t.Fatal(err)
+			}
+			migration := indexMigration()
+			migration.StatementTimeout = bound
+			err := ExecNonTransactional(ctx, session, migration, nil)
+			if !errors.Is(err, errUnpinnableTimeout) {
+				t.Fatalf("ExecNonTransactional with StatementTimeout %v returned %v, want errUnpinnableTimeout", bound, err)
+			}
+			var path string
+			if err := session.QueryRow(ctx, "select current_setting('search_path')").Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			if path != "pg_catalog" {
+				t.Errorf("refused ExecNonTransactional changed search_path to %q, want pg_catalog untouched before PinSession", path)
+			}
+			if got := indexState(t, ctx, session, "things_kind"); got != (relation{}) {
+				t.Errorf("refused ExecNonTransactional left things_kind %+v, want no relation", got)
+			}
+		})
+	}
+	t.Run("ExecNonTransactional/zero stays allowed", func(t *testing.T) {
+		if err := ExecNonTransactional(ctx, conn, indexMigration(), nil); err != nil {
+			t.Fatalf("ExecNonTransactional with zero StatementTimeout: %v", err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}) {
+			t.Errorf("ExecNonTransactional with zero StatementTimeout left things_kind %+v, want a valid index on things", got)
+		}
+	})
 }
 
 func TestAConcurrentBuildKeepsALargerMaintenanceMemory(t *testing.T) {
@@ -1094,8 +1241,8 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	if want := "after 3 attempts: "; !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("error %q does not start with %q", err, want)
 	}
-	if timedOut.Timeout != FirstLockTimeout {
-		t.Errorf("timedOut.Timeout = %v, want FirstLockTimeout (%v), not LockTimeout", timedOut.Timeout, FirstLockTimeout)
+	if timedOut.Timeout != 2*time.Second {
+		t.Errorf("first lock timeout = %v, want 2s", timedOut.Timeout)
 	}
 	if !timedOut.FirstLock {
 		t.Errorf("timedOut.FirstLock = false, want true")
@@ -1345,6 +1492,151 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 			}
 			if !slices.Equal(locked, want) {
 				t.Errorf("the runner's first lock took SHARE UPDATE EXCLUSIVE on the tables %v, want %v (%v)", locked, want, row.want)
+			}
+		})
+	}
+}
+
+func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	holder := connect(t, ctx, url)
+	if _, err := holder.Exec(ctx, `
+		create schema rls_first_lock;
+		create table rls_first_lock.parent (version integer) partition by range (version);
+		create table rls_first_lock.child partition of rls_first_lock.parent for values from (1) to (2)`); err != nil {
+		t.Fatal(err)
+	}
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx)
+	if _, err := held.Exec(ctx, `lock table only rls_first_lock.child in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["search_path"] = "rls_first_lock,public"
+	runner, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close(ctx)
+	locking := Locking{Timeout: 250 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	const only = `alter table only rls_first_lock.parent enable row level security;`
+	run := func(sql string) error {
+		t.Helper()
+		tx, err := runner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_parent.up.sql", SQL: sql}, nil); err != nil {
+			return err
+		}
+		if sql == only {
+			// PostgreSQL reports the preparatory lock and the ALTER's own lock separately.
+			var modes []string
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(mode order by mode), '{}')
+				from pg_locks
+				where pid = pg_backend_pid() and locktype = 'relation' and granted
+				  and relation = 'rls_first_lock.parent'::regclass
+				  and mode in ('AccessExclusiveLock', 'ShareUpdateExclusiveLock')`).Scan(&modes); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}; !slices.Equal(modes, want) {
+				t.Errorf("ONLY migration parent lock modes = %v, want %v", modes, want)
+			}
+		}
+		return nil
+	}
+
+	for _, control := range []string{
+		`alter table parent enable row level security;`,
+		only + ` alter table parent add column note text;`,
+		`alter table only parent enable row level security; alter table rls_first_lock.parent add column note text;`,
+		`alter table only (rls_first_lock.parent) detach partition rls_first_lock.child;`,
+	} {
+		// The mixed names resolve to one parent; its recursive touch must win in
+		// either sort order. DETACH keeps recursion despite its ONLY keyword.
+		err := run(control)
+		var refusal *LockTimeoutError
+		if !errors.As(err, &refusal) || !refusal.FirstLock {
+			t.Fatalf("control %q: got %v, want a first-lock timeout on the held child", control, err)
+		}
+	}
+	if err := run(only); err != nil {
+		t.Errorf("ONLY policy change on parent waited for the held child: %v", err)
+	}
+}
+
+func TestTheFirstLockResolvesQuotedRelations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	setup := connect(t, ctx, url)
+	if _, err := setup.Exec(ctx, `
+		create schema quoted_first_lock;
+		create table quoted_first_lock.parent (id integer);
+		create table quoted_first_lock."Foo" (x integer) partition by range (x);
+		create table quoted_first_lock."Foo_child" partition of quoted_first_lock."Foo" for values from (1) to (2);
+		create table quoted_first_lock.foo (x integer);`); err != nil {
+		t.Fatal(err)
+	}
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["search_path"] = "quoted_first_lock,public"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	for _, tc := range []struct {
+		name, sql     string
+		relations     []string
+		wantFirstLock []string
+	}{
+		{
+			name:          "quoted_column_before_alter",
+			sql:           `CREATE TABLE scratch ("alter table " integer); ALTER TABLE "parent" ADD COLUMN note text;`,
+			relations:     []string{"parent"},
+			wantFirstLock: []string{"parent"},
+		},
+		{
+			name:          "recursive_touch_of_mixed_case_parent",
+			sql:           `ALTER TABLE ONLY "Foo" ENABLE ROW LEVEL SECURITY; CREATE INDEX ON "Foo" (x);`,
+			relations:     []string{`"Foo"`, `"Foo_child"`, "foo"},
+			wantFirstLock: []string{"Foo", "Foo_child"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			migration := Migration{Version: 1, Name: "0001_quoted.up.sql", SQL: tc.sql}
+			if err := (Locking{}).Exec(ctx, tx, migration, nil); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by names.ord), '{}')
+				from unnest($1::text[]) with ordinality as names(name, ord)
+				join pg_class c on c.oid = to_regclass(names.name)
+				join pg_locks l on l.relation = c.oid
+				where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+				  and l.mode = 'ShareUpdateExclusiveLock'`, tc.relations).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.wantFirstLock) {
+				t.Errorf("preparatory locks on %v = %v, want %v", tc.relations, got, tc.wantFirstLock)
 			}
 		})
 	}

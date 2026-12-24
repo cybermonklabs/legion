@@ -165,6 +165,7 @@ type openOpts struct {
 	bucketWrap     func(bus.KeyValue) bus.KeyValue
 	roleScan       roleScanSeams
 	requestWait    time.Duration
+	staleBound     time.Duration
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -288,6 +289,17 @@ func WithRequestWait(d time.Duration) OpenOption {
 	}
 }
 
+// WithInterestStaleBound sets the longest stale episode the interest registry's copy is served
+// (kvwatch.WithStaleBound), in place of kvwatch's 2 minutes. A d of zero or less keeps that
+// default. No deployment sets it.
+func WithInterestStaleBound(d time.Duration) OpenOption {
+	return func(o *openOpts) {
+		if d > 0 {
+			o.staleBound = d
+		}
+	}
+}
+
 // LegacySubjectCounter counts each name a caller gave in its old form, under a kind label: an
 // interest a registration names (LegacyTopicWarnings) or a stored row holds when it is read into a
 // session's consumer filter (CountStoredLegacyTopics), a role a claim names (ClaimedRole), or a
@@ -350,7 +362,11 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
-	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
+	interestWatch := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
+	if opts.staleBound > 0 {
+		interestWatch = append(interestWatch, kvwatch.WithStaleBound(opts.staleBound))
+	}
+	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	r.watcher.Start()
 	r.roleWatcher.Start()

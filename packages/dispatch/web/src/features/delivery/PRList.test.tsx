@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
-import { endWindowScroll } from "../../__tests__/scroll-box";
+import { jump, realClock } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
 import type { DeliveryPR } from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -144,7 +145,8 @@ test("the list renders only its first window of rows, and a taller viewport rend
 });
 
 test("arrowing past the last rendered row renders and focuses the next, and Home and End jump to the ends", async () => {
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   const opened: string[] = [];
   try {
@@ -170,7 +172,7 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     const next = (drawn + 1 - 10) * ROW_HEIGHT_PX;
     expect(box.scrollTop).toBe(next);
     scrolledTo(next);
-    await endWindowScroll();
+    await jump(200);
     expect(document.activeElement?.getAttribute("data-pr-row")).toBe(`acme/widgets#${drawn + 1}`);
     expect(document.activeElement?.textContent).toContain(`feat: widget ${drawn + 1}`);
 
@@ -178,12 +180,12 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     const foot = (200 - 10) * ROW_HEIGHT_PX;
     expect(box.scrollTop).toBe(foot);
     scrolledTo(foot);
-    await endWindowScroll();
+    await jump(200);
     expect(document.activeElement?.getAttribute("data-pr-row")).toBe("acme/widgets#200");
     await user.keyboard("{Home}");
     expect(box.scrollTop).toBe(0);
     scrolledTo(0);
-    await endWindowScroll();
+    await jump(200);
     expect(document.activeElement?.getAttribute("data-pr-row")).toBe("acme/widgets#1");
 
     await user.keyboard("{Enter}");
@@ -191,10 +193,12 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
   } finally {
     cleanup();
     restore();
+    realClock();
   }
 });
 
 test("End's pending row removed before its draw never takes focus when a live update puts it back", async () => {
+  jest.useFakeTimers();
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   const all = prs(200);
   const view = renderList(all);
@@ -203,12 +207,12 @@ test("End's pending row removed before its draw never takes focus when a live up
     Object.defineProperty(box, "scrollHeight", { get: () => 200 * ROW_HEIGHT_PX });
     const first = box.querySelector<HTMLElement>("[data-pr-row]");
     act(() => first?.focus());
-    await userEvent.setup().keyboard("{End}");
+    await userOnFakeClock().keyboard("{End}");
     expect(box.scrollTop).toBe(190 * ROW_HEIGHT_PX);
     expect(drawnRows()).not.toContain("acme/widgets#200");
     view.update(all.slice(0, -1));
     scrolledTo(box.scrollTop);
-    await endWindowScroll();
+    await jump(200);
     expect(document.activeElement === document.body).toBe(true);
     view.update(all);
     expect(drawnRows()).toContain("acme/widgets#200");
@@ -216,14 +220,16 @@ test("End's pending row removed before its draw never takes focus when a live up
   } finally {
     cleanup();
     restore();
+    realClock();
   }
 });
 
 test("End's pending row leaves focus in the search box the reader moved to before its draw", async () => {
+  jest.useFakeTimers();
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   const view = renderList(prs(200));
   render(<input aria-label="Search" />);
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   try {
     const box = screen.getByTestId("delivery-pr-list");
     Object.defineProperty(box, "scrollHeight", { get: () => 200 * ROW_HEIGHT_PX });
@@ -232,13 +238,14 @@ test("End's pending row leaves focus in the search box the reader moved to befor
     expect(drawnRows()).not.toContain("acme/widgets#200");
     await user.click(screen.getByRole("textbox", { name: "Search" }));
     scrolledTo(box.scrollTop);
-    await endWindowScroll();
+    await jump(200);
     expect(drawnRows()).toContain("acme/widgets#200");
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Search");
   } finally {
     view.unmount();
     cleanup();
     restore();
+    realClock();
   }
 });
 

@@ -1,13 +1,3 @@
-// Package stacktest runs a test body under a goroutine stack smaller than Go's one-gigabyte
-// default, so a recursion whose depth a caller controls is proved bounded rather than merely
-// bounded by the largest input the test could afford to build.
-//
-// A stack overflow is a fatal error: no recover sees it, and it ends the process. So the bounded
-// run happens in a child process - the test binary again, running that one test with the cap in
-// its environment - and the parent reports the child's death as the test's own failure.
-//
-// It is an ordinary package rather than a _test.go file because Go cannot share test-only code
-// across packages, and both pmdoc and docs bound a recursion this way.
 package stacktest
 
 import (
@@ -22,12 +12,6 @@ import (
 
 const maxStackEnv = "ENVOY_TEST_MAX_STACK_BYTES"
 
-// Under runs body with every goroutine's stack capped at maxStackBytes.
-//
-// In the parent it starts the test binary again for this one test, with the cap in the
-// environment, and mirrors the child's result: a skipped child skips the parent, a passing child
-// passes, and any failure shows the child's whole output - a stack overflow's fatal error among it.
-// In the child, where the cap is set, it runs body under that cap.
 func Under(t *testing.T, maxStackBytes int, body func(t *testing.T)) {
 	t.Helper()
 	if value := os.Getenv(maxStackEnv); value != "" {

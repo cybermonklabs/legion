@@ -1,9 +1,5 @@
 //go:build unix
 
-// Package intaketest is the test support webhook intake's packages share: the stores a test makes
-// from stores.Declared on a NATS account of its own, a signed GitHub or Slack request from the
-// example Apps, and the rig that runs receivers on those stores. A test of a package under
-// internal/intake takes these rather than writing them again.
 package intaketest
 
 import (
@@ -18,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Option changes one setting of the stores a test makes from the declaration, where the
-// declared value is a span or a size a test cannot wait out or fill: each names the setting, so a
-// row reads as the declaration but for that one.
 type Option func(*stores.Store)
 
-// AckWait changes the route durables' acknowledgement wait.
 func AckWait(wait time.Duration) Option {
 	return func(store *stores.Store) {
 		for i := range store.Consumers {
@@ -32,8 +24,6 @@ func AckWait(wait time.Duration) Option {
 	}
 }
 
-// DuplicateWindow is the delivery stream's duplicate window, so a copy sent after the window
-// need not wait out the declared 2 minutes.
 func DuplicateWindow(window time.Duration) Option {
 	return func(store *stores.Store) {
 		if store.Stream != nil && store.Stream.Name == bus.IntakeDeliveriesStream {
@@ -42,7 +32,6 @@ func DuplicateWindow(window time.Duration) Option {
 	}
 }
 
-// DeliveriesLimit is the delivery stream's byte limit, so a test can fill it to its bytes.
 func DeliveriesLimit(bytes int64) Option {
 	return func(store *stores.Store) {
 		if store.Stream != nil && store.Stream.Name == bus.IntakeDeliveriesStream {
@@ -51,7 +40,6 @@ func DeliveriesLimit(bytes int64) Option {
 	}
 }
 
-// DeliveriesMessages is the delivery stream's message limit, so a test can fill it to its count.
 func DeliveriesMessages(n int64) Option {
 	return func(store *stores.Store) {
 		if store.Stream != nil && store.Stream.Name == bus.IntakeDeliveriesStream {
@@ -60,7 +48,6 @@ func DeliveriesMessages(n int64) Option {
 	}
 }
 
-// BodiesLimit is the body store's byte limit, so a test can fill it.
 func BodiesLimit(bytes int64) Option {
 	return func(store *stores.Store) {
 		if store.Object != nil && store.Object.Bucket == bus.IntakeBodiesBucket {
@@ -69,7 +56,6 @@ func BodiesLimit(bytes int64) Option {
 	}
 }
 
-// Unacknowledged is route's durable's bound of unacknowledged deliveries, so a test can fill it.
 func Unacknowledged(route delivery.Route, n int) Option {
 	return func(store *stores.Store) {
 		for i := range store.Consumers {
@@ -98,10 +84,6 @@ func withinTheTestServer(store *stores.Store) {
 	}
 }
 
-// MakeStores makes each store stores.Declared names on conn, with one copy, as the test's
-// one-server NATS holds, and each byte limit within the test server (testBytes), as
-// the hub's topology provisioning makes them, each changed by options after: a stream and its
-// durables, a key-value bucket, an object store.
 func MakeStores(t testing.TB, conn *natsgo.Conn, options ...Option) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))

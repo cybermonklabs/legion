@@ -3,7 +3,7 @@ import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useS
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
-import { landWhole } from "../../components/focus-place";
+import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -11,9 +11,16 @@ import {
   surfaceBg,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
 
 const NEW_PRIORITY_LABEL = "New priority";
+
+function noLandingPastBound(): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  window.setTimeout(() => resolve(false), ACTION_BOUND_MS);
+  return promise;
+}
 
 const BUTTON = `rounded-lg border text-sm ${controlPadding.toolbar} ${borderDefault} ${surfaceMutedHoverBg}`;
 
@@ -103,7 +110,7 @@ export function useNewPriority({
         onAdd={(named) => {
           const landed = add.mutateAsync({ title: named }).then(
             () => true,
-            () => false
+            (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
           );
           close();
           onAdd?.(landed);

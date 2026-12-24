@@ -38,12 +38,6 @@ func rowRead(req *http.Request) bool {
 	return req.Method == http.MethodGet && req.URL.Path == "/v1/nats-hold"
 }
 
-// answerRows are TestTheHoldJournal's rows of the answers the client cannot use: no error quotes
-// an answer's body or a record's value. A refusal names the request's method and route, the
-// answer's status and a code the client knows; an answer that does not decode names the field and
-// the error's class. An error is printed and logged, and a body the client cannot read may hold
-// anything, a record's value among it. Each fails while an error copies the body, the code it
-// does not know, json's decoder error or the row's signed_at into its text.
 func TestHoldJournalAnswerErrors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

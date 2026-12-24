@@ -2,8 +2,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type { DecisionEntry } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
@@ -30,6 +34,7 @@ export function useDecisionWrites({
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+  const [, holdThroughRead] = useReadBound(decisionsKey);
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const blockId = decisionBlockId(decision);
   const keep = useKeyedWrite({
@@ -39,7 +44,17 @@ export function useDecisionWrites({
     method: "POST",
     write: (input: { block: string; document: string }, bounds) =>
       api.keepDecision(input.document, input.block, decision.text_sha256, bounds),
-    onSuccess: (kept) => applyDecisionKeep(queryClient, decisionsKey, kept, decision),
+    onMutate: pressOfWrite,
+    onSuccess: (kept, _input, press: WritePress) => {
+      if (kept === null) {
+        return holdThroughRead(invalidateWaitingForPaused(queryClient, decisionsKey), press);
+      }
+      applyDecisionKeep(queryClient, decisionsKey, kept, decision);
+    },
+    onError: (error, _input, press) =>
+      endedWithoutVerdict(error)
+        ? holdThroughRead(invalidateWaitingForPaused(queryClient, decisionsKey), press ?? null)
+        : undefined,
   });
   const send = useKeyedWrite({
     drawnFor:

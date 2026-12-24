@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/externalaccount_printed_test.go
-//
-// What an external_account identity prints of its audience and its account, in every trade's log
-// line and error that names it: the audience (the broker's Google exchange audience, text a
-// broker's settings answer wrote) only where it is a plain http(s) URL internal/redact prints, and
-// the account only where it is a service account's email or unique id, the account the
-// credentials file GOOGLE_APPLICATION_CREDENTIALS names otherwise.
 package cipherclient
 
 import (

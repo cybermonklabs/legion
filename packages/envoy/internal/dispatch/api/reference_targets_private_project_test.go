@@ -1,10 +1,3 @@
-// reference_targets_private_project_test.go holds both reference-targets reads to the one rule of
-// who reads a project (access.Resolve): every target a reference names - an issue, its spec, an
-// ask, a comment and a message of it, a block of a comment of it that its author deleted, a
-// document of the project, a block of that document and a comment on it - answers a caller that
-// does not read the target's project exactly as the same reference to a target no row holds
-// answers: gone, with no name, status, author, document name or delete mark. The rig is
-// private_project_documents_test.go's.
 package api
 
 import (
@@ -20,23 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// privateReference is one reference to a target of the private project, beside the same
-// reference to a target no row holds. deleted says the target is a block of a post its author
-// deleted, which a reader of the project is answered gone with the delete's mark.
 type privateReference struct {
 	name, private, missing string
 	deleted                bool
 }
 
-// TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne: GET /api/v1/reference-targets and
-// GET /api/v2/reference-targets answer the private project's targets (privateReference), named
-// together in one read, to every credential that does not read the project - the unlisted person
-// at a browser and by a personal token, a request with no credential, the owner's broker token
-// that names another project, and the unlisted person's broker token that names the private
-// project - exactly as the same references to targets no row holds (answerDifferences), and no
-// member carries more than its reference, its kind and gone. The owner and the person the
-// project's access list names are the control: each target is answered for them, the issue with
-// its title and its status, and the block of the deleted comment gone with the delete's mark.
 func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -44,8 +25,6 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 	const title = "The documents of " + privateTestProject
 	issue, handbook := "dispatch://"+rig.private.issue, rig.private.address()
 	noIssue, noHandbook := "dispatch://"+missingIssue, "dispatch://"+missingProject+"/artifact/"+rig.private.documentSlug
-	// pairs reads a missing answer as the private one: each id no row holds as the private
-	// project's, then the missing issue's key and the missing project's.
 	var pairs []string
 	item := func(name, insert, owner string) (private, missing string) {
 		t.Helper()
@@ -132,8 +111,6 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 	}
 }
 
-// referenceTargetMembers is the members a reference-targets read answers: the targets of GET
-// /api/v1/reference-targets, or the items of the page GET /api/v2/reference-targets answers.
 func referenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
 	t.Helper()
 	answer := decodeBody[struct {
@@ -143,8 +120,6 @@ func referenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) [
 	return append(answer.Targets, answer.Items...)
 }
 
-// carriedBeyondGone is member as JSON where it carries anything but its reference, its kind and
-// gone, which is all a target no row holds is answered, and "" where it carries nothing more.
 func carriedBeyondGone(t *testing.T, member displaymodel.ReferenceTarget) string {
 	t.Helper()
 	got, err := json.Marshal(member)

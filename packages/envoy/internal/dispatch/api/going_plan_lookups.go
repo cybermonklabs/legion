@@ -41,8 +41,6 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	credential := person.Credential
 	reader := person
 	if credential == personCredential {
-		// The acting mark records the command bar. The sign-in still grants the
-		// same project access as when its person reads in the browser.
 		reader.Act = nil
 	}
 	viewer, err := access.Resolve(ctx, q, reader)
@@ -135,8 +133,6 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	return nil
 }
 
-// For priority checks, walk an already-verified new-issue dependency back to
-// its first existing parent or its own nonzero priority. There is no new key yet.
 func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier []goingplan.Row) (string, error) {
 	for _, row := range earlier {
 		if parent != fmt.Sprintf("$%d", row.Number) {
@@ -203,8 +199,6 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	return shown, nil
 }
 
-// Release a saved plan without using any current business state as a replacement
-// for the evidence the original proposal stored.
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
@@ -329,9 +323,6 @@ func (b *planBackend) visibleIssues(ctx context.Context, keys []string) (map[str
 	return visible, rows.Err()
 }
 
-// Use the ordinary issue row projection, but gate the row in the SQL that reads it.
-// Assemble the same live projection from SQL fragments so the keyed-write rule can
-// see the statement. The detail GET does not enforce this project predicate.
 var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 		` + issueAdvancesTerms + `,
 		` + issueComponentsTerms + issueRowCTEsEnd + issueRowLiveColumns + issueProgressColumnsUnread +

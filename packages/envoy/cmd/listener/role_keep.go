@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -26,10 +25,15 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
 const roleKeepWindow = roleholder.KeptRoleWindow
+
+var roleKeepWindowBuild string
+
+var listenerRoleKeepWindow = listenerBuildDuration("roleKeepWindowBuild", roleKeepWindowBuild, roleKeepWindow)
 
 const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
@@ -37,7 +41,7 @@ func keptCopyWindow(stored bus.StoredMessage) time.Duration {
 	if stored.Keep.For > 0 {
 		return stored.Keep.For
 	}
-	return roleKeepWindow
+	return listenerRoleKeepWindow
 }
 
 func keptCopyStart(stored bus.StoredMessage) time.Time {
@@ -1236,6 +1240,7 @@ func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder strin
 	keptBy := keptCopyKeptBy(kind)
 	return func() {
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
+		cfg.outcomes.expired(expiryKeptHour, 1)
 		untold.count(cfg)
 		attrs := append([]slog.Attr{
 			slog.String("role", role),
@@ -1498,7 +1503,7 @@ func dispatchPostRef(payload string) (kind, postID, ref string) {
 }
 
 func deadLetterRefusal(sender string, letter contracts.Envelope) error {
-	if sender == "" || strings.ContainsAny(sender, ".*>") || strings.ContainsFunc(sender, unicode.IsSpace) {
+	if !native.ValidSubjectToken(sender) {
 		return fmt.Errorf("source_session %q is not one subject token", sender)
 	}
 	return letter.Validate()
@@ -1509,6 +1514,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
 	report := keptCopyEndReport{
 		counter:     cfg.roleDeadLetters,
+		deadLetter:  true,
 		storedLine:  roleDeadLetterStoredLine,
 		refusedLine: roleDeadLetterRefusedLine,
 		attrs: []slog.Attr{
@@ -1575,6 +1581,7 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 
 type keptCopyEndReport struct {
 	counter     *metrics.Counter
+	deadLetter  bool
 	storedLine  string
 	refusedLine string
 	attrs       []slog.Attr
@@ -1590,6 +1597,9 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 		return
 	}
 	report.counter.Inc([2]string{"result", "stored"})
+	if report.deadLetter {
+		cfg.outcomes.count(outcomeDeadLetter)
+	}
 	cfg.logger.Info(report.storedLine, report.attrs...)
 }
 

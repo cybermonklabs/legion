@@ -1,12 +1,19 @@
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
+  acrossTheBox,
   scrollportTop,
   thePageLeftIt,
-  thePageLeftItThere,
+  thePageWillScroll,
   whatScrolls,
   whereTheReaderIs,
 } from "./readers-place";
-import { followThePress, movesTheReader, THE_READERS_EVENTS } from "./readers-scroll";
+import {
+  aPressIsHeldNow,
+  followThePress,
+  movesTheReader,
+  THE_READERS_EVENTS,
+  thePageMovedIt,
+} from "./readers-scroll";
 
 const LIMIT_MS = 30_000;
 
@@ -49,10 +56,12 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     return drawn.getBoundingClientRect().top - scrollportTop(carryingBox());
   };
   let left = whereTheReaderIs(carryingBox());
+  let leftAcross = acrossTheBox(carryingBox());
   let stood = whereTheDocumentStands();
   let correcting: number | undefined;
-  const remember = (at: number) => {
-    left = at;
+  const remember = (box: HTMLElement | null) => {
+    left = whereTheReaderIs(box);
+    leftAcross = acrossTheBox(box);
     stood = whereTheDocumentStands();
   };
   let thePagesSelection = selectionNow();
@@ -83,25 +92,27 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     if (!theReaderActed) return;
     stop();
   };
-  const corrected = (at?: number) => {
+  const corrected = (box: HTMLElement | null) => {
     if (drawn === undefined) return;
-    remember(at ?? whereTheReaderIs(carryingBox()));
+    remember(box);
     window.clearTimeout(correcting);
     correcting = window.setTimeout(() => {
       correcting = undefined;
-      remember(whereTheReaderIs(carryingBox()));
+      remember(carryingBox());
     }, CORRECTION_SCROLL_MS);
   };
   const scrolled = (event: Event) => {
     const box = carryingBox();
     const at = whereTheReaderIs(box);
-    if (at === left) return;
-    if (thePageLeftItThere(box)) {
-      corrected(at);
+    const across = acrossTheBox(box);
+    const pressHeld = aPressIsHeldNow();
+    if (!pressHeld && at === left && across === leftAcross) return;
+    if (thePageMovedIt(box)) {
+      corrected(box);
       return;
     }
-    if (Math.abs(whereTheDocumentStands() - stood) < STILL_PX) {
-      remember(at);
+    if (across === leftAcross && Math.abs(whereTheDocumentStands() - stood) < STILL_PX) {
+      remember(box);
       return;
     }
     if (movesTheReader(event)) {
@@ -109,7 +120,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       return;
     }
     if (correcting !== undefined || frame !== undefined) {
-      remember(at);
+      remember(box);
       return;
     }
     stop();
@@ -133,13 +144,19 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       if (done) return;
       const box = carryingBox();
       const from = whereTheReaderIs(box);
+      const fromAcross = acrossTheBox(box);
       const selectedBefore = selectionNow();
+      if (drawn !== undefined) thePageWillScroll(box);
       refocus();
-      const at = whereTheReaderIs(box);
-      if (drawn !== undefined && at !== from) thePageLeftIt(box);
+      if (
+        drawn !== undefined &&
+        (whereTheReaderIs(box) !== from || acrossTheBox(box) !== fromAcross)
+      ) {
+        thePageLeftIt(box);
+      }
       const selectedAfter = selectionNow();
       if (!sameSelection(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
-      corrected(at);
+      corrected(box);
     });
   };
   for (const type of heard) {
@@ -151,7 +168,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     window.addEventListener("scroll", scrolled, { capture: true, passive: true });
     document.addEventListener("selectionchange", selected);
   }
-  corrected();
+  corrected(carryingBox());
   limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
     let height = drawn.getBoundingClientRect().height;

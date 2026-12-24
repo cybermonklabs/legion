@@ -194,7 +194,7 @@ def sample(args):
     try:
         manifest = freeze(args.census, args.seed, start=args.start, end=args.end, size=args.size)
     except ValueError as error:
-        # The census reader's errors identify a date, row number or missing field class, not source data.
+
         raise SourceError(str(error)) from None
     args.directory.mkdir(mode=0o700)
     (args.directory / 'cases').mkdir(mode=0o700)
@@ -229,8 +229,8 @@ def snapshot(directory, entry, manifest, max_bytes):
         except ValueError:
             case = {'id': entry['id'], 'status': 'unknown', 'reason': 'window_unrepresentable'}
         else:
-            # Check the redaction used by the checkpoint writer if a packet can
-            # exceed the field limit. A first replacement can grow an opaque field.
+
+
             if max_bytes > FIELD_LIMIT and any(has_withheld_fields(redact_credentials(rows)) for rows in packets):
                 case = {'id': entry['id'], 'status': 'unknown', 'reason': 'withheld_field'}
             else:
@@ -298,7 +298,7 @@ def summarize_windows(case, parts):
 def case_summary(directory, case):
     if case['status'] == 'windows':
         return summarize_windows(case, case_windows(directory, case))
-    # Existing completed one-window positions are still part of the frozen draw.
+
     if case['status'] in ('done', 'refused', 'invalid_output'):
         return {**case, 'window_coverage': {case['status']: 1}, 'refusal_log': window_refusals(case),
                 'window_reader_outcomes': dict(Counter(row['decision'] for row in case['decisions']))}
@@ -422,7 +422,7 @@ class CompletionHistory:
             for part in case_windows(directory, case_state(directory, entry)):
                 if window_finished(part):
                     order = part.get('completion_order')
-                    # Old live checkpoints predate batch reordering; keep their draw order.
+
                     saved.append((order or 0, window_has_invalid_output(part)))
         saved.sort(key=lambda item: item[0])
         self.last = saved[-1][0] if saved else 0
@@ -515,7 +515,7 @@ def live(args, manifest, entries, gateway):
                     else:
                         record_legacy_outcome(directory, ident, previous, 'succeeded')
                 print(json.dumps({'request': ident, 'window_status': part['status']}), flush=True)
-                # Keep the live slot reserved for the identical retry of this stage.
+
                 retry_reserved = request_id(part) == ident
                 if not retry_reserved:
                     pending.unlink()
@@ -574,7 +574,7 @@ def batch(args, manifest, entries, gateway):
                         save_case(directory, case, history)
             elif (ident == f'{key}-discover' and case['status'] in ('confirm', 'done', 'unknown', 'refused', 'invalid_output')) or (
                     ident == f'{key}-confirm' and case['status'] in ('done', 'unknown', 'refused', 'invalid_output')):
-                continue  # A prior invocation persisted part of this terminal result.
+                continue
             else:
                 raise SourceError('batch result does not match the saved case stage')
         completed = directory / f"batch-{ledger['batch_id']}.json"
@@ -630,7 +630,7 @@ def reserve_batch_pause(directory):
     pending = directory / 'live-inflight.json'
     if any((directory / name).exists() for name in ('model-stop.json', 'batch-enabled.json', 'batch.json')):
         raise SourceError('the live review is stopped or already switched to Batches')
-    # Publish a complete marker only if the live writer has not reserved the slot.
+
     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory) as marker:
         json.dump(BATCH_PAUSE, marker)
         marker.flush()

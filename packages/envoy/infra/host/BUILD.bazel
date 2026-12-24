@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "built_image_tag")  # keep
 
 # gazelle:build_tags pulumilive
 
@@ -56,28 +57,45 @@ go_test(
     ],
 )
 
+_HELD_PORT_IMAGE = "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load"
+
+_DOCKER_PROVIDER = "@pulumi_docker_linux_amd64//:plugin"
+
+# The pulumilive part runs the real Envoy provider against the held-port image in the test's
+# Docker. The declared Pulumi CLI installs the pinned Docker provider from a runfile. The SDK
+# consumer uses the declared Go SDK and its module proxy. Keep the CPU and memory reservations
+# for that compile.
 # keep
 go_test_part(
     name = "host_pulumilive_test",
+    size = "large",
+    timeout = "long",
     of = "host_test",
     args = ["-test.v"],
     data = [
         "//:go_work",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
-        "//packages/envoy/infra/host/heldportwrapper:heldport_image",
+        _DOCKER_PROVIDER,
     ] + glob(["testdata/**"]),
     deadline = 900,
-    env_inherit = [
-        "ENVOY_INFRA_DOCKER_PLUGIN",
-        "ENVOY_SMOKE_HELD_PORT_IMAGE",
-        "TESTCONTAINERS_RYUK_DISABLED",
-    ],
+    env = {
+        "CGO_ENABLED": "0",
+        "ENVOY_INFRA_DOCKER_PLUGIN": "$(rlocationpath %s)" % _DOCKER_PROVIDER,
+        "ENVOY_SMOKE_HELD_PORT_IMAGE": built_image_tag(_HELD_PORT_IMAGE),
+        "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
+        "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
+        "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
+    },
     gotags = ["pulumilive"],
+    images = [_HELD_PORT_IMAGE],
     tags = [
         "cpu:2",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "resources:memory:3900",
         "x86_64",
+    ],
+    tools = [
+        "go",
+        "pulumi",
     ],
 )

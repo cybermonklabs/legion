@@ -1,7 +1,10 @@
-import type { UseQueryResult } from "@tanstack/react-query";
+import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { WriteBounds } from "../../api/client";
+import { waitingForPausedReads } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
+import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -57,19 +60,28 @@ export function RevocableList<Row>({
   heading: string;
   headingId: string;
   noun: string;
-  onRevoked: () => void;
+  onRevoked: () => Promise<void>;
   query: UseQueryResult<readonly Row[]>;
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
   rowKey: (row: Row) => string;
   rowName: (row: Row) => string;
   unrevocable?: (row: Row) => string | null;
 }): ReactNode {
+  const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const mutation = useKeyedWrite({
     inline: true,
     label: (row: Row) => `${heading}: revoke ${rowKey(row)}`,
     onSettled: () => submitGuard.release(),
-    onSuccess: onRevoked,
+    onMutate: pressOfWrite,
+    onSuccess: async (_result, _row, press) => {
+      const answered = holdHandOff(press);
+      try {
+        await readWithinBound(waitingForPausedReads(queryClient, onRevoked));
+      } finally {
+        answered();
+      }
+    },
     method: "POST",
     write: revoke,
   });

@@ -5,28 +5,23 @@ import (
 	"slices"
 )
 
-// A problem is one round's choice among its candidates, indexed by rank, then number.
-// The caller supplies compatible, feasible requirements.
 type problem struct {
-	adj      []bitset // adj[i]: the candidates i conflicts with
-	anc      []bitset // anc[i]: every candidate i must land after, transitively, within the problem
+	adj      []bitset
+	anc      []bitset
 	required bitset
 }
 
-// limits bound the solver's work in steps rather than in time.
 type limits struct {
 	exactNodes int
 	swapSteps  int
 }
 
-// Part is one connected part of a round's graph, as the solver met it.
 type Part struct {
 	Candidates int    `json:"candidates"`
 	Chosen     int    `json:"chosen"`
 	Method     Method `json:"method"`
 }
 
-// Method is how the solver chose a part's set (Part.Method).
 type Method string
 
 const (
@@ -34,8 +29,6 @@ const (
 	MethodApproximate Method = "approximate"
 )
 
-// Each connected part is independent: cardinalities add, and the first rank on which
-// two sets differ is in one part. Include dependency edges when finding the parts.
 func solve(p problem, lim limits) (bitset, []Part) {
 	n := len(p.adj)
 	desc := make([]bitset, n)
@@ -112,7 +105,6 @@ func independent(adj []bitset, set bitset) bool {
 	return true
 }
 
-// A local is one connected part, with its candidates renumbered in tie order.
 type local struct {
 	m        int
 	adj      []bitset
@@ -147,7 +139,6 @@ func (l *local) all() bitset {
 	return s
 }
 
-// preferred is the rank tie break: the lowest differing candidate stays.
 func preferred(a, b bitset) bool {
 	for i := range a {
 		if x := a[i] ^ b[i]; x != 0 {
@@ -157,7 +148,6 @@ func preferred(a, b bitset) bool {
 	return false
 }
 
-// dropped finds the candidates that conflict with need, and those that must land after them.
 func (l *local) dropped(drop, need, possible bitset) {
 	clear(drop)
 	for k, w := range need {
@@ -198,20 +188,17 @@ type exactSearch struct {
 	joinable bitset
 }
 
-// Search takes the lowest possible index with its prerequisites before trying without it.
-// Only bounds strictly below the best size prune: a tie can still improve on the seed's rank.
 func (l *local) exact(seed bitset, budget int) *exactSearch {
 	s := &exactSearch{l: l, best: seed, size: seed.count(), budget: budget}
 	possible := l.optional()
 	if s.size == l.required.count()+possible.count() {
-		return s // The seed already takes every candidate that can coexist with the requirements.
+		return s
 	}
 	s.drop, s.coverSet, s.joinable = newBitset(l.m), newBitset(l.m), newBitset(l.m)
 	s.run(l.required, possible, l.required.count())
 	return s
 }
 
-// run consumes possible but does not modify chosen.
 func (s *exactSearch) run(chosen, possible bitset, size int) {
 	if s.cutShort {
 		return
@@ -251,7 +238,6 @@ func (s *exactSearch) run(chosen, possible bitset, size int) {
 	s.run(chosen, possible, size)
 }
 
-// A clique cover bounds how many possible candidates can coexist: at most one per clique.
 func (s *exactSearch) cover(possible bitset) int {
 	q, joinable := s.coverSet, s.joinable
 	copy(q, possible)
@@ -270,7 +256,6 @@ func (s *exactSearch) cover(possible bitset) int {
 	return cliques
 }
 
-// Seed with the cheapest additions by how many choices they rule out per member added.
 func (l *local) greedySwaps(steps int) bitset {
 	chosen, possible := l.required.clone(), l.optional()
 	need, drop := newBitset(l.m), newBitset(l.m)
@@ -298,8 +283,6 @@ func (l *local) greedySwaps(steps int) bitset {
 	return l.improve(chosen, steps)
 }
 
-// Only swap optional members that no remaining member needs. A partially filled trial
-// cannot replace the seed when it runs out of steps.
 func (l *local) improve(chosen bitset, steps int) bitset {
 	l.fill(chosen, -1, nil)
 	if steps <= 0 {

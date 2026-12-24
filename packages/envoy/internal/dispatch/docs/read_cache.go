@@ -15,29 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// DocumentStamp names one stored state of a document: Version is the head Load folds the stored
-// updates through (PgVersioned.head: a pending prune's ceiling, else the newest update's version,
-// else 0, a document with no stored update), and Row is the id of the transaction that wrote the
-// update row at that version, Postgres's xmin ("" where no row stands there).
-//
-// The version alone does not name a state: a prune deletes the updates past its target, and the
-// next append takes the number the first of them had (appendUpdateTxClass), with other content.
-// The row's transaction does: every writer of doc_updates either adds a row above the head (an
-// append, a rebuild's seed), deletes every row (a rebuild, Delete), deletes rows above a target and
-// leaves the target's row as it was (a prune), or rewrites one row with the state the rows it
-// deletes below it made, which gives it a new transaction id over the same state (a compaction,
-// compactRoom). The row a compaction rewrites is its fold point, which is the head row only when
-// every row at or below the head is older than compactTail; a young head row keeps its xmin, and
-// the stamp does not move. So two reads of one stamp read one state, on any task sharing the
-// database. xmin is 32 bits and wraps: a false match needs a row re-appended at the same version
-// exactly 2^32 transactions after the one it replaced, while a reading of the old row is still
-// held.
 type DocumentStamp struct {
 	Version int64
 	Row     string
@@ -63,14 +47,10 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 }
 
 const (
-	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
 	ColdReadBudgetDefault = 256 << 20
-	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit (memorybudget.Share).
 	ColdReadBudgetDivisor = memorybudget.Divisor
-	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
-	ColdReadBudgetMin = 64 << 20
-	// ColdReadBudgetMax is the ceiling in bytes.
-	ColdReadBudgetMax = memorybudget.Ceiling
+	ColdReadBudgetMin     = 64 << 20
+	ColdReadBudgetMax     = memorybudget.Ceiling
 )
 
 func readBudgetFor(memoryLimit int64) int64 {
@@ -161,7 +141,7 @@ func (read *documentRead) measure() int64 {
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
 		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
-		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
+		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(blockwire.BlockAttributeValue{}))
 		for index := range block.Attributes {
 			attribute := &block.Attributes[index]
 			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind) + len(attribute.Minutes))
