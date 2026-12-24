@@ -24,6 +24,7 @@ nogo_receipt(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store:go_tree_srcs",
         "//packages/daemon/internal/treelifecycle",
     ],
     visibility = ["//packages/daemon/internal/daemon:__pkg__"],
