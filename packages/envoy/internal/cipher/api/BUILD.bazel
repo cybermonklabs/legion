@@ -271,6 +271,7 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
 )
 
 # keep
