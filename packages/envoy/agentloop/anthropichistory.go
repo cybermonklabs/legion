@@ -24,7 +24,16 @@ type wireWriter struct {
 	write  bool
 	inputs [][]byte // each tool call's input, compacted and escaped once, in order
 	input  int
+	marks  bool // a message may carry agentloop's cache mark (see encodeHistory)
 }
+
+// isCacheMark reports options that are exactly agentloop's cache mark on a message (markCache).
+// The adapter writes it as cache_control on the message's last part, where that part can carry one.
+func isCacheMark(o provider.ProviderOptions) bool {
+	return len(o) == 1 && o["anthropic"] == anthropicSDK().CacheMark()
+}
+
+const wireCacheControl = `,"cache_control":{"type":"ephemeral"}`
 
 func (w *wireWriter) raw(s string) {
 	if w.write {
@@ -205,7 +214,7 @@ func (w *wireWriter) anthropicRun(msgs []provider.Message) bool {
 	}
 	assistant := msgs[0].Role == provider.RoleAssistant
 	for _, m := range msgs {
-		if !noOptions(m.ProviderOptions) || (m.Role == provider.RoleAssistant) != assistant {
+		if !(noOptions(m.ProviderOptions) || w.marks && isCacheMark(m.ProviderOptions)) || (m.Role == provider.RoleAssistant) != assistant {
 			return false
 		}
 		switch m.Role {
@@ -227,28 +236,41 @@ func (w *wireWriter) anthropicRun(msgs []provider.Message) bool {
 	}
 	// The adapter moves each tool_use block after the blocks that follow it, up to the next
 	// thinking block (moveToolUseBlocksToEnd).
-	var pending []provider.ContentPart
+	type toolUse struct {
+		part  provider.ContentPart
+		cache bool
+	}
+	var pending []toolUse
 	flush := func() {
-		for _, p := range pending {
+		for _, u := range pending {
 			sep()
 			w.raw(`{"id":`)
-			w.str(p.ToolCallID)
+			w.str(u.part.ToolCallID)
 			w.raw(`,"input":`)
 			w.bytes(w.inputs[w.input])
 			w.input++
 			w.raw(`,"name":`)
-			w.str(p.ToolName)
+			w.str(u.part.ToolName)
+			if u.cache {
+				w.raw(wireCacheControl)
+			}
 			w.raw(`,"type":"tool_use"}`)
 		}
 		pending = pending[:0]
 	}
 	for _, m := range msgs {
-		for _, p := range m.Content {
+		marked := isCacheMark(m.ProviderOptions)
+		for i, p := range m.Content {
+			// The adapter puts a message's cache mark on its last part (resolveCacheControl).
+			cache := marked && i == len(m.Content)-1
 			switch p.Type {
 			case provider.ContentPartTypeText:
 				sep()
 				w.raw(`{"text":`)
 				w.str(p.Text)
+				if cache {
+					w.raw(wireCacheControl)
+				}
 				w.raw(`,"type":"text"}`)
 			case provider.ContentPartTypeToolResult:
 				sep()
@@ -257,11 +279,14 @@ func (w *wireWriter) anthropicRun(msgs []provider.Message) bool {
 				if p.Output.Type == provider.ToolOutputErrorText {
 					w.raw(`,"is_error":true`)
 				}
+				if cache {
+					w.raw(wireCacheControl)
+				}
 				w.raw(`,"content":[{"text":`)
 				w.str(p.Output.Text)
 				w.raw(`,"type":"text"}],"type":"tool_result"}`)
 			case provider.ContentPartTypeToolCall:
-				pending = append(pending, p)
+				pending = append(pending, toolUse{part: p, cache: cache})
 			case provider.ContentPartTypeReasoning:
 				raw, _ := reasoningRaw(p.ProviderOptions)
 				signature, redacted := reasoningData(raw)
@@ -338,8 +363,18 @@ func (w *wireWriter) supported(msgs []provider.Message) bool {
 // encodeHistory writes each new Anthropic role run that follows the shared groups, as far as
 // every run is one this file encodes, into one buffer of exactly their size, and makes those
 // runs shared: the SDK then encodes only the messages after them.
+//
+// A run may hold agentloop's cache marks only while the whole prompt holds at most two of them:
+// with the system prompt's and the tools' marks that stays within the adapter's four
+// breakpoints, so the adapter drops none, wherever its count would have started.
 func (w *wirePrompt) encodeHistory() {
-	var sizing wireWriter
+	marks := 0
+	for _, m := range w.messages {
+		if isCacheMark(m.ProviderOptions) {
+			marks++
+		}
+	}
+	sizing := wireWriter{marks: marks <= 2}
 	start, stop, size := w.reusedMessages(), w.shared, 0
 	for stop < len(w.groups) {
 		sizing.n = 0
@@ -353,7 +388,7 @@ func (w *wirePrompt) encodeHistory() {
 	if stop == w.shared {
 		return
 	}
-	out := wireWriter{write: true, buf: make([]byte, 0, size), inputs: sizing.inputs}
+	out := wireWriter{write: true, buf: make([]byte, 0, size), inputs: sizing.inputs, marks: sizing.marks}
 	start = w.reusedMessages()
 	for i := w.shared; i < stop; i++ {
 		at := len(out.buf)
