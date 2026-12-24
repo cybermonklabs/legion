@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Dispatch ask options can carry exact replacements, the versions of the approved documents and their result, and the affected requirements and checks.
+  An answer to such an ask confirms that it selects one of the displayed choices.
+time: 2026-12-24T12:26:20Z

@@ -499,6 +499,13 @@ and its thread out the same way. A reply to the ask keeps its thread in the Inbo
 somebody else in the thread puts the thread back, unread. The question, its options, and your
 answer stay on the issue's Conversation tab.
 
+When the card offers an exact edit to an approved spec, it shows what each option would replace and the requirements and checks the edit affects.
+Pick one option and press **Answer**.
+You cannot add a note to the selection or change the answer after it is saved; ask back on the open question if you want a different edit.
+Dispatch applies only the displayed edit and approves its result together.
+If the approved spec or verification has changed, or the approval no longer stands, Dispatch does not apply the edit.
+An option that leaves the spec unchanged records a choice without recording a new approval.
+
 If the agent edits the question while you are answering, the card loads the new wording and keeps
 your text and your pick, trimmed to the options the new wording still offers. When none of your
 options is left and the box holds your text, **Answer** stays refused until you pick again or

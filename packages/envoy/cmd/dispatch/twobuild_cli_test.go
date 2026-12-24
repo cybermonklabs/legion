@@ -30,6 +30,7 @@ type cliBuild struct {
 	name  string
 	argv  []string
 	input twoBuildInput
+	token string
 }
 
 func (b *twoBuilds) previousCLI() cliBuild {
@@ -106,6 +107,10 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	component.requirePath(t, c.argv[1])
 	cmd := exec.CommandContext(testwait.Context(t), c.program(t), append(slices.Clone(c.argv[1:]), args...)...)
 	cmd.Dir = home
+	token := c.token
+	if token == "" {
+		token = "shutdown-test-token"
+	}
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
@@ -114,7 +119,7 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 		"DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=" + cliSession,
 		"DISPATCH_URL=" + server.url(""),
-		"DISPATCH_TOKEN=shutdown-test-token",
+		"DISPATCH_TOKEN=" + token,
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -124,6 +129,8 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	err = cmd.Wait()
 	component.requirePath(t, c.argv[1])
 	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String()}
+	run.stdout = strings.ReplaceAll(run.stdout, token, "[test token]")
+	run.stderr = strings.ReplaceAll(run.stderr, token, "[test token]")
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):

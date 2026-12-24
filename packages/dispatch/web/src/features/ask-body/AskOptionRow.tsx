@@ -74,6 +74,43 @@ function OptionText({
           })}
         </span>
       )}
+      {option.exact_edit === undefined ? null : (
+        <span className={`mt-2 block space-y-2 text-sm ${tones.description}`}>
+          {(option.exact_edit.replacements ?? []).map(({ block_id, before, after }) => (
+            <span className="block" key={`${block_id}:${before}`}>
+              <span className="block font-medium">{block_id}</span>
+              <span className="block">{ASK_RECORD_WORDS.exact_edit.before}</span>
+              <span className="block whitespace-pre-wrap break-words">{before}</span>
+              <span className="block">{ASK_RECORD_WORDS.exact_edit.after}</span>
+              <span className="block whitespace-pre-wrap break-words">{after}</span>
+            </span>
+          ))}
+          {(option.exact_edit.affected_requirements ?? []).map(
+            ({ artifact_id, block_id, text }) => (
+              <span
+                className="block whitespace-pre-wrap break-words"
+                key={`${artifact_id}:${block_id}`}
+              >
+                <span className="block font-medium">
+                  {ASK_RECORD_WORDS.exact_edit.requirement} {block_id}
+                </span>
+                {text}
+              </span>
+            )
+          )}
+          {(option.exact_edit.affected_checks ?? []).map(({ artifact_id, block_id, text }) => (
+            <span
+              className="block whitespace-pre-wrap break-words"
+              key={`${artifact_id}:${block_id}`}
+            >
+              <span className="block font-medium">
+                {ASK_RECORD_WORDS.exact_edit.check} {block_id}
+              </span>
+              {text}
+            </span>
+          ))}
+        </span>
+      )}
     </span>
   );
 }

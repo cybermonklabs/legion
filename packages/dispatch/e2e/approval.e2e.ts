@@ -1,5 +1,6 @@
 /** @stack real approval currency and staleness are the server's computation over versions, with
  *  writes and reloads */
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { WriteAdvice } from "@legion/contracts";
@@ -145,6 +146,106 @@ test("a spec's approval is a human review pinned to its version: requested by th
       reason: "Name the rollback path.",
       ask_id: null,
     });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two browser surfaces answer different choices against one approved package.
+test("exact edit options show the affected check and only the accepted replacement carries approval", async ({
+  browser,
+}) => {
+  const corpus = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
+  const anchorQuote = "Release criteria";
+  const before = "Edit the requirement body.";
+  const after = "Keep the requirement body intact.";
+  const other = "Record an additional example.";
+  const check = "Edit the check body.";
+  const approver = { login: "alice" };
+  await createProject({ key: "GATE", name: "Gate" });
+  const issue = await createIssue({
+    project: "GATE",
+    spec: `# ${anchorQuote}\n\n${readFileSync(new URL("editor-frames-requirement.md", corpus), "utf8")}`,
+    title: "Exact requirements choice",
+  });
+  const spec = issue.primary_artifact_id;
+  const { artifact: verification } = await createIssueArtifact(issue.key, {
+    content: readFileSync(new URL("editor-frames-check.md", corpus), "utf8").replace(
+      "#c-frames}",
+      `#c-frames serves="dispatch://${issue.key}/spec#b-r-frames"}`
+    ),
+    name: "verification.md",
+  });
+  const { ask: approval } = withOpenedAsk(
+    await requestApproval(spec, { include_verification: true }, session)
+  );
+  await answerAsk(approval.id, { expected_edited_at: null, selected: ["Approve"] }, approver);
+  const approved = await getArtifact(spec, approver);
+  const approvedChecks = await getArtifact(verification.id, approver);
+  expect(approved.approval?.state).toBe("approved");
+  expect(approvedChecks.approval?.state).toBe("approved");
+  const specBefore = (await getArtifactText(spec, approver)).markdown;
+  const checksBefore = (await getArtifactText(verification.id, approver)).markdown;
+  const offer = {
+    kind: "exact_edit",
+    anchor: { artifact: "spec", quote: anchorQuote },
+    question: "Which of these changes should the requirement keep?",
+    options: [
+      {
+        label: "Keep intact",
+        exact_edit: { replacements: [{ block_id: "r-frames", before, after }] },
+      },
+      {
+        label: "Add an example",
+        exact_edit: { replacements: [{ block_id: "r-frames", before, after: other }] },
+      },
+      { label: "Make no change" },
+    ],
+  };
+  const alice = await asUser(browser, approver.login);
+  try {
+    const unchanged = await createAsk(issue.key, offer, session);
+    const page = await alice.newPage();
+    await page.goto("/");
+    await selectRow(page, unchanged.id);
+    const inbox = inboxPane(page);
+    await expect(inbox.getByRole("radio", { name: /Keep intact/ })).toBeVisible();
+    await expect(inbox).toContainText(after);
+    await inbox.getByRole("radio", { name: "Make no change" }).check();
+    await inbox.getByRole("button", { name: "Answer", exact: true }).click();
+    await expect
+      .poll(async () => (await getAsk(unchanged.id, approver)).ask.state)
+      .toBe("answered");
+    expect((await getArtifactText(spec, approver)).markdown).toBe(specBefore);
+    expect((await getArtifact(spec, approver)).approval).toEqual(approved.approval);
+
+    const change = await createAsk(issue.key, offer, session);
+    await page.goto(`/issues/${issue.key}/spec?ask=${change.id}`);
+    const card = needsYouCards(page).getByTestId(`ask-${change.id}`);
+    await expect(card.getByRole("radio", { name: /^Keep intact/ })).toBeVisible();
+    await expect(card).toContainText(check);
+    await expect(card).toContainText(after);
+    await expect(card).toContainText(other);
+    await card.getByRole("radio", { name: /^Keep intact/ }).check();
+    await card.getByRole("button", { name: "Answer", exact: true }).click();
+    await expect.poll(async () => (await getAsk(change.id, approver)).ask.state).toBe("answered");
+    const result = await getArtifact(spec, approver);
+    expect(result.approval?.state).toBe("approved");
+    expect(result.approval?.version).toBe((approved.approval?.version ?? 0) + 1);
+    await expect(
+      page.getByRole("button", { name: `Approved v${result.approval?.version}` })
+    ).toBeVisible();
+    const recorded = (await getAsk(change.id, approver)).ask.answer;
+    expect(recorded?.exact_edit?.result).toContainEqual(
+      expect.objectContaining({ artifact_id: spec, version: result.approval?.version })
+    );
+    expect((await getArtifactText(spec, approver)).markdown).toBe(
+      specBefore.replace(before, after)
+    );
+    expect((await getArtifactText(verification.id, approver)).markdown).toBe(checksBefore);
+    expect((await getArtifact(verification.id, approver)).approval).toEqual(
+      approvedChecks.approval
+    );
   } finally {
     await alice.close();
   }

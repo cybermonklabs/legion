@@ -1,8 +1,12 @@
 import type { AnswerAskInput, Ask, AskAnswer } from "../../api/types";
 import type { AnswerPick } from "./answer-drafts";
 
+export function hasExactAskOptions(ask: Partial<Pick<Ask, "options">>): boolean {
+  return ask.options?.some((option) => option.exact_edit !== undefined) ?? false;
+}
+
 export function answerAskInput(
-  ask: Pick<Ask, "edited_at">,
+  ask: Pick<Ask, "edited_at"> & Partial<Pick<Ask, "options">>,
   selected: readonly string[],
   text: string,
   replacing?: AskAnswer
@@ -11,6 +15,7 @@ export function answerAskInput(
     selected: [...selected],
     ...(text.trim() === "" ? {} : { text }),
     expected_edited_at: ask.edited_at,
+    ...(hasExactAskOptions(ask) ? { exact_edit_version: 1 } : {}),
     ...(replacing === undefined ? {} : { expected_answer_at: replacing.at }),
   };
 }

@@ -280,7 +280,7 @@ func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Act
 	}
 	for index := range rows {
 		read := threads[rows[index].ID]
-		read.Answers = askAnswerReads(answers[rows[index].ID], reader)
+		read.Answers = askAnswerReads(withExactAnswerReceipt(answers[rows[index].ID], rows[index].Ask.Answer), reader)
 		rows[index].Thread = &read
 	}
 	return nil
@@ -735,7 +735,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if ask.State == "answered" && ask.Answer != nil {
+		if exactEditOf(ask.Options) == nil && body.ExactEditVersion == nil && ask.State == "answered" && ask.Answer != nil {
 			warnLoneCRActSession(r, actor, body.Actor)
 			// person's own answer is no 200 (refusePersonPodDecision).
 			if refusePersonPodDecision(w, r, "an answer") {

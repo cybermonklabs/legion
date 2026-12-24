@@ -23,6 +23,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestExactRenderingPreservesTypedAttributesWithoutRequiringAnEmptyMap(t *testing.T) {
+	t.Parallel()
+	const base = "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n"
+	if err := CheckExactRendering(base, strings.Replace(base, "Ship together.", "Ship separately.", 1)); err != nil {
+		t.Errorf("a wording-only edit was rejected: %v", err)
+	}
+	if err := CheckExactRendering(base, strings.Replace(base, "#release", "#another", 1)); err == nil {
+		t.Error("an edit that changes the requirement ID was admitted")
+	}
+	const check = ":::check{#verify serves=\"dispatch://EX-1/spec#b-release\"}\nVerify the release.\n:::\n"
+	if err := CheckExactRendering(check, strings.Replace(check, "#b-release", "#b-other", 1)); err == nil {
+		t.Error("an edit that changes a check's requirement was admitted")
+	}
+}
+
 func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

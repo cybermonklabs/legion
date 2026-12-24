@@ -173,6 +173,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224033131_document_blocks_asks_refs_forms_trigger": {
 			"document_blocks": {"ShareRowExclusiveLock"},
 		},
+		"20261224122455_exact_ask_fence": {
+			"asks": {"ShareRowExclusiveLock"},
+		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},

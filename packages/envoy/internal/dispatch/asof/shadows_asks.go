@@ -74,12 +74,12 @@ var (
 )
 
 func askWordingDiffers(a, b askWording) string {
-	return `((` + a.question + `, ` + optionsWithoutIDs(a.options) + `, ` + a.multiple + `, ` + a.urgency + `) is distinct from (` +
-		b.question + `, ` + optionsWithoutIDs(b.options) + `, ` + b.multiple + `, ` + b.urgency + `))`
+	return `((` + a.question + `, ` + eventOptionWording(a.options) + `, ` + a.multiple + `, ` + a.urgency + `) is distinct from (` +
+		b.question + `, ` + eventOptionWording(b.options) + `, ` + b.multiple + `, ` + b.urgency + `))`
 }
 
-func optionsWithoutIDs(options string) string {
-	return `(select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
+func eventOptionWording(options string) string {
+	return `(select coalesce(jsonb_agg(o.value - array['id', 'exact_edit'] order by o.ordinality), '[]'::jsonb)
 		from jsonb_array_elements(` + options + `) with ordinality o)`
 }
 
@@ -94,8 +94,11 @@ var (
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
 func asksShadow(cut string) string {
-	question, options := askWordingAt.question, askWordingAt.options
-	answer := jsonValue(`s.payload->'answer'`)
+	question := askWordingAt.question
+	const heldExact = `a.options @> '[{"exact_edit":{}}]'`
+	options := `case when ` + heldExact + ` then a.options else ` + askWordingAt.options + ` end`
+	answer := `case when ` + heldExact + ` and s.payload->>'state' = 'answered'
+		then a.answer else ` + jsonValue(`s.payload->'answer'`) + ` end`
 	state := `coalesce(s.payload->>'state', 'open')`
 	return `select a.id as id,
 		a.issue_key as issue_key,

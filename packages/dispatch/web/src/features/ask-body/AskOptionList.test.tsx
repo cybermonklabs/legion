@@ -36,3 +36,35 @@ test("a list-only option label flattens to inline text with no nested list item"
     view.unmount();
   }
 });
+
+test("keeps the before and after text with the option that was chosen", async () => {
+  const change = {
+    label: "Move the window",
+    exact_edit: {
+      replacements: [{ block_id: "r-window", before: "Run at `dawn`.", after: "Run at `dusk`." }],
+      base: [{ artifact_id: "spec-doc", version: 2, content_sha256: "a".repeat(64) }],
+      result: [{ artifact_id: "spec-doc", version: 3, content_sha256: "b".repeat(64) }],
+      affected_requirements: [
+        { artifact_id: "spec-doc", block_id: "r-window", text: "Run at `dawn`." },
+      ],
+      affected_checks: [
+        { artifact_id: "checks-doc", block_id: "c-window", text: "Wait for the window." },
+      ],
+    },
+  };
+  const view = render(
+    <AskOptionList
+      options={[change, { label: "Keep the window" }]}
+      selected={["Move the window"]}
+    />
+  );
+  try {
+    const [chosen, unchanged] = view.getAllByRole("listitem");
+    expect(chosen?.textContent).toContain("Run at `dawn`.");
+    expect(chosen?.textContent).toContain("Run at `dusk`.");
+    expect(chosen?.textContent).toContain("Wait for the window.");
+    expect(unchanged?.textContent).not.toContain("Run at `dusk`.");
+  } finally {
+    view.unmount();
+  }
+});

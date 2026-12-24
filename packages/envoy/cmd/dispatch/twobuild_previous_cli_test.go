@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -359,4 +360,111 @@ func nodeAnswerOf(t *testing.T, ctx context.Context, builds *twoBuilds, askID st
 		}
 	}
 	return state, answeredBy, answeredAt
+}
+
+func TestPreviousBuildCannotConsumeOrChangeExactEditOffers(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	_, currentSource := twoBuildCurrentSource(t)
+	sameSource := builds.build.commit == currentSource
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, map[string]string{"DISPATCH_EXACT_EDIT_OFFERS": "on"})
+	project := uniqueProjectKey(t, "CHO")
+	previous.createProject(t, project, "Exact choices")
+	issue, spec := previous.createIssueIn(t, project, "Choose how to ship", "# Spec\n\n:::requirement{#ship}\nShip together.\n:::\n")
+	verification := uploadExcerptDoc(t, current, issue, "verification.md", "# Verification\n\nRead the release.\n")
+	for _, artifact := range []string{spec, verification.ID} {
+		current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	}
+	issueAsks := "/api/v1/issues/" + issue + "/asks"
+	offer := `{"kind":"exact_edit","question":"How should we ship?","options":[{"label":"Split","exact_edit":{"replacements":[{"block_id":"ship","before":"Ship together.","after":"Ship separately."}]}},{"label":"Keep"}]}`
+	oldOfferStatus := http.StatusBadRequest
+	if sameSource {
+		oldOfferStatus = http.StatusConflict
+	}
+	if old := previous.send(t, http.MethodPost, issueAsks, offer, asUser(dispatchTestLogin)); old.status != oldOfferStatus {
+		t.Fatalf("previous build must refuse to create a downgraded offer: %s", old)
+	}
+	if !sameSource {
+		current.call(t, http.MethodPost, issueAsks, offer, http.StatusConflict)
+	}
+	stop(t, previous)
+	waitForThePreviousBuildToLeaveTheFleet(t, builds)
+	open := func() model.Ask {
+		t.Helper()
+		var ask model.Ask
+		created := current.call(t, http.MethodPost, issueAsks, offer, http.StatusCreated)
+		if err := json.Unmarshal(created, &ask); err != nil || ask.ID == "" || ask.Options[0].ExactEdit == nil {
+			t.Fatalf("missing current exact offer: %v %s", err, created)
+		}
+		return ask
+	}
+	held, retract := open(), open()
+	previous = builds.startPrevious(t, nil)
+	requests := []struct {
+		name, method, suffix, body string
+	}{
+		{"edit", http.MethodPatch, "", `{"options":[{"label":"Different"}]}`},
+		{"retract", http.MethodPost, "/resolve", `{"kind":"retracted","reason":"Remove it"}`},
+		{"select", http.MethodPost, "/answer", `{"selected":["Split"],"expected_edited_at":null}`},
+		{"free text", http.MethodPost, "/answer", `{"text":"Plain answer","expected_edited_at":null}`},
+	}
+	for _, r := range requests {
+		t.Run(r.name, func(t *testing.T) {
+			var ordinary model.Ask
+			created := previous.call(t, http.MethodPost, issueAsks, `{"question":"Ordinary question","options":[{"label":"Split"}]}`, http.StatusCreated)
+			if err := json.Unmarshal(created, &ordinary); err != nil || ordinary.ID == "" {
+				t.Fatalf("open ordinary ask: %v %s", err, created)
+			}
+			previous.call(t, r.method, "/api/v1/asks/"+ordinary.ID+r.suffix, r.body, http.StatusOK)
+			if sameSource && r.name == "retract" {
+				previous.call(t, r.method, "/api/v1/asks/"+retract.ID+r.suffix, r.body, http.StatusOK)
+				return
+			}
+			response := previous.send(t, r.method, "/api/v1/asks/"+held.ID+r.suffix, r.body, asUser(dispatchTestLogin))
+			if response.status < 400 {
+				t.Fatalf("older build consumed or edited held choice: %s", response)
+			}
+			var state string
+			var options []byte
+			if err := builds.database.Pool.QueryRow(t.Context(), `select state, options from asks where id = $1`, held.ID).Scan(&state, &options); err != nil || state != "open" || !strings.Contains(string(options), `"exact_edit"`) || !strings.Contains(string(options), "Ship separately.") {
+				t.Fatalf("held choice changed: %s %s %v", state, options, err)
+			}
+		})
+	}
+	if _, err := builds.database.Pool.Exec(t.Context(), `update asks set question = 'bypass' where id = $1`, held.ID); err == nil ||
+		!strings.Contains(err.Error(), "the exact-edit ask requires a compatible server") {
+		t.Fatalf("the store did not fence the held choice: %v", err)
+	}
+	stop(t, current)
+	current = builds.startCurrent(t, nil)
+	current.call(t, http.MethodPost, issueAsks, offer, http.StatusConflict)
+	current.call(t, http.MethodPost, "/api/v1/asks/"+held.ID+"/decline", `{}`, http.StatusConflict)
+	current.call(t, http.MethodPut, "/api/v2/asks/"+held.ID+"/state", `{"state":"resolved","reason":"Close without a choice"}`, http.StatusConflict)
+	if !sameSource {
+		current.call(t, http.MethodPost, "/api/v1/asks/"+retract.ID+"/resolve", requests[1].body, http.StatusOK)
+	}
+	var credential struct {
+		Token string `json:"token"`
+	}
+	minted := current.call(t, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"Exact answer test","scopes":["person","approve"]}`, http.StatusCreated)
+	if err := json.Unmarshal(minted, &credential); err != nil || credential.Token == "" {
+		t.Fatal("the test owner could not create a personal token for the exact choice")
+	}
+	cli := builds.currentCLI(t)
+	cli.token = credential.Token
+	home := t.TempDir()
+	read := cli.runOK(t, current, builds.currentName(), home, "read", "--ref", "dispatch://"+issue+"/ask/"+held.ID)
+	if !strings.Contains(read.stdout, "Ship together.") || !strings.Contains(read.stdout, "Ship separately.") {
+		t.Fatal("dispatch read did not show both sides of the exact replacement")
+	}
+	answer := cli.runOK(t, current, builds.currentName(), home, "answer", "--ask", held.ID, "--option", "Split", "--edited-at", "null", "--exact-edit-version", "1")
+	if !strings.Contains(answer.stdout, spec+"@v") {
+		t.Fatal("dispatch answer did not print the resulting approved version")
+	}
+	_, markdown := latestVersionOf(t, current, spec)
+	if !strings.Contains(markdown, "Ship separately.") || strings.Contains(markdown, "Ship together.") {
+		t.Fatalf("exact choice after switching off offers: %q", markdown)
+	}
 }

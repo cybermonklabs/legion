@@ -488,6 +488,7 @@ func (n NodeAnswer) ApplyTo(ask *model.Ask) {
 		}
 		if row != nil && n.Gave(*row) {
 			answer.Act = row.Act
+			answer.ExactEdit = row.ExactEdit
 		}
 		ask.Answer = answer
 	case StateResolved:

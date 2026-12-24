@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Use `dispatch ask --options-json` to offer an exact edit where the deployment enables it.
+  `dispatch read` shows the replacements and affected checks, and `dispatch answer` requires explicit confirmation of the exact edit version before sending the selection.
+time: 2026-12-24T12:26:20Z

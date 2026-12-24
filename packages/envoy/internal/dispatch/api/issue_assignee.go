@@ -32,8 +32,12 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, is
 }
 
 func (s *server) allowedLogin(ctx context.Context, login string) (string, error) {
+	return allowedLogin(ctx, s.deps.Store.Pool, login)
+}
+
+func allowedLogin(ctx context.Context, q queryer, login string) (string, error) {
 	canonical := model.CanonicalLogin(login)
-	known, err := s.signedIn(ctx, canonical)
+	known, err := signedIn(ctx, q, canonical)
 	if err != nil {
 		return "", err
 	}
@@ -44,9 +48,13 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 }
 
 func (s *server) allowedProjectLogin(ctx context.Context, login string, targetProject func() (string, error)) (string, error) {
+	return allowedProjectLogin(ctx, s.deps.Store.Pool, login, targetProject)
+}
+
+func allowedProjectLogin(ctx context.Context, q queryer, login string, targetProject func() (string, error)) (string, error) {
 	viewer, restricted := restrictedPersonViewer(ctx)
 	if !restricted {
-		return s.allowedLogin(ctx, login)
+		return allowedLogin(ctx, q, login)
 	}
 	canonical := model.CanonicalLogin(login)
 	if canonical != "" {
@@ -54,7 +62,7 @@ func (s *server) allowedProjectLogin(ctx context.Context, login string, targetPr
 		if err != nil {
 			return "", err
 		}
-		people, err := projectNamedPeople(ctx, s.deps.Store.Pool, viewer, project, []string{canonical})
+		people, err := projectNamedPeople(ctx, q, viewer, project, []string{canonical})
 		if err != nil {
 			return "", err
 		}
@@ -65,12 +73,12 @@ func (s *server) allowedProjectLogin(ctx context.Context, login string, targetPr
 	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
 }
 
-func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
+func signedIn(ctx context.Context, q queryer, canonical string) (bool, error) {
 	if canonical == "" {
 		return false, nil
 	}
 	var known bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+	if err := q.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether a person has signed in: %w", err)
 	}
 	return known, nil

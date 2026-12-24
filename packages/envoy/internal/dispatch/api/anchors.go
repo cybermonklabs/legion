@@ -15,6 +15,10 @@ import (
 )
 
 func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
+	return s.resolveAnchorAtVersion(ctx, tx, owner, input, kind, rowID, actor, nil)
+}
+
+func (s *server) resolveAnchorAtVersion(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor, held *model.AskExactDocument) (*model.Anchor, string, *docs.VersionResult, error) {
 	if input == nil {
 		return nil, "", nil, nil
 	}
@@ -39,6 +43,9 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	}
 	if artifact.Kind != "doc" {
 		return nil, "", nil, errorf(apicode.NotDocument, "anchors require a document artifact")
+	}
+	if held != nil && held.ArtifactID != artifact.ID {
+		return nil, "", nil, errorf(apicode.InvalidAnchor, "an exact-edit ask can only anchor to its approved specification")
 	}
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
@@ -66,6 +73,24 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	anchor.Quote = anchored.Quote
 	if anchored.BlockID != "" {
 		anchor.BlockID = &anchored.BlockID
+	}
+	if held != nil {
+		if anchor.BlockID != nil {
+			path, err := s.deps.Docs.BlockPath(ctx, artifact.ID, *anchor.BlockID)
+			if err != nil {
+				return nil, "", nil, err
+			}
+			if pmdoc.TypeWaitsOnPerson(path.Type) {
+				return nil, "", nil, errorf(apicode.InvalidAnchor, "an exact-edit ask cannot anchor inside an ask block")
+			}
+			for _, ancestor := range path.Path {
+				if pmdoc.TypeWaitsOnPerson(ancestor.Type) {
+					return nil, "", nil, errorf(apicode.InvalidAnchor, "an exact-edit ask cannot anchor inside an ask block")
+				}
+			}
+		}
+		anchor.Version = held.Version
+		return &anchor, artifact.Name, nil, nil
 	}
 
 	snapshot, err := s.deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)

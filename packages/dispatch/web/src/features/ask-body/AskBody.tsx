@@ -106,6 +106,7 @@ export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean 
     form.displayedAsk.state !== "resolved" &&
     frame !== "block" &&
     !form.answerOut &&
+    !form.exactChoices &&
     !form.questionBackOut
   );
 }
@@ -183,6 +184,7 @@ export function AskBody({
     discardClarification,
     displayedAsk,
     edits,
+    exactChoices,
     formRefusal,
     inInbox,
     isApproval,
@@ -432,32 +434,36 @@ export function AskBody({
         <AskAnswerArea
           actions={answerActions}
           draft={answerText}
-          field={(props) => (
-            <MentionField
-              {...props}
-              askAnswer={true}
-              className={`font-normal ${growingField}`}
-              fieldRef={answerFieldRef}
-              held={refusing}
-              issueKey={displayedAsk.issue_key ?? undefined}
-              label={
-                menu.asksBack
-                  ? ASK_FORM_WORDS.placeholder.ask_back
-                  : reasonRequired
-                    ? ASK_FORM_WORDS.reason_required
-                    : isApproval
-                      ? answerPlaceholder
-                      : ASK_FORM_WORDS.your_answer
-              }
-              labelHidden={menu.asksBack || !reasonRequired}
-              onKeyDown={props.onKeyDown}
-              pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-              placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
-              project={askDocumentProject(displayedAsk, askOwner)}
-              sharedDraft={sharedDraft}
-              writing={dispatchWritingBox("ask-answer", "ask-answer")}
-            />
-          )}
+          field={(props) =>
+            exactChoices && !menu.asksBack ? null : (
+              <MentionField
+                {...props}
+                askAnswer={true}
+                className={`font-normal ${growingField}`}
+                fieldRef={answerFieldRef}
+                held={refusing}
+                issueKey={displayedAsk.issue_key ?? undefined}
+                label={
+                  menu.asksBack
+                    ? ASK_FORM_WORDS.placeholder.ask_back
+                    : reasonRequired
+                      ? ASK_FORM_WORDS.reason_required
+                      : isApproval
+                        ? answerPlaceholder
+                        : ASK_FORM_WORDS.your_answer
+                }
+                labelHidden={menu.asksBack || !reasonRequired}
+                onKeyDown={props.onKeyDown}
+                pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
+                placeholder={
+                  menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder
+                }
+                project={askDocumentProject(displayedAsk, askOwner)}
+                sharedDraft={sharedDraft}
+                writing={dispatchWritingBox("ask-answer", "ask-answer")}
+              />
+            )
+          }
           keySends={choiceShown ? undefined : menu.asksBack ? "askBack" : "answer"}
           onDraftChange={(text) => {
             words.set(text);
@@ -631,13 +637,15 @@ export function AskBody({
                 focusReasonOnShow.current = requiresReason(option.label);
                 selectRealOption(option.label);
               }}
-              option={original === undefined ? option : originalOption(option, original)}
+              option={
+                original === undefined || exactChoices ? option : originalOption(option, original)
+              }
               palette={palette}
               renderText={renderText}
               source={source}
             />
           ))}
-          {isApproval ? null : (
+          {isApproval || exactChoices ? null : (
             <AskChoiceRow
               checked={otherSelected}
               held={refusing}

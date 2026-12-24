@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -18,6 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const openIssueAsk = `a.state = 'open'`
+
+const exactIssueAsk = `a.options @> '[{"exact_edit":{}}]'`
 
 const withdrawnAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 
@@ -45,14 +50,23 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 }
 
 func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, actor model.Actor) (withdrawal, error) {
-	open, shown, err := s.readOpenIssueAsks(ctx, tx, issueKey)
+	open, shown, err := s.readIssueAsksForWithdrawal(ctx, tx, issueKey, openIssueAsk)
 	if err != nil {
 		return withdrawal{}, err
+	}
+	for _, read := range open {
+		if exactEditOf(read.ask.Options) != nil {
+			return withdrawal{}, exactOfferBlocksClose(read.ask.ID)
+		}
 	}
 	if _, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, shown, actor, false); err != nil {
 		return withdrawal{}, err
 	}
 	return planWithdrawal(ctx, tx, issueKey, open, actor)
+}
+
+func exactOfferBlocksClose(askID string) error {
+	return errorf(apicode.AskKindFixed, "answer or explicitly retract exact-edit ask %s before closing this issue", askID)
 }
 
 type withdrawal struct {
@@ -78,9 +92,9 @@ func planWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, open []askW
 	return planned, nil
 }
 
-func (s *server) readOpenIssueAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]askWithScope, []model.Ask, error) {
+func (s *server) readIssueAsksForWithdrawal(ctx context.Context, tx pgx.Tx, issueKey, predicate string) ([]askWithScope, []model.Ask, error) {
 	open, err := s.readIssueAsksWithScope(ctx, tx, `
-		where a.issue_key = $1 and a.state = 'open'
+		where a.issue_key = $1 and `+predicate+`
 		order by a.id
 	`, issueKey)
 	if err != nil {

@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "after": {
+      "type": "string"
+    },
+    "before": {
+      "type": "string"
+    },
+    "block_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id",
+    "before",
+    "after"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,49 @@
+{
+  "properties": {
+    "approval_reviews": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "approver": {
+      "type": "string"
+    },
+    "base": {
+      "items": {
+        "$ref": "#/components/schemas/AskExactDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "option": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "result": {
+      "items": {
+        "$ref": "#/components/schemas/AskExactDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "option",
+    "reason",
+    "approver",
+    "approval_reviews",
+    "base",
+    "result"
+  ],
+  "type": "object"
+}

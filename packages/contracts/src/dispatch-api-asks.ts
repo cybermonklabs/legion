@@ -29,20 +29,48 @@ export const AskKindSchema = z.enum(["question", "approval"]);
 
 export type AskKind = z.output<typeof AskKindSchema>;
 
+const AskExactSnapshotSchema = z.strictObject({
+  artifact_id: z.string(),
+  version: z.number().int(),
+  content_sha256: z.string(),
+});
+
+const AskExactAffectedBlockSchema = z.strictObject({
+  artifact_id: z.string(),
+  block_id: z.string(),
+  text: z.string(),
+});
+
+const AskExactEditSchema = z.strictObject({
+  replacements: z
+    .array(z.strictObject({ block_id: z.string(), before: z.string(), after: z.string() }))
+    .nullable(),
+  base: z.array(AskExactSnapshotSchema).optional(),
+  result: z.array(AskExactSnapshotSchema).optional(),
+  affected_requirements: z.array(AskExactAffectedBlockSchema).optional(),
+  affected_checks: z.array(AskExactAffectedBlockSchema).optional(),
+  approver: z.string().optional(),
+  approval_reviews: z.array(z.string()).optional(),
+});
+
 export const askOptionFields = {
   id: z.string().optional(),
   label: z.string(),
   description: z.string().optional(),
 };
 
-export const AskOptionSchema = z.strictObject(askOptionFields).readonly();
+const eventAskOptionSchema = z.strictObject(askOptionFields);
+
+export const AskOptionSchema = eventAskOptionSchema
+  .extend({ exact_edit: AskExactEditSchema.optional() })
+  .readonly();
 
 export type AskOption = z.output<typeof AskOptionSchema>;
 
 export const textWordingFields = {
   title: z.string().optional(),
   body: z.string(),
-  options: z.array(AskOptionSchema).optional(),
+  options: z.array(eventAskOptionSchema.readonly()).optional(),
   multiple: z.boolean().optional(),
 };
 
@@ -63,6 +91,15 @@ export const textRewriteFields = {
 
 export const TextRewriteSchema = z.strictObject(textRewriteFields).readonly();
 
+const AskExactDecisionSchema = z.strictObject({
+  option: z.string(),
+  reason: z.string(),
+  approver: z.string(),
+  approval_reviews: z.array(z.string()).nullable(),
+  base: z.array(AskExactSnapshotSchema).nullable(),
+  result: z.array(AskExactSnapshotSchema).nullable(),
+});
+
 export const askAnswerFields = {
   id: z.string().optional(),
   user: z.string(),
@@ -72,7 +109,11 @@ export const askAnswerFields = {
   act: ActorActSchema.optional(),
 };
 
-export const AskAnswerSchema = z.strictObject(askAnswerFields).readonly();
+const eventAskAnswerSchema = z.strictObject(askAnswerFields);
+
+export const AskAnswerSchema = eventAskAnswerSchema
+  .extend({ exact_edit: AskExactDecisionSchema.optional() })
+  .readonly();
 
 export const askResolutionFields = {
   kind: z.enum(["retracted", "resolved", "withdrawn", "document_deleted", "declined"]),
@@ -86,7 +127,7 @@ export const AskResolutionSchema = z.strictObject(askResolutionFields).readonly(
 
 export const askEditPreviousFields = {
   question: z.string(),
-  options: z.array(AskOptionSchema),
+  options: z.array(eventAskOptionSchema.readonly()),
   multiple: z.boolean(),
   urgency: z.enum(ASK_URGENCIES),
 };
@@ -215,6 +256,8 @@ export const askScopeFields = {
 
 export const askEventPayloadFields = {
   ...askFields,
+  options: z.array(eventAskOptionSchema.readonly()),
+  answer: eventAskAnswerSchema.readonly().nullable(),
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
@@ -229,7 +272,7 @@ export type AskEventPayload = z.output<typeof WrittenAskEventPayloadSchema>;
 export const AskAnsweredEventPayloadSchema = z
   .strictObject({
     ...askEventPayloadFields,
-    previous_answer: AskAnswerSchema.optional(),
+    previous_answer: eventAskAnswerSchema.readonly().optional(),
     named_targets: z.array(z.string()).optional(),
   })
   .readonly();

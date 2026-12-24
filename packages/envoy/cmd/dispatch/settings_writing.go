@@ -7,9 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
+const exactEditOffersSetting = "DISPATCH_EXACT_EDIT_OFFERS"
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 115,
 	Settings: []setting{
+		{Name: exactEditOffersSetting, Default: "`off`", Required: "no",
+			Description: "`on` permits new document-mode exact-edit asks. Enable only after every process can display and answer them. `off` stops new offers without disabling answers or explicit retractions of outstanding offers."},
 		{Name: "DISPATCH_REVIEWER_RULES", Default: "`" + strings.Join(ruleSetNames(reviewer.DefaultRules...), ",") + "`", Required: "no",
 			Description: "A comma list of the rule sets Rewrite and Define apply: `noslop` (ce-noslop's tests and patterns, as Dispatch's copy of the plain-words rules in `internal/dispatch/writingcheck/plainwords` holds them), `phrases` (the six phrase shapes of those rules), `reader_words` (the words the reader asked about before) and `ask_parts` (an ask's parts: the decision, why it is needed now, the facts, a recommendation, what each option causes). A name not in that list refuses startup."},
 		{Name: "DISPATCH_REWRITE_DEFINE_MODEL_KIND", Required: "when another `DISPATCH_REWRITE_DEFINE_MODEL_*` setting is set; with none of them set Rewrite and Define are off",

@@ -360,6 +360,9 @@ function AnsweredAsk({
             selected={chosen}
             source={askTextSource(ask)}
           />
+          {answer?.exact_edit === undefined ? null : (
+            <p className={`mt-2 ${tones.answeredInk}`}>{answer.exact_edit.reason}</p>
+          )}
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
               <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>

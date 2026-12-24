@@ -57,6 +57,13 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
+	switch env.get(exactEditOffersSetting) {
+	case "", "off":
+	case "on":
+		boot.ExactEditOffers = true
+	default:
+		problems.invalid(exactEditOffersSetting, fmt.Errorf("%s must be on, off or unset", exactEditOffersSetting))
+	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
 	} else {

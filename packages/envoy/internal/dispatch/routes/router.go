@@ -115,6 +115,7 @@ type AppContextOptions struct {
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
+	ExactEditOffers              bool
 	ServerURL                    string
 	ServedOrigins                []string
 	FormerOrigins                []string
@@ -246,6 +247,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
 		SpecForm:                     opts.SpecForm,
+		ExactEditOffers:              opts.ExactEditOffers,
 		ServerURL:                    opts.ServerURL,
 		ServedOrigins:                opts.ServedOrigins,
 		FormerOrigins:                opts.FormerOrigins,

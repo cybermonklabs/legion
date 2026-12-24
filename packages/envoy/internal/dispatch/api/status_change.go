@@ -384,6 +384,11 @@ func (s *server) planStatusChangeUnderLocks(
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
+	if conflict == nil && change.status == "done" {
+		if err := refusePlannedWithdrawal(ctx, tx, steps); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+	}
 	var reopens []statusChangeEntry
 	if rule := s.deps.ParentStatusRule; named.ClosedAt != nil && change.status != "done" && rule.On() && !resumed.holds(key) {
 		var above []string
@@ -400,6 +405,31 @@ func (s *server) planStatusChangeUnderLocks(
 		}
 	}
 	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
+}
+
+func refusePlannedWithdrawal(ctx context.Context, q queryer, steps []statusChangeStep) error {
+	closing := make([]string, 0, len(steps))
+	for _, step := range steps {
+		if step.statusAfter != nil {
+			closing = append(closing, step.key)
+		}
+	}
+	if len(closing) == 0 {
+		return nil
+	}
+	var askID string
+	err := q.QueryRow(ctx, `
+		select a.id from asks a where a.issue_key = any($1) and `+openIssueAsk+` and `+exactIssueAsk+`
+		order by a.issue_key, a.id limit 1
+	`, closing).Scan(&askID)
+	switch {
+	case err == nil:
+		return exactOfferBlocksClose(askID)
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	default:
+		return err
+	}
 }
 
 type statusChangeRun struct {

@@ -8,6 +8,9 @@
       "format": "date-time",
       "type": "string"
     },
+    "exact_edit": {
+      "$ref": "#/components/schemas/AskExactDecision"
+    },
     "id": {
       "type": "string"
     },

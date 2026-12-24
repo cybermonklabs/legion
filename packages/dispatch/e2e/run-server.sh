@@ -370,6 +370,7 @@ exec "${listen[@]}" env \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
+  DISPATCH_EXACT_EDIT_OFFERS=on \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \

@@ -3,16 +3,19 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   AskAnsweredEventPayloadSchema,
+  AskAnswerSchema,
   AskApprovalApprovedSchema,
   AskApprovalSchema,
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskOptionSchema,
   CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
@@ -136,6 +139,40 @@ describe("an ask event reads the same with and without the document of its quest
       expect(rest).toEqual(unscoped.data as Record<string, unknown>);
     });
   }
+
+  test("exact previews and receipts are readable from an ask but not from its events", () => {
+    const option = {
+      ...opened.options[0],
+      label: "Ship",
+      exact_edit: {
+        replacements: [{ block_id: "r-date", before: "Ship Tuesday.", after: "Ship Friday." }],
+        affected_requirements: [],
+        affected_checks: [],
+      },
+    };
+    const answer = {
+      ...answered.answer,
+      exact_edit: {
+        option: "Ship",
+        reason: "Selected Friday.",
+        approver: "alice",
+        approval_reviews: [],
+        base: [],
+        result: [],
+      },
+    };
+    expect(AskOptionSchema.safeParse(option).success).toBe(true);
+    expect(AskAnswerSchema.safeParse(answer).success).toBe(true);
+    expect(WrittenAskEventPayloadSchema.safeParse(opened).success).toBe(true);
+    expect(AskAnsweredEventPayloadSchema.safeParse(answered).success).toBe(true);
+    expect(WrittenAskEventPayloadSchema.safeParse({ ...opened, options: [option] }).success).toBe(
+      false
+    );
+    expect(AskAnsweredEventPayloadSchema.safeParse({ ...answered, answer }).success).toBe(false);
+    expect(
+      AskAnsweredEventPayloadSchema.safeParse({ ...answered, previous_answer: answer }).success
+    ).toBe(false);
+  });
 });
 
 test("message rows and written events accept deliveries with or without withdrawn_at", () => {

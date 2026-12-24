@@ -142,6 +142,8 @@ type Deps struct {
 	// document of each issue, and each root's terms.md. The zero SpecForm names no root and covers
 	// no document.
 	SpecForm SpecForm
+	// ExactEditOffers enables new offers without changing how held choices are answered.
+	ExactEditOffers bool
 	// Origins is the server's web origins, canonical first (text.ServerOrigins of DepsInput's
 	// ServerURL, ServedOrigins and FormerOrigins): a dashboard URL of any of them that a text or a
 	// request writes is read as the reference its page names.
@@ -572,8 +574,9 @@ type DepsInput struct {
 	NewIssueSession string
 	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
 	// Nil builds one that names no root, through NewSpecForm, on Docs.
-	SpecForm  *SpecForm
-	ServerURL string
+	SpecForm        *SpecForm
+	ExactEditOffers bool
+	ServerURL       string
 	// ServedOrigins are the other addresses the server serves beside ServerURL
 	// (DISPATCH_SERVED_ORIGINS), and FormerOrigins the addresses it served before
 	// (DISPATCH_FORMER_ORIGINS): Deps.Origins reads dashboard URLs of both, so a link written at a
@@ -864,6 +867,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
 		SpecForm:                     *specForm,
+		ExactEditOffers:              input.ExactEditOffers,
 		Origins:                      origins,
 		WhoamiOrigins:                input.WhoamiOrigins,
 		PushPublicKey:                input.PushPublicKey,

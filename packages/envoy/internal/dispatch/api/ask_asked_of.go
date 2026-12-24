@@ -80,6 +80,10 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		writeError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
 		return model.Ask{}, false
 	}
+	if exactEditOf(ask.Options) != nil {
+		writeError(w, r, apicode.AskKindFixed, "an exact-edit ask cannot be handed to another person")
+		return model.Ask{}, false
+	}
 	var waitedOn string
 	var assignee *string
 	if err := tx.QueryRow(r.Context(), `

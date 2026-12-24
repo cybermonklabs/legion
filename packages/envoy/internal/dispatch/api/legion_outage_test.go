@@ -181,6 +181,55 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 }
 
+func TestLegionOutageEndWaitsForAnExactOffer(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	r.served.deps.ExactEditOffers = true
+	registerExactEditTestProcess(t, r.database.Pool, r.served.deps.BuildCommit)
+	joined := r.send(t, "exact-join", outageJoin(1, 21, "A/x", "launch refused"))
+	if joined.Code != http.StatusOK {
+		t.Fatalf("open the outage: %d %s", joined.Code, joined.Body.String())
+	}
+	key := decodeBody[legionOutageRecord](t, joined).Issue
+	spec := uploadFormDocument(t, r.handler, key, "spec.md", "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n")
+	checks := uploadFormDocument(t, r.handler, key, "verification.md", "# Verification\n\nRead the release.\n")
+	for _, doc := range []model.Artifact{spec, checks} {
+		if res := r.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/reviews", map[string]any{"state": "approved"}); res.Code != http.StatusCreated {
+			t.Fatalf("approve the document: %d %s", res.Code, res.Body.String())
+		}
+	}
+	offer := sessionRequest(t, r.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", exactEditTestOffer())
+	if offer.Code != http.StatusCreated {
+		t.Fatalf("open the exact offer: %d %s", offer.Code, offer.Body.String())
+	}
+	askPath := "/api/v1/asks/" + decodeBody[model.Ask](t, offer).ID
+	end := map[string]any{"action": "end", "item": 1, "effect": 22}
+	waiting := r.send(t, "exact-end", end)
+	if waiting.Code != http.StatusServiceUnavailable || responseCode(t, waiting) != "OUTAGE_NOT_READY" {
+		t.Fatalf("end while the offer is open: %d %s; want retryable OUTAGE_NOT_READY", waiting.Code, waiting.Body.String())
+	}
+	if got := countRows(t, r.database, "select count(*) from core_outage_items where dispatch_issue = $1 and not ended", key); got != 1 {
+		t.Fatalf("refused end changed the open outage: found %d open item(s)", got)
+	}
+	stillOpen := r.asPerson(t, http.MethodGet, askPath, nil)
+	if stillOpen.Code != http.StatusOK || decodeBody[answerHistoryRead](t, stillOpen).Ask.State != "open" {
+		t.Fatalf("refused end consumed the offer: %d %s", stillOpen.Code, stillOpen.Body.String())
+	}
+	retract := r.asPerson(t, http.MethodPost, askPath+"/resolve", map[string]any{
+		"kind": "retracted", "reason": "The outage has ended.",
+	})
+	if retract.Code != http.StatusOK {
+		t.Fatalf("retract the offer explicitly: %d %s", retract.Code, retract.Body.String())
+	}
+	ended := r.send(t, "exact-end", end)
+	if ended.Code != http.StatusOK || !decodeBody[legionOutageRecord](t, ended).Ended {
+		t.Fatalf("same end and key after explicit retraction: %d %s; want ended", ended.Code, ended.Body.String())
+	}
+	if got := countRows(t, r.database, "select count(*) from events where issue_key=$1 and type='issue.closed'", key); got != 1 {
+		t.Fatalf("issue close events = %d, want 1", got)
+	}
+}
+
 // A private project's daemon opens the project's outage although the token's person is not on the
 // project's list: the token names the project, so the project check takes the write by its list
 // (R-35), and the issue create the join runs holds the issue's project to the viewer the sight gate

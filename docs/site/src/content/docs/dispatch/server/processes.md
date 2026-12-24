@@ -38,6 +38,14 @@ A route either build serves answers a body either build sends: a member one buil
 A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND`, or `404 NO_ROUTE` under `/api/v2`, with `no route for <METHOD> <path>` (`writeNoRoute`, `internal/dispatch/routes/router.go`), which the page retries on either code and the `dispatch` command on `404 NOT_FOUND` alone, so that the next attempt can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
+**Roll out exact-edit answers before enabling exact-edit offers.**
+Leave offer creation off until every serving process and the planned rollback target can show and answer an exact offer.
+On rollback, stop new offers first.
+Keep a compatible answer route and the database guard until each outstanding offer is answered or explicitly retracted.
+An earlier process must not close an exact offer as an ordinary question.
+Answer or explicitly retract each open exact offer before closing its issue.
+A status change that closes several issues checks them all for open exact offers before its first write.
+
 **The release that moves live updates to `/ws/live` and adds keyed writes deploys with no server of the earlier release running**, because of its API rather than its schema.
 An earlier server ignores the `Idempotency-Key` header and keeps no key, so while both serve one database a write can run twice:
 one an earlier server ran whose answer was lost is run again by its retry on a new server, which holds no key for it, and a retry of one a new server ran runs again on an earlier one.
