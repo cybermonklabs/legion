@@ -231,7 +231,7 @@ func (r *orderRelay) step(e orderEvent) {
 		cancel()
 		m.settleProbeBeforeRewind(ended, r.run)
 	case orderRemoved:
-		m.presenceRemoved(orderStream, []uint64{orderSeq})
+		m.presenceRemoved(orderStream, orderSeq)
 	case orderRelayEnd:
 		m.framesMu.Lock()
 		r.run.returned = true
@@ -926,7 +926,11 @@ func checkOrderScope(t *testing.T, scope orderScope) {
 	seen := map[uint64]bool{}
 	layouts := scope.layouts()
 	for _, copies := range layouts {
-		for _, role := range scope.roles {
+		roles := scope.roles
+		if slices.ContainsFunc(copies, func(c orderCopy) bool { return c.firstHandling }) {
+			roles = []bool{false}
+		}
+		for _, role := range roles {
 			message := orderMessage{role: role, age: time.Hour, copies: copies}
 			var sequences []orderSequence
 			err := walkOrders(scope, message, func(events []orderEvent) {
@@ -966,7 +970,9 @@ func checkOrderScope(t *testing.T, scope orderScope) {
 }
 
 // Every order of the events of one stored message at one relay, the message framed as one copy
-// (a whole copy or a notice, as a role message or a direct one). The relay frames each copy through
+// (a whole copy or a notice). A layout with a first-handling copy is walked as a direct message,
+// the only kind Dispatch sends first-handling; the others as role messages, and for one copy also
+// as direct ones. The relay frames each copy through
 // publishFrame and sendFrame, and a copy sent again under its frame goes out as the frame's pause
 // probe; each publish succeeds or fails. The client model, with or without its host, takes the
 // copies in the order they were sent and answers them, and a copy's own answers can reach the relay
@@ -986,7 +992,7 @@ func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 		withholdings: orderWithheldAnswers, roles: []bool{true, false}})
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
 // under one frame, the second one by the frame's pause probe.
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
@@ -998,19 +1004,19 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *test
 	checkOrderScope(t, scope)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
 // under two frames.
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope := orderScope{copies: 2, frames: 2, plain: true, firstHandling: true, extras: 2, breaks: 2, features: orderAll,
 		withholdings: orderWithheldAnswers, roles: []bool{true}}
 	if raceEnabled || testing.Short() {
-		scope.firstHandling, scope.breaks, scope.features = false, 1, orderRemoving
+		scope.firstHandling, scope.breaks, scope.features, scope.forgets = false, 1, orderRemoving, []orderEventKind{orderRestartAtFloor}
 	}
 	checkOrderScope(t, scope)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
 // to a client that settles each copy without its host, as it does for an unfollowed subject or an
 // identity its ledger already wrote, so a copy can be answered done with no received.
 func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes(t *testing.T) {
@@ -1019,7 +1025,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDo
 		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}})
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as three copies
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as three copies
 // under three frames; with three notices forgotten at once, the relay keeps only the newest of
 // their tokens.
 func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t *testing.T) {

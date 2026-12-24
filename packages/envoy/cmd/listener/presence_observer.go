@@ -95,8 +95,6 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		return present
 	})
 	read := 0
-	var removed []uint64
-	defer func() { o.relays.presenceRemoved(state.StreamID, removed) }()
 	for _, seq := range queue[:min(len(queue), presenceReadLimit)] {
 		exists, err := o.reads.StoredMessageExists(ctx, seq)
 		if err != nil {
@@ -112,7 +110,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 			o.present[seq] = struct{}{}
 			continue
 		}
-		removed = append(removed, seq)
+		o.relays.presenceRemoved(state.StreamID, seq)
 	}
 	o.relays.outcomes().presenceBacklog(len(queue) - read)
 }
@@ -150,27 +148,22 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 	return slices.Compact(owed)
 }
 
-func (m *sessionRelays) presenceRemoved(streamID string, seqs []uint64) {
-	if len(seqs) == 0 {
-		return
-	}
+func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
+	key := relayIdentityKey{streamID: streamID, seq: seq}
 	removed := 0
 	m.framesMu.Lock()
 	var unseen map[*relayIdentity]bool
-	for _, seq := range seqs {
-		key := relayIdentityKey{streamID: streamID, seq: seq}
-		for record := range m.records {
-			identity := record.identities[key]
-			if identity == nil {
-				continue
-			}
-			if unseen == nil {
-				unseen = m.unseenLocked()
-			}
-			if owedNow(identity, unseen) {
-				m.removedLocked(record, identity)
-				removed++
-			}
+	for record := range m.records {
+		identity := record.identities[key]
+		if identity == nil {
+			continue
+		}
+		if unseen == nil && identity.settled && !identity.completed {
+			unseen = m.unseenLocked()
+		}
+		if owedNow(identity, unseen) {
+			m.removedLocked(record, identity)
+			removed++
 		}
 	}
 	m.framesMu.Unlock()

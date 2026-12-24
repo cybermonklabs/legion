@@ -23,7 +23,12 @@ type fakePresence struct {
 	state   bus.StreamPresence
 	missing map[uint64]bool
 	fail    map[uint64]error
+	holds   map[uint64]presenceHold
 	reads   []uint64
+}
+
+type presenceHold struct {
+	reached, release chan struct{}
 }
 
 func (f *fakePresence) StreamPresence(context.Context) (bus.StreamPresence, error) {
@@ -34,12 +39,30 @@ func (f *fakePresence) StreamPresence(context.Context) (bus.StreamPresence, erro
 
 func (f *fakePresence) StoredMessageExists(_ context.Context, seq uint64) (bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.reads = append(f.reads, seq)
+	hold, held := f.holds[seq]
+	f.mu.Unlock()
+	if held {
+		close(hold.reached)
+		<-hold.release
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.fail[seq]; err != nil {
 		return false, err
 	}
 	return !f.missing[seq], nil
+}
+
+func (f *fakePresence) hold(seq uint64) presenceHold {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	hold := presenceHold{reached: make(chan struct{}), release: make(chan struct{})}
+	if f.holds == nil {
+		f.holds = map[uint64]presenceHold{}
+	}
+	f.holds[seq] = hold
+	return hold
 }
 
 func (f *fakePresence) set(state bus.StreamPresence) {
@@ -269,6 +292,32 @@ func TestAnInteriorOwedSequenceRemovedFromTheStreamExpiresOnce(t *testing.T) {
 	rig.cycle(t)
 	rig.requireReads(t, "the cycle after a second hole", 7, 9)
 	rig.requireRemoved(t, 1)
+}
+
+// The cycle applies each removal it proves at that read, before it reads the next owed message: a
+// done to the removed message that reaches the relay while a later read is under way meets a
+// message the stream already removed, so the removal counts one stream_removed and the done no
+// completion. Control: the removals applied after the cycle's last read let the done count the
+// completion first, and the removal then counts nothing.
+func TestARemovalProvedAtItsReadCountsThoughTheMessageCompletesDuringALaterRead(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 1})
+	const sessionID = "ses_presence_at_read"
+	rig.owe(sessionID, presenceStream, 7, 8)
+	rig.stream.remove(7, true)
+	held := rig.stream.hold(8)
+	rig.fake.Set(rig.next)
+	rig.next = rig.next.Add(presenceInterval)
+	testwait.Receive(t, "the observer's read of the later owed message", held.reached)
+	rig.relays.framesMu.Lock()
+	record := rig.runs[sessionID].relay
+	rig.relays.replyCountedLocked(record, record.identities[relayIdentityKey{streamID: presenceStream, seq: 7}], "", bus.RelayReplyDone, false, false, "", true)
+	rig.relays.framesMu.Unlock()
+	close(held.release)
+	rig.fake.AwaitArmedAt(t, "the presence observer's cycle after the held read", rig.next)
+	rig.requireReads(t, "the cycle", 7, 8)
+	rig.requireRemoved(t, 1)
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 0})
 }
 
 // A stream whose first sequence and num_deleted are as the last cycle read them, which read every

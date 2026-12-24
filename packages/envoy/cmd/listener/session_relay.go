@@ -714,6 +714,7 @@ type relayFrame struct {
 	answered       bool
 	replyAnswered  bool
 	noticeAnswered bool
+	decided        bool
 	wholeSent      bool
 	proofReply     string
 	proofEpoch     string
@@ -2873,6 +2874,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		owesReceipt = frame.receipt.ID != "" && m.roleReceiptDueLocked(frame, notice, withheld)
+		frame.decided = owesReceipt
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}

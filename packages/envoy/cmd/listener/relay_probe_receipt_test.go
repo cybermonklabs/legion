@@ -296,3 +296,36 @@ func TestAReceiptWhosePublishFailsDuringARestartIsSentByTheNextCopysDone(t *test
 		t.Fatalf("the relay stored %d role receipts after %d publishes, want 1 at the next copy's done", sent, calls.Load())
 	}
 }
+
+// A done owes the role receipt and its publish fails for a reason that can pass, so the relay
+// naks the frame and the receipt stays owed. The server's next copy is framed, and a restart
+// forgets it before the session's nak to it arrives: the relay keeps that copy's token while the
+// receipt is unsettled, so the nak through it counts one nak. Control: refusing every token of a
+// message whose receipt is due keeps none, and the nak counts nothing.
+func TestANakToACopyForgottenWhileItsReceiptIsOwedAgainCounts(t *testing.T) {
+	t.Parallel()
+	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}}})
+	defer close(r.abandoned)
+	var calls atomic.Int32
+	r.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+		if calls.Add(1) == 1 {
+			return errors.New("the receipt's publish failed")
+		}
+		r.receipts.Add(1)
+		return nil
+	}
+	first, retry := orderToken{frame: 0}, orderToken{frame: 1}
+	for _, e := range []orderEvent{
+		{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+		{kind: orderAnswered, answer: orderAnswer{token: first, reply: bus.RelayReplyReceived}},
+		{kind: orderAnswered, answer: orderAnswer{token: first, reply: bus.RelayReplyDone}},
+		{kind: orderFramed, copy: 1, delivered: 2}, {kind: orderPublished, copy: 1},
+		{kind: orderRestart, priorDelivered: true},
+		{kind: orderAnswered, answer: orderAnswer{token: retry, reply: bus.RelayReplyNak}},
+	} {
+		r.step(e)
+	}
+	if got := r.counts(); got.nak != 1 || got.done != 1 {
+		t.Fatalf("the relay counted %d naks and %d completions, want the forgotten copy's one nak and the one completion", got.nak, got.done)
+	}
+}

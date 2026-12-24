@@ -79,7 +79,6 @@ type relayIdentity struct {
 	noticeEvicted  bool
 	settled        bool
 	wantsReceipt   bool
-	receiptDue     bool
 	receiptSent    bool
 	forgotten      []string
 }
@@ -538,7 +537,6 @@ func (m *sessionRelays) roleReceiptDueLocked(frame *relayFrame, notice, withheld
 	if !identity.completed || identity.receiptSent {
 		return false
 	}
-	identity.receiptDue = true
 	m.dropForgottenLocked(identity)
 	return true
 }
@@ -627,7 +625,7 @@ func (m *sessionRelays) retiredLocked(token string, frame *relayFrame, notice bo
 
 func (m *sessionRelays) forgetsLocked(frame *relayFrame) bool {
 	identity := frame.identity
-	return !frame.unsent && frame.relay != nil && !frame.relay.ended && identity != nil && !identity.receiptDue &&
+	return !frame.unsent && !frame.decided && frame.relay != nil && !frame.relay.ended && identity != nil &&
 		(!identity.settled || m.heldLocked(frame.relay, identity))
 }
 

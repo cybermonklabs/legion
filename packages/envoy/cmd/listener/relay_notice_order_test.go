@@ -402,7 +402,7 @@ func TestANewDeliveryAfterANoticesDoneIsOwedUntilItsDone(t *testing.T) {
 	if err := r.harness.client.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("delete the message at %d: %v", seq, err)
 	}
-	r.relays.presenceRemoved(streamID, []uint64{seq})
+	r.relays.presenceRemoved(streamID, seq)
 	requireCounts(t, r.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, refusedOutcome: 1, tooLargeRefusal: 1, doneOutcome: 0})
 }
 

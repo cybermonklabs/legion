@@ -374,8 +374,8 @@ func (o *orderOracle) step(e orderEvent) error {
 		if e.kind == orderHandOver {
 			o.handOverNaks()
 		}
-		if o.probing && o.frames[o.probe].probeReceipt {
-			o.roleOwed = true
+		if o.probing {
+			o.owedAgain(o.frames[o.probe])
 		}
 		o.forgetFrames(-1)
 		o.probing = false
@@ -663,17 +663,23 @@ func (o *orderOracle) settleProbe(settles bool) error {
 	}
 	frame := o.frames[o.probe]
 	o.probing = false
+	if !settles {
+		o.owedAgain(frame)
+	}
 	o.forgetFrames(-1)
-	switch {
-	case !settles:
-		o.roleOwed = o.roleOwed || frame.probeReceipt
-	case frame.probeReply == bus.RelayReplyDone:
+	if settles && frame.probeReply == bus.RelayReplyDone {
 		o.counts.acks++
 		if frame.probeReceipt {
 			o.counts.roleReceipts++
 		}
 	}
 	return nil
+}
+
+func (o *orderOracle) owedAgain(probe *orderFrame) {
+	if probe.probeReceipt {
+		o.roleOwed, o.dropped = true, false
+	}
 }
 
 func (o *orderOracle) handOverNaks() {
