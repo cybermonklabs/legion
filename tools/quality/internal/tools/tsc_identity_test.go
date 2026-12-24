@@ -74,6 +74,7 @@ func TestIntegrationTscIdentityRelocatesRootsAndKeepsRootContainingValues(t *tes
 		if result.Version != "5.9.3" || result.Inputs != 1 || len(result.Findings) != 2+len(keys[i]) {
 			t.Fatalf("%s result %+v, want compiler 5.9.3, one program, one synthesized-module error, one external-file error and three source-value errors", side.Name, result)
 		}
+		values := 0
 		for _, finding := range result.Findings {
 			switch finding.Rule {
 			case "TS2741":
@@ -85,9 +86,13 @@ func TestIntegrationTscIdentityRelocatesRootsAndKeepsRootContainingValues(t *tes
 					t.Fatalf("external root-prefix neighbour was changed: %+v", finding)
 				}
 			case "TS2339":
+				values++
 			default:
 				t.Fatalf("unexpected compiler finding %+v", finding)
 			}
+		}
+		if values != len(keys[i]) {
+			t.Fatalf("%s findings %#v, want three source-value errors beside one synthesized-module error and one external-file error", side.Name, result.Findings)
 		}
 		for _, key := range keys[i] {
 			found := false
@@ -153,7 +158,7 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			if !maps.Equal(tscFixtureSources(t, twin), tscFixtureSources(t, repo)) {
-				t.Fatal("the twin differs from the snapshot before the change")
+				t.Fatal("the twin differs from the original before the change")
 			}
 			file := filepath.Join(twin, change.path)
 			undo := func() error { return os.Remove(file) }
