@@ -5,16 +5,19 @@ set -euo pipefail
 daemon_go_results() {
   local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
   local ci_only=${6:-'{}'}
-  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
+  jq -nr -L "$(dirname "${BASH_SOURCE[0]}")" \
+    --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
     --slurpfile ci_only <(printf '%s' "$ci_only") \
     --argjson count_skips "$count_skips" '
+    include "daemon-go-events";
     $names[0] as $names |
     INDEX($names[]; .) as $wanted |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
-    (reduce inputs as $event ({results:{}, skipped:{}};
+    (reduce classify_go_events(inputs) as $record ({results:{}, skipped:{}};
+      $record.event as $event |
       if ($event | type) != "object" or ($event.Test | type) != "string" or
          (["pass", "skip", "fail"] | index($event.Action)) == null
       then .
@@ -22,24 +25,40 @@ daemon_go_results() {
       then error("Go reported a terminal event from the wrong package: \($event.Test) from \($event.Package), expected \($package)")
       elif ($event.Package | type) != "string"
       then .
-      elif $event.Test | contains("/")
-      then ($event.Test | split("/")[0]) as $name |
-        if $count_skips and $event.Action == "skip" and $wanted[$name] != null then .skipped[$name] += 1 else . end
-      elif $wanted[$event.Test] == null
-      then if $package != "" then error("Go ran tests outside the whole-package inventory: \($event.Test)") else . end
-      elif $package != "" and .results[$event.Test] != null
-      then error("Go reported a duplicate terminal event: \($event.Test)")
       else
-        (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
-        .results[$event.Test][$event.Package] = ([.results[$event.Test][$event.Package] // 0, $rank] | max)
+        $event.Package as $pkg |
+        $event.Test as $test |
+        ($test | split("/")[0]) as $name |
+        if $wanted[$name] == null then
+          if $package != "" and $test == $name
+          then error("Go ran tests outside the whole-package inventory: \($test)") else . end
+        else
+          $record.missing_helper as $not_run |
+          if $test != $name then
+            if $event.Action == "fail" then .results[$name][$pkg].failed = true
+            elif $not_run then .results[$name][$pkg].not_run = true
+            elif $count_skips and $event.Action == "skip" then .skipped[$name] += 1
+            else . end
+          elif $package != "" and .results[$name][$pkg].terminal != null then
+            error("Go reported a duplicate terminal event: \($test)")
+          else
+            (if $event.Action == "fail" then 5 elif $event.Action == "skip" then 2 else 1 end) as $rank |
+            .results[$name][$pkg].terminal |= ([. // 0, $rank] | max) |
+            if $not_run then .results[$name][$pkg].not_run = true else . end
+          end
+        end
       end)) as $out |
     $names[] as $name |
     ($out.results[$name] // {}) as $packages |
     ($ci_only[0][$name] // [] | map(.package)) as $blocked |
-    ([$packages[]] | max // (if $blocked == [] then 0 else 4 end)) as $rank |
-    ($packages | keys | map(package_name)) as $ran |
-    (if $rank == 4 then $blocked elif $ran == [] then ["none"] else $ran end | sort | join(",")) as $where |
-    [$name, (["MISSING", "PASS", "SKIP", "FAIL", "NOT_RUN"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
+    ([$packages[] |
+      if .failed or .terminal == 5 then 5
+      elif .terminal == null then 4
+      elif .not_run then 3
+      else .terminal end] | max // (if $blocked == [] then 0 else 3 end)) as $rank |
+    ($packages | to_entries | map(select($rank != 3 or .value.not_run) | .key | package_name)) as $ran |
+    (if $ran != [] then $ran elif $rank == 3 then $blocked else ["none"] end | sort | join(",")) as $where |
+    [$name, (["MISSING", "PASS", "SKIP", "NOT_RUN", "MISSING", "FAIL"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
   ' "$log"
 }
 
@@ -62,6 +81,17 @@ daemon_go_shared_executable() {
     chmod 0555 "$path.part" && mv -f "$path.part" "$path"
 }
 
+daemon_go_prepush_strace() {
+  local config=$1 path=$2 strace
+  strace=$(jq -c '.prepush_strace // empty' "$config") || return 1
+  [ -n "$strace" ] || return 0
+  if ! daemon_go_shared_executable "$strace" "$path"; then
+    echo "could not stage the prepush strace recorder of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
+    return 1
+  fi
+  export LEGION_PREPUSH_STRACE="$path"
+}
+
 daemon_go_nats_server() {
   local dir=$1 config=${2:-} copy=''
   [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
@@ -76,36 +106,10 @@ daemon_go_nats_server() {
   daemon_go_nats_build "$dir"
 }
 
-# daemon_go_nats_build <dir>: builds at <dir>/nats-server the nats-server that
-# packages/envoy/go.mod of the checkout in the current directory names:
-# github.com/nats-io/nats-server/v2 at the module and version its replace gives where it has one,
-# else at the version its require gives, raised to the stock release v2.15.4 where that require is
-# older or missing. So the Job runs the server REF's own module pins: the nats-server fork whose
-# release the nats-hub image (//bazel/images/nats-hub) runs, where REF's go.mod replaces
-# nats-server with it, and otherwise the release its require names, or v2.15.4, the daemon
-# testnats Release, where that release is older or go.mod requires none: an older unreplaced
-# require can be below the oldest server the daemon's testnats pool accepts (oldestServer), and
-# with no require `go build -mod=mod` would take whatever release the module proxy calls newest.
-# The comparison is semantic versioning's (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), and
-# `go mod edit` reads and raises the require, or adds it, with no network. The build reads a copy
-# of go.mod and go.sum (-modfile), the raise edits only that copy, and the build may add sums to the
-# copy (GOFLAGS=-mod=mod), because the go.sum of a REF whose go.mod does not name nats-server as a
-# tool need not hold the sum of every module the server's command imports; the checkout's own
-# files stay as they are. GOWORK=off, which -modfile needs, also keeps go.work's other modules out
-# of the build. The build uses no cgo (CGO_ENABLED=0), so the binary runs on the worker image
-# whatever its C library, and the client's copy and a node's own build are the same build. Where
-# the build succeeds, it prints one line: the binary's --version, the module and version
-# `go version -m` reads in it, and the require it raised where it raised one. Where it fails, the
-# build's output and a line saying so go to standard error.
 daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   copy=$(mktemp -d) || return 1
-  # older: the version go.mod requires nats-server at, or none where it requires none, where no
-  # replace names nats-server and that version comes before $stock; otherwise empty. release reads
-  # a version as its major, minor and patch, then 0 for a prerelease and 1 for a release, which
-  # jq's array order compares as semantic versioning orders them; a build suffix (+...) does not
-  # count.
   cp packages/envoy/go.mod "$copy/go.mod" &&
     { [ ! -f packages/envoy/go.sum ] || cp packages/envoy/go.sum "$copy/go.sum"; } &&
     older=$(go mod edit -json "$copy/go.mod" | jq -r --arg module "$module" --arg stock "$stock" '
@@ -124,8 +128,6 @@ daemon_go_nats_build() {
     echo 'the nats-server packages/envoy/go.mod names could not be built (above)' >&2
     return "$status"
   fi
-  # The build information's mod line, the module the server's main package is in, and the
-  # replacement on the line after it where there is one.
   if ! version=$("$dir/nats-server" --version) ||
     ! built=$(go version -m "$dir/nats-server" | awk -v module="$module" '
       held && $1 == "=>" { line = line " => " $2 " " $3 }
@@ -428,17 +430,7 @@ daemon_go_main() {
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
   export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
-  local strace
-  strace=$(jq -c '.prepush_strace // empty' "$config")
-  if [ -n "$strace" ]; then
-    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$strace")" "$scratch/bin/prepush-strace"
-    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$strace")" "$scratch/bin/prepush-strace" | sha256sum --check --status; then
-      echo "the prepush strace recorder is not the build of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
-      return 3
-    fi
-    chmod 0555 "$scratch/bin/prepush-strace"
-    export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
-  fi
+  daemon_go_prepush_strace "$config" "$scratch/bin/prepush-strace" || return 3
   local jj
   jj=$(jq -c '.jj // empty' "$config")
   if [ -n "$jj" ]; then
@@ -462,9 +454,11 @@ daemon_go_main() {
     return 3
   fi
   export CGO_ENABLED=1
+  unset LEGION_TEST_IMAGE_HELPER_ABSENT
   local -a package_parallel=() runfiles=()
-  local daemon_helper='' go_helper=''
-  if [ "$(jq -r '.nats' "$config")" = true ]; then
+  local daemon_helper='' go_helper='' nats
+  nats=$(jq -er '.nats | tostring' "$config") || return 3
+  if [ "$nats" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
     if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
@@ -516,6 +510,8 @@ daemon_go_main() {
     runfiles=()
     if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
       runfiles=("RUNFILES_DIR=${daemon_helper%/*}" "LEGION_TEST_NATS_IMAGE_HELPER=${daemon_helper##*/}")
+    elif [ "$dir" = packages/daemon ] && [ "$nats" = false ]; then
+      runfiles=(LEGION_TEST_IMAGE_HELPER_ABSENT=not-run)
     elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
       runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
     fi

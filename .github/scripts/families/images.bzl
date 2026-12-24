@@ -142,7 +142,6 @@ def images_targets():
             "check-image-trigger-paths.sh",
             "test-lib.sh",
             "workflow_paths.py",
-            "//bazel:bazel_patterns.py",
         ],
         tools = _PYYAML,
     )

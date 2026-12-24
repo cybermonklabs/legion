@@ -64,6 +64,8 @@ func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 	return StartsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
 }
 
+// of the claims nothing will wake (StartFor), admission's worker silence classification
+// (unpromptedPhaseWorker), the
 func StartsWork(request record.SuperviseRequest) bool {
 	return request.Op == "start" && !request.News
 }

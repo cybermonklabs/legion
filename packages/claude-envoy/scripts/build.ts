@@ -215,6 +215,7 @@ async function copyRowSkills(
     }
     const target = join(into, name)
     await cp(dir, target, { recursive: true, dereference: true })
+    await chmod(target, 0o755)
     for (const entry of await readdir(target, { recursive: true, withFileTypes: true })) {
       const path = join(entry.parentPath, entry.name)
       const executable = entry.isDirectory() || executables.has(relative(target, path))
