@@ -29,12 +29,13 @@ import (
 // TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs l-v-dispatch-lines: Dispatch's
 // server, a test build of it (eventLinesCommand), on a NATS server and a Postgres database of the
 // test's own, with a stand-in listener and a stand-in GitHub. It keeps every line Dispatch writes
-// and makes it answer a message on each of its three service durables, hand one back and give one
-// up at the head-write cap; its outbox works out the six of the fourteen role routes it settles
-// with no hold, back-off or read again, each staged by a subtest; and its held durables' first
-// lookups, its CI durable's first read on the fresh server and its github_rate pass's first read of
-// ClickHouse's durable get 10014. Then it checks the lines (check), runs the docs' query files over
-// them, and shows that each control of the check fails the lines or the queries (finish).
+// and makes it answer a message on each of its three service durables and hand two back until the
+// head-write cap, where it keeps one for reconcile and gives the other up; its outbox works out the
+// six of the fourteen role routes it settles with no hold, back-off or read again, each staged by a
+// subtest; and its held durables' first lookups, its CI durable's first read on the fresh server
+// and its github_rate pass's first read of ClickHouse's durable get 10014. Then it checks the lines
+// (check), runs the docs' query files over them, and shows that each control of the check fails the
+// lines or the queries (finish).
 // The tests after it stage the other eight routes, those the outbox holds back, backs off or reads
 // again before it settles them and the deleted route of the row route's comment, each test on a
 // Dispatch of its own that does not wait for the ClickHouse read, so that each test's waits end
@@ -425,10 +426,11 @@ func (r *eventLinesRig) released(t *testing.T) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// acknowledgements makes Dispatch acknowledge a message on each of its three service durables,
-// hand one back and give it up at the head-write cap. The job message is acknowledged on the
-// delivery durable too, whose filters take GitHub's job subjects (githubIntakeSubjects in
-// internal/dispatch/delivery).
+// acknowledgements makes Dispatch acknowledge a message on each of its three service durables and
+// hand two back until the head-write cap: there it acknowledges the merged close, which it keeps for
+// reconcile, whose replay applies it, and gives up the opening, which needs no replay, so nothing
+// keeps it. The job message is acknowledged on the delivery durable too, whose filters take
+// GitHub's job subjects (githubIntakeSubjects in internal/dispatch/delivery).
 func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	ctx := testwait.Context(t)
 	publish := func(topic, payload string) uint64 {
@@ -453,11 +455,16 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	workflow := publish(contracts.GithubWorkflowSubject("acme", "widgets", "lint.yml", "in_progress"), encode(map[string]string{
 		"kind": "workflow", "action": "in_progress", "repo": "acme/widgets", "path": ".github/workflows/lint.yml", "run_id": "9300",
 	}))
-	refused := publish(contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(eventLinesRefusedHead)), encode(map[string]string{
+	owed := publish(contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(eventLinesOwedHead)), encode(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
-		"number": strconv.Itoa(eventLinesRefusedHead), "author": "octocat", "base_ref": "integration/x",
+		"number": strconv.Itoa(eventLinesOwedHead), "author": "octocat", "base_ref": "integration/x",
 		"head_sha":         "7777777777777777777777777777777777777777",
 		"merge_commit_sha": "8888888888888888888888888888888888888888",
+	}))
+	givenUp := publish(contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(eventLinesGivenUpHead)), encode(map[string]string{
+		"kind": "pr", "action": "opened", "state": "open", "repo": "acme/widgets",
+		"number": strconv.Itoa(eventLinesGivenUpHead), "author": "octocat", "base_ref": "integration/x",
+		"head_sha": "9999999999999999999999999999999999999999",
 	}))
 	job := publish("notifications.github.acme.elsewhere.job.9302.completed", encode(map[string]string{
 		"kind": "job", "repo": "acme/elsewhere", "run_id": "9302",
@@ -465,14 +472,16 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	state := publish(contracts.LegionStateSubject(strings.ToLower(r.project)), "not a state message")
 	r.run.answered(
 		ackFact{bus.DispatchDeliveryDurable, workflow, "github", "ack", 1},
-		ackFact{bus.DispatchDeliveryDurable, refused, "github", "nak", 1},
-		ackFact{bus.DispatchDeliveryDurable, refused, "github", "give_up", eventLinesHeadWriteCap},
+		ackFact{bus.DispatchDeliveryDurable, owed, "github", "nak", 1},
+		ackFact{bus.DispatchDeliveryDurable, owed, "github", "ack", eventLinesHeadWriteCap},
+		ackFact{bus.DispatchDeliveryDurable, givenUp, "github", "nak", 1},
+		ackFact{bus.DispatchDeliveryDurable, givenUp, "github", "give_up", eventLinesHeadWriteCap},
 		ackFact{bus.DispatchDeliveryDurable, job, "github", "ack", 1},
 		ackFact{bus.DispatchJobDurable, job, "github", "ack", 1},
 		ackFact{bus.DispatchLegionStateDurable, state, "legion", "ack", 1},
 	)
 	for durable, last := range map[string]uint64{
-		bus.DispatchDeliveryDurable: max(workflow, refused, job), bus.DispatchJobDurable: job, bus.DispatchLegionStateDurable: state,
+		bus.DispatchDeliveryDurable: max(workflow, owed, givenUp, job), bus.DispatchJobDurable: job, bus.DispatchLegionStateDurable: state,
 	} {
 		testwait.Until(t, durable+" to acknowledge through stream sequence "+strconv.FormatUint(last, 10)+" (its state)", func() (string, bool) {
 			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, durable)
@@ -594,10 +603,9 @@ func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 	for _, fact := range r.acks {
 		var matching []string
 		for _, line := range lines {
-			f := line.fields
-			if f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq) && f["outcome"] == fact.outcome {
+			if answerOf(line, fact) {
 				matching = append(matching, line.raw)
-				if f["subject_family"] != fact.family || f["delivery_count"] != float64(fact.count) {
+				if f := line.fields; f["subject_family"] != fact.family || f["delivery_count"] != float64(fact.count) {
 					failures = append(failures, fmt.Sprintf("the %s line of %s's message at %d is not of family %s and delivery %d: %s",
 						fact.outcome, fact.durable, fact.seq, fact.family, fact.count, line.raw))
 				}
@@ -1081,11 +1089,16 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine) {
 	if len(answered) > 0 {
 		givenUp := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "give_up" })]
 		givingUp := slices.IndexFunc(lines, giveUp)
+		owed := answered[slices.IndexFunc(answered, func(fact ackFact) bool { return fact.outcome == "ack" && fact.count == eventLinesHeadWriteCap })]
+		owing := slices.IndexFunc(lines, func(line keptLine) bool { return answerOf(line, owed) })
+		owedGivenUp := relabel(lines[owing], map[string]any{"outcome": "give_up"})
 		codeControls = append(codeControls,
 			codeControl{"no line for the give-up", without(func(_ int, line keptLine) bool { return giveUp(line) }),
 				[]string{answerLines(givenUp, nil)}},
 			codeControl{"an acknowledgement line beside the give_up line", withAfter(givingUp, relabel(lines[givingUp], map[string]any{"outcome": "ack"})),
-				[]string{acksBesideGiveUp(givenUp, 1)}})
+				[]string{acksBesideGiveUp(givenUp, 1)}},
+			codeControl{"a give_up line for the envelope kept for reconcile", edited(func(i int, _ keptLine) bool { return i == owing }, owing, &owedGivenUp),
+				[]string{answerLines(owed, nil)}})
 	}
 	if held := ranOf("unclaimed", "echo", "invalid", "dropped", "skipped", "behind"); len(held) > 0 {
 		codeControls = append(codeControls, codeControl{"the role-send line only for a forward to a held role", without(func(_ int, line keptLine) bool {
