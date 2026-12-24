@@ -11,7 +11,12 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type { Artifact, ArtifactWithTrees, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactWithTrees,
+  IssueReferencesAnswer,
+  ReferenceLink,
+} from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
