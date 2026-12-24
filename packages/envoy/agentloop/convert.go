@@ -47,7 +47,7 @@ func providerMessage(m Message, kind Kind) (provider.Message, error) {
 		parts, err := userParts(m.Blocks)
 		return provider.NewUserMessage(parts...), err
 	case ToolRole:
-		parts, err := toolParts(m.Blocks)
+		parts, err := toolParts(m.Blocks, anthropicKind(kind))
 		return provider.NewToolMessage(parts...), err
 	case Assistant:
 		parts, err := assistantParts(m.Blocks, kind)
@@ -72,13 +72,13 @@ func userParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-func toolParts(blocks []Block) ([]provider.ContentPart, error) {
+func toolParts(blocks []Block, anthropic bool) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
 		if b.Kind != ToolResultBlock {
 			return nil, fmt.Errorf("a %s block in a tool message", b.Kind)
 		}
-		output, err := toolOutput(b)
+		output, err := toolOutput(b, anthropic)
 		if err != nil {
 			return nil, err
 		}
@@ -87,7 +87,7 @@ func toolParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-func toolOutput(b Block) (*provider.ToolResultOutput, error) {
+func toolOutput(b Block, anthropic bool) (*provider.ToolResultOutput, error) {
 	content := b.Content
 	if len(content) == 0 && b.Text != "" {
 		content = []Block{{Kind: TextBlock, Text: b.Text}}
@@ -97,6 +97,9 @@ func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 	for _, part := range content {
 		switch part.Kind {
 		case TextBlock:
+			if anthropic && strings.TrimSpace(part.Text) == "" {
+				continue
+			}
 			texts = append(texts, part.Text)
 		case ImageBlock:
 			images = true
@@ -105,15 +108,26 @@ func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 		}
 	}
 	if !images {
+		if anthropic && len(texts) == 0 && !b.IsError {
+			// The Messages API accepts an empty result array, but not an empty text block.
+			return &provider.ToolResultOutput{Type: provider.ToolOutputContent, Content: []provider.ToolResultContentValue{}}, nil
+		}
 		kind := provider.ToolOutputText
 		if b.IsError {
 			kind = provider.ToolOutputErrorText
 		}
-		return &provider.ToolResultOutput{Type: kind, Text: strings.Join(texts, "\n")}, nil
+		text := strings.Join(texts, "\n")
+		if anthropic && b.IsError && text == "" {
+			text = "The tool reported an error without output."
+		}
+		return &provider.ToolResultOutput{Type: kind, Text: text}, nil
 	}
 	output := &provider.ToolResultOutput{Type: provider.ToolOutputContent}
 	for _, part := range content {
 		if part.Kind == TextBlock {
+			if anthropic && strings.TrimSpace(part.Text) == "" {
+				continue
+			}
 			output.Content = append(output.Content, provider.ToolResultContentValue{Type: provider.ToolContentText, Text: part.Text})
 			continue
 		}
@@ -303,6 +317,21 @@ func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
 			continue
 		}
 		part := &m.Content[len(m.Content)-1]
+		if part.Type == provider.ContentPartTypeToolResult {
+			out := part.Output
+			switch out.Type {
+			case provider.ToolOutputText, provider.ToolOutputErrorText:
+				// A cache-marked scalar becomes an input_text block on Responses.
+				// Empty tool output is valid as a string, not as that block.
+				if strings.TrimSpace(out.Text) == "" {
+					continue
+				}
+			case provider.ToolOutputContent:
+				if len(out.Content) == 0 {
+					continue
+				}
+			}
+		}
 		if shared {
 			switch part.Type {
 			case provider.ContentPartTypeText, provider.ContentPartTypeFile, provider.ContentPartTypeToolResult:

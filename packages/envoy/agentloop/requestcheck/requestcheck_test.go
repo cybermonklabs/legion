@@ -54,3 +54,44 @@ func TestChatRejectsTopLevelReasoning(t *testing.T) {
 		}
 	}
 }
+
+func TestAnthropicCacheAndThinkingLimits(t *testing.T) {
+	cache := `{"type":"text","text":"cached","cache_control":{"type":"ephemeral"}}`
+	thinking := `{"type":"thinking","thinking":"thought","signature":"signed"}`
+	text := `{"type":"text","text":"answer"}`
+	messages := func(content string) []byte {
+		return []byte(`{"messages":[{"role":"user","content":"question"},{"role":"assistant","content":[` + content + `]}]}`)
+	}
+	for _, tc := range []struct {
+		body      []byte
+		errorText string
+	}{
+		{messages(thinking + "," + text), ""},
+		{messages(text + "," + thinking + "," + text), "before other assistant content"},
+		{messages(thinking), "ends with thinking"},
+		{messages(strings.TrimSuffix(thinking, "}") + `,"cache_control":{"type":"ephemeral"}},` + text), "cannot cache thinking"},
+		{[]byte(`{"system":[` + cache + `],"tools":[{"name":"read","input_schema":{},"cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[` + cache + "," + cache + `]}]}`), ""},
+		{[]byte(`{"system":[` + cache + `],"tools":[{"name":"read","input_schema":{},"cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[` + cache + "," + cache + "," + cache + `]}]}`), "four cache breakpoints"},
+	} {
+		err := AnthropicMessages(tc.body)
+		if tc.errorText == "" && err != nil || tc.errorText != "" && (err == nil || !strings.Contains(err.Error(), tc.errorText)) {
+			t.Errorf("body %s: got %v, want %q", tc.body, err, tc.errorText)
+		}
+	}
+}
+
+func TestChatContentFitsItsMessageRole(t *testing.T) {
+	for _, tc := range []struct{ message, errorText string }{
+		{`{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/image.png"}}]}`, ""},
+		{`{"role":"assistant","content":[{"type":"refusal","refusal":"I cannot do that."}]}`, ""},
+		{`{"role":"assistant","content":null}`, "needs content or tool_calls"},
+		{`{"role":"assistant","content":[{"type":"image_url","image_url":{"url":"https://example.com/image.png"}}]}`, "not allowed for assistant"},
+		{`{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"read"}}]},{"role":"tool","tool_call_id":"call_1","content":[{"type":"image_url","image_url":{"url":"https://example.com/image.png"}}]}`, "not allowed for tool"},
+	} {
+		body := `{"messages":[{"role":"user","content":"question"},` + tc.message + `]}`
+		err := OpenAIChatCompletions([]byte(body))
+		if tc.errorText == "" && err != nil || tc.errorText != "" && (err == nil || !strings.Contains(err.Error(), tc.errorText)) {
+			t.Errorf("body %s: got %v, want %q", body, err, tc.errorText)
+		}
+	}
+}

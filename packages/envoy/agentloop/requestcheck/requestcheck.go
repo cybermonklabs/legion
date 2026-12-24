@@ -10,22 +10,23 @@ import (
 )
 
 type part struct {
-	Type       string          `json:"type"`
-	ID         string          `json:"id"`
-	CallID     string          `json:"call_id"`
-	ToolUseID  string          `json:"tool_use_id"`
-	ToolCallID string          `json:"tool_call_id"`
-	Name       string          `json:"name"`
-	Role       string          `json:"role"`
-	Text       string          `json:"text"`
-	Signature  string          `json:"signature"`
-	Data       string          `json:"data"`
-	Encrypted  string          `json:"encrypted_content"`
-	Content    json.RawMessage `json:"content"`
-	Input      json.RawMessage `json:"input"`
-	Output     json.RawMessage `json:"output"`
-	ToolCalls  []part          `json:"tool_calls"`
-	Function   struct {
+	Type         string          `json:"type"`
+	ID           string          `json:"id"`
+	CallID       string          `json:"call_id"`
+	ToolUseID    string          `json:"tool_use_id"`
+	ToolCallID   string          `json:"tool_call_id"`
+	Name         string          `json:"name"`
+	Role         string          `json:"role"`
+	Text         string          `json:"text"`
+	Signature    string          `json:"signature"`
+	Data         string          `json:"data"`
+	Encrypted    string          `json:"encrypted_content"`
+	Content      json.RawMessage `json:"content"`
+	Input        json.RawMessage `json:"input"`
+	Output       json.RawMessage `json:"output"`
+	CacheControl json.RawMessage `json:"cache_control"`
+	ToolCalls    []part          `json:"tool_calls"`
+	Function     struct {
 		Name string `json:"name"`
 	} `json:"function"`
 }
@@ -118,6 +119,7 @@ func nonemptyText(b part) error {
 // https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls (results first,
 // in the immediately following user message), /define-tools (tool names and object input),
 // https://platform.claude.com/docs/en/build-with-claude/extended-thinking (signed prior thinking),
+// https://platform.claude.com/docs/en/build-with-claude/prompt-caching (four breakpoints),
 // and https://platform.claude.com/docs/en/api/messages/create (text minLength: 1).
 func AnthropicMessages(data []byte) error {
 	var req request
@@ -131,7 +133,16 @@ func AnthropicMessages(data []byte) error {
 	if err != nil {
 		return err
 	}
+	cache := 0
+	for _, tool := range req.Tools {
+		if err := countCacheBreakpoint(tool, &cache); err != nil {
+			return fmt.Errorf("tools: %w", err)
+		}
+	}
 	for _, b := range system {
+		if err := countCacheBreakpoint(b, &cache); err != nil {
+			return fmt.Errorf("system: %w", err)
+		}
 		if err := nonemptyText(b); err != nil {
 			return fmt.Errorf("system: %w", err)
 		}
@@ -141,7 +152,7 @@ func AnthropicMessages(data []byte) error {
 	}
 	var state pairs
 	for i, m := range req.Messages {
-		if err := anthropicMessage(m, &state); err != nil {
+		if err := anthropicMessage(m, &state, &cache, i == len(req.Messages)-1); err != nil {
 			return fmt.Errorf("messages[%d]: %w", i, err)
 		}
 	}
@@ -151,7 +162,7 @@ func AnthropicMessages(data []byte) error {
 	return nil
 }
 
-func anthropicMessage(m part, state *pairs) error {
+func anthropicMessage(m part, state *pairs, cache *int, last bool) error {
 	if m.Role != "user" && m.Role != "assistant" {
 		return fmt.Errorf("invalid role %q", m.Role)
 	}
@@ -166,7 +177,23 @@ func anthropicMessage(m part, state *pairs) error {
 	if !results && len(state.pending) != 0 {
 		return fmt.Errorf("missing next user message with tool results")
 	}
-	for _, b := range content {
+	thinkingAllowed := true
+	for i, b := range content {
+		if err := countCacheBreakpoint(b, cache); err != nil {
+			return err
+		}
+		thinking := b.Type == "thinking" || b.Type == "redacted_thinking"
+		if thinking {
+			if last && i == len(content)-1 {
+				return fmt.Errorf("request ends with thinking")
+			}
+			if !thinkingAllowed {
+				return fmt.Errorf("thinking must come before other assistant content")
+			}
+		} else {
+			// A server tool result can precede another thinking segment.
+			thinkingAllowed = b.Type != "tool_result" && strings.HasSuffix(b.Type, "_tool_result")
+		}
 		if err := nonemptyText(b); err != nil {
 			return err
 		}
@@ -204,6 +231,9 @@ func anthropicMessage(m part, state *pairs) error {
 					return err
 				}
 				for _, p := range nested {
+					if err := countCacheBreakpoint(p, cache); err != nil {
+						return err
+					}
 					if err := nonemptyText(p); err != nil {
 						return err
 					}
@@ -219,6 +249,20 @@ func anthropicMessage(m part, state *pairs) error {
 	}
 	if m.Role == "user" && len(state.pending) != 0 {
 		return fmt.Errorf("missing tool results")
+	}
+	return nil
+}
+
+func countCacheBreakpoint(b part, count *int) error {
+	if len(b.CacheControl) == 0 || string(b.CacheControl) == "null" {
+		return nil
+	}
+	if b.Type == "thinking" || b.Type == "redacted_thinking" {
+		return fmt.Errorf("cannot cache thinking")
+	}
+	*count++
+	if *count > 4 {
+		return fmt.Errorf("request exceeds four cache breakpoints")
 	}
 	return nil
 }
@@ -349,12 +393,32 @@ func OpenAIChatCompletions(data []byte) error {
 				return fmt.Errorf("messages[%d]: %w", i, err)
 			}
 		}
-		if err := checkContent(p); err != nil {
+		if err := checkChatContent(p); err != nil {
 			return fmt.Errorf("messages[%d]: %w", i, err)
 		}
 	}
 	if len(state.pending) != 0 {
 		return fmt.Errorf("messages: unanswered tool calls")
+	}
+	return nil
+}
+
+func checkChatContent(p part) error {
+	content, err := blocks(p.Content)
+	if err != nil {
+		return err
+	}
+	if p.Role == "assistant" && len(content) == 0 && len(p.ToolCalls) == 0 {
+		return fmt.Errorf("assistant needs content or tool_calls")
+	}
+	for _, b := range content {
+		if (p.Role != "user" && b.Type != "text" && !(p.Role == "assistant" && b.Type == "refusal")) ||
+			b.Type == "thinking" || b.Type == "redacted_thinking" || b.Type == "reasoning" {
+			return fmt.Errorf("content type %q is not allowed for %s", b.Type, p.Role)
+		}
+		if err := nonemptyText(b); err != nil {
+			return err
+		}
 	}
 	return nil
 }
