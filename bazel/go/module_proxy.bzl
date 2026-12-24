@@ -236,7 +236,6 @@ def _pinned_go_module_proxy_impl(rctx):
             fail("pinned_go_module_proxy: srcs must be one go.mod and its go.sum")
         srcs = [rctx.path(src) for src in rctx.attr.srcs]
 
-    # Resolve and watch inputs before acquiring modules so a repository restart doesn't download twice.
     archiver = rctx.path(rctx.attr._archiver)
     environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
     if srcs:
