@@ -13,7 +13,9 @@ body: |-
   `git_transport`, `source` and `resource` `git`, `status` 429, `role`, `issue`, the owner and
   repository of the URL the remote helper serves, and the installation of the owner's gh
   directory. Where it finds the log but cannot start the watch, it writes a
-  `legion_gh_quota_gap` line with `source` `git` and `unwatched` 1. A caller that sets
+  `legion_gh_quota_gap` line with `source` `git` and `unwatched` 1, as it does for a 429 whose
+  remote no event names. After git exits, the watch reads every event still queued, however late
+  it runs; a process git leaves running after it exits is not watched. A caller that sets
   `GIT_TRACE2_EVENT` itself, and a git outside a worker shim, are left as before. The workspace
   runner of a pod process watches each git and jj it runs the same way and writes the same lines
   to its standard error, the container's log; a host's runner writes none.

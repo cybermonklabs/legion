@@ -158,7 +158,7 @@ func TestAWatchReadsTheEventsQueuedPastItsDeadline(t *testing.T) {
 	(&GitRefusalWatch{Role: "tester", Write: func(line []byte) { _, _ = log.Write(line) }}).Read(conn)
 	got := observedAtZero.ReplaceAllString(log.String(), `"observed_timestamp_seconds":0`)
 	want := `{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport","owner":"acme","repository":"widgets","role":"tester"}` + "\n" +
-		`{"msg":"legion_gh_quota_gap","source":"git","unwatched":1,"why":"a 429 from a git whose remote no event named"}` + "\n"
+		`{"msg":"legion_gh_quota_gap","source":"git","unwatched":1,"why":"a 429 from a git whose remote no event named","role":"tester"}` + "\n"
 	if got != want {
 		t.Fatalf("a watch whose deadline passed before it read wrote\n%s\nwant\n%s", got, want)
 	}

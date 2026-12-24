@@ -19,8 +19,8 @@ import (
 // itself, and no git refusal watch takes its place.
 const GitTraceVariable = "GIT_TRACE2_EVENT"
 
-// GitTraceDrain is how long a watch reads after its git exits. Every event a process sent
-// before it ended is in the socket's queue by then, so the wait only lets the reader take them.
+// GitTraceDrain is how long a watch waits, after its git exits, for sends still in flight; it
+// then reads whatever the socket's queue holds.
 const GitTraceDrain = 20 * time.Millisecond
 
 const gitTraceSocket = "trace2"
@@ -95,6 +95,9 @@ func (w *GitRefusalWatch) Read(conn *net.UnixConn) {
 	_ = raw.Control(func(fd uintptr) {
 		for {
 			n, _, err := unix.Recvfrom(int(fd), buffer, unix.MSG_DONTWAIT)
+			if err == unix.EINTR {
+				continue
+			}
 			if err != nil {
 				return
 			}
@@ -122,13 +125,13 @@ func (w *GitRefusalWatch) read(data []byte, at time.Time) {
 			return
 		}
 		if refusal.Owner == "" {
-			w.Write(GitWatchGap("a 429 from a git whose remote no event named"))
+			w.Write(gitWatchGap("a 429 from a git whose remote no event named", w.Role, w.Issue))
 			return
 		}
 		receipt := gitRefusalReceipt{Msg: githubrate.QuotaRefusalMsg, Source: "git", Resource: "git",
 			Status: http.StatusTooManyRequests, At: at.Unix(), Class: githubrate.GitTransportClass,
 			Owner: refusal.Owner, Repository: refusal.Repository, Role: w.Role, Issue: w.Issue}
-		if w.Installation != nil && refusal.Owner != "" {
+		if w.Installation != nil {
 			receipt.Installation = w.Installation(refusal.Owner, refusal.Repository)
 		}
 		if line, err := json.Marshal(receipt); err == nil {
@@ -153,13 +156,17 @@ type gitRefusalReceipt struct {
 
 // GitWatchGap is the line a process writes where it ran a git with no refusal watch it meant to
 // start, so that a count of git's refusals reads that git as unknown, not as refused nothing.
-func GitWatchGap(why string) []byte {
+func GitWatchGap(why string) []byte { return gitWatchGap(why, "", "") }
+
+func gitWatchGap(why, role, issue string) []byte {
 	line, _ := json.Marshal(struct {
 		Msg       string `json:"msg"`
 		Source    string `json:"source"`
 		Unwatched int    `json:"unwatched"`
 		Why       string `json:"why"`
-	}{"legion_gh_quota_gap", "git", 1, why})
+		Role      string `json:"role,omitempty"`
+		Issue     string `json:"issue,omitempty"`
+	}{"legion_gh_quota_gap", "git", 1, why, role, issue})
 	return append(line, '\n')
 }
 
