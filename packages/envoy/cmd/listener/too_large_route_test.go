@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -34,7 +35,8 @@ import (
 
 func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	client, url := inventoryBus(t)
+	rig := newKnownSessionRigOn(t, client, url)
 	relay := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
 	relay.relays.clock = clocktest.New(time.Unix(0, 0))
 	relay.relays.setOwned(true)
@@ -386,6 +388,23 @@ func inventoryAdmissionRefusals(t *testing.T, mux http.Handler, client *bus.Clie
 			}
 		})
 	}
+}
+
+const inventoryMaxPayload = 64 << 10
+
+func inventoryBus(t *testing.T) (*bus.Client, string) {
+	t.Helper()
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", inventoryMaxPayload), []string{"-js"}, true)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t))
+	if err != nil {
+		t.Fatalf("connect to the inventory's small-payload server: %v", err)
+	}
+	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
+	if got := client.Conn.MaxPayload(); got != inventoryMaxPayload {
+		t.Fatalf("UNKNOWN: the inventory's server advertises a max payload of %d bytes, not the %d it was configured with", got, inventoryMaxPayload)
+	}
+	return client, url
 }
 
 const inventoryWebhookMaxPayload = 4 << 10

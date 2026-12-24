@@ -17,7 +17,6 @@ _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 # keep
 _DISPATCH_STORE = [
     "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
-    "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
     "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
@@ -32,6 +31,9 @@ _DISPATCH_STORE = [
     "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
 ]
+
+# keep
+_DISPATCH_GOOGLE_IDENTITY = ["TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers"]
 
 go_library(
     name = "listener_lib",
@@ -1014,7 +1016,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_GOOGLE_IDENTITY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1214,6 +1216,19 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_DISPATCH_STORE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_dispatch_google_identity_test",
+    size = "small",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_GOOGLE_IDENTITY),
     ],
     deadline = 60,
     shared = True,
