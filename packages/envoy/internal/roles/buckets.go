@@ -94,6 +94,8 @@ func (b *Buckets) timeouts() clock.Clock {
 }
 
 func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	kv, err := b.bucket(ctx, bus.RoleClaimBucket)
 	if err != nil {
 		return err
